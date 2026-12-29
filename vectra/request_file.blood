@@ -99,7 +99,7 @@ priv fn form_field_text(field: FormField) -> str {
     out
 }
 
-priv fn raw_format_name(format: RawFormat) -> str {
+fn raw_format_name(format: RawFormat) -> str {
     match format { .Json => "json", .Text => "text", .JavaScript => "javascript", .Xml => "xml", .Html => "html" }
 }
 

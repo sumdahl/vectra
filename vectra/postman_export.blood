@@ -1,0 +1,217 @@
+/// Writes collections and environments as Postman reads them, in its v2.1 format. `import_postman` gives the same collection again.
+namespace vectra
+
+/// `left_out` names what isn't in `text`, or is there in another way. It has names, never values.
+@derive(std.Eq)
+pub struct PostmanExport { pub text: str, pub left_out: Vec<str> = [] }
+
+/// A file for "Import" in Postman. The values of secret variables and of private logins stay here.
+pub fn export_postman_collection(collection: Folder) -> PostmanExport {
+    let ex = Exporting {}
+    let info = object([
+        text_field("name", collection.name), filled("description", collection.description)
+        text_field("schema", "https://schema.getpostman.com/json/collection/v2.1.0/collection.json")
+    ])
+    let fields: Vec<(str, str)> = [("info", info)]
+    fields.append_cloned(export_folder(collection, mut ex))
+    PostmanExport { text: object(fields), left_out: ex.left_out }
+}
+
+/// `globals` is whether Postman should read them as its globals.
+pub fn export_postman_environment(environment: Environment, globals: bool) -> PostmanExport {
+    let ex = Exporting {}
+    let values: Vec<str> = []
+    for v in environment.variables {
+        values.push(object([
+            text_field("key", v.name), text_field("value", ex.value_of(v)), filled("description", v.description)
+            text_field("type", if v.secret { "secret" } else { "default" }), ("enabled", "${v.enabled}")
+        ]))
+    }
+    let text = object([
+        text_field("name", environment.name), ("values", list(values))
+        text_field("_postman_variable_scope", if globals { "globals" } else { "environment" })
+    ])
+    PostmanExport { text, left_out: ex.left_out }
+}
+
+priv struct Exporting { place: Vec<str> = [], left_out: Vec<str> = [] }
+
+priv fn Exporting.note(mut ex: Exporting, item: str) {
+    ex.left_out.push(if ex.place.is_empty() { item.clone() } else { "${std.text.join(ex.place, " / ")}: ${item}" })
+}
+
+/// A secret is only named, so that the file can be shared.
+priv fn Exporting.value_of(mut ex: Exporting, v: Variable) -> str {
+    if !v.secret { return v.value.clone() }
+    if !v.value.is_empty() { ex.note("the value of the secret variable ${v.name}") }
+    ""
+}
+
+/// A field without JSON is left out.
+priv fn object(fields: [(str, str)]) -> str { "{${std.text.join(["${std.json.encode(k)}:${json}" for (k, json) in fields if !json.is_empty()], ",")}}" }
+
+priv fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+priv fn text_field(key: str, text: str) -> (str, str) { (key.clone(), std.json.encode(text)) }
+
+/// Left out when it is empty.
+priv fn filled(key: str, text: str) -> (str, str) { (key.clone(), if text.is_empty() { "" } else { std.json.encode(text) }) }
+
+priv fn export_folder(folder: Folder, mut ex: Exporting) -> Vec<(str, str)> {
+    let items: Vec<str> = []
+    for item in folder.items {
+        match item {
+            .Folder { folder: inner } => {
+                ex.place.push(inner.name.clone())
+                let fields: Vec<(str, str)> = [text_field("name", inner.name), filled("description", inner.description)]
+                fields.append_cloned(export_folder(inner, mut ex))
+                items.push(object(fields))
+            }
+            .Request { request } => {
+                ex.place.push(request.name.clone())
+                if request.body is .Grpc { .. } { ex.note("a gRPC request") } else if is_socket_url(request.url) { ex.note("a WebSocket request") } else { items.push(export_request(request, mut ex)) }
+            }
+        }
+        ex.place.truncate(ex.place.len() - 1)
+    }
+    let variables: Vec<str> = []
+    for v in folder.variables {
+        variables.push(object([
+            text_field("key", v.name), text_field("value", ex.value_of(v)), filled("description", v.description)
+            text_field("type", if v.secret { "secret" } else { "string" }), ("disabled", if v.enabled { "" } else { "true" })
+        ]))
+    }
+    [
+        ("item", list(items)), ("variable", if variables.is_empty() { "" } else { list(variables) })
+        ("auth", export_auth(folder.auth, mut ex)), ("event", export_scripts(folder.scripts))
+    ]
+}
+
+priv fn export_request(r: SavedRequest, mut ex: Exporting) -> str {
+    let s = r.settings
+    if s.timeout.is_some() { ex.note("the time limit") }
+    let version = match s.http_version {
+        .None => ""
+        .Some(.Http1_1) => "\"http1\""
+        .Some(.Http2) => "\"http2\""
+        .Some(_) => {
+            ex.note("the HTTP version")
+            ""
+        }
+    }
+    let settings = object([
+        ("followRedirects", if s.follow_redirects is .Some(on) { "${on}" } else { "" }), ("strictSSL", if s.verify_tls is .Some(on) { "${on}" } else { "" })
+        ("disableCookies", if s.cookies is .Some(on) { "${!on}" } else { "" }), ("protocolVersion", version)
+    ])
+    let request = object([
+        text_field("method", r.method), filled("description", r.description), ("url", export_url(r)), ("header", list([row_json(h) for h in r.headers]))
+        ("body", export_body(r.body)), ("auth", export_auth(r.auth, mut ex))
+    ])
+    object([text_field("name", r.name), ("request", request), ("event", export_scripts(r.scripts)), ("protocolProfileBehavior", if settings == "{}" { "" } else { settings })])
+}
+
+priv fn row_fields(r: Row) -> Vec<(str, str)> {
+    [text_field("key", r.name), text_field("value", r.value), filled("description", r.description), ("disabled", if r.enabled { "" } else { "true" })]
+}
+
+priv fn row_json(r: Row) -> str { object(row_fields(r)) }
+
+/// Postman writes `null` as `?flag`, like Vectra does, and an empty text as `?flag=`.
+priv fn param_json(p: Row) -> str {
+    let fields = row_fields(p)
+    if p.value.is_empty() { fields[1] = ("value", "null") }
+    object(fields)
+}
+
+/// Postman ignores `raw` when it reads a URL, and puts one together from its parts.
+priv fn export_url(r: SavedRequest) -> str {
+    let (base, params) = split_url_query(r.url)
+    params.append_cloned(r.params)
+    let cut = base.find("#") ?? base.len()
+    let (hash, rest) = (if cut < base.len() { base[cut + 1..].clone() } else { "" }, base[..cut].clone())
+    let raw = rest.clone()
+    let sent: Vec<str> = []
+    for p in params {
+        // These would end the param or the query.
+        let pair = "${p.name}${if p.value.is_empty() { "" } else { "=${p.value.replace("&", "%26")}" }}".replace("#", "%23")
+        if p.enabled { sent.push(pair) }
+    }
+    if !sent.is_empty() { raw.push("?${std.text.join(sent, "&")}") }
+    if cut < base.len() { raw.push("#${hash}") }
+
+    let (protocol, after) = split_once(rest, "://") ?? ("", rest.clone())
+    let slash = after.find("/") ?? after.len()
+    let host = after[..slash].clone()
+    let port = ""
+    if (try std.text.rfind(host, ":")).ok() is .Some(at) {
+        let end = host[at + 1..].clone()
+        if !end.is_empty() && (std.text.skip_bytes(end, 0, { b => b >= '0' && b <= '9' }) == end.len() || end.starts_with("{{")) {
+            port = end.clone()
+            host = host[..at].clone()
+        }
+    }
+    object([
+        text_field("raw", raw), filled("protocol", protocol), ("host", if host.is_empty() { "" } else { list([std.json.encode(h) for h in host.split(".")]) }), filled("port", port)
+        ("path", if slash < after.len() { list([std.json.encode(p) for p in after[slash + 1..].clone().split("/")]) } else { "" }), filled("hash", hash)
+        ("query", if params.is_empty() { "" } else { list([param_json(p) for p in params]) })
+        ("variable", if r.path_variables.is_empty() { "" } else { list([row_json(p) for p in r.path_variables]) })
+    ])
+}
+
+priv fn export_body(body: Body) -> str {
+    match body {
+        .Empty | .Grpc { .. } => ""
+        .Raw { format, text } => object([text_field("mode", "raw"), text_field("raw", text), ("options", object([("raw", object([text_field("language", raw_format_name(format))]))]))])
+        .UrlEncoded { fields } => object([text_field("mode", "urlencoded"), ("urlencoded", list([row_json(f) for f in fields]))])
+        .Form { fields } => object([text_field("mode", "formdata"), ("formdata", list([export_field(f) for f in fields]))])
+        .File { path } => object([text_field("mode", "file"), ("file", object([text_field("src", path)]))])
+        .GraphQl { query, variables } => object([text_field("mode", "graphql"), ("graphql", object([text_field("query", query), text_field("variables", variables)]))])
+    }
+}
+
+priv fn export_field(f: FormField) -> str {
+    let (kind, value) = match f.value { .Text { text } => ("text", text_field("value", text)), .File { path } => ("file", text_field("src", path)) }
+    object([text_field("key", f.name), value, text_field("type", kind), filled("contentType", f.content_type), filled("description", f.description), ("disabled", if f.enabled { "" } else { "true" })])
+}
+
+priv fn export_scripts(scripts: Scripts) -> str {
+    let events: Vec<str> = []
+    for (listen, code) in [("prerequest", scripts.pre_request.clone()), ("test", scripts.post_response.clone())] {
+        if std.text.trim(code).is_empty() { continue }
+        events.push(object([text_field("listen", listen), ("script", object([text_field("type", "text/javascript"), ("exec", list([std.json.encode(line) for line in code.split("\n")]))]))]))
+    }
+    if events.is_empty() { "" } else { list(events) }
+}
+
+priv fn export_auth(auth: Auth, mut ex: Exporting) -> str {
+    let secrets: Vec<SecretValue> = []
+    let shared = without_secrets(auth, "", mut secrets)
+    for s in secrets { ex.note("the ${s.name} of the authorization") }
+    let typed: Vec<SecretValue> = []
+    match auth {
+        .Basic { password, .. } => { let _ = keep_apart(password, "password", "", mut typed) }
+        .Bearer { token } => { let _ = keep_apart(token, "token", "", mut typed) }
+        .ApiKey { value, .. } => { let _ = keep_apart(value, "API key", "", mut typed) }
+        _ => ()
+    }
+    for t in typed { ex.note("the ${t.name} is in the file, because it isn't a variable") }
+    match shared {
+        .Inherit => ""
+        .NoAuth => object([text_field("type", "noauth")])
+        .Basic { username, password } => auth_json("basic", [("username", username.clone()), ("password", password.clone())])
+        .Bearer { token } => auth_json("bearer", [("token", token.clone())])
+        .ApiKey { name, value, place } => auth_json("apikey", [("key", name.clone()), ("value", value.clone()), ("in", if place == .Query { "query" } else { "header" })])
+        .Digest { username, password } => auth_json("digest", [("username", username.clone()), ("password", password.clone())])
+        .OAuth2 { settings: o } => auth_json("oauth2", [
+            ("grant_type", match o.grant { .ClientCredentials => "client_credentials", .Password => "password_credentials", .AuthorizationCode => "authorization_code_with_pkce" })
+            ("accessTokenUrl", o.token_url.clone()), ("authUrl", o.auth_url.clone()), ("clientId", o.client_id.clone()), ("clientSecret", o.client_secret.clone())
+            ("client_authentication", if o.client_secret_in == .Body { "body" } else { "header" }), ("scope", o.scope.clone()), ("audience", o.audience.clone())
+            ("username", o.username.clone()), ("password", o.password.clone()), ("redirect_uri", o.redirect_uri.clone()), ("addTokenTo", "header")
+        ])
+    }
+}
+
+priv fn auth_json(kind: str, values: [(str, str)]) -> str {
+    let rows = [object([text_field("key", k), text_field("value", value), text_field("type", "string")]) for (k, value) in values if !value.is_empty()]
+    object([text_field("type", kind), (kind.clone(), list(rows))])
+}

@@ -1,4 +1,4 @@
-/// Brings files from Postman into a workspace.
+/// Brings files from Postman into a workspace, and back.
 namespace vectra_cli
 
 /// What happened to one file. `name` is empty when it wasn't imported, and then `error` says why.
@@ -60,3 +60,30 @@ priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, 
 priv fn taken(kind: str, name: str) -> vectra.agent.Refused { vectra.agent.Refused { message: "the workspace already has the ${kind} ${name}. Rename or delete that one first" } }
 
 priv fn not_saved(e: vectra.StoreError) -> vectra.agent.Refused { vectra.agent.Refused { message: "${e.path} can't be saved: ${e.reason}" } }
+
+/// Writes one collection or environment. What isn't in the file goes to standard error, so that the output stays a Postman file.
+priv fn export_file(workspace: str, name: str, environment: bool, output: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Collections } {
+    let made = export_named(workspace, name, environment) catch { vectra.agent.Refused { message } => return refuse(message, false) }
+    if output is .Some(file) {
+        let written = try {
+            let fd = std.sys.Fs.open(file, .CreateNew)?
+            let done = try std.sys.Fs.write_all(fd, std.bytes.of_str(made.text))
+            std.sys.Fs.close(move fd)?
+            done?
+        }
+        if written is .Err(e) { return refuse("${file} can't be written: ${e.kind.message()}", false) }
+    } else { print("${made.text}\n") }
+    for item in made.left_out { std.sys.Stdio.eprintln("  note: ${vectra.agent.one_line(item)}") }
+    SENT
+}
+
+priv fn export_named(workspace: str, name: str, environment: bool) -> vectra.PostmanExport needs { vectra.Collections } fails { vectra.agent.Refused } {
+    let saved = vectra.agent.load_workspace(workspace)?
+    if environment {
+        for e in saved.environments { if e.environment.name == name { return vectra.export_postman_environment(e.environment, false) } }
+        if name == saved.globals.environment.name { return vectra.export_postman_environment(saved.globals.environment, true) }
+    } else {
+        for c in saved.collections { if c.collection.name == name { return vectra.export_postman_collection(c.collection) } }
+    }
+    fail vectra.agent.Refused { message: "the workspace has no ${if environment { "environment" } else { "collection" }} ${name}" }
+}

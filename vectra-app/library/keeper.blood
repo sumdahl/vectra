@@ -17,6 +17,8 @@ pub enum DiskJob {
     Delete { workspace: str, on_disk: vectra.OnDisk },
     /// Reads a Postman collection or environment.
     Import { path: str },
+    /// Writes a new file in the folder.
+    Export { folder: str, name: str, text: str, left_out: Vec<str> },
     /// Fills the cookie jar from its file.
     LoadCookies,
     /// Writes the cookies when they changed. Like the next three, it answers with those that are kept now.
@@ -40,6 +42,7 @@ pub enum DiskResult {
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
     EnvironmentImported { environment: vectra.Environment, left_out: Vec<str> },
     GlobalsImported { variables: Vec<vectra.Variable>, left_out: Vec<str> },
+    Exported { path: str, left_out: Vec<str> },
     Failed { title: str, reason: str },
     Deleted,
     Cookies { kept: Vec<vectra.Cookie>, trouble: Option<Trouble> },
@@ -134,6 +137,10 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> Di
             .Deleted
         }
         .Import { path } => import_file(path)
+        .Export { folder, name, text, left_out } => {
+            let path = save_file(folder, name, std.bytes.of_str(text)) catch { e => return .Failed { title: "Couldn't export it", reason: "${folder}: ${save_problem_text(e)}" } }
+            .Exported { path, left_out }
+        }
         .LoadCookies => cookies_result(load_cookies(cookie_file(remembered)))
         .SaveCookies => cookies_result(save_cookies(cookie_file(remembered)))
         .History(asked) => {

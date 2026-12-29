@@ -73,6 +73,7 @@ priv fn draw_node(r: TreeRow, menu: bool, active: bool, look: Look, mut v: ui.Vi
             }
             v.row("place", ui.Box { gap: SPACING_1 }) { mut v =>
                 ui.kit.button(mut v, "duplicate", "Duplicate", small, look.theme, .Duplicate { id })
+                if r.depth == 0 { ui.kit.button(mut v, "export", "Export", small, look.theme, .Ask(.Export { what: .Collection { id } })) }
                 if r.depth > 0 { ui.kit.button(mut v, "move", "Move", small, look.theme, .Ask(.Move { id })) }
             }
         }
@@ -116,9 +117,9 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
             .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .Move { .. } | .ClearHistory => ()
-            .LeftOut { lines } => v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
+            .LeftOut { lines } | .Exported { lines, .. } => if !lines.is_empty() { v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
                 v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
-            }
+            } }
             .Cookies => draw_cookies(l, look, mut v)
             .Code { language, code, notes } => draw_code(language, code, notes, look, mut v)
             .TrustScripts { code, .. } | .TrustRun { code, .. } => v.scroll("code", ui.Box { h: .Fixed { pt: 220.0 } }) { mut v =>
@@ -142,7 +143,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             ui.kit.button(mut v, "confirm", action, ui.kit.ButtonStyle { kind, disabled: !d.is_ready() }, look.theme, .Confirm)
             if d.kind is .TrustScripts { send, .. } && send { ui.kit.button(mut v, "without", "Send without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
             if d.kind is .TrustRun { .. } { ui.kit.button(mut v, "without", "Run without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
-            if !(d.kind is .LeftOut { .. } || d.kind is .Cookies) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }
+            if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }
         }
     }
 }
@@ -167,6 +168,8 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
     match kind {
         .Workspace => ("Open a workspace", "The folder that holds your collections. It is made if it doesn't exist.", "Open")
         .Import => ("Import a file", "The path of a collection (v2.1), an environment or globals that Postman exported, or of an OpenAPI 3 description. Vectra asks before scripts run.", "Import")
+        .Export { .. } => ("Export for Postman", "The folder for a new file that Postman can import. Secret values aren't in it.", "Export")
+        .Exported { path, lines } => ("Exported", if lines.is_empty() { path.clone() } else { "${path}\nNot in it, or good to know:" }, "OK")
         .NewCollection => ("New collection", "Its name.", "Create")
         .NewFolder { .. } => ("New folder", "Its name.", "Create")
         .Rename { .. } => ("Rename", "The new name.", "Rename")
