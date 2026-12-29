@@ -28,7 +28,7 @@ An impossible limit fails with status 1, and a missing desktop is reported with 
 - The middle value decides. The worst send was over the limit.
 - Most of the time added to a request is the window looking for results every 4 ms. The time to draw the result isn't included.
 - Launch and idle can be measured only on Hyprland, so CI doesn't run them.
-- Typing is measured in the [code editor](code-editor.md) and scrolling in the [response viewer](viewer.md) only.
+- Typing is measured in the [code editor](code-editor.md) and [GraphQL](graphql.md), and scrolling in the [response viewer](viewer.md) only.
 
 ## Where it lives
 

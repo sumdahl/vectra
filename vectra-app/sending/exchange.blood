@@ -116,7 +116,7 @@ fn problem_before_sending(prepared: vectra.PreparedRequest) -> Option<Problem> {
         match problem {
             .Variable { problem: v } => return .Some(variable_problem(v))
             .FileNotRead { path } => return .Some(Problem { title: "Sending files isn't supported yet", help: path.clone() })
-            .InvalidGraphQlVariables => return .Some(Problem { title: "The GraphQL variables aren't valid JSON", help: "" })
+            .InvalidGraphQlVariables => return .Some(Problem { title: "The GraphQL variables aren't a JSON object", help: "Below the variables in the Body tab it says where the mistake is. An example is {\"id\": 1}." })
             .SettingNotUsed { .. } => ()
         }
     }

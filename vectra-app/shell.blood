@@ -103,7 +103,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
                 let tab = s.tabs.current()
                 let tallest = v.height() - TAB_BAR_HEIGHT - DIVIDER - RESPONSE_MIN
-                let request_height = std.f32.min(s.request_height, tallest)
+                let request_height = std.f32.min(std.f32.max(s.request_height, tab.request.least_height()), tallest)
                 v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
                     v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
                         request_line(tab, s.look, mut v)
@@ -289,7 +289,15 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             if save { cmds.focus(save_name_field(s.tabs.current())) }
             look_again(mut s, mut cmds)
         }
-        .Editor(m) => if m is .Submit { send(mut s, mut cmds) } else { s.tabs.edit(move m) }
+        .Editor(m) => match move m {
+            .Submit => send(mut s, mut cmds)
+            .GraphQl(.Fetch) => {
+                let (variables, inherited) = s.library.context(s.tabs.current().node)
+                s.tabs.fetch_schema(variables, inherited)
+                look_again(mut s, mut cmds)
+            }
+            other => s.tabs.edit(move other)
+        }
         .Send => if s.library.settings.is_none() { send(mut s, mut cmds) }
         .Socket(m) => if s.library.settings.is_none() { on_socket(mut s, move m) }
         .Cancel => s.tabs.cancel()

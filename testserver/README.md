@@ -39,5 +39,9 @@ Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) en
 | `/vectra/ws/deaf` | WebSocket. Never reads |
 | `/vectra/ws/wrong-key` | Accepts a WebSocket with the wrong key |
 | `/vectra/ws/open?name=x` | How many of these connections with the same `?name=` are open now |
+| `POST /graphql` | A small GraphQL API with users and posts. `{ broken }` fails with status 200 |
+| `POST /graphql/private` | The same, with the header `Authorization: Bearer graphql-token` |
+| `POST /graphql/hidden` | The same, but it doesn't tell its schema |
+| `POST /graphql/large` | Answers every query with a schema of 5,000 types |
 
 Run the tests with `go test ./...`.

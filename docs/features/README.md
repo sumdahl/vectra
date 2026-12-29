@@ -21,6 +21,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Response viewer](viewer.md) | #7 | Not yet |
 | [Scripts](scripts.md) | #49 | Not yet |
 | [Response details](response.md) | #23 | Not yet |
+| [GraphQL](graphql.md) | #48 | Not yet |
 | [WebSocket](websocket.md) | #43 | Not yet |
 | [Ask an AI model](ask.md) | #61 | Not yet |
 | [Budgets](budgets.md) | #8 | Not yet |

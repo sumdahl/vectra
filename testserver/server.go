@@ -92,6 +92,7 @@ func newHandler() http.Handler {
 	mux := http.NewServeMux()
 	addFaults(mux)
 	addSockets(mux)
+	addGraphQL(mux)
 	mux.Handle("/", httpbin.New(
 		httpbin.WithMaxBodySize(maxJSONSize),
 		httpbin.WithMaxDuration(time.Minute),

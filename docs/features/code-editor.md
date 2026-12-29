@@ -1,6 +1,6 @@
 # Code editor
 
-Edits request bodies, and later GraphQL and scripts: typing, selection, the clipboard, undo, JSON colours, mistakes and formatting.
+Edits request bodies and [GraphQL](graphql.md), and later scripts: typing, selection, the clipboard, undo, JSON colours, mistakes and formatting.
 It shares its rows, caret and colours with the [response viewer](viewer.md). Issue: #29.
 
 ## Try it

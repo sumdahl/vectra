@@ -10,7 +10,7 @@ const SECTIONS: [Section; 5] = [.Params, .Authorization, .Headers, .Body, .Setti
 
 /// `Kept` is a body that can't be edited here yet. It is sent and saved as it was.
 @derive(Copy, Eq, Show)
-pub enum BodyKind { Empty, Form, UrlEncoded, Raw, Kept }
+pub enum BodyKind { Empty, Form, UrlEncoded, Raw, GraphQl, Kept }
 
 const FORMATS: [vectra.RawFormat; 5] = [.Json, .Text, .JavaScript, .Xml, .Html]
 
@@ -39,6 +39,7 @@ pub struct BodyEditor {
     pub text: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
     pub fields: Table = Table.new(),
     pub form: Table = Table.new(),
+    pub graphql: GraphQlEditor = GraphQlEditor {},
 }
 
 pub struct RequestEditor {
@@ -81,6 +82,7 @@ pub enum EditorMsg {
     BodyText(vectra_app.code_editor.Msg),
     BodyFields(TableMsg),
     BodyForm(TableMsg),
+    GraphQl(GraphQlMsg),
     Timeout(ui.FieldChange),
     ToggleRedirects,
     ToggleVerify,
@@ -154,7 +156,11 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
                 }
             }
         }
-        .File { .. } | .GraphQl { .. } => b.kind = .Kept
+        .GraphQl { query, variables } => {
+            b.kind = .GraphQl
+            b.graphql = GraphQlEditor.open(query, variables)
+        }
+        .File { .. } => b.kind = .Kept
     }
 }
 
@@ -228,12 +234,16 @@ priv fn saved_body(b: BodyEditor) -> vectra.Body {
     match b.kind {
         .Empty | .Kept => .Empty
         .Raw => .Raw { format: b.format, text: b.text.text() }
+        .GraphQl => .GraphQl { query: b.graphql.query.text(), variables: b.graphql.variables.text() }
         .UrlEncoded => .UrlEncoded { fields: rows_of(b.fields) }
         .Form => .Form { fields: [vectra.FormField {
             name: r.name.clone(), value: .Text { text: r.value.clone() }, description: r.description.clone(), enabled: r.enabled
         } for r in rows_of(b.form)] }
     }
 }
+
+/// The height that the open section needs, in points, or 0 when any will do.
+fn RequestEditor.least_height(e: RequestEditor) -> f32 { if e.section is .Body && e.body.kind is .GraphQl { GRAPHQL_HEIGHT } else { 0.0 } }
 
 pub fn RequestEditor.name(e: RequestEditor) -> str { e.from.name.clone() }
 
@@ -299,7 +309,11 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
             e.auth.reveal = !e.auth.reveal
             false
         }
-        .PickBody(kind) => set_to(mut e.body.kind, kind)
+        .PickBody(kind) => {
+            // It is always sent with POST.
+            if kind is .GraphQl && !e.custom_method { e.method.set("POST") }
+            set_to(mut e.body.kind, kind)
+        }
         .PickFormat(format) => {
             e.body.text.set_json(format is .Json)
             set_to(mut e.body.format, format)
@@ -307,6 +321,7 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         .BodyText(m) => vectra_app.code_editor.update(mut e.body.text, move m)
         .BodyFields(m) => e.body.fields.apply(move m)
         .BodyForm(m) => e.body.form.apply(move m)
+        .GraphQl(m) => e.body.graphql.apply(move m)
         .Timeout(change) => edit_field(mut e.timeout, change)
         .ToggleRedirects => {
             e.follow_redirects = !e.follow_redirects
