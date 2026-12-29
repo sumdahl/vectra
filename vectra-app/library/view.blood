@@ -202,7 +202,7 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
     match kind {
         .Workspace => ("Open a workspace", "The folder that holds your collections. It is made if it doesn't exist.", "Open")
         .Import => ("Import a file", "The path of a collection (v2.1), an environment or globals that Postman exported, or of an OpenAPI 3 description. Vectra asks before scripts run.", "Import")
-        .Export { what: .Docs { format, .. } } => ("Export documentation", "The folder for a new ${if format is .Html { "web page. It works without a network" } else { "Markdown file" }}. Secrets that Vectra knows, logins and scripts aren't in it. Look at it before you share it.", "Export")
+        .Export { what: .Docs { format, .. } } => ("Export documentation", "The folder for a new ${if format is .Html { "web page. It works without a network" } else { "Markdown file" }}. Secrets that Vectra knows, logins and scripts aren't in it. Saved examples are. Look at it before you share it.", "Export")
         .Export { .. } => ("Export for Postman", "The folder for a new file that Postman can import. Secret values aren't in it.", "Export")
         .Exported { path, lines } => ("Exported", if lines.is_empty() { path.clone() } else { "${path}\nNot in it, or good to know:" }, "OK")
         .NewCollection => ("New collection", "Its name.", "Create")

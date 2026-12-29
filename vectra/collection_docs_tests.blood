@@ -168,6 +168,26 @@ test "invisible characters are shown as such" {
     for c in ["\u{200b}", "\u{2060}", "\u{ad}", "\u{e0041}"] { assert export_docs(Folder { name: "a${c}b" }, .Html, no_secrets()).text.contains("a\u{fffd}b") }
 }
 
+test "documentation shows the examples of a request, without their secrets" {
+    let sent = ExampleRequest { method: "GET", url: "https://a.test/x" }
+    let other = ExampleRequest { method: "POST", url: "https://a.test/other", headers: [Row { name: "Cookie", value: "sid=typed-s3cret" }] }
+    let json: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }, Header { name: "Set-Cookie", value: "sid=typed-s3cret" }]
+    let r = SavedRequest { name: "R", url: "https://a.test/x", examples: [
+        Example { name: "Found <b>", status: AnswerStatus(201), headers: json, body: .Text { text: "{\"id\":7,\"access_token\":\"typed-s3cret\",\"again\":\"typed-s3cret\",\"mine\":\"hunter2-s3cret\"}" }, request: sent.clone() }
+        Example { name: "Picture", body: .Binary { bytes: [0xff, 1, 2] }, request: other }
+        Example { name: "Gone", body: .Unread { file: "a.example.txt" }, request: sent }
+    ] }
+    let shop = Folder { variables: [Variable { name: "token", value: "hunter2-s3cret", secret: true }], items: [.Request { request: r }] }
+    for format in [DocsFormat.Html, .Markdown] {
+        let made = export_docs(shop, format, no_secrets())
+        assert !made.text.contains("s3cret") && !std.text.join(made.left_out, "").contains("s3cret") && !made.text.contains("<b>")
+        assert made.text.contains("201 Created") && made.text.contains("Picture") && made.text.contains("3 bytes") && made.text.contains("https://a.test/other") && made.text.contains("{{token}}")
+        assert made.left_out.any({ line => line.contains("access_token") }) && made.left_out.any({ line => line.contains("Set-Cookie") })
+        // What was sent is only shown when it isn't what the request has.
+        assert made.text.split("Sent with").len() == 2
+    }
+}
+
 test "folders deeper than six levels keep their level for a screen reader" {
     let inner = Folder { name: "8", items: [.Request { request: SavedRequest { name: "last" } }] }
     for n in ["7", "6", "5", "4", "3", "2"] { inner = Folder { name: n.clone(), items: [.Folder { folder: inner.clone() }] } }

@@ -24,6 +24,8 @@ It passes when every step matches.
 
 - For each request: name, method, address, path values, params, headers, body, kind of login and description. A row that is switched off says "(off)".
 - GraphQL has its query and variables, gRPC its method, metadata and message, MCP its tool and arguments. A WebSocket request says so in place of a method.
+- Its [examples](examples.md): name, status, headers and body. What was sent is there when it isn't what the request has now. They are cleaned once more, as for a new example.
+  A body that isn't text is only there as its size.
 - **Not in it:** scripts, settings, certificates and the values of variables.
 - **Secret values that Vectra knows are never in it.** This is stricter than the [Postman export](postman-export.md): a login only has its kind, also when a token was typed in full.
   Values of `Authorization`, `Proxy-Authorization` and `Cookie` headers, of headers, params, path values and form fields with names such as `api_key`, and a login or a token in an address
@@ -45,7 +47,8 @@ Collections come from strangers, so every text in one could be an attack.
   It also checks the policy, the hash, the links, the levels of headings and the names of tables.
 - The Markdown of 59 hostile texts and of 400 random ones, in each field, was rendered by Blood's `md` in GitHub's dialect, with HTML allowed. It has the same tags as harmless text.
   189 were also compared once with `markdown-it` and `marked`. That isn't a permanent test.
-- 5,000 requests take about 0.1 s, with reading the workspace. The test fails at 1 s.
+- 5,000 requests with a small example each take about 0.4 s, with reading the workspace. The test fails at 1 s. With 60 MB of bodies and examples it takes about 2 s.
+  The window makes the file on another thread.
 - The page was looked at in Chromium in light, dark and as a PDF, and the dialog in both themes. The contrast of text is at least 10 to 1.
 - **Not checked:** a real screen reader, a printer, GitHub's own page, the steps by hand, macOS and Windows.
 

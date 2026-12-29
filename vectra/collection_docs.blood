@@ -245,7 +245,7 @@ priv fn Docs.items(mut d: Docs, items: Vec<Item>, level: u64) {
             .Request { request } => {
                 d.notes.place.push(request.name.clone())
                 d.heading(title_of(request.name), level, id, .Some(kind_of(request)))
-                d.request(request)
+                d.request(request, level)
             }
         }
         d.notes.place.truncate(d.notes.place.len() - 1)
@@ -269,7 +269,7 @@ priv fn kind_of(r: SavedRequest) -> str {
     }
 }
 
-priv fn Docs.request(mut d: Docs, r: SavedRequest) {
+priv fn Docs.request(mut d: Docs, r: SavedRequest, level: u64) {
     d.description(r.description)
     d.address(r)
     let auth = r.auth.clone()
@@ -281,6 +281,9 @@ priv fn Docs.request(mut d: Docs, r: SavedRequest) {
     }
     d.line("Login", "${login_words(auth)}${if owner.is_empty() { "" } else { ", from ${owner}" }}")
     d.parts(r)
+    if r.examples.is_empty() { return }
+    let usual = d.mask.clean(Example { request: ExampleRequest.of(r) }, true).example.request.clone()
+    for e in r.examples { d.example(e, usual, level + 1) }
 }
 
 /// Where a request goes.
@@ -314,6 +317,29 @@ priv fn Docs.parts(mut d: Docs, r: SavedRequest) {
         .Grpc { message, .. } => if !std.text.trim(message).is_empty() { d.code("Message", message) }
         .Mcp { arguments, .. } => if !std.text.trim(arguments).is_empty() { d.code("Arguments", arguments) }
     }
+}
+
+/// An answer that was saved with a request, cleaned once more. What was sent is only there when it isn't `usual`, which the request has.
+priv fn Docs.example(mut d: Docs, e: Example, usual: ExampleRequest, level: u64) {
+    d.notes.place.push(e.name.clone())
+    let c = d.mask.clean(e, true)
+    d.note_clean(c)
+    let x = c.example
+    d.heading("Example: ${title_of(x.name)}", level, "", .None)
+    if x.request != usual && x.request != (ExampleRequest {}) {
+        let r = x.request.saved()
+        d.line("Sent with", r.method)
+        d.address(r)
+        d.parts(r)
+    }
+    d.line("Answer", std.text.trim("${x.status.number()} ${reason_of(x.status.number())}"))
+    d.table("Headers of the answer", ["Name", "Value"], [[h.name.clone(), h.value.clone()] for h in x.headers])
+    match x.body {
+        .Text { text } => if !text.is_empty() { d.code("Body of the answer", text) }
+        .Binary { bytes } => d.line("Body of the answer", "${bytes.len()} bytes that aren't text")
+        .Unread { .. } => d.line("Body of the answer", "its file couldn't be read")
+    }
+    d.notes.place.truncate(d.notes.place.len() - 1)
 }
 
 priv fn raw_format_words(f: RawFormat) -> str { match f { .Json => "JSON", .Text => "text", .JavaScript => "JavaScript", .Xml => "XML", .Html => "HTML" } }
