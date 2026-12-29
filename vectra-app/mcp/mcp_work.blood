@@ -3,6 +3,8 @@ namespace vectra_app
 
 /// How many ids one piece of work has for its requests, so that no id comes twice in a session.
 priv const IDS_PER_WORK: u64 = 10_000
+/// How many of them connecting can use before it starts again.
+priv const IDS_PER_CONNECT: i64 = 100
 
 /// A server, with every variable filled in.
 pub struct McpTarget {
@@ -11,6 +13,21 @@ pub struct McpTarget {
     /// The URL as the user wrote it. The one in `request` can hold a secret value.
     pub written: str,
     pub mask: vectra.SecretMask,
+    /// The program that is the server. The address in `request` only names it then.
+    pub program: Option<McpProgramTarget> = .None,
+}
+
+/// A program for `owner`, which is a tab. `shown` has the names of secrets in the place of their values.
+pub struct McpProgramTarget {
+    pub owner: u64,
+    pub filled: vectra.FilledProgram,
+    pub shown: vectra.FilledProgram,
+    pub workspace: str,
+    pub home: str,
+    /// What the user allowed so far.
+    pub allowed: Vec<str>,
+    /// The names of the secrets that the call itself sends.
+    pub secrets: Vec<str>,
 }
 
 /// What is the same for every call to one server. With another login or header, it can be somebody else for the server.
@@ -28,6 +45,8 @@ pub enum McpWork {
     Call { target: McpTarget, link: Option<vectra.mcp.Link>, call: McpCall, sure: bool },
     /// Ends a session.
     Leave { target: McpTarget, link: vectra.mcp.Link },
+    /// Ends the program of a tab.
+    End { owner: u64 },
 }
 
 /// What only MCP work tells. All but `Linked` end it.
@@ -38,50 +57,116 @@ pub enum McpNews {
     Unfit { reasons: Vec<str> },
     Answered { answer: vectra.mcp.Answer, time: std.time.Duration },
     Left,
+    /// The program was told to end.
+    Ended,
 }
 
-/// Does the work `n`. The messages go to `news` while it runs.
-fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> CallNews needs { vectra.Transport, std.sys.Clock } fails { CallTrouble } {
-    let first_id = (n * IDS_PER_WORK).to_i64()
-    let since = std.sys.Clock.now()
+/// Does the work `n`. The messages go to `news` while it runs. A program starts here, after a check that the user allowed exactly it.
+fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> CallNews
+    needs { vectra.Transport, vectra.program.Programs, std.sys.Clock } fails { CallTrouble } {
     match work {
         .Example { schema } => {
             let text = if (try vectra.parse_json(schema)).ok() is .Some(s) { vectra.schema_example(s) } else { "{}" };
             .Example { text }
         }
         .Leave { target, link } => {
-            vectra.mcp.Client.resume(target.request, link, first_id).leave(cancel)
+            vectra.mcp.Client.resume(target.request, link, (n * IDS_PER_WORK).to_i64()).leave(cancel)
             .Mcp(.Left)
         }
-        .List { target } => {
-            let teller = Teller { n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, mask: target.mask.clone() }
-            let client = vectra.mcp.Client.connect(target.request, first_id, cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_trouble(e, target) }
-            let offers = client.list(cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_trouble(e, target) };
-            .Mcp(.Listed { link: client.link.clone(), offers, time: elapsed(since) })
+        .End { owner } => {
+            vectra.program.Programs.end(owner)
+            .Mcp(.Ended)
         }
-        .Call { target, link, call, sure } => {
-            vectra.mcp.check_headers(target.request) catch { e => fail mcp_trouble(e, target) }
-            let teller = Teller { n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, mask: target.mask.clone() }
-            let known = link.clone()
-            let called = false
-            // An old session can be over, and the second try has a new one.
-            for attempt in 0..2 {
-                let start = first_id + attempt.to_i64() * (IDS_PER_WORK / 2).to_i64()
-                let client = if known is .Some(l) { vectra.mcp.Client.resume(target.request, l, start) } else {
-                    let new = vectra.mcp.Client.connect(target.request, start, cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_trouble(e, target) }
-                    let _ = news.send((CallId { n }, .Mcp(.Linked { link: new.link.clone() })))
-                    new
-                }
-                // The specification asks for a new session after a 404, and doesn't say that nothing was done before it. A second payment does harm.
-                if called { fail trouble("The session was over", "Vectra opened a new one, but didn't call the tool again, because the server may have done its work already. Press Send to call it.") }
-                match try call_or_check(mut client, call, sure, mut called, target.mask, cancel, { heard => teller.tell(heard, news, backlog) }) {
-                    .Ok(.Unfit { reasons }) => return .Mcp(.Unfit { reasons: reasons.clone() })
-                    .Ok(.Answer { answer }) => return .Mcp(.Answered { answer: answer.clone(), time: elapsed(since) })
-                    .Err(.SessionOver) if known.is_some() => known = .None
-                    .Err(e) => fail mcp_trouble(e, target)
+        .List { target } | .Call { target, .. } => {
+            let told = Teller { n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, mask: target.mask.clone() }
+            let .Some(p) = target.program else { return ask_server(told, work, target, false, cancel, news, backlog)? }
+            let is_new = p.start(cancel)?
+            let result = provide { vectra.program.Transport.Program(p.owner) } { try ask_server(told, work, target, is_new, cancel, news, backlog) }
+            match move result {
+                .Ok(done) => move done
+                .Err(e) => {
+                    if cancel.is_cancelled() { fail e }
+                    if vectra.program.Programs.ended(p.owner) is .Some(code) {
+                        fail .Problem { problem: Problem { title: "The program ended with code ${code}", help: "What it wrote is in the messages. The next call starts it again." } }
+                    }
+                    fail e
                 }
             }
-            fail mcp_trouble(.SessionOver, target)
+        }
+    }
+}
+
+/// Starts the program unless it runs. Returns whether it is new.
+priv fn McpProgramTarget.start(p: McpProgramTarget, cancel: std.tasks.CancelSource) -> bool needs { vectra.program.Programs } fails { CallTrouble } {
+    let plan = vectra.program.Programs.find(p.filled, p.shown, p.workspace, p.home) catch { e => fail .Problem { problem: program_problem(e) } }
+    let launch = plan.check(p.allowed, p.secrets) catch { asked => fail .Program { asked } }
+    vectra.program.Programs.start(p.owner, launch, cancel) catch { e => fail .Problem { problem: match e {
+        .Cancelled => Problem { title: "Cancelled", help: "" }
+        .StillEnding => Problem { title: "The program before it is still ending", help: "Try again in a few seconds." }
+        .Failed { reason } => Problem { title: "The program couldn't be started", help: "", detail: one_line(reason) }
+    } } }
+}
+
+fn program_problem(error: vectra.program.PlanError) -> Problem {
+    match error {
+        .Unsupported => Problem { title: "Vectra can't start programs on this system yet", help: "It can't make sure here that everything a program starts ends again. Start the server yourself, and use its address if it has one." }
+        .NoFolder { folder } => Problem { title: "The program's folder isn't there", help: "Check the folder in the Server tab.", detail: shown_path(folder) }
+        .NoProgram { command } => Problem { title: "There is no such program", help: "Type the full path in the Server tab, or a name that Vectra finds in its own PATH. It is only the program: arguments have their own field.", detail: shown_path(command) }
+    }
+}
+
+/// Connects if it has to, and lists or calls. `is_new` is whether the program was just started, so that no session from before counts.
+priv fn ask_server(teller: Teller, work: McpWork, target: McpTarget, is_new: bool, cancel: std.tasks.CancelSource, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> CallNews
+    needs { vectra.Transport, vectra.program.Programs, std.sys.Clock } fails { CallTrouble } {
+    let first_id = (teller.n * IDS_PER_WORK).to_i64()
+    let since = std.sys.Clock.now()
+    if work is .List { .. } {
+        let client = teller.connect(target, first_id, cancel, news, backlog)?
+        let offers = client.list(cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_trouble(e, target) }
+        return .Mcp(.Listed { link: client.link.clone(), offers, time: elapsed(since) })
+    }
+    let .Call { link, call, sure, .. } = work else { return .Mcp(.Left) }
+    vectra.mcp.check_headers(target.request) catch { e => fail mcp_trouble(e, target) }
+    let known = if is_new { Option<vectra.mcp.Link>.None } else { link.clone() }
+    let called = false
+    // An old session can be over, and the second try has a new one.
+    for attempt in 0..2 {
+        let start = first_id + attempt.to_i64() * (IDS_PER_WORK / 2).to_i64()
+        let client = if known is .Some(l) { vectra.mcp.Client.resume(target.request, l, start) } else {
+            let new = teller.connect(target, start, cancel, news, backlog)?
+            let _ = news.send((CallId { n: teller.n }, .Mcp(.Linked { link: new.link.clone() })))
+            new
+        }
+        // The specification asks for a new session after a 404, and doesn't say that nothing was done before it. A second payment does harm.
+        if called { fail trouble("The session was over", "Vectra opened a new one, but didn't call the tool again, because the server may have done its work already. Press Send to call it.") }
+        match try call_or_check(mut client, call, sure, mut called, target.mask, cancel, { heard => teller.tell(heard, news, backlog) }) {
+            .Ok(.Unfit { reasons }) => return .Mcp(.Unfit { reasons: reasons.clone() })
+            .Ok(.Answer { answer }) => return .Mcp(.Answered { answer: answer.clone(), time: elapsed(since) })
+            .Err(.SessionOver) if known.is_some() => known = .None
+            .Err(e) => fail mcp_trouble(e, target)
+        }
+    }
+    fail mcp_trouble(.SessionOver, target)
+}
+
+/// Connects. Some older programs end when they are asked something that they don't know, so such a one is started once more.
+priv fn Teller.connect(t: Teller, target: McpTarget, first_id: i64, cancel: std.tasks.CancelSource, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> vectra.mcp.Client
+    needs { vectra.Transport, vectra.program.Programs, std.sys.Clock } fails { CallTrouble } {
+    let result = try vectra.mcp.Client.connect(target.request, first_id, cancel, { heard => t.tell(heard, news, backlog) })
+    if result is .Err(_) && target.program is .Some(p) && !cancel.is_cancelled() {
+        // The guard ends with this when nothing was started at all.
+        if vectra.program.Programs.ended(p.owner) is .Some(code) && code != vectra.program.NOT_STARTED {
+            let _ = t.tell(.Note { text: "The program ended with code ${code}. It is started once more, and asked as an older one." }, news, backlog)
+            let _ = p.start(cancel)?
+            result = try vectra.mcp.Client.connect_older(target.request, first_id + IDS_PER_CONNECT, cancel, { heard => t.tell(heard, news, backlog) })
+        }
+    }
+    match move result {
+        .Ok(client) => client
+        .Err(e) => {
+            // Without a connection, nobody uses it.
+            if target.program is .Some(p) && vectra.program.Programs.ended(p.owner).is_none() { vectra.program.Programs.end(p.owner) }
+            fail mcp_trouble(e, target)
         }
     }
 }

@@ -1,0 +1,287 @@
+/// Programs that really run. `VECTRA_GUARD` is Vectra itself, which `scripts/test-network.sh` builds.
+namespace vectra.program
+
+/// One program of `scripts/program_server.py`.
+priv struct Trial { guard: str, dir: str, how: str, more: Vec<str> = [] }
+
+priv fn Trial.launch(t: Trial) -> AllowedLaunch needs { std.sys.Env, std.sys.Fs } fails { PlanError } {
+    let script = (try std.sys.Fs.resolve("scripts/program_server.py")).ok() ?? ""
+    let arguments: Vec<str> = [script, t.how.clone(), "${t.dir}/ids"]
+    arguments.append_cloned(t.more)
+    let f = vectra.FilledProgram { command: "python3", arguments, folder: "", environment: [vectra.ProgramValue { name: "ONLY", value: .Some("1") }], secrets: [] }
+    let p = plan(f, f, t.dir, "/")?
+    AllowedLaunch { launch: p.launch.clone(), key: p.key.clone() }
+}
+
+priv fn Trial.ids(t: Trial) -> Vec<str> needs { std.sys.Fs } { [std.text.trim(l) for l in ((try std.sys.Fs.read_text("${t.dir}/ids")).ok() ?? "").split("\n") if !std.text.trim(l).is_empty()] }
+
+/// The processes that are left. A zombie has ended.
+priv fn Trial.alive(t: Trial) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for id in t.ids() { if (try std.sys.Fs.read("/proc/${id}/stat")).ok() is .Some(stat) && !std.text.from_utf8_lossy(stat).contains(") Z ") { n += 1 } }
+    n
+}
+
+priv fn Trial.wait_until(t: Trial, wanted: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < until {
+        if t.alive() == wanted && t.ids().len() >= wanted { return true }
+        std.time.sleep(LOOK_EVERY)
+    }
+    false
+}
+
+/// Whether a "hopper" says within a second that it still lives.
+priv fn Trial.beats(t: Trial) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let beat = "${t.dir}/ids.beat"
+    let _ = (try std.sys.Fs.remove(beat)).ok()
+    let until = std.sys.Clock.now() + 1_000_000_000
+    while std.sys.Clock.now() < until {
+        if (try std.sys.Fs.exists(beat)).ok() == .Some(true) { return true }
+        std.time.sleep(LOOK_EVERY)
+    }
+    false
+}
+
+/// What one message brought until its answer.
+priv struct Heard { text: str = "", error: Option<vectra.SendError> = .None }
+
+priv fn ask(owner: u64, message: str, ms: i64) -> Heard needs { Programs } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let h = Heard {}
+    h.error = (try Programs.talk(owner, std.bytes.of_str(message), std.time.millis(ms), cancel) { news =>
+        if news is .Piece { bytes } {
+            h.text.push(std.text.from_utf8_lossy(bytes))
+            return if h.text.contains("\"id\"") { vectra.ExchangeReply.Stop } else { vectra.ExchangeReply.Go }
+        }
+        vectra.ExchangeReply.Go
+    }).err()
+    h
+}
+
+priv fn begin(owner: u64, t: Trial) -> bool needs { Programs, std.sys.Env, std.sys.Fs } fails { PlanError, StartError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    Programs.start(owner, t.launch()?, cancel)?
+}
+
+priv const QUESTION: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"x\"}"
+
+/// `guard` is empty when there is nothing to test on this system.
+priv fn trial(dir: str, how: str) -> Trial needs { std.sys.Env } { Trial { guard: if is_supported() { std.sys.Env.var("VECTRA_GUARD") ?? "" } else { "" }, dir: dir.clone(), how: how.clone() } }
+
+@tag("network")
+test "a program gets exactly its arguments, folder and environment, and no open file" {
+    provide { std.sys.Host } {
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "facts")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                t.more = ["a b", "$$HOME;*", ""]
+                assert begin(1, t)? && !begin(1, t)?
+                let heard = ask(1, QUESTION, 10_000)
+                // Python itself adds LC_CTYPE.
+                assert heard.error.is_none() && heard.text.contains("\"only\": \"1\"") && heard.text.contains("\"args\": [\"a b\", \"$$HOME;*\", \"\"]")
+                assert (heard.text.contains("\"env\": [\"LC_CTYPE\", \"ONLY\"]") || heard.text.contains("\"env\": [\"ONLY\"]")) && heard.text.contains("\"cwd\": ")
+                // The fourth is the listing itself.
+                assert heard.text.contains("\"fds\": [0, 1, 2, 3]") && heard.text.starts_with("data: {")
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+    }
+}
+
+@tag("network")
+test "a program that ignores the polite signal ends with everything it started" {
+    provide { std.sys.Host } {
+        // At the end of the layer, as when Vectra closes.
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "stubborn")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                assert t.wait_until(3)
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+        // When the tab closes.
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "stubborn")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                assert t.wait_until(3)
+                Programs.end(1)
+                assert t.wait_until(0)
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+        // When the program itself ends, and leaves a daemon.
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "daemon-only")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                assert t.wait_until(2) && ask(1, QUESTION, 10_000).error.is_none()
+                Programs.end(1)
+                assert t.wait_until(0)
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+    }
+}
+
+@tag("network")
+test "a program can't get away with an unreadable name or by holding the pipe" {
+    provide { std.sys.Host } {
+        for how in ["unreadable", "holder"] {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), how)
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                assert t.wait_until(1)
+                Programs.end(1)
+                assert t.wait_until(0) || how.is_empty()
+            }
+        }
+    }
+}
+
+@tag("network")
+test "a program can't get away by always being another process" {
+    provide { std.sys.Host } {
+        let temporary = std.r#test.TempDir.new()?
+        defer temporary.close_quiet()
+        let t = trial(temporary.path(), "hopper")
+        if t.guard.is_empty() { return }
+        provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+            let _ = begin(1, t)?
+            assert t.beats()
+            Programs.end(1)
+            let until = std.sys.Clock.now() + 10_000_000_000
+            while t.beats() && std.sys.Clock.now() < until {}
+            assert !t.beats()
+        }
+    }
+}
+
+@tag("network")
+test "another command ends the program before it, and a tab has its own" {
+    provide { std.sys.Host } {
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "plain")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                assert begin(1, t)? && begin(2, t)? && t.wait_until(2)
+                t.more = ["other"]
+                assert begin(1, t)?
+                assert t.wait_until(2) && t.ids().len() == 3
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+    }
+}
+
+@tag("network")
+test "a program that writes nothing or never reads only takes the time of the call" {
+    provide { std.sys.Host } {
+        for how in ["silent", "deaf"] {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), how)
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                let since = std.sys.Clock.now()
+                assert ask(1, "{\"x\":\"${"0123456789".repeat(100_000)}\"}", 300).error == .Some(.TimedOut { phase: .Download })
+                let cancel = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move cancel)
+                assert (try Programs.say(1, std.bytes.of_str("{}"), cancel)).is_ok()
+                assert std.sys.Clock.now() - since < 4_000_000_000
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+    }
+}
+
+@tag("network")
+test "what isn't a message is shown with a limit, and an endless line ends the call" {
+    provide { std.sys.Host } {
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "noisy")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                let heard = ask(1, QUESTION, 10_000)
+                assert heard.error.is_none() && heard.text.contains("event: note\ndata: line ") && heard.text.contains("more than Vectra shows") && heard.text.len() < 400_000
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "long")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                assert ask(1, QUESTION, 30_000).error == .Some(.BodyTooLarge { limit: MAX_LINE })
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+    }
+}
+
+@tag("network")
+test "a program that ends says how, and the next call starts it again" {
+    provide { std.sys.Host } {
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "dies")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                let heard = ask(1, QUESTION, 10_000)
+                assert heard.error is .Some(.ConnectionFailed { .. }) && heard.text.contains("event: note\ndata: it broke") && Programs.ended(1) == .Some(7)
+                assert begin(1, t)?
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+        {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), "once")
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                assert ask(1, QUESTION, 10_000).error.is_none() && ask(1, QUESTION, 10_000).error is .Some(.ConnectionFailed { .. }) && Programs.ended(1) == .Some(3)
+            }
+            // Closing the layer is what quitting Vectra does.
+            assert t.wait_until(0)
+        }
+    }
+}

@@ -15,6 +15,11 @@ done
 VECTRA_TESTSERVER=$(cat "$dir/addresses")
 export VECTRA_TESTSERVER
 failed=0
+# The window's program is also what ends the programs that Vectra starts.
+blood build vectra_app.main -o "$dir/vectra" || exit 1
+VECTRA_GUARD="$dir/vectra"
+VECTRA_MCP_PROGRAM="$dir/testserver"
+export VECTRA_GUARD VECTRA_MCP_PROGRAM
 if [ "$(uname)" = Linux ]; then
     cc -shared -fPIC -o "$dir/slow_dns.so" scripts/slow_dns.c -ldl || exit 1
     VECTRA_SLOW_DNS=1 LD_PRELOAD="$dir/slow_dns.so" blood test --tag network || failed=1
@@ -25,4 +30,5 @@ fi
 blood build vectra_cli.main -o "$dir/vectra-cli" && for test in cli run ask upload import docs script_process grpc code oauth streams signing certificates; do
     python3 "scripts/test_$test.py" "$dir/vectra-cli" || failed=1
 done || failed=1
+python3 scripts/test_program.py "$dir/vectra" "$dir/vectra-cli" || failed=1
 exit "$failed"

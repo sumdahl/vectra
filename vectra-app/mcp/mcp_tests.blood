@@ -52,7 +52,7 @@ test "MCP is picked in the menu of methods, and what the request had comes back"
 }
 
 test "a tool is found with the keyboard, gets an example, and its answer and messages are shown" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { CallWorkers.work() }
             let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -102,7 +102,7 @@ test "a tool is found with the keyboard, gets an example, and its answer and mes
 }
 
 test "arguments that don't fit are said before sending, and can be sent anyway" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { CallWorkers.work() }
             defer { CallWorkers.stop(); worker.join_ok() }
@@ -138,7 +138,7 @@ test "arguments that don't fit are said before sending, and can be sent anyway" 
 }
 
 test "a secret goes only to an allowed server, and the messages show its name" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { CallWorkers.work() }
             defer { CallWorkers.stop(); worker.join_ok() }
@@ -168,7 +168,7 @@ test "a secret goes only to an allowed server, and the messages show its name" {
 }
 
 test "a lost session is opened again once, and closing the tab ends it" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { CallWorkers.work() }
             defer { CallWorkers.stop(); worker.join_ok() }
@@ -222,7 +222,7 @@ test "what a server says about a failure is one safe line" {
 }
 
 test "a tool isn't called again after a lost session, because the server may have done its work" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { CallWorkers.work() }
             defer { CallWorkers.stop(); worker.join_ok() }

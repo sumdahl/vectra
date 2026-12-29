@@ -21,6 +21,8 @@ pub struct OpenCollection {
     choice: ScriptChoice = .NotAsked,
     /// The files that its requests may send.
     picked: Vec<vectra.PickedFile> = [],
+    /// The programs that its requests may start, as `vectra.program` names them.
+    programs: Vec<str> = [],
     /// Where its secrets may go. `Library.typed` has the typed sites.
     known: vectra.KnownHosts = vectra.KnownHosts {},
 }
@@ -395,7 +397,7 @@ fn Library.save(mut l: Library, i: u64) needs { Keeper } {
     l.collections[i].saving = true
     l.collections[i].changed = false
     let saved = vectra.SavedCollection { collection: l.collections[i].root.to_folder(), on_disk: l.collections[i].on_disk.clone() }
-    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, saved, trusted: l.collections[i].choice is .Trusted, picked: l.collections[i].picked.clone(), known: l.known_hosts(i) })
+    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, saved, trusted: l.collections[i].choice is .Trusted, picked: l.collections[i].picked.clone(), programs: l.collections[i].programs.clone(), known: l.known_hosts(i) })
 }
 
 /// Takes finished disk jobs. Returns whether a collection was written, so that tabs can drop their unsaved dot.
@@ -534,7 +536,7 @@ priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, tru
     l.kept = []
     for i in 0..workspace.collections.len() {
         let saved = workspace.collections[i].clone()
-        l.collections.push(OpenCollection { root: Node.of_folder(saved.collection, mut l.ids), on_disk: saved.on_disk, choice: if trusted[i].scripts { .Trusted } else { .NotAsked }, picked: trusted[i].files.clone(), known: trusted[i].known.clone() })
+        l.collections.push(OpenCollection { root: Node.of_folder(saved.collection, mut l.ids), on_disk: saved.on_disk, choice: if trusted[i].scripts { .Trusted } else { .NotAsked }, picked: trusted[i].files.clone(), programs: trusted[i].programs.clone(), known: trusted[i].known.clone() })
     }
     l.environments = workspace.environments.clone()
     l.globals = workspace.globals.clone()

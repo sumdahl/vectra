@@ -1,0 +1,10 @@
+/// `vectra.program`: runs an MCP server that is a program on this computer, and ends it with everything it started. Only the window has it: `vectra-cli` doesn't depend on it.
+Package {
+    name: "vectra.program"
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Process]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Scheduler]
+    deps: [Dep { name: "vectra", caps: [] }]
+    // It has no C code. These are functions of the system's own library, for the guard.
+    ffi: Ffi { symbols: ["prctl", "waitpid"] }
+}

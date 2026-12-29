@@ -194,7 +194,7 @@ fn State.write_unsaved_tabs(mut s: State) needs { Keeper } {
 
 /// How much text the large fields have.
 priv fn RequestEditor.text_size(e: RequestEditor) -> u64 {
-    e.body.grpc.message.len() + e.body.mcp.arguments.len() + e.body.text.len() + e.body.graphql.query.len() + e.body.graphql.variables.len() + e.scripts.pre_request.len() + e.scripts.post_response.len()
+    e.body.grpc.message.len() + e.body.mcp.arguments.len() + e.body.mcp.program.arguments.len() + e.body.text.len() + e.body.graphql.query.len() + e.body.graphql.variables.len() + e.scripts.pre_request.len() + e.scripts.post_response.len()
 }
 
 /// The names on the way to a request, from the folder of its collection.

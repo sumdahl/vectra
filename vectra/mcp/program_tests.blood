@@ -1,0 +1,47 @@
+/// What is different when the server is a program.
+namespace vectra.mcp
+
+priv fn program() -> vectra.Request { vectra.Request { url: "${PROGRAM}x", timeout: std.time.millis(30_000) } }
+
+priv fn connect_program(mut told: Vec<str>) -> Result<Client, CallError> needs { vectra.Transport } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    try Client.connect(program(), 1, cancel, { news => note_news(mut told, news) })
+}
+
+test "a program that leaves the first question without an answer is asked as an older one" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        vectra.TransportControl.fail_with(.TimedOut { phase: .Download })
+        vectra.TransportControl.respond(result_of(2, r#"{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"old"}}"#))
+        vectra.TransportControl.respond(accepted())
+        let told: Vec<str> = []
+        let client = connect_program(mut told)?
+        assert client.link.name == "old" && client.base.timeout == program().timeout && told == ["> server/discover", "> initialize", "< result", "> notifications/initialized"]
+        let sent = vectra.TransportControl.sent()
+        assert sent[0].timeout == std.time.millis(PROBE_MS) && sent[1].timeout == program().timeout
+    }
+}
+
+test "what a program writes that isn't a message is a note" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let answer = stream_of(["{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":${MODERN}}"])
+        answer.body = std.bytes.of_str("event: note\ndata: ready\n\n${std.text.from_utf8_lossy(answer.body)}")
+        vectra.TransportControl.respond(answer)
+        let told: Vec<str> = []
+        assert connect_program(mut told)?.link.name == "shop 2" && told == ["> server/discover", "- ready", "< result"]
+    }
+}
+
+test "a program is told about a cancel in every version, because it has no connection to close" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        vectra.TransportControl.respond(result_of(1, MODERN))
+        let told: Vec<str> = []
+        let client = connect_program(mut told)?
+        vectra.TransportControl.fail_with(.Cancelled)
+        vectra.TransportControl.respond(accepted())
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        assert (try client.call(.Tool, "a", "{}", .None, cancel, { news => note_news(mut told, news) })).is_err()
+        assert told[told.len() - 1] == "> notifications/cancelled"
+    }
+}

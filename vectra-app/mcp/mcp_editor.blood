@@ -33,6 +33,7 @@ pub struct McpEditor {
     pub offered: Option<str> = .None,
     priv orders: Vec<McpWork> = [],
     priv asking_example: Option<CallId> = .None,
+    pub program: ProgramEditor = ProgramEditor {},
 }
 
 pub enum McpMsg {
@@ -50,18 +51,20 @@ pub enum McpMsg {
     /// Replaces the arguments with the example, or keeps them.
     TakeExample,
     KeepArguments,
+    Program(ProgramMsg),
 }
 
-pub fn McpEditor.open(kind: vectra.McpKind, name: str, arguments: str) -> McpEditor {
+pub fn McpEditor.open(kind: vectra.McpKind, name: str, arguments: str, program: Option<vectra.McpProgram> = .None) -> McpEditor {
     let m = McpEditor { kind, arguments: vectra_app.code_editor.CodeEditor.new(arguments, true) }
     m.name.set(name)
+    if program is .Some(p) { m.program = ProgramEditor.open(p) }
     m
 }
 
 /// `from` is the body that the editor was opened with.
 fn McpEditor.saved(m: McpEditor, from: vectra.Body) -> vectra.Body {
-    let name = if from is .Mcp { name, .. } { name.clone() } else { "" };
-    .Mcp { kind: m.kind, name: kept_text(m.name, name), arguments: if m.kind == .Resource { "" } else { m.arguments.text() } }
+    let (name, program) = if from is .Mcp { name, program, .. } { (name.clone(), program.clone()) } else { ("", Option<vectra.McpProgram>.None) };
+    .Mcp { kind: m.kind, name: kept_text(m.name, name), arguments: if m.kind == .Resource { "" } else { m.arguments.text() }, program: m.program.saved(program) }
 }
 
 /// Applies one edit. Returns whether the request changed.
@@ -88,6 +91,7 @@ fn McpEditor.apply(mut m: McpEditor, move msg: McpMsg) -> bool {
         .PickMarked => if m.marked is .Some(row) { return m.pick(row) }
         .TakeExample => if std.mem.replace(mut m.offered, .None) is .Some(text) { return m.use_example(text) }
         .KeepArguments => m.offered = .None
+        .Program(e) => return m.program.apply(move e)
     }
     false
 }
@@ -135,6 +139,13 @@ fn McpEditor.take_link(mut m: McpEditor, target: McpTarget, link: vectra.mcp.Lin
 fn McpEditor.leaving(m: McpEditor) -> Option<McpWork> {
     let server = m.server?
     if server.link.has_session() { .Some(.Leave { target: server.target.clone(), link: server.link.clone() }) } else { .None }
+}
+
+/// Forgets a program that ends now, and what it offered.
+fn McpEditor.forget_server(mut m: McpEditor) {
+    m.server = .None
+    m.offers = .None
+    m.list_offers()
 }
 
 fn McpEditor.take_offers(mut m: McpEditor, move offers: vectra.mcp.Offers) {
@@ -216,7 +227,7 @@ fn draw_mcp(m: McpEditor, look: Look, width: f32, mut v: ui.View<McpMsg>) {
 
 /// What to say about the server and what is picked, and whether it is a problem.
 priv fn about_mcp(m: McpEditor) -> (str, bool) {
-    let .Some(server) = m.server else { return ("Connect asks the server what it offers. Vectra speaks MCP over HTTP, with http:// or https://.", false) }
+    let .Some(server) = m.server else { return ("Connect asks the server what it offers. It is at the URL above, or a program that you name in the Server tab.", false) }
     let name = std.text.trim(m.name.value)
     if m.offers is .Some(offers) {
         if offers.all.find({ o => o.kind == m.kind && o.name == name }) is .Some(o) {

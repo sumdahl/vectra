@@ -4,11 +4,13 @@ namespace vectra_app
 const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 @derive(Copy, Eq, Show)
-pub enum Section { Params, Authorization, Headers, Body, Scripts, Settings }
+pub enum Section { Params, Authorization, Headers, Body, Server, Scripts, Settings }
 
 const SECTIONS: [Section; 6] = [.Params, .Authorization, .Headers, .Body, .Scripts, .Settings]
-/// Those of gRPC and MCP.
+/// Those of gRPC and of MCP over HTTP. A program has no headers and no login.
 const CALL_SECTIONS: [Section; 4] = [.Body, .Headers, .Authorization, .Settings]
+const MCP_SECTIONS: [Section; 5] = [.Body, .Server, .Headers, .Authorization, .Settings]
+const PROGRAM_SECTIONS: [Section; 3] = [.Body, .Server, .Settings]
 
 /// `Grpc` and `Mcp` aren't bodies: the whole request is such a call. `File` is a body that is one file. `Kept` is one that can't be edited here yet. It is sent and saved as it was.
 @derive(Copy, Eq, Show)
@@ -250,9 +252,9 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
             b.kind = .GraphQl
             b.graphql = GraphQlEditor.open(query, variables)
         }
-        .Mcp { kind, name, arguments } => {
+        .Mcp { kind, name, arguments, program } => {
             b.kind = .Mcp
-            b.mcp = McpEditor.open(kind, name, arguments)
+            b.mcp = McpEditor.open(kind, name, arguments, program)
         }
         .Grpc { method, message, schema } => {
             b.kind = .Grpc
@@ -279,13 +281,19 @@ pub fn RequestEditor.is_grpc(e: RequestEditor) -> bool { e.body.kind is .Grpc }
 
 pub fn RequestEditor.is_mcp(e: RequestEditor) -> bool { e.body.kind is .Mcp }
 
+/// Whether its server is a program on this computer, so that the URL doesn't count.
+pub fn RequestEditor.runs_program(e: RequestEditor) -> bool { e.is_mcp() && e.body.mcp.program.on }
+
+/// Whether there is something to send it to.
+fn RequestEditor.has_target(e: RequestEditor) -> bool { !std.text.trim(if e.runs_program() { e.body.mcp.program.command.value } else { e.url.value }).is_empty() }
+
 /// Whether it is a call of a kind that isn't plain HTTP.
 pub fn RequestEditor.is_call(e: RequestEditor) -> bool { e.is_grpc() || e.is_mcp() }
 
 /// What stands in the place of the method.
 fn RequestEditor.method_word(e: RequestEditor) -> str { if e.is_grpc() { GRPC } else if e.is_mcp() { MCP } else { e.method.value.clone() } }
 
-fn RequestEditor.sections(e: RequestEditor) -> Vec<Section> { if e.is_call() { [s for s in CALL_SECTIONS] } else { [s for s in SECTIONS] } }
+fn RequestEditor.sections(e: RequestEditor) -> Vec<Section> { if e.runs_program() { [s for s in PROGRAM_SECTIONS] } else if e.is_mcp() { [s for s in MCP_SECTIONS] } else if e.is_call() { [s for s in CALL_SECTIONS] } else { [s for s in SECTIONS] } }
 
 pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
     let saved = e.from.clone()

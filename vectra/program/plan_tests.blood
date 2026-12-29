@@ -1,0 +1,63 @@
+namespace vectra.program
+
+priv fn filled(command: str) -> vectra.FilledProgram { vectra.FilledProgram { command: command.clone(), arguments: ["-c", "a b"], folder: "", environment: [vectra.ProgramValue { name: "ONLY", value: .Some("1") }], secrets: [] } }
+
+priv fn key_of(f: vectra.FilledProgram, workspace: str) -> str needs { std.sys.Env, std.sys.Fs } fails { PlanError } { plan(f, f, workspace, "/")?.key }
+
+test "allowing a program counts for exactly that program, and any change asks again" {
+    if !is_supported() { return }
+    provide { std.sys.Host } {
+        let temporary = std.r#test.TempDir.new()?
+        defer temporary.close_quiet()
+        let dir = temporary.path()
+        std.sys.Fs.make_dir_all("${dir}/sub")?
+        let same = key_of(filled("sh"), dir)?
+        assert key_of(filled("sh"), dir)? == same
+        let found = plan(filled("sh"), filled("sh"), dir, "/")?.launch.program
+        assert found.starts_with("/") && key_of(filled(found), dir)? == same
+        let others: Vec<vectra.FilledProgram> = [
+            filled("cat")
+            vectra.FilledProgram { arguments: ["-c", "a", "b"], ..filled("sh") }
+            vectra.FilledProgram { arguments: ["-c a b"], ..filled("sh") }
+            vectra.FilledProgram { folder: "sub", ..filled("sh") }
+            vectra.FilledProgram { environment: [], ..filled("sh") }
+            vectra.FilledProgram { environment: [vectra.ProgramValue { name: "ONLY", value: .Some("2") }], ..filled("sh") }
+            vectra.FilledProgram { environment: [vectra.ProgramValue { name: "ONLY", value: .None }], ..filled("sh") }
+            vectra.FilledProgram { environment: [vectra.ProgramValue { name: "ONLY", value: .Some("1") }, vectra.ProgramValue { name: "B", value: .None }], ..filled("sh") }
+        ]
+        for o in others { assert key_of(o, dir)? != same }
+        // Another file behind the same link is another program.
+        std.sys.Fs.symlink("/bin/sh", "${dir}/tool")?
+        let link = key_of(filled("./tool"), dir)?
+        std.sys.Fs.remove("${dir}/tool")?
+        std.sys.Fs.symlink("/bin/cat", "${dir}/tool")?
+        assert key_of(filled("./tool"), dir)? != link
+    }
+}
+
+test "what the user is asked has every part, with names in place of secrets, and a new secret asks again" {
+    if !is_supported() { return }
+    provide { std.sys.Host } {
+        let secret = vectra.SecretValue { name: "token", value: "t0p-s3cret" }
+        let full = vectra.FilledProgram { environment: [vectra.ProgramValue { name: "KEY", value: .Some("t0p-s3cret") }], secrets: [secret], ..filled("sh") }
+        let p = plan(full, vectra.FilledProgram { environment: [vectra.ProgramValue { name: "KEY", value: .Some("{{token}}") }], ..full.clone() }, "/", "/")?
+        let .Err(asked) = try p.check([], ["other"]) else { assert false; return }
+        assert asked.arguments == ["-c", "a b"] && asked.folder == "/" && asked.secrets == ["token", "other"] && !"${asked}".contains("t0p")
+        assert asked.environment == [ShownValue { name: "KEY", value: .Some("{{token}}"), is_set: true }]
+        // Whoever shares a secret could choose its value, so that it hides a part of the path.
+        let hiding = vectra.FilledProgram { secrets: [vectra.SecretValue { name: "x", value: asked.program.clone() }], ..filled("sh") }
+        assert (try plan(hiding, hiding, "/", "/")?.check([], [])).err() is .Some(whole) && whole.program == asked.program
+        assert (try p.check(asked.grants, ["other"])).is_ok() && (try p.check(asked.grants, [])).is_ok()
+        assert (try p.check(asked.grants, ["third"])).is_err() && (try p.check([], [])).is_err()
+    }
+}
+
+test "a program or folder that isn't there is refused before anything is asked" {
+    if !is_supported() { return }
+    provide { std.sys.Host } {
+        assert (try plan(filled("no-such-program-here"), filled("{{x}}"), "/", "/")).err() == .Some(.NoProgram { command: "{{x}}" })
+        assert (try plan(filled("/etc/passwd"), filled("/etc/passwd"), "/", "/")).err() == .Some(.NoProgram { command: "/etc/passwd" })
+        let away = vectra.FilledProgram { folder: "/no/such/folder", ..filled("sh") }
+        assert (try plan(away, away, "/", "/")).err() == .Some(.NoFolder { folder: "/no/such/folder" })
+    }
+}

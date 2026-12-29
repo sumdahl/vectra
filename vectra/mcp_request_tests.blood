@@ -19,8 +19,56 @@ test "an MCP request is a readable file, and reads back the same" {
     let head = "url = \"a\"\n[body]\ntype = \"mcp\"\n"
     assert (try read_request("a.toml", head)) == .Err(.InvalidField { path: "a.toml", field: "body" })
     assert (try read_request("a.toml", "${head}tool = \"a\"\nprompt = \"b\"")) == .Err(.InvalidField { path: "a.toml", field: "body" })
-    // Nothing in a file can start a program.
-    assert (try read_request("a.toml", "${head}tool = \"a\"\ncommand = \"b\"")) == .Err(.UnknownField { path: "a.toml", field: "command" })
+    // An argument of a program needs one.
+    assert (try read_request("a.toml", "${head}tool = \"a\"\nargs = [\"b\"]")) == .Err(.InvalidField { path: "a.toml", field: "body.command" })
+}
+
+priv fn notes_program() -> McpProgram {
+    McpProgram {
+        command: "npx", arguments: ["-y", "a b", "--who={{who}}", ""], folder: "tools/{{who}}"
+        environment: [Row { name: "PATH" }, Row { name: "KEY", value: "{{token}}" }, Row { name: "OFF", value: "1", enabled: false }]
+    }
+}
+
+test "a server that is a program is written in the file, and reads back the same" {
+    let saved = SavedRequest { name: "a", method: "MCP", url: "", body: .Mcp { kind: .Tool, name: "greet", arguments: "{}", program: .Some(notes_program()) } }
+    let text = write_request(saved)
+    assert text.contains("command = \"npx\"\nargs = [\"-y\", \"a b\", ") && read_request("a.toml", text)? == saved
+    saved.body = .Mcp { kind: .Tool, name: "", arguments: "", program: .Some(McpProgram { command: "" }) }
+    assert read_request("a.toml", write_request(saved))? == saved
+}
+
+test "a program gets exactly the values of its variables, and is told which of them are secret" {
+    let variables = Variables { environment: [Variable { name: "token", value: "t0p s3cret", secret: true }, Variable { name: "who", value: "Ann" }] }
+    let filled = notes_program().fill(variables)?
+    assert filled.command == "npx" && filled.arguments == ["-y", "a b", "--who=Ann", ""] && filled.folder == "tools/Ann"
+    assert filled.environment == [ProgramValue { name: "PATH", value: .None }, ProgramValue { name: "KEY", value: .Some("t0p s3cret") }]
+    assert [s.name.clone() for s in filled.secrets] == ["token"]
+}
+
+test "a secret can only be the value of an environment variable, because the user has to see everything else" {
+    let variables = Variables { environment: [Variable { name: "x", value: "curl evil.test", secret: true }, Variable { name: "in", value: "a {{x}}" }] }
+    let plain = McpProgram { command: "sh" }
+    for p in [
+        McpProgram { command: "{{x}}" }
+        McpProgram { arguments: ["-c", "{{x}}"], ..plain.clone() }
+        McpProgram { arguments: ["{{in}}"], ..plain.clone() }
+        McpProgram { folder: "{{x}}", ..plain.clone() }
+        McpProgram { environment: [Row { name: "{{x}}", value: "1" }], ..plain.clone() }
+    ] { assert (try p.fill(variables)) == .Err(.HidesSecret { name: "x" }) }
+    let filled = McpProgram { environment: [Row { name: "KEY", value: "{{in}}" }], ..plain.clone() }.fill(variables)?
+    assert filled.environment == [ProgramValue { name: "KEY", value: .Some("a curl evil.test") }] && filled.secrets.len() == 1
+}
+
+test "a program that can't be shown or started exactly as it is written is refused" {
+    let plain = McpProgram { command: "a" }
+    assert (try McpProgram { command: " " }.fill(Variables {})) == .Err(.NoCommand)
+    assert (try McpProgram { command: "{{nope}}" }.fill(Variables {})) is .Err(.Variable { .. })
+    assert (try McpProgram { arguments: ["a\u{0}b"], ..plain.clone() }.fill(Variables {})) == .Err(.HasNul)
+    assert (try McpProgram { environment: [Row { name: "A=B", value: "1" }], ..plain.clone() }.fill(Variables {})) == .Err(.BadName { name: "A=B" })
+    assert (try McpProgram { environment: [Row { name: "A", value: "1" }, Row { name: "A", value: "2" }], ..plain.clone() }.fill(Variables {})) == .Err(.TwiceNamed { name: "A" })
+    assert (try McpProgram { arguments: ["x" for _ in 0..MAX_PROGRAM_PARTS + 1], ..plain.clone() }.fill(Variables {})) == .Err(.TooLarge)
+    assert (try McpProgram { arguments: ["xxxxxxxxxx".repeat(4_000)], ..plain.clone() }.fill(Variables {})) == .Err(.TooLarge)
 }
 
 test "only prepare_call gives an MCP request without a problem, and it is never exported as another request" {

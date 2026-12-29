@@ -1,0 +1,197 @@
+/// The process between Vectra and a program: this same program, started with `GUARD_ARGUMENT`. It ends the program and everything that the
+/// program started when Vectra closes the connection, and also when Vectra is gone, because the system closes the pipe then.
+///
+/// Only Linux can do that: there, a process whose parent ended becomes the child of the guard, so none gets away by leaving its group.
+///
+/// The guard only signals its own children. Nobody else can take the result of one, so its id can't belong to another process by then. What a child
+/// started becomes a child of the guard when that child ends, and so on until nothing is left.
+namespace vectra.program
+
+/// `main` gives control to `run_guard` when this is the only argument.
+pub const GUARD_ARGUMENT: str = "--vectra-program-guard"
+
+/// What the guard ends with when the program couldn't be started. Its error output says why.
+pub const NOT_STARTED: u8 = 125
+
+priv const PR_SET_CHILD_SUBREAPER: i32 = 36
+priv const SIGTERM: i32 = 15
+priv const ANY_CHILD: i32 = -1
+priv const MAX_GIVEN: u64 = 16_777_216
+
+/// How often the guard looks whether the program ended by itself. The end of the connection wakes it at once.
+priv const END_SEEN_EVERY: std.time.Duration = std.time.millis(100)
+/// How long the program has to end after its input was closed, and then again after the polite signal.
+priv const POLITE_MS: u64 = 2_000
+priv const AFTER_TERM_MS: u64 = 1_000
+
+/// What Blood's own packages don't have for a program that may not use all of the system's C library. `main` provides it.
+pub extern service System {
+    @target(os = "linux")
+    priv fn prctl(option: i32, ...on: u64) -> i32 = "prctl"
+    @target(os = "linux", os = "macos")
+    priv fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+}
+
+/// Exactly what to start. No shell looks at any of it.
+@derive(std.Eq, std.Json)
+pub struct Launch {
+    /// The full path of the program.
+    pub program: str,
+    pub arguments: Vec<str>,
+    pub folder: str,
+    /// All that it gets, as `NAME=value`.
+    pub environment: Vec<str>,
+}
+
+/// Whether the arguments of this process say that it is a guard.
+pub fn is_guard(arguments: [str]) -> bool { arguments.len() == 1 && arguments[0] == GUARD_ARGUMENT }
+
+/// Whether this system can end everything that a program started.
+pub fn is_supported() -> bool { std.os.target() is .Linux }
+
+/// The whole life of the guard. What to start comes first in its input, and the program gets the rest.
+pub fn run_guard() -> u8 needs { System, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Fs, std.sys.Stdio } {
+    // Written out, because the compiler leaves out what follows on other systems only like this. They don't have these functions.
+    if !std.os.linux() { return NOT_STARTED }
+    if !close_other_files() { return complain("the open files of Vectra can't be kept from it") }
+    let .Some(launch) = read_launch() else { return NOT_STARTED }
+    // Without this, a process could get away, so nothing starts.
+    if System.prctl(PR_SET_CHILD_SUBREAPER, 1u64) != 0 { return complain("this system can't keep track of what a program starts") }
+    let .Some(parent) = own_parent() else { return complain("this system doesn't say what it started") }
+    if own_children().is_none() { return complain("this system doesn't say what it started") }
+    // Vectra says with a signal that it is time to end, and so does a system that shuts down. Without this, the signal would leave the program alone.
+    let signals = std.sys.Signals.open([.Term, .Int, .Hup]) catch { e => return complain("${e}") }
+    defer { let _ = (try signals.close()).ok() }
+    let input = std.sys.Poll.open() catch { e => return complain("${e}") }
+    defer { let _ = (try std.sys.Poll.close(mut input)).ok() }
+    // This end of the pipe can't be written to, so only its end is reported, also when there still is something to read.
+    std.sys.Poll.register(mut input, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Writable)) catch { e => return complain("${e}") }
+    let command = std.sys.command(launch.program)
+    command.args = launch.arguments.clone()
+    command.cwd = launch.folder.clone()
+    command.env = .Some(launch.environment.clone())
+    // The program has the pipes of the guard itself, so nothing is copied. In a group of its own, it can't signal the guard by accident.
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { e => return complain("${e}") }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(pid) => watch(pid.to_i32(), parent, signals, mut input)
+        // Only Windows can fail here.
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error } = move e
+            child.abort()
+            complain("${error}")
+        }
+    }
+}
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Vectra couldn't start the program: ${why}")
+    NOT_STARTED
+}
+
+/// What Vectra writes first: the length of the JSON in decimal, a line break, and the JSON.
+priv fn read_launch() -> Option<Launch> needs { std.sys.Fs } {
+    let len: u64 = 0
+    loop {
+        let one = read_given(1)?[0]
+        if one == '\n' { break }
+        if one < '0' || one > '9' || len > MAX_GIVEN { return .None }
+        len = len * 10 + (one - '0').to_u64()
+    }
+    if len > MAX_GIVEN { return .None }
+    let text = (try std.bytes.to_str(read_given(len)?)).ok()?
+    (try std.json.decode<Launch>(text)).ok()
+}
+
+/// Exactly this many bytes, because what follows is for the program.
+priv fn read_given(count: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let input = std.os.from_raw(0)
+    // It stays open.
+    defer { let _ = std.os.into_raw(move input) }
+    while out.len() < count {
+        match try std.sys.Fs.read_some_max(input, mut out, count - out.len()) {
+            .Ok(n) => if n == 0 { return .None }
+            .Err(e) => if !e.is_interrupted() { return .None }
+        }
+    }
+    .Some(out.view_of().to_vec())
+}
+
+/// A graphics driver or another library can have files open that a new program would get. This process has none of its own yet.
+priv fn close_other_files() -> bool needs { std.sys.Fs } {
+    for entry in (try std.sys.Fs.list("/proc/self/fd")).ok() ?? return false {
+        // The one of the listing itself is gone already.
+        if (try std.num.parse_i32(entry.name)).ok() is .Some(fd) && fd > 2 { let _ = (try std.sys.Fs.close(std.os.from_raw(fd))).ok() }
+    }
+    true
+}
+
+/// Waits for the end of the connection or of the program, and then ends what is left. Returns how the program ended.
+///
+/// The end of the pipe isn't enough: a program can open its own input for writing, and then the pipe never ends.
+priv fn watch(pid: i32, parent: i32, signals: std.sys.SignalWatcher, mut input: std.sys.Poller) -> u8 needs { System, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Fs } {
+    let status: Option<u8> = .None
+    loop {
+        let nobody_left = reap(pid, mut status)
+        if nobody_left || status.is_some() || own_parent() != .Some(parent) || !((try std.sys.Signals.try_recv(signals)) is .Ok(.None)) { break }
+        let news: Vec<std.sys.PollEvent> = []
+        let _ = (try std.sys.Poll.wait(mut input, mut news, .Some(END_SEEN_EVERY.ns.to_u64()))).ok()
+        if !news.is_empty() { break }
+    }
+    end_all(pid, mut status)
+}
+
+priv fn end_all(pid: i32, mut status: Option<u8>) -> u8 needs { System, std.sys.Clock, std.sys.Process, std.sys.Fs } {
+    let until = std.sys.Clock.now() + POLITE_MS * 1_000_000
+    while !reap(pid, mut status) && status.is_none() && std.sys.Clock.now() < until { std.time.sleep(std.time.millis(10)) }
+    until = std.sys.Clock.now() + AFTER_TERM_MS * 1_000_000
+    let told: Vec<i32> = []
+    while !reap(pid, mut status) && std.sys.Clock.now() < until {
+        for child in own_children() ?? [] {
+            if told.contains(child) { continue }
+            let _ = (try std.sys.Process.kill(child.to_u64(), SIGTERM)).ok()
+            told.push(child)
+        }
+        std.time.sleep(std.time.millis(10))
+    }
+    let pause: i64 = 1
+    while !reap(pid, mut status) {
+        for child in own_children() ?? [] { let _ = (try std.sys.Process.kill(child.to_u64(), std.sys.SIGKILL)).ok() }
+        std.time.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 50)
+    }
+    status ?? 1
+}
+
+/// Takes the results of every process that ended. Returns whether none is left.
+priv fn reap(pid: i32, mut status: Option<u8>) -> bool needs { System } {
+    loop {
+        let bits: i32 = 0
+        match try System.waitpid(ANY_CHILD, mut bits, std.sys.WNOHANG) {
+            .Ok(0) => return false
+            .Ok(ended) => if ended == pid {
+                status = .Some(match std.sys.wait_exit(bits) { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 1 })
+            }
+            .Err(e) => if e.code != std.os.EINTR { return true }
+        }
+    }
+}
+
+/// The processes whose results only the guard can take. `.None` when the system can't list them.
+priv fn own_children() -> Option<Vec<i32>> needs { std.sys.Fs } {
+    let out: Vec<i32> = []
+    for thread in (try std.sys.Fs.list("/proc/self/task")).ok()? {
+        let ids = (try std.sys.Fs.read_text("/proc/self/task/${thread.name}/children")).ok()?
+        for id in ids.split(" ") { if (try std.num.parse_i32(id)).ok() is .Some(child) && child > 1 { out.push(child) } }
+    }
+    .Some(out)
+}
+
+/// Another one than at the start means that Vectra is gone. The guard's own name before it, in brackets, is `exe` or the name of Vectra's file.
+priv fn own_parent() -> Option<i32> needs { std.sys.Fs } {
+    let stat = std.text.from_utf8_lossy((try std.sys.Fs.read("/proc/self/stat")).ok()?)
+    let words = stat[(stat.rfind(")") ?? return .None) + 1..stat.len()].clone().split(" ")
+    if words.len() < 3 { return .None }
+    (try std.num.parse_i32(words[2])).ok()
+}

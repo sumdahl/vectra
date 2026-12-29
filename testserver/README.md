@@ -11,6 +11,9 @@ go run .
 It prints one line of JSON with its addresses and the certificate to trust, and stops when its input closes (Ctrl+D). It listens
 only on this computer, on free ports.
 
+`testserver mcp` is the MCP server of `/vectra/mcp` as a program, which talks over its input and output. `testserver mcp /legacy` and
+`testserver mcp /modern` know only some versions, as below.
+
 | Address | What it is |
 |---|---|
 | `http` | Plain HTTP/1.1 |

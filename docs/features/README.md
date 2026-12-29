@@ -34,6 +34,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Client certificates](client-certificates.md) | #109 | Not yet |
 | [Collection documentation](collection-docs.md) | #121 | Not yet |
 | [MCP servers](mcp-servers.md) | #117 | Not yet |
+| [MCP servers that are programs](mcp-programs.md) | #119 | Not yet |
 | [Event streams](events.md) | #101 | Not yet |
 | [Install on Linux](install.md) | #110 | Not yet |
 | [Secrets and hosts](secrets-and-hosts.md) | #102 | Not yet |

@@ -63,6 +63,7 @@ A package exists only for a new permission, C code or an optional part. Everythi
 | `vectra.oauth` | `Transport.SignedIn` and `Tokens`: gets, keeps and refreshes OAuth 2.0 tokens | Listens on this computer, opens the browser |
 | `vectra.script` | `ScriptEngine.QuickJs`, the quickjs-ng shim | C code only |
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
+| `vectra.program` | Starts MCP servers that are programs, and ends them. Only the window has it | Programs, after the user allowed each one |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |
 | `vectra-cli` | Command line, CI runner and MCP server | Wires the layers in `main` |
 | `vectra.agent` | `Toolbox`: what an AI agent or a model can do, for the MCP server, `vectra-cli ask` and the window | None (`caps: []`) |
@@ -195,6 +196,7 @@ A few bytes can become a value that needs more than 100 times as much memory. So
   hosts that a flag names.
 - Secrets are masked in history, exports and snippets.
 - An imported collection never sends a request or runs a script by itself.
+- A program starts only from the window, after the user allowed exactly that command. Agents, scripts and the runner can't start one.
 - AI is off until the user adds a provider. Nothing goes to a provider except what the assistant's panel shows.
 - Secret values never go to a model or an MCP client. They see the variable's name.
 - API responses, imported files and tool results are untrusted text. They can't grant permission or change these rules.

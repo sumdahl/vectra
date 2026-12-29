@@ -26,18 +26,52 @@ priv fn mcp_target(saved: vectra.SavedRequest, variables: vectra.Variables, inhe
     (McpTarget { request: vectra.Request { method: "POST", body: [], ..request }, written: std.text.trim(saved.url), mask: mask.clone() }, arguments)
 }
 
+/// The program of an MCP request, or why it can't be started. Nothing looks for it on the disk yet. Only its arguments and time limit are
+/// like those of a request over HTTP: it has no headers, and no login goes to it.
+priv fn program_target(owner: u64, saved: vectra.SavedRequest, p: vectra.McpProgram, name: vectra.FilledText, variables: vectra.Variables, files: vectra.FileUse, allowed: [str], mask: vectra.SecretMask) -> (McpTarget, str) fails { Problem } {
+    if !vectra.program.is_supported() { fail program_problem(.Unsupported) }
+    let filled = p.fill(variables) catch { e => fail unfilled_program(e) }
+    let names = variables.clone()
+    names.secrets = .KeepName
+    let shown = p.fill(names) catch { e => fail unfilled_program(e) }
+    let plain = vectra.SavedRequest { url: "http://localhost", auth: .NoAuth, body: saved.body.clone(), settings: saved.settings }
+    let prepared = plain.prepare_call(variables, .NoAuth)
+    if problem_before_sending(prepared) is .Some(problem) { fail problem.clone() }
+    let secrets = prepared.request.secrets.clone()
+    for s in name.secrets { if !secrets.any({ o => o.name == s.name }) { secrets.push(s.clone()) } }
+    let whole = mask.clone()
+    whole.add(filled.secrets)
+    whole.add(secrets)
+    let .Picked { folder, home, .. } = files else { fail program_problem(.Unsupported) }
+    let program = McpProgramTarget { owner, filled: filled.clone(), shown, workspace: folder.clone(), home: home.clone(), allowed: allowed.to_vec(), secrets: [s.name.clone() for s in secrets] }
+    let request = vectra.Request { method: "POST", url: "${vectra.mcp.PROGRAM}${filled.mark()}", timeout: prepared.request.timeout };
+    (McpTarget { request, written: program.shown.command.clone(), mask: whole, program: .Some(program) }, (try prepared.request.body.to_str()).ok() ?? "")
+}
+
+priv fn unfilled_program(e: vectra.ProgramError) -> Problem {
+    match e {
+        .Variable { problem } => variable_problem(problem)
+        .NoCommand => Problem { title: "No program is written", help: "Type its command in the Server tab." }
+        .HidesSecret { name } => Problem { title: "The secret ${one_line(name)} can't be used there", help: "You have to see the whole command before you allow it, and other users of this computer can read arguments. Put the secret in the value of an environment variable in the Server tab." }
+        .HasNul => Problem { title: "The program can't get a zero character", help: "Remove it from the command, the arguments, the folder and the environment." }
+        .BadName { name } => Problem { title: "An environment variable has no usable name", help: "It can't be empty or have a = in it.", detail: shown_path(name) }
+        .TwiceNamed { name } => Problem { title: "An environment variable is there twice", help: "Switch one of them off in the Server tab.", detail: shown_path(name) }
+        .TooLarge => Problem { title: "The command is too long", help: "It can have ${vectra.MAX_PROGRAM_PARTS} arguments, as many variables and 32 KB of text, so that you can read all of it before you allow it." }
+    }
+}
+
 /// Starts what the user asked of a tab with an MCP request: to connect and list, or a call.
-fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, allowed: [vectra.AllowedSecret], mask: vectra.SecretMask, now: u64) {
+fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, allowed: [vectra.AllowedSecret], mask: vectra.SecretMask, now: u64, programs: Vec<str>) {
     let sure = std.mem.replace(mut tab.call.sure, false)
     tab.call.forget_wishes()
     tab.exchange = .Idle
     tab.response = ResponseView {}
     tab.socket.hide()
     let saved = tab.request.saved()
-    let .Mcp { kind, name: typed, .. } = saved.body else { return }
+    let .Mcp { kind, name: typed, program, .. } = saved.body.clone() else { return }
     // To connect, it doesn't matter what is missing in the call.
     let name = if listing { vectra.FilledText { text: "" } } else { variables.fill(std.text.trim(typed)) }
-    if listing { saved.body = .Mcp { kind, name: "", arguments: "" } }
+    if listing { saved.body = .Mcp { kind, name: "", arguments: "", program: program.clone() } }
     if name.problems.len() > 0 {
         tab.call.link = .Failed { problem: variable_problem(name.problems[0]) }
         return
@@ -46,20 +80,27 @@ fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: 
         tab.call.link = .Failed { problem: Problem { title: "No ${kind_word(kind)} is picked", help: "Press Connect and pick one from the list, or type its name." } }
         return
     }
-    match try mcp_target(saved, variables, inherited, mask) {
+    let found = if program is .Some(p) { try program_target(tab.id.number(), saved, p, name, variables, files, programs, mask) } else { try mcp_target(saved, variables, inherited, mask) }
+    match found {
         .Err(problem) => tab.call.link = .Failed { problem }
         .Ok((target, arguments)) => {
             target.request.certificates.files = files.clone()
             tab.call.listing = listing
-            let asked = secrets_of_call(saved, variables, inherited, allowed, name)
+            // A program that replaces another one ends it before it starts.
+            if target.program.is_none() && tab.runs_program { tab.request.body.mcp.orders.push(.End { owner: tab.id.number() }) }
+            tab.runs_program = target.program.is_some()
+            // For a program, the worker asks about these together with the program.
+            let asked: Vec<vectra.AskedSecret> = if program.is_some() { [] } else { secrets_of_call(saved, variables, inherited, allowed, name) }
             if !asked.is_empty() {
                 tab.call.link = .AskingSecrets { secrets: asked, fetching: listing }
                 return
             }
             // `Transport` asks again, also for a redirect, so it has to know both.
             let sent = target.clone()
-            sent.request.secrets.append_cloned(name.secrets)
-            sent.request.allowed = allowed.to_vec()
+            if program.is_none() {
+                sent.request.secrets.append_cloned(name.secrets)
+                sent.request.allowed = allowed.to_vec()
+            }
             // Also one that was typed and isn't saved yet.
             sent.mask.add(sent.request.secrets)
             let m = tab.request.body.mcp
@@ -73,8 +114,8 @@ fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: 
 }
 
 /// Connects the active tab to its server, and asks what there is.
-fn Tabs.connect_mcp(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, mask: vectra.SecretMask, allowed: Vec<vectra.AllowedSecret>, now: u64) {
-    if t.current().request.is_mcp() && t.current().can_send() { ask_mcp(mut t.list[t.active], true, variables, inherited, files, allowed, mask, now) }
+fn Tabs.connect_mcp(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, mask: vectra.SecretMask, allowed: Vec<vectra.AllowedSecret>, now: u64, programs: Vec<str> = []) {
+    if t.current().request.is_mcp() && t.current().can_send() { ask_mcp(mut t.list[t.active], true, variables, inherited, files, allowed, mask, now, programs) }
 }
 
 /// Takes what a worker told. The work is over, except after `Linked`.
@@ -104,7 +145,7 @@ fn take_mcp_news(mut tab: Tab, move news: McpNews) needs { vectra_app.viewer.Pre
             }
             tab.show_mcp(move shown)
         }
-        .Left => ()
+        .Left | .Ended => ()
     }
 }
 
@@ -196,6 +237,11 @@ fn mcp_from_history(url: str) -> vectra.SavedRequest {
     let body: vectra.Body = .Mcp { kind: .Tool, name: "", arguments: "" }
     for kind in MCP_KINDS {
         if (try std.text.strip_prefix(url[hash..url.len()], "#${kind_word(kind)}=")).ok() is .Some(name) { body = .Mcp { kind, name: name.clone(), arguments: "" } }
+    }
+    // The history has only the command, so the user writes the rest again, and is asked.
+    if (try std.text.strip_prefix(url[0..hash], vectra.mcp.PROGRAM)).ok() is .Some(command) && body is .Mcp { kind, name, .. } {
+        let program = vectra.McpProgram { command: command.clone(), environment: [vectra.Row { name: "PATH" }, vectra.Row { name: "HOME" }] }
+        return vectra.SavedRequest { method: MCP, body: .Mcp { kind, name: name.clone(), arguments: "", program: .Some(program) } }
     }
     vectra.SavedRequest { method: MCP, url: url[0..hash].clone(), body }
 }

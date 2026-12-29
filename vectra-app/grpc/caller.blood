@@ -61,6 +61,7 @@ pub enum CallNews {
     Answered { answer: CallAnswer },
     Mcp(McpNews),
     AskingFiles { files: Vec<vectra.AskedFile> },
+    AskingProgram { asked: vectra.program.AskedProgram },
     Failed { problem: Problem },
 }
 
@@ -103,9 +104,9 @@ priv struct Wishes { n: u64, messages: Vec<str> = [], finish: bool = false }
 priv struct Talk { n: u64, zone: i64, open: bool = false, received: u64 = 0, waiting: Vec<Vec<u8>> = [] }
 
 /// Why a piece of work didn't get to its end.
-enum CallTrouble { Files { files: Vec<vectra.AskedFile> }, Problem { problem: Problem } }
+enum CallTrouble { Files { files: Vec<vectra.AskedFile> }, Program { asked: vectra.program.AskedProgram }, Problem { problem: Problem } }
 
-pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.Fs, std.sys.Clock } {
+pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, vectra.program.Programs, std.sys.Fs, std.sys.Clock } {
     let jobs: std.sync.Channel<CallJob> = std.sync.Channel.new<CallJob>(CALL_QUEUE)
     defer drop_call_jobs(move jobs)
     // It has no limit, so that a worker never waits here when the window is closing.
@@ -160,6 +161,7 @@ pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.
             let done: CallNews = match move try do_call_work(job, schemas, news, backlog, wishes) {
                 .Ok(news) => move news
                 .Err(.Files { files }) => .AskingFiles { files }
+                .Err(.Program { asked }) => .AskingProgram { asked }
                 .Err(.Problem { problem }) => .Failed { problem }
             }
             let n = job.n
@@ -178,9 +180,9 @@ pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.
 priv fn drop_wishes(move wishes: std.sync.Mutex<Vec<Wishes>>) { let _ = std.sync.Mutex.into_inner(move wishes) }
 
 priv fn do_call_work(job: CallJob, schemas: std.sync.Mutex<KeptSchemas>, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>, wishes: std.sync.Mutex<Vec<Wishes>>) -> CallNews
-    needs { vectra.Transport, std.sys.Fs, std.sys.Clock } fails { CallTrouble } {
+    needs { vectra.Transport, vectra.program.Programs, std.sys.Fs, std.sys.Clock } fails { CallTrouble } {
     let cancel = job.cancel
-    if cancel.is_cancelled() { fail trouble("Cancelled", "") }
+    if cancel.is_cancelled() && !(job.work is .Mcp(.End { .. })) { fail trouble("Cancelled", "") }
     match job.work {
         .Mcp(work) => do_mcp_work(job.n, work, cancel, news, backlog)?
         .Load { target } => {

@@ -1,0 +1,146 @@
+/// The whole path, from the window to a program that really runs. `scripts/test-network.sh` builds the guard and the server.
+namespace vectra_app
+
+/// An MCP request for a tool of a program.
+priv fn program_request(command: str, arguments: Vec<str>, name: str, given: str) -> vectra.SavedRequest {
+    let program = vectra.McpProgram { command: command.clone(), arguments: arguments.clone(), folder: "/", environment: [vectra.Row { name: "PATH" }] }
+    vectra.SavedRequest { name: "Run", method: MCP, body: .Mcp { kind: .Tool, name: name.clone(), arguments: given.clone(), program: .Some(program) } }
+}
+
+/// The workspace of these tests, without which no file or program may be used.
+priv fn with_home(mut d: Driver) { d.state.home = "/" }
+
+/// Changes what the active tab calls.
+priv fn write_call(mut d: Driver, name: str, given: str) {
+    let i = d.state.tabs.active
+    d.state.tabs.list[i].request.body.mcp.name.set(name)
+    d.state.tabs.list[i].request.body.mcp.arguments = vectra_app.code_editor.CodeEditor.new(given, true)
+}
+
+/// Changes the arguments of the active tab's program.
+priv fn write_arguments(mut d: Driver, lines: Vec<str>) {
+    let i = d.state.tabs.active
+    d.state.tabs.list[i].request.body.mcp.program.arguments = vectra_app.code_editor.CodeEditor.new(std.text.join(lines, "\n"), false)
+}
+
+priv fn asks_program(d: Driver) -> bool { d.state.tabs.current().call.link is .AskingProgram { .. } }
+
+/// How many of the processes in this file run.
+priv fn running_of(ids: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for id in ((try std.sys.Fs.read_text(ids)).ok() ?? "").split("\n") { if !id.is_empty() && (try std.sys.Fs.read_text("/proc/${id}/stat")).ok() is .Some(stat) && !stat.contains(") Z ") { n += 1 } }
+    n
+}
+
+priv fn wait_running(ids: str, wanted: u64) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    for _ in 0..1_000 { if running_of(ids) == wanted { return true }; pause_for(10) }
+    false
+}
+
+@tag("network")
+test "a real MCP server that is a program is listed and called like one over HTTP, once the user allowed it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let guard = std.sys.Env.var("VECTRA_GUARD") ?? ""
+        let server = std.sys.Env.var("VECTRA_MCP_PROGRAM") ?? ""
+        if guard.is_empty() || !vectra.program.is_supported() { return }
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra.program.Programs.Guarded(guard, std.sys.Env.snapshot()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { CallWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                for (path, version) in [("", "2026-07-28"), ("/modern", "2026-07-28"), ("/legacy", "2025-11-25")] {
+                    let d = open_driver()
+                    with_home(mut d)
+                    d.state.tabs.open_request(program_request(server, ["mcp", path.clone()], "greet", "{\"name\": \"Ann\"}"))
+                    tell(mut d, .Editor(.Mcp(.Connect)))
+                    settle_calls(mut d)
+                    // Nothing started yet.
+                    assert d.state.tabs.current().call.link is .AskingProgram { asked, fetching: true } && asked.program == server && asked.arguments == ["mcp", path.clone()] && asked.folder == "/"
+                    assert mcp_editor(d).server.is_none() && moved(d).is_empty()
+                    tell(mut d, .AllowProgram)
+                    settle_calls(mut d)
+                    assert d.state.tabs.current().call.mcp is .Some(m) && m.title == "7 tools, 3 prompts, 4 resources"
+                    assert mcp_editor(d).server is .Some(s) && s.link.version.to_str() == version && s.link.name == "vectra-testserver 1.0.0"
+                    assert moved(d).any({ m => m == "- ready to greet" })
+
+                    for (name, given, wanted) in [("greet", "{\"name\": \"Ann\"}", "Hello, Ann"), ("add", "{\"a\": 1, \"b\": 2}", "{\"total\":3}"), ("route", "{\"region\": \"x\"}", "header "), ("picture", "{}", "It is red."), ("slow", "{\"name\": \"a\", \"count\": 3}", "done")] {
+                        write_call(mut d, name, given)
+                        tell(mut d, .Send)
+                        settle_calls(mut d)
+                        assert mcp_blocks(d)[0] == wanted
+                    }
+                    settle_response(mut d)
+                    assert moved(d).count({ m => m == "< notifications/progress" }) == 3
+                    // Cancel says so, and the same program goes on.
+                    write_call(mut d, "slow", "{\"name\": \"b\", \"count\": 0}")
+                    tell(mut d, .Send)
+                    wait_for(mut d, { tab => tab.call.log.row(0) is .Some(e) && e.event is .Some(what) && what.kind == "notifications/progress" })
+                    tell(mut d, .Cancel)
+                    let _ = d.state.tabs.serve_calls()
+                    write_call(mut d, "greet", "{\"name\": \"Bo\"}")
+                    tell(mut d, .Send)
+                    settle_calls(mut d)
+                    assert mcp_blocks(d) == ["Hello, Bo"]
+                }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a program that ends at the first question is started once more, and what it asks is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let guard = std.sys.Env.var("VECTRA_GUARD") ?? ""
+        if guard.is_empty() || !vectra.program.is_supported() { return }
+        let temporary = std.r#test.TempDir.new()?
+        defer temporary.close_quiet()
+        let ids = "${temporary.path()}/ids"
+        let script = std.sys.Fs.resolve("scripts/program_server.py")?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra.program.Programs.Guarded(guard, std.sys.Env.snapshot()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                defer { CallWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                with_home(mut d)
+                d.state.tabs.open_request(program_request("python3", [script.clone(), "old", ids.clone()], "ask", "{}"))
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert asks_program(d) && !std.sys.Fs.exists(ids)?
+                tell(mut d, .AllowProgram)
+                settle_calls(mut d)
+                assert mcp_blocks(d).len() == 1 && mcp_blocks(d)[0].contains("Vectra doesn't support this")
+                assert moved(d).any({ m => m.contains("started once more") }) && running_of(ids) == 1
+
+                // The same one again asks nothing and starts nothing. Another argument asks, and starts nothing.
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert mcp_blocks(d).len() == 1 && running_of(ids) == 1
+                write_arguments(mut d, [script.clone(), "old", ids.clone(), "more"])
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert asks_program(d) && running_of(ids) == 1
+
+                // The program ends with the button, and with its tab.
+                write_arguments(mut d, [script.clone(), "old", ids.clone()])
+                tell(mut d, .Editor(.Mcp(.Program(.Stop))))
+                let _ = d.state.tabs.serve_calls()
+                assert wait_running(ids, 0)
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert mcp_blocks(d).len() == 1 && running_of(ids) == 1
+                let tab = d.state.tabs.current().id
+                d.state.tabs.close(tab)
+                let _ = d.state.tabs.serve_calls()
+                assert wait_running(ids, 0)
+
+                // One that ends says so, with what it wrote.
+                d.state.tabs.open_request(program_request("python3", [script.clone(), "dies", ids.clone()], "ask", "{}"))
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                tell(mut d, .AllowProgram)
+                settle_calls(mut d)
+                assert d.state.tabs.current().call.link is .Failed { problem } && problem.title == "The program ended with code 7" && moved(d).any({ m => m == "- it broke" })
+            }
+        } }
+    }
+}

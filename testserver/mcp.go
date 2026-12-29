@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -19,15 +20,26 @@ const newestMCP = "2026-07-28"
 // A red picture of 2 by 2 pixels.
 const redPNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR42mO4IyICRAwQCgAfngQRWuz+BgAAAABJRU5ErkJggg=="
 
+// The versions that each server knows. Without a list, it knows all of them.
+var mcpVersions = map[string][]string{
+	"":        nil,
+	"/legacy": {"2025-11-25", "2025-06-18", "2025-03-26"},
+	"/modern": {newestMCP},
+}
+
+// runMCP is the same server as a program, which talks over its input and output. It says something on its error output too.
+func runMCP(path string) error {
+	fmt.Fprintln(os.Stderr, "ready to greet")
+	s := newMCPServer(mcpVersions[path], &openStreams{count: map[string]int{}})
+	return s.Run(context.Background(), &mcp.StdioTransport{})
+}
+
 // addMCP adds servers of the Model Context Protocol, made with its official SDK: one for every version, one that only knows those with a
 // session, and one that only knows the newest. /vectra/mcp/asks is written by hand, because the SDK refuses to ask a client that can't answer.
 func addMCP(mux *http.ServeMux) {
 	running := &openStreams{count: map[string]int{}}
-	for path, versions := range map[string][]string{
-		"/vectra/mcp":        nil,
-		"/vectra/mcp/legacy": {"2025-11-25", "2025-06-18", "2025-03-26"},
-		"/vectra/mcp/modern": {newestMCP},
-	} {
+	for path, versions := range mcpVersions {
+		path = "/vectra/mcp" + path
 		server := newMCPServer(versions, running)
 		// The SDK serves the newest version only without sessions.
 		handler := http.Handler(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{PropagateRequestCancellation: true, Stateless: path != "/vectra/mcp/legacy"}))
@@ -58,6 +70,14 @@ type total struct {
 type steps struct {
 	Name  string `json:"name"`
 	Count int    `json:"count" jsonschema:"how many steps, or 0 for no end"`
+}
+
+// headerOf gives a header of the request. A program gets none.
+func headerOf(req *mcp.CallToolRequest, name string) string {
+	if req.Extra == nil {
+		return ""
+	}
+	return req.Extra.Header.Get(name)
 }
 
 func said(s string) *mcp.CallToolResult {
@@ -103,11 +123,11 @@ func newMCPServer(versions []string, running *openStreams) *mcp.Server {
 	// The SDK checks that the header is there and says the same as the arguments.
 	s.AddTool(&mcp.Tool{Name: "route", Description: "Has a region that is in a header too.", InputSchema: json.RawMessage(`{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}},"required":["region"]}`)},
 		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return said("header " + req.Extra.Header.Get("Mcp-Param-Region")), nil
+			return said("header " + headerOf(req, "Mcp-Param-Region")), nil
 		})
 	s.AddTool(&mcp.Tool{Name: "header", Description: "Gives back the header Authorization.", InputSchema: json.RawMessage(`{"type":"object"}`)},
 		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return said(req.Extra.Header.Get("Authorization")), nil
+			return said(headerOf(req, "Authorization")), nil
 		})
 	for _, name := range []string{"review", "summary", "translate"} {
 		s.AddPrompt(&mcp.Prompt{Name: name, Description: "Asks for a " + name + ".", Arguments: []*mcp.PromptArgument{{Name: "text", Required: true}}},

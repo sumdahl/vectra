@@ -1,7 +1,7 @@
 # Testing MCP servers
 
 Connects to an MCP server over HTTP, lists its tools, prompts and resources, and calls them. Issue: #117.
-Starting a server as a program on this computer (stdio) isn't there yet. This page is about testing someone's server. The server that is
+A server that is a program on this computer (stdio) is in [MCP servers that are programs](mcp-programs.md). This page is about testing someone's server. The server that is
 built into Vectra is in [Command line and AI agents](cli.md).
 
 ## Try it
@@ -10,7 +10,7 @@ Start the test server and Vectra as in [Sending](sending.md). `HTTP` is the `htt
 
 | Step | What you should see |
 |---|---|
-| 1. Press Ctrl+T, open the menu of methods beside the URL, and pick MCP | The sections Call, Headers, Authorization and Settings |
+| 1. Press Ctrl+T, open the menu of methods beside the URL, and pick MCP | The sections Call, Server, Headers, Authorization and Settings |
 | 2. Type `HTTP/vectra/mcp` as the URL, and press Connect | "7 tools, 3 prompts, 4 resources", the list, and every message in both directions. The lists came in pages of two |
 | 3. Search for `gre`, and pick `greet` with the arrow keys and Enter | Its name, its description, and an example of its arguments |
 | 4. Change the name to yours, and press Ctrl+Enter | "Hello," and your name. Messages has the call and its result as they were sent |
@@ -61,7 +61,7 @@ arguments = '''
 }'''
 ```
 
-`prompt = "review"` or `resource = "note:///a"` can be in the place of `tool`. A field that Vectra doesn't know, such as `command`, is an error.
+`prompt = "review"` or `resource = "note:///a"` can be in the place of `tool`. A field that Vectra doesn't know is an error.
 
 ## Checked
 
@@ -73,7 +73,6 @@ arguments = '''
 
 ## Known problems
 
-- There is no stdio, so a server that is a program can't be tested yet.
 - Servers that only have the old HTTP+SSE transport of 2024-11-05 don't work, and Vectra says that they don't answer like an MCP server.
 - Notifications are shown while a call or Connect runs. Vectra doesn't listen between calls, and has no subscriptions.
 - Sampling, elicitation and roots are refused. A call that needs them ends.

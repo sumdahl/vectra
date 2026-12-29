@@ -161,12 +161,13 @@ fn Library.mask(l: Library) -> vectra.SecretMask {
 fn State.remember_sent(mut s: State) needs { Keeper, std.sys.Clock } {
     if !s.history.on { return }
     let request = s.tabs.current().request
-    let url = std.text.trim(request.url.value)
+    let url = if request.runs_program() { "" } else { std.text.trim(request.url.value) }
     let (method, address) = if request.is_grpc() { (GRPC, "${std.text.strip_suffix(url, "/") ?? url}/${with_slash(std.text.trim(request.body.grpc.method.value))}") } else { (request.method_word(), url) }
+    let program = if request.runs_program() { "${vectra.mcp.PROGRAM}${s.library.mask().hide(std.text.trim(request.body.mcp.program.command.value)).replace("#", " ")}" } else { "" }
     let part = if request.is_mcp() { request.body.mcp.history_part(s.library.mask()) } else { "" }
     // Nanoseconds, so that two windows don't make the same id. In one window it always grows.
     s.history.last_id = std.num.max(std.sys.Clock.wall().ns, s.history.last_id + 1)
-    let entry = Sent { method, url: "${kept_url(address, s.library.mask())}${part}", at: seconds_now(), id: s.history.last_id }
+    let entry = Sent { method, url: "${program}${kept_url(address, s.library.mask())}${part}", at: seconds_now(), id: s.history.last_id }
     s.history.add(entry.method, entry.url, entry.at, entry.id)
     s.tabs.list[s.tabs.active].logged = .Some(entry.clone())
     s.library.give_quietly(.History(.Add { entry }))
@@ -195,7 +196,7 @@ fn Tab.result_now(tab: Tab) -> Option<str> {
         .Answered => return .Some(if tab.call.answer is .Some(a) { vectra.grpc.status_name(a.status) } else if tab.call.mcp is .Some(m) && m.failed { "tool failed" } else { "answered" })
         .Failed { .. } => return .Some("failed")
         .Cancelled { .. } => return .Some("cancelled")
-        .AskingFiles { .. } | .AskingSecrets { .. } | .Unfit { .. } => return .Some("not sent")
+        .AskingFiles { .. } | .AskingSecrets { .. } | .AskingProgram { .. } | .Unfit { .. } => return .Some("not sent")
         .Calling { .. } => return .None
         .Never => ()
     }

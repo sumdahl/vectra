@@ -1,0 +1,84 @@
+/// Asking before a program starts, and keeping the answer in the same list as the trust in scripts, which lies outside every collection.
+namespace vectra_app
+
+/// How many answers one collection keeps. The oldest is asked again.
+priv const MAX_GRANTS: u64 = 200
+
+/// What the user allowed for the programs of a tab. As with files, its collection decides, or the tab outside of one.
+fn State.programs_of(s: State, tab: Tab) -> Vec<str> {
+    if tab.node is .Some(id) && s.library.home_of(id) is .Some(i) { s.library.collections[i].programs.clone() } else { tab.programs.clone() }
+}
+
+/// Allows the program that the active tab asks about, exactly as it was shown.
+fn allow_program(mut s: State) needs { Keeper } {
+    let at = s.tabs.active_index()
+    let .AskingProgram { asked, .. } = s.tabs.list[at].call.link else { return }
+    let grants = asked.grants.clone()
+    if s.tabs.list[at].node is .Some(id) && s.library.home_of(id) is .Some(i) {
+        add_grants(mut s.library.collections[i].programs, grants)
+        s.library.save(i)
+    } else { add_grants(mut s.tabs.list[at].programs, grants) }
+}
+
+/// Forgets every program that was allowed for the active tab, so that the next start asks.
+fn forget_programs(mut s: State) needs { Keeper } {
+    let at = s.tabs.active_index()
+    s.tabs.list[at].programs = []
+    if s.tabs.list[at].node is .Some(id) && s.library.home_of(id) is .Some(i) && !s.library.collections[i].programs.is_empty() {
+        s.library.collections[i].programs = []
+        s.library.save(i)
+    }
+}
+
+fn add_grants(mut known: Vec<str>, grants: [str]) {
+    for g in grants { if !known.contains(g) { known.push(g.clone()) } }
+    if known.len() > MAX_GRANTS { known = known[known.len() - MAX_GRANTS..known.len()].to_vec() }
+}
+
+/// `text` in quotes, so that it shows where it starts and ends. A character that could hide or reorder a part of it is written as a mark.
+fn quoted(text: str) -> str {
+    let out = ""
+    for c in std.json.encode(text).chars() { if vectra_app.viewer.is_unsafe(c) || looks_like_nothing(c) { out.push("\u{fffd}") } else { out.push_char(c) } }
+    out
+}
+
+/// What Unicode calls ignorable, and every space except the usual one: two different programs would look the same with them.
+priv fn looks_like_nothing(c: u32) -> bool {
+    c == 0xa0 || c == 0xad || c == 0x034f || c == 0x115f || c == 0x1160 || c == 0x1680 || c == 0x17b4 || c == 0x17b5 || (c >= 0x180b && c <= 0x180f)
+        || (c >= 0x2000 && c <= 0x200f) || c == 0x202f || (c >= 0x205f && c <= 0x206f) || c == 0x2800 || c == 0x3000 || c == 0x3164 || (c >= 0xfe00 && c <= 0xfe0f)
+        || c == 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+/// Everything about the program that the user would allow. The values of secrets aren't in it, and it says so.
+fn draw_asked_program(a: vectra.program.AskedProgram, fetching: bool, look: Look, mut v: ui.View<Msg>) {
+    let p = Palette.of(look.theme)
+    let ink = v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) })
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    // All of it scrolls, so that the button can be reached in a low window, after everything that it allows.
+    v.scroll("asking", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+        ui.kit.callout(mut v, "why", .Warn, "Start this program on your computer?", "It can do everything that you can: read and change your files, and use the network. Start it only if you know it. Vectra asks again when anything below changes, but it can't see when the program's own files change, or what a command such as npx downloads.", look.theme)
+        v.col("program", ui.Box { gap: SPACING_1 }) { mut v =>
+            v.text("label", "Program", quiet)
+            v.text_box("path", quoted(a.program), .Fill, .Hug, ink)
+            if !a.real.is_empty() { v.text_box("real", "This is a link to ${quoted(a.real)}", .Fill, .Hug, quiet) }
+        }
+        v.col("arguments", ui.Box { gap: SPACING_1 }) { mut v =>
+            v.text("label", if a.arguments.is_empty() { "No arguments" } else { "Arguments" }, quiet)
+            for i in 0..a.arguments.len() { v.row_ix(i, ui.Box {}) { mut v => v.text_box("argument", quoted(a.arguments[i]), .Fill, .Hug, ink) } }
+        }
+        v.col("folder", ui.Box { gap: SPACING_1 }) { mut v =>
+            v.text("label", "Folder", quiet)
+            v.text_box("path", quoted(a.folder), .Fill, .Hug, ink)
+        }
+        v.col("environment", ui.Box { gap: SPACING_1 }) { mut v =>
+            v.text("label", if a.environment.is_empty() { "No environment variables" } else { "Environment variables" }, quiet)
+            for i in 0..a.environment.len() {
+                let e = a.environment[i]
+                let value = if e.value is .Some(text) { "= ${quoted(text)}" } else if e.is_set { "with the value of this computer" } else { "isn't set on this computer, so it is left out" }
+                v.row_ix(i, ui.Box {}) { mut v => v.text_box("variable", "${quoted(e.name)} ${value}", .Fill, .Hug, ink) }
+            }
+        }
+        if !a.secrets.is_empty() { v.text_box("secrets", "It gets the value of ${if a.secrets.len() == 1 { "this secret" } else { "these secrets" }}: ${std.text.join([quoted(name) for name in a.secrets], ", ")}. Vectra doesn't show the value here. If somebody else gave you this folder, look at it in the variables first.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.warning), font: body_font() })) }
+        v.row("actions", ui.Box {}) { mut v => ui.kit.button(mut v, "allow", if fetching { "Allow and connect" } else { "Allow and call" }, ui.kit.ButtonStyle { kind: .Primary }, look.theme, .AllowProgram) }
+    }
+}

@@ -1,4 +1,4 @@
-/// Which collections may run their scripts, which files each of them may send, and which hosts get its secrets. A list outside every workspace says so, with a hash of
+/// Which collections may run their scripts, which files each of them may send, which hosts get its secrets, and which programs it may start. A list outside every workspace says so, with a hash of
 /// the scripts, so that a collection can't trust itself and trust ends when a script changes outside Vectra.
 namespace vectra_app
 
@@ -23,11 +23,11 @@ priv struct TypedHosts { folder: str, sites: Vec<str> }
 
 /// `folder` is the full path of the collection. `scripts` is empty when they aren't trusted.
 @derive(Eq, std.Json)
-priv struct TrustedCollection { folder: str, scripts: str, files: Vec<vectra.PickedFile> = [], secrets: Vec<vectra.AllowedSecret> = [], written: Vec<str> = [] }
+priv struct TrustedCollection { folder: str, scripts: str, files: Vec<vectra.PickedFile> = [], secrets: Vec<vectra.AllowedSecret> = [], written: Vec<str> = [], programs: Vec<str> = [] }
 
 /// What a collection may do.
 @derive(Eq)
-pub struct Trusted { pub scripts: bool = false, pub files: Vec<vectra.PickedFile> = [], pub known: vectra.KnownHosts = vectra.KnownHosts {} }
+pub struct Trusted { pub scripts: bool = false, pub files: Vec<vectra.PickedFile> = [], pub known: vectra.KnownHosts = vectra.KnownHosts {}, pub programs: Vec<str> = [] }
 
 /// The list lies beside the file that remembers the workspace.
 fn trust_file(remembered: str) -> str { std.path.join(std.path.parent(remembered) ?? "", "trusted-scripts.json") }
@@ -37,21 +37,21 @@ fn trusted_now(file: str, workspace: str, collections: [vectra.SavedCollection])
     let list = read_trust(file, workspace)
     [match full_path_of(workspace, c.on_disk.path) {
         .Some(folder) => match list.collections.find_index({ t => t.folder == folder }) {
-            .Some(i) => Trusted { scripts: list.collections[i].scripts == scripts_hash(c.collection), files: list.collections[i].files.clone(), known: vectra.KnownHosts { allowed: list.collections[i].secrets.clone(), written: list.collections[i].written.clone() } }
+            .Some(i) => Trusted { scripts: list.collections[i].scripts == scripts_hash(c.collection), files: list.collections[i].files.clone(), known: vectra.KnownHosts { allowed: list.collections[i].secrets.clone(), written: list.collections[i].written.clone() }, programs: list.collections[i].programs.clone() }
             .None => Trusted {}
         }
         .None => Trusted {}
     } for c in collections]
 }
 
-/// Trusts the scripts of the collection at `path`, or none when `scripts` is `.None`, and lets it send `files` and what is in `known`. Without the list the user is only asked again, so a
+/// Trusts the scripts of the collection at `path`, or none when `scripts` is `.None`, and lets it send `files` and what is in `known`, and start `programs`. Without the list the user is only asked again, so a
 /// failure isn't reported.
-fn record_trust(file: str, workspace: str, path: str, scripts: Option<str>, files: [vectra.PickedFile], known: vectra.KnownHosts = vectra.KnownHosts {}) needs { std.sys.Fs } {
+fn record_trust(file: str, workspace: str, path: str, scripts: Option<str>, files: [vectra.PickedFile], known: vectra.KnownHosts = vectra.KnownHosts {}, programs: [str] = []) needs { std.sys.Fs } {
     let .Some(folder) = full_path_of(workspace, path) else { return }
     let list = read_trust(file, workspace)
     let new = [t.clone() for t in list.collections if t.folder != folder]
-    if scripts.is_some() || files.len() > 0 || !known.allowed.is_empty() || !known.written.is_empty() {
-        new.push(TrustedCollection { folder, scripts: scripts.clone() ?? "", files: files.to_vec(), secrets: known.allowed.clone(), written: known.written.clone() })
+    if scripts.is_some() || files.len() > 0 || !known.allowed.is_empty() || !known.written.is_empty() || programs.len() > 0 {
+        new.push(TrustedCollection { folder, scripts: scripts.clone() ?? "", files: files.to_vec(), secrets: known.allowed.clone(), written: known.written.clone(), programs: programs.to_vec() })
     }
     if new.len() == list.collections.len() && new.all({ t => list.collections.contains(t) }) { return }
     let _ = (try write_private(file, std.json.encode(TrustList { collections: new, typed: list.typed }))).ok()

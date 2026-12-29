@@ -1,0 +1,21 @@
+/// Lets `vectra.mcp` talk with a program as if it were a server that answers with events.
+namespace vectra.program
+
+/// Every request goes to the program of `owner`, whatever its address says. Nothing goes over the network.
+pub layer Transport.Program(owner: u64): vectra.Transport needs { Programs } {
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
+        Programs.say(owner, request.body, cancel)?
+        vectra.Response { status: 202 }
+    }
+    fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
+        let response = vectra.Response { status: 200, headers: [vectra.Header { name: "Content-Type", value: "text/event-stream" }] }
+        let time = match tell(.Began { status: response.status, headers: response.headers.clone(), tokens: [] }) {
+            .Stop => return response
+            .InPieces { limit: .Some(limit) } => limit
+            _ => request.timeout
+        }
+        Programs.talk(owner, request.body, time, cancel, tell)?
+        response
+    }
+    fn check_files(_request: vectra.Request) fails { vectra.SendError } {}
+}

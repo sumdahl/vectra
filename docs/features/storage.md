@@ -27,10 +27,11 @@ An environment is a name and its variables. A secret variable is there without i
 - **Two saves at the same time wait for each other**, also in two Vectra programs.
 - **Symbolic links inside the workspace are never followed.** They are listed as problems. The workspace itself can be a link.
 
-## Trusted scripts
+## Trusted scripts and programs
 
 Whether a script is trusted is **not** in the workspace, not even in `.vectra`. A repository can contain a `.vectra` folder, so
 someone could send a collection that trusts its own scripts. Vectra's own settings folder has it. [Scripts](scripts.md) says how.
+The same file has which [programs](mcp-programs.md) a collection may start, as hashes.
 
 ## Try it
 

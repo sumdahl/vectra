@@ -1,0 +1,416 @@
+/// The programs that run, one for each tab at most, and how Vectra talks with them: one JSON message on each line.
+///
+/// Nothing here waits for a program without a limit. What it doesn't read stays in `outbox`, and what it writes is only read during a call.
+namespace vectra.program
+
+/// The longest line to accept, in bytes, which is the largest message that `vectra.mcp` takes.
+priv const MAX_LINE: u64 = 16_777_216
+/// The most that may wait for a program that doesn't read.
+priv const MAX_OUTBOX: u64 = 33_554_432
+/// How much of what isn't a message is shown in one call, and of one line of it.
+priv const MAX_NOTES: u64 = 1_000
+priv const MAX_NOTE_BYTES: u64 = 262_144
+priv const MAX_NOTE: u64 = 4_096
+priv const MAX_KEPT_ERRORS: u64 = 1_048_576
+
+priv const LOOK_EVERY: std.time.Duration = std.time.millis(10)
+/// How long a message without an answer may take to be read.
+priv const SAY_WITHIN: std.time.Duration = std.time.millis(2_000)
+/// How long the last error output may take after the program's end.
+priv const LAST_WORDS: std.time.Duration = std.time.millis(4_000)
+/// The guard ends everything within 4 seconds.
+priv const END_WITHIN: std.time.Duration = std.time.millis(8_000)
+
+@derive(std.Eq, std.Show)
+pub enum StartError {
+    Cancelled,
+    /// The one before it is still ending.
+    StillEnding,
+    Failed { reason: str },
+}
+
+/// Keeps programs running between calls. `owner` is the tab.
+pub shareable service Programs {
+    /// Looks up what `filled` stands for, and starts nothing. `shown` is the same with the names of secrets, and `workspace` is where a
+    /// relative folder starts.
+    fn find(filled: vectra.FilledProgram, shown: vectra.FilledProgram, workspace: str, home: str) -> Plan fails { PlanError };
+    /// Starts the program, unless this very one runs already. Any other one of `owner` ends first. Returns whether it is new.
+    fn start(owner: u64, launch: AllowedLaunch, cancel: std.tasks.CancelSource) -> bool fails { StartError };
+    /// Ends the program of `owner` and everything it started, without waiting for it.
+    fn end(owner: u64);
+    /// What it ended with, if it ended by itself.
+    fn ended(owner: u64) -> Option<u8>;
+    /// Sends one message. With `tell`, everything that the program writes is told until the answer to it is `.Stop`.
+    fn talk(owner: u64, message: Vec<u8>, time: std.time.Duration, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) fails { vectra.SendError };
+    /// Sends a message that has no answer. It also works while `talk` runs.
+    fn say(owner: u64, message: Vec<u8>, cancel: std.tasks.CancelSource) fails { vectra.SendError };
+}
+
+/// `child` is the guard. Closing its input and the polite signal are what ends it. It must never be killed, because then nobody would end the program.
+priv struct Running {
+    owner: u64,
+    key: str,
+    child: std.sys.IoChild,
+    /// What the program wrote and nobody has taken, from `at` on. Up to `searched` there is no line break.
+    written: std.bytes.Bytes,
+    at: u64 = 0,
+    searched: u64 = 0,
+    errors: std.bytes.Bytes,
+    lost_errors: bool = false,
+    outbox: Vec<u8> = [],
+    /// How much of `outbox` was written.
+    sent: u64 = 0,
+    /// Whether nobody can answer any more. Its guard can still be ending what is left.
+    closed: bool = false,
+    /// What the guard ended with. It ends after the program.
+    ended: Option<u8> = .None,
+}
+
+priv struct All {
+    running: Vec<Running>,
+    /// These were told to end.
+    ending: Vec<Running>,
+    /// Messages for programs that are in a call.
+    said: Vec<(u64, Vec<u8>)> = [],
+    /// Programs that are in a call and have to end after it.
+    unwanted: Vec<u64> = [],
+}
+
+/// `guard` is a program that calls `run_guard`. Vectra itself does. `computer` is the environment to look things up in.
+pub layer Programs.Guarded(guard: str, computer: std.sys.EnvMap): Programs needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let all: std.sync.Mutex<All> = new_all()
+    defer leave_all(move all)
+
+    fn find(filled: vectra.FilledProgram, shown: vectra.FilledProgram, workspace: str, home: str) -> Plan fails { PlanError } {
+        provide { std.sys.Env.Fixed(computer.clone()) } { plan(filled, shown, workspace, home)? }
+    }
+    fn start(owner: u64, launch: AllowedLaunch, cancel: std.tasks.CancelSource) -> bool fails { StartError } {
+        let same = all.with { mut a =>
+            clear_ended(mut a)
+            a.unwanted.retain({ u => u != owner })
+            match a.running.find_index({ r => r.owner == owner }) {
+                .Some(i) => if a.running[i].key == launch.key && !a.running[i].closed && a.running[i].is_alive() { true } else {
+                    end_one(mut a, i)
+                    false
+                }
+                .None => false
+            }
+        }
+        if same { return false }
+        let until = std.sys.Clock.now() + END_WITHIN.ns.to_u64()
+        while all.with({ mut a => { clear_ended(mut a); a.ending.any({ r => r.owner == owner }) } }) {
+            if cancel.is_cancelled() { fail .Cancelled }
+            if std.sys.Clock.now() > until { fail .StillEnding }
+            std.time.sleep(LOOK_EVERY)
+        }
+        // The tab was closed before this, and `end` has nothing to end.
+        if cancel.is_cancelled() { fail .Cancelled }
+        let child = start_guard(guard, launch.launch) catch { e => fail .Failed { reason: "${e}" } }
+        let r = Running { owner, key: launch.key.clone(), child: move child, written: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new(), outbox: launch_text(launch.launch) }
+        r.write()
+        while !r.outbox.is_empty() && !cancel.is_cancelled() && std.sys.Clock.now() < until {
+            std.time.sleep(LOOK_EVERY)
+            r.write()
+        }
+        // The tab can be gone by now, and then this ends it.
+        give_back(all, move r)
+        if cancel.is_cancelled() {
+            all.with { mut a => if a.running.find_index({ r => r.owner == owner }) is .Some(i) { end_one(mut a, i) } }
+            fail .Cancelled
+        }
+        true
+    }
+    fn end(owner: u64) {
+        all.with { mut a =>
+            clear_ended(mut a)
+            match a.running.find_index({ r => r.owner == owner }) {
+                .Some(i) => end_one(mut a, i)
+                .None => if !a.unwanted.contains(owner) { a.unwanted.push(owner) }
+            }
+        }
+    }
+    fn ended(owner: u64) -> Option<u8> {
+        // After the program closed its output, its guard needs a moment to end the rest.
+        let until = std.sys.Clock.now() + END_WITHIN.ns.to_u64()
+        loop {
+            let (code, soon) = all.with { mut a =>
+                match a.running.find_index({ r => r.owner == owner }) {
+                    .Some(i) => if a.running[i].is_alive() { (Option<u8>.None, a.running[i].closed) } else { (a.running[i].ended, false) }
+                    .None => (Option<u8>.None, false)
+                }
+            }
+            if !soon || std.sys.Clock.now() > until { return code }
+            std.time.sleep(LOOK_EVERY)
+        }
+    }
+    fn say(owner: u64, message: Vec<u8>, cancel: std.tasks.CancelSource) fails { vectra.SendError } {
+        let line = line_of(message)
+        let .Some(r) = take_running(all, owner) else {
+            // It is in a call, which sends this too.
+            all.with { mut a => a.said.push((owner, line.clone())) }
+            return
+        }
+        let until = std.sys.Clock.now() + SAY_WITHIN.ns.to_u64()
+        let result = try r.put(line)
+        while result.is_ok() && !r.outbox.is_empty() && r.is_alive() && !cancel.is_cancelled() && std.sys.Clock.now() < until {
+            r.write()
+            // A program can wait for room in its output before it reads more.
+            if r.read(LOOK_EVERY) { break }
+        }
+        give_back(all, move r)
+        result?
+    }
+    fn talk(owner: u64, message: Vec<u8>, time: std.time.Duration, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) fails { vectra.SendError } {
+        let .Some(r) = take_running(all, owner) else { fail .ConnectionFailed { message: "the program isn't running" } }
+        let result = try talk_with(mut r, all, line_of(message), std.sys.Clock.now() + time.ns.to_u64(), cancel, tell)
+        give_back(all, move r)
+        result?
+    }
+}
+
+priv fn new_all() -> std.sync.Mutex<All> { std.sync.Mutex.new<All>(All { running: Vec.new_linear<Running>(), ending: Vec.new_linear<Running>() }) }
+
+/// The guards end their programs by themselves, so closing Vectra doesn't wait for that.
+priv fn leave_all(move all: std.sync.Mutex<All>) needs { std.sys.Process } {
+    let All { running, ending, .. } = std.sync.Mutex.into_inner(move all)
+    Vec.drain_with(move running) { move r => let_go(move r) }
+    Vec.drain_with(move ending) { move r => let_go(move r) }
+}
+
+priv fn let_go(move r: Running) needs { std.sys.Process } {
+    r.tell_to_end()
+    let Running { child, .. } = move r
+    // Only Windows can fail here, and nothing starts there.
+    if move std.sys.IoChild.detach(move child) is .Err(e) {
+        let std.sys.IoDetachError { child, .. } = move e
+        child.abort()
+    }
+}
+
+priv fn take_running(all: std.sync.Mutex<All>, owner: u64) -> Option<Running> {
+    all.with { mut a => match a.running.find_index({ r => r.owner == owner }) { .Some(i) => a.running.try_remove(i), .None => Option<Running>.None } }
+}
+
+priv fn give_back(all: std.sync.Mutex<All>, move r: Running) needs { std.sys.Process } {
+    let owner = r.owner
+    all.with { mut a =>
+        a.running.push(move r)
+        a.said.retain({ s => s.0 != owner })
+        if a.unwanted.contains(owner) {
+            a.unwanted.retain({ u => u != owner })
+            end_one(mut a, a.running.len() - 1)
+        }
+    }
+}
+
+priv fn end_one(mut a: All, i: u64) needs { std.sys.Process } {
+    if move a.running.try_remove(i) is .Some(r) {
+        r.tell_to_end()
+        a.ending.push(move r)
+    }
+}
+
+/// The program can keep the pipe open, so closing it isn't enough. The guard's id is still its own, because only `try_wait` takes its result.
+priv fn Running.tell_to_end(mut r: Running) needs { std.sys.Process } {
+    let alive = r.is_alive()
+    r.child.close_stdin()
+    if alive { let _ = (try std.sys.Process.kill(r.child.pid().to_u64(), SIGTERM)).ok() }
+}
+
+/// Frees what is left of the guards that ended.
+priv fn clear_ended(mut a: All) needs { std.sys.Process } {
+    let i: u64 = 0
+    while i < a.ending.len() {
+        if a.ending[i].is_alive() { i += 1; continue }
+        if move a.ending.try_remove(i) is .Some(r) {
+            let Running { child, .. } = move r
+            // It ended, so this kills nothing.
+            child.abort()
+        }
+    }
+}
+
+priv fn start_guard(guard: str, launch: Launch) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(guard)
+    command.args = [GUARD_ARGUMENT.clone()]
+    command.env = .Some([])
+    let options = std.sys.SpawnOptions.piped()
+    // In a session of its own, Ctrl+C in Vectra's terminal doesn't kill it before its work is done.
+    options.detached = true
+    std.sys.spawn_io(command, options)?
+}
+
+/// The guard reads this first. It isn't in the command line, because every user of the computer can read that.
+priv fn launch_text(launch: Launch) -> Vec<u8> {
+    let text = std.json.encode(launch)
+    std.bytes.of_str("${text.len()}\n${text}")
+}
+
+/// A message can't have a line break in it, and JSON has none that matters.
+priv fn line_of(message: Vec<u8>) -> Vec<u8> {
+    let line = [if b == '\n' || b == '\r' { ' ' } else { b } for b in message]
+    line.push('\n')
+    line
+}
+
+priv fn Running.is_alive(mut r: Running) -> bool {
+    if r.ended.is_some() { return false }
+    match try r.child.try_wait() {
+        .Ok(.None) => return true
+        .Ok(.Some(.Code { code })) => r.ended = .Some(code)
+        .Ok(.Some(.Signal { number })) => r.ended = .Some(128 + number)
+        _ => r.ended = .Some(1)
+    }
+    false
+}
+
+priv fn Running.put(mut r: Running, line: Vec<u8>) fails { vectra.SendError } {
+    if r.outbox.len() - r.sent + line.len() > MAX_OUTBOX { fail .Other { message: "the program doesn't read what it is sent" } }
+    r.outbox.append_cloned(line)
+    r.write()
+}
+
+/// Writes what the program has room for.
+priv fn Running.write(mut r: Running) {
+    while r.sent < r.outbox.len() {
+        match try r.child.write_some(r.outbox[r.sent..r.outbox.len()]) {
+            .Ok(n) => r.sent += n
+            .Err(e) => {
+                if e.kind == .WouldBlock { return }
+                // After a broken pipe, what the program still says and how it ended tell more than an error.
+                r.sent = r.outbox.len()
+            }
+        }
+    }
+    r.outbox.clear()
+    r.sent = 0
+}
+
+/// Reads what is there from both outputs, and waits this long at most. Returns whether the program closed its output.
+priv fn Running.read(mut r: Running, time: std.time.Duration) -> bool {
+    // What nobody took yet has to go first.
+    let over = r.written.len() - r.at <= MAX_LINE && is_over(try r.child.read_stdout_within(mut r.written, time.ns.to_u64()))
+    r.read_errors(std.time.millis(0))
+    over
+}
+
+/// Returns whether that output is over. The oldest goes when there is too much, so that it never fills the memory.
+priv fn Running.read_errors(mut r: Running, time: std.time.Duration) -> bool {
+    let over = is_over(try r.child.read_stderr_within(mut r.errors, time.ns.to_u64()))
+    if r.errors.len() > MAX_KEPT_ERRORS {
+        r.errors = std.bytes.Bytes.from_vec(r.errors.view_of()[r.errors.len() - MAX_KEPT_ERRORS..r.errors.len()].to_vec())
+        r.lost_errors = true
+    }
+    over
+}
+
+priv fn is_over(read: Result<u64, std.sys.IoError>) -> bool { match read { .Ok(n) => n == 0, .Err(e) => e.kind != .TimedOut && e.kind != .WouldBlock } }
+
+/// The next whole line that the program wrote, without its end.
+priv fn Running.next_line(mut r: Running) -> Option<Vec<u8>> {
+    let all = r.written.view_of()
+    let end = std.bytes.find(all, r.searched, all.len, "\n")
+    if end >= all.len {
+        r.searched = end
+        if r.at > 0 {
+            r.written = std.bytes.Bytes.from_vec(all[r.at..all.len].to_vec())
+            r.searched -= r.at
+            r.at = 0
+        }
+        return .None
+    }
+    let line = all[r.at..end].to_vec()
+    r.at = end + 1
+    r.searched = end + 1
+    .Some(line)
+}
+
+/// What one call may still show of what isn't a message.
+@derive(Copy)
+priv struct Notes { left: u64 = MAX_NOTES, bytes: u64 = MAX_NOTE_BYTES }
+
+/// A line as an event, as `vectra.follow_events` reads it. `.None` for one that isn't shown.
+priv fn Notes.event_of(mut n: Notes, line: [u8], is_error: bool) -> Option<Vec<u8>> {
+    let start: u64 = 0
+    while start < line.len && (line[start] == ' ' || line[start] == '\t') { start += 1 }
+    let is_message = !is_error && start < line.len && line[start] == '{'
+    if !is_message {
+        if start >= line.len || line[start] == '\r' || n.left == 0 { return .None }
+        n.left -= 1
+        if n.left == 0 || n.bytes < std.num.min(line.len, MAX_NOTE) {
+            n.left = 0
+            return .Some(std.bytes.of_str("event: ${vectra.PROGRAM_NOTE}\ndata: The program writes more than Vectra shows for one call.\n\n"))
+        }
+    }
+    let shown = if is_message { line.len } else { std.num.min(line.len, MAX_NOTE) }
+    let out = std.bytes.of_str(if is_message { "data: " } else { "event: ${vectra.PROGRAM_NOTE}\ndata: " })
+    if !is_message { n.bytes -= shown }
+    // An event would end at these. In JSON they are only space.
+    for b in line[0..shown] { out.push(if b == '\r' || b == 0 { ' ' } else { b }) }
+    if shown < line.len { out.append_cloned(std.bytes.of_str(" ...")) }
+    out.append_cloned(std.bytes.of_str("\n\n"))
+    .Some(out)
+}
+
+/// The lines of the error output that are whole, or everything when it is `over`.
+priv fn Running.error_lines(mut r: Running, over: bool) -> Vec<Vec<u8>> {
+    let lines: Vec<Vec<u8>> = []
+    if std.mem.replace(mut r.lost_errors, false) { lines.push(std.bytes.of_str("(What it wrote before this is lost, because it was too much.)")) }
+    let all = r.errors.view_of()
+    let at: u64 = 0
+    loop {
+        let end = std.bytes.find(all, at, all.len, "\n")
+        // A line that never ends is shown in parts.
+        if end >= all.len && !over && all.len - at < MAX_NOTE { break }
+        if at < end { lines.push(all[at..end].to_vec()) }
+        at = std.num.min(end + 1, all.len)
+        if at == all.len { break }
+    }
+    r.errors = std.bytes.Bytes.from_vec(all[at..all.len].to_vec())
+    lines
+}
+
+/// The whole exchange for one message, as if the program were a server that answers with events.
+priv fn talk_with(mut r: Running, all: std.sync.Mutex<All>, line: Vec<u8>, until: u64, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) needs { std.sys.Clock } fails { vectra.SendError } {
+    r.put(line)?
+    let notes = Notes {}
+    let waiting = false
+    loop {
+        if cancel.is_cancelled() { fail .Cancelled }
+        let owner = r.owner
+        let said: Vec<Vec<u8>> = all.with { mut a =>
+            let mine = [s.1.clone() for s in a.said if s.0 == owner]
+            a.said.retain({ s => s.0 != owner })
+            mine
+        }
+        for more in said { r.put(more)? }
+        r.write()
+        if waiting {
+            // Without room for more, the program has to wait.
+            std.time.sleep(LOOK_EVERY)
+        } else {
+            let over = r.read(LOOK_EVERY)
+            if over {
+                // Nobody can answer any more. The guard ends what is left, and then this output is over too.
+                r.closed = true
+                let last = std.sys.Clock.now() + LAST_WORDS.ns.to_u64()
+                while !r.read_errors(LOOK_EVERY) && std.sys.Clock.now() < last && !cancel.is_cancelled() {}
+            }
+            // These come first, because nobody listens after the answer.
+            for error in r.error_lines(over) {
+                let event = notes.event_of(error, true) ?? continue
+                match tell(.Piece { bytes: event }) { .Stop => return, .Wait => waiting = true, _ => () }
+            }
+            while !waiting || over {
+                let next = r.next_line() ?? break
+                if next.len() > MAX_LINE { fail .BodyTooLarge { limit: MAX_LINE } }
+                let event = notes.event_of(next, false) ?? continue
+                match tell(.Piece { bytes: event }) { .Stop => return, .Wait => waiting = true, _ => () }
+            }
+            if over { fail .ConnectionFailed { message: "the program ended" } }
+            if !waiting && r.written.len() - r.at > MAX_LINE { fail .BodyTooLarge { limit: MAX_LINE } }
+        }
+        if std.sys.Clock.now() > until { fail .TimedOut { phase: .Download } }
+        match tell(.Quiet) { .Stop => return, .Wait => waiting = true, _ => waiting = false }
+    }
+}

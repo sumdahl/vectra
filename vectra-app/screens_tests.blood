@@ -716,6 +716,37 @@ test "a gRPC request, its methods and its answers are drawn in both themes" {
     }
 }
 
+@tag("screens")
+test "the program of an MCP request and the question before it starts are drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let program = vectra.McpProgram {
+            command: "npx", arguments: ["-y", "@example/notes-server", "--root=/home/ann/My notes", "--read-only"], folder: "tools"
+            environment: [vectra.Row { name: "PATH" }, vectra.Row { name: "HOME" }, vectra.Row { name: "NOTES_TOKEN", value: "{{key}}" }]
+        }
+        let saved = vectra.SavedRequest { method: MCP, body: .Mcp { kind: .Tool, name: "find_notes", arguments: "{}", program: .Some(program) } }
+        let asked = vectra.program.AskedProgram {
+            program: "/usr/bin/npx", real: "/usr/lib/node_modules/npm/bin/npx-cli.js", arguments: ["-y", "@example/notes-server", "--root=/home/ann/My notes", "--read-only"], folder: "/home/ann/work/tools"
+            environment: [vectra.program.ShownValue { name: "PATH", value: .None, is_set: true }, vectra.program.ShownValue { name: "HOME", value: .None, is_set: false }, vectra.program.ShownValue { name: "NOTES_TOKEN", value: .Some("{{key}}"), is_set: true }]
+            secrets: ["key"], grants: []
+        }
+        for name in ["server", "question"] {
+            let looks: Vec<(str, ui.tokens.Theme, f32)> = [("dark", .Dark, 1_100.0), ("light", .Light, 1_100.0), ("narrow", .Dark, 640.0)]
+            for (end, theme, w) in looks {
+                let state = State {}
+                state.look.theme = theme
+                state.tabs.open_request(saved)
+                let i = state.tabs.active
+                if name == "server" {
+                    let _ = state.tabs.list[i].request.apply(.Show(.Server))
+                    state.tabs.list[i].runs_program = true
+                    state.request_height = 470.0
+                } else { state.tabs.list[i].call.link = .AskingProgram { asked: asked.clone(), fetching: true } }
+                save_screen(move state, "program-${name}-${end}", w, 1_200.0)?
+            }
+        }
+    }
+}
+
 /// An MCP tab that knows a server, reached through prepared answers.
 priv fn with_mcp(name: str, arguments: str, kind: vectra.McpKind = .Tool) -> State needs { vectra.Transport, vectra.TransportControl } fails { vectra.mcp.CallError } {
     let state = State {}
