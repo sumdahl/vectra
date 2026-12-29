@@ -29,7 +29,7 @@ counts for `https` on the usual port of the same name, because that is only safe
 | A request without a secret, or whose secrets are still empty | Never |
 
 A secret is a variable with the Secret tick, or a client secret or password that you typed into the login of a request. Both are found inside other variables, and after a
-script copied them.
+script copied them. A variable that a script made from a secret, also in base64, stays secret for later requests and with another environment.
 
 The question names the secrets and the host, never a value. "Allow and send" keeps the answer in `trusted-scripts.json` beside the settings, with those about
 scripts and [files](body-files.md), so a folder can't bring its own. The same file remembers which requests you wrote, as a hash, and which hosts you typed for variables.
@@ -37,11 +37,13 @@ scripts and [files](body-files.md), so a folder can't bring its own. The same fi
 **Redirects.** A redirect to another host leaves a header with a secret behind, as it always did with `Authorization`. When the body or the new address has a secret, Vectra
 asks about the new host.
 
-**Logins.** A client secret goes to the token server, and the token that it gives goes to the request's host. So both hosts are asked about, in one question.
+**Logins.** A client secret goes to the token server, and the token that it gives goes to the request's host. So both hosts are asked about, in one question. A request from
+somebody else that has a token server but no URL yet asks too, after you typed the URL.
 
 **The runner** doesn't ask. It leaves the request out, says so, and you send that request once by itself.
 
-**The assistant's own requests** have a box each, which names the secrets. "Allow this site" counts only for the secrets that were in that box.
+**The assistant's own requests** have a box each, which names the secrets. "Allow this site" counts only for the secrets that were in that box, and isn't offered when the token
+server has another scheme, name or port than the request.
 
 ## Command line and agents
 
@@ -92,6 +94,7 @@ On Linux:
 - Redirects with 302, 303, 307 and 308, also with libcurl against the Go test server.
 - In the window, with prepared answers: a cloned collection, a copy of it, a restart, changes on the disk to a request and to an environment, a pasted command, saving a tab, a
   WebSocket connection and message, a gRPC call and its methods, a GraphQL schema, a run, and the assistant's box.
+- Once, 600 redirects with the real `vectra-cli`: 10 places of a secret, 12 ways to write the new address and 5 statuses. No secret arrived. With both hosts allowed, they did.
 - The real `vectra-cli` as a shell and as an agent: a redirect, a named host, a host that isn't named, a run, and OAuth 2.0.
 - The question was drawn with the real renderer in both themes, also in a small window and under a WebSocket message, and looked at.
 
