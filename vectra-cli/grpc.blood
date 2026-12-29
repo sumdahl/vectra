@@ -120,7 +120,8 @@ priv fn read_messages(schema: vectra.grpc.Schema, m: vectra.grpc.Method, text: s
 priv fn below(file: str, folder: str) -> str {
     let start = if folder.ends_with("/") || folder.ends_with("\\") { folder.len() } else { folder.len() + 1 }
     if start >= file.len() || !file.starts_with(folder) || (file.byte(start - 1) != '/' && file.byte(start - 1) != '\\') { return file.clone() }
-    file[start..file.len()].replace("\\", "/")
+    let rest = file[start..file.len()].clone()
+    rest.replace("\\", "/")
 }
 
 /// The schema in `file` and everything that it imports from `root`.
