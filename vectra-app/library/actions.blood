@@ -11,6 +11,9 @@ pub enum LibraryMsg {
     Confirm,
     Dismiss,
     AddRequest { parent: NodeId },
+    Duplicate { id: NodeId },
+    Search(ui.FieldChange),
+    ClearSearch,
     ToggleEnvironments,
     /// 0 is no environment.
     PickEnvironment { index: u64 },
@@ -35,6 +38,9 @@ fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
             let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: "New request" } })
             show_request(mut s, id)
         }
+        .Duplicate { id } => { let _ = s.library.duplicate(id) }
+        .Search(change) => { let _ = edit_field(mut s.library.search, change) }
+        .ClearSearch => s.library.search.set("")
         .ToggleEnvironments => s.library.environments_open = !s.library.environments_open
         .PickEnvironment { index } => {
             s.library.environments_open = false
@@ -96,6 +102,7 @@ fn ask(mut s: State, kind: DialogKind) {
 /// Whether the dialog has what it needs.
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
+        .Move { .. } => d.parent.is_some()
         .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .Quit { .. } | .LeftOut { .. } => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
@@ -122,6 +129,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
             // Their tabs stay open as unsaved requests, so that a wrong click loses nothing.
             detach_tabs(mut s, true)
         }
+        .Move { id } => if d.parent is .Some(to) { s.library.move_node(id, to) }
         .SaveAs { tab } => save_as(mut s, tab, text, d.parent)
         .CloseTab { tab } => s.tabs.close(tab)
         .DeleteEnvironment { index } => s.library.delete_environment(index)

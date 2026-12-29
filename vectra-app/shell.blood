@@ -128,7 +128,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         match s.area {
             .Collections => {
                 ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
-                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, s.look, mut v) }
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, s.tabs.current().node, s.look, mut v) }
             }
             .Environments => {
                 ui.kit.section_heading(mut v, "heading", "Environments", s.look.theme)

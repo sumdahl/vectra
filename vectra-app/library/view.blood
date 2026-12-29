@@ -6,7 +6,7 @@ priv const INDENT: f32 = 16.0
 const ENVIRONMENT_WIDTH: f32 = 170.0
 
 /// The tree of collections, or a way to open a workspace.
-fn draw_collections(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
+fn draw_collections(l: Library, active: Option<NodeId>, look: Look, mut v: ui.View<LibraryMsg>) {
     let quiet = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
     if !l.is_open() {
         side_note("Your collections are files in a folder that you choose. They work with Git.", look, mut v)
@@ -19,8 +19,20 @@ fn draw_collections(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         ui.kit.button(mut v, "folder", "Folder", quiet, look.theme, .Ask(.Workspace))
     }
     if l.collections.is_empty() { side_note("No collections yet. Make one, or import one from Postman.", look, mut v) }
+    let query = std.text.trim(l.search.value)
+    v.row("search", ui.Box { gap: SPACING_1 }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .ClearSearch)
+        text_input(mut v, "field", "Search collections", l.search, look.theme, |move change| .Search(move change))
+    }
     v.scroll("tree", ui.Box { h: .Fill }) { mut v =>
-        for c in l.collections { for r in c.root.rows() { draw_node(r, l.menu == .Some(r.id), look, mut v) } }
+        let shown: u64 = 0
+        for c in l.collections {
+            for r in if query.is_empty() { c.root.rows() } else { c.root.search(query) } {
+                shown += 1
+                draw_node(r, l.menu == .Some(r.id), active == .Some(r.id), look, mut v)
+            }
+        }
+        if shown == 0 && !query.is_empty() { side_note("Nothing matches.", look, mut v) }
     }
 }
 
@@ -28,10 +40,10 @@ priv fn side_note(text: str, look: Look, mut v: ui.View<LibraryMsg>) {
     v.text_box("note", text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
 }
 
-priv fn draw_node(r: TreeRow, menu: bool, look: Look, mut v: ui.View<LibraryMsg>) {
+priv fn draw_node(r: TreeRow, menu: bool, active: bool, look: Look, mut v: ui.View<LibraryMsg>) {
     let p = Palette.of(look.theme)
     let id = r.id
-    let line = v.style(ui.Style { hover_bg: .Some(p.hover), radius: RADIUS, clip_children: true, pad: ui.Insets { left: SPACING_1 + INDENT * r.depth.to_f32() } })
+    let line = v.style(ui.Style { bg: if active { .Some(p.pressed) } else { .None }, hover_bg: .Some(p.hover), radius: RADIUS, clip_children: true, pad: ui.Insets { left: SPACING_1 + INDENT * r.depth.to_f32() } })
     v.row_ix(id.n * 2, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_1, align: .Center, style: line }) { mut v =>
         v.on_click(.Pick { id, folder: r.folder })
         v.on_right_click(.ToggleMenu { id })
@@ -57,6 +69,10 @@ priv fn draw_node(r: TreeRow, menu: bool, look: Look, mut v: ui.View<LibraryMsg>
                 if r.folder { ui.kit.button(mut v, "settings", "Variables", small, look.theme, .OpenSettings(.Folder { id })) }
                 ui.kit.button(mut v, "rename", "Rename", small, look.theme, .Ask(.Rename { id }))
                 ui.kit.button(mut v, "delete", "Delete", small, look.theme, .Ask(.Delete { id }))
+            }
+            v.row("place", ui.Box { gap: SPACING_1 }) { mut v =>
+                ui.kit.button(mut v, "duplicate", "Duplicate", small, look.theme, .Duplicate { id })
+                if r.depth > 0 { ui.kit.button(mut v, "move", "Move", small, look.theme, .Ask(.Move { id })) }
             }
         }
     }
@@ -96,17 +112,18 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
-            .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .Quit { .. } => ()
+            .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .Quit { .. } | .Move { .. } => ()
             .LeftOut { lines } => v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
                 v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             }
             _ => text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
         }
-        if d.kind is .SaveAs { .. } && !l.collections.is_empty() {
+        if (d.kind is .SaveAs { .. } || d.kind is .Move { .. }) && !l.collections.is_empty() {
             v.scroll("folders", ui.Box { h: .Fixed { pt: 160.0 } }) { mut v =>
                 for c in l.collections {
                     for f in c.root.folders() {
-                        let state: RowState = if d.parent == .Some(f.id) { .Selected } else { .Normal }
+                        let allowed = if d.kind is .Move { id } { l.can_move(id, f.id) } else { true }
+                        let state: RowState = if !allowed { .Disabled } else if d.parent == .Some(f.id) { .Selected } else { .Normal }
                         row(mut v, "folder${f.id.n}", "${std.text.repeat("    ", f.depth)}${f.name}", state, look.theme, .PickParent { id: f.id })
                     }
                 }
@@ -131,6 +148,10 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
         .Delete { id } => {
             let (name, count) = l.about(id)
             ("Delete ${name}?", if count == 1 { "It holds 1 request. Its file is deleted." } else { "It holds ${count} requests. Their files are deleted." }, "Delete")
+        }
+        .Move { id } => {
+            let (name, _) = l.about(id)
+            ("Move ${name}", "Pick the folder that it goes to.", "Move")
         }
         .SaveAs { .. } => ("Save request", if l.collections.is_empty() { "Its name. It goes in a new collection, My collection." } else { "Its name, and where to keep it." }, "Save")
         .CloseTab { .. } => ("Close without saving?", "The changes in this tab will be lost.", "Close without saving")

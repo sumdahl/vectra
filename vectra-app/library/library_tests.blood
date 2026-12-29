@@ -507,3 +507,126 @@ test "a failed save of an environment keeps the changes" {
 priv fn Library.is_unsaved(l: Library) -> bool { l.settings is .Some(s) && s.edited }
 
 priv fn Library.settings_name(l: Library) -> ui.TextField { if l.settings is .Some(s) { s.name.clone() } else { ui.TextField {} } }
+
+test "searching finds names and URLs, and shows the folders above them" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let root = d.state.library.collections[0].root.clone()
+                assert [r.name.clone() for r in root.search("{{HOST}}")] == ["Shop", "Users", "Add"]
+                assert [r.name.clone() for r in root.search("post")] == ["Shop", "Users", "Add"]
+                assert root.search("get").len() == 2 && root.search("users").len() == 3
+                assert root.search("nothing").is_empty()
+            }
+        }
+    }
+}
+
+test "duplicating copies a folder with everything in it, and a request" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .Duplicate { id: named(d.state.library, "Users") })
+                click(mut d, .Duplicate { id: named(d.state.library, "Get") })
+                click(mut d, .Duplicate { id: named(d.state.library, "Shop") })
+                settle(mut d)
+                let loaded = vectra.Collections.load("/work")?
+                assert [c.collection.name.clone() for c in loaded.collections] == ["Shop", "Shop copy"]
+                assert loaded.collections[0].collection.items.len() == 4 && loaded.collections[1].collection.items.len() == 4
+            }
+        }
+    }
+}
+
+test "moving keeps the tab connected, and never puts a folder into itself" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let get = named(d.state.library, "Get")
+                let users = named(d.state.library, "Users")
+                click(mut d, .Pick { id: get, folder: false })
+                click(mut d, .Ask(.Move { id: get }))
+                click(mut d, .PickParent { id: users })
+                click(mut d, .Confirm)
+                settle(mut d)
+                assert d.state.tabs.current().node == .Some(get) && d.state.library.request(get).is_some()
+                assert !d.state.library.can_move(users, users) && !d.state.library.can_move(get, users)
+                assert !d.state.library.can_move(users, get)
+                let loaded = vectra.Collections.load("/work")?
+                assert loaded.collections[0].collection.items.len() == 1
+            }
+        }
+    }
+}
+
+test "a move to another collection saves the new place first, and a failure loses nothing" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .Ask(.NewCollection))
+                answer(mut d, "Other")
+                settle(mut d)
+                let get = named(d.state.library, "Get")
+                let other = named(d.state.library, "Other")
+                // Another program changes the target, so saving it fails.
+                let loaded = vectra.Collections.load("/work")?
+                for c in loaded.collections { if c.collection.name == "Other" { for f in c.on_disk.files { std.sys.Fs.write("/work/${f.path}", b"name = \"Theirs\"".to_vec())? } } }
+                click(mut d, .Ask(.Move { id: get }))
+                click(mut d, .PickParent { id: other })
+                click(mut d, .Confirm)
+                settle(mut d)
+                assert d.state.library.trouble.is_some()
+                let shop = vectra.Collections.load("/work")?.collections
+                assert shop.find_index({ c => c.collection.name == "Shop" && c.collection.items.len() == 2 }).is_some()
+            }
+        }
+    }
+}
+
+test "a request that moved to another collection is in one place" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .Ask(.NewCollection))
+                answer(mut d, "Other")
+                settle(mut d)
+                click(mut d, .Ask(.Move { id: named(d.state.library, "Get") }))
+                click(mut d, .PickParent { id: named(d.state.library, "Other") })
+                click(mut d, .Confirm)
+                settle(mut d)
+                let loaded = vectra.Collections.load("/work")?
+                assert [(c.collection.name.clone(), c.collection.items.len()) for c in loaded.collections] == [("Other", 1), ("Shop", 1)]
+            }
+        }
+    }
+}

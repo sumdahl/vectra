@@ -103,6 +103,55 @@ pub fn Node.count(n: Node) -> u64 {
     total
 }
 
+/// The node with this id, and everything in it.
+pub fn Node.find(n: Node, id: NodeId) -> Option<Node> {
+    if n.id == id { return .Some(n.clone()) }
+    for child in n.children { if child.find(id) is .Some(found) { return .Some(found.clone()) } }
+    .None
+}
+
+/// The folder that holds this node.
+pub fn Node.parent_of(n: Node, id: NodeId) -> Option<NodeId> {
+    for child in n.children {
+        if child.id == id { return .Some(n.id) }
+        if child.parent_of(id) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// The same node with a new name, and new ids for it and everything in it.
+pub fn Node.copied(n: Node, name: str, mut ids: NodeIds) -> Node {
+    let copy = match n.kind {
+        .Folder { .. } => Node.of_folder(n.to_folder(), mut ids)
+        .Request { request } => Node { id: ids.take(), kind: .Request { request: request.clone() } }
+    }
+    rename_node(mut copy.kind, name)
+    copy
+}
+
+/// The lines for what matches `query` in its name, method or URL, with the folders above it. A folder that matches shows all of it.
+pub fn Node.search(n: Node, query: str) -> Vec<TreeRow> {
+    let out: Vec<TreeRow> = []
+    let _ = push_matches(n, query.lower(), 0, mut out)
+    out
+}
+
+priv fn push_matches(n: Node, query: str, depth: u64, mut out: Vec<TreeRow>) -> bool {
+    let matches = n.name().lower().contains(query)
+        || (n.kind is .Request { request } && (request.method.lower() == query || request.url.lower().contains(query)))
+    if matches {
+        push_rows(n, depth, true, mut out)
+        return true
+    }
+    let at = out.len()
+    let method = if n.kind is .Request { request } { request.method.clone() } else { "" }
+    out.push(TreeRow { id: n.id, depth, name: n.name(), method, folder: n.is_folder(), open: true })
+    let found = false
+    for child in n.children { if push_matches(child, query, depth + 1, mut out) { found = true } }
+    if !found { let _ = out.try_remove(at) }
+    found
+}
+
 /// Changes the node with this id. Returns whether it was found. `Remove` can't remove `n` itself.
 pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
     if n.id == id {

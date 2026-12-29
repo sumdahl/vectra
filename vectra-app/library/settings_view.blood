@@ -3,7 +3,7 @@ namespace vectra_app
 /// The list of environments in the sidebar.
 fn draw_environments(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     if !l.is_open() {
-        draw_collections(l, look, mut v)
+        draw_collections(l, .None, look, mut v)
         return
     }
     let quiet = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
