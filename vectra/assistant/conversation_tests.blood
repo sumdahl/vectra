@@ -93,3 +93,17 @@ test "a key only goes to a safe address" {
         assert (try Conversation.new(provider(.OpenAi, url), "", [], "")).is_ok()
     }
 }
+
+test "a follow-up question goes into the same conversation" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        for format in [Format.Anthropic, .OpenAi] {
+            let c = begin(format)?
+            let at = vectra.TransportControl.sent().len()
+            let body = if format is .Anthropic { "{\"content\":[{\"type\":\"text\",\"text\":\"A\"}],\"stop_reason\":\"end_turn\"}" } else { "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"A\"},\"finish_reason\":\"stop\"}]}" }
+            let _ = turn_from(mut c, 200, body)?
+            c.say("and \"now\"?")
+            let _ = turn_from(mut c, 200, body)?
+            assert sent_body(at + 1).contains("why") && sent_body(at + 1).ends_with("{\"role\":\"user\",\"content\":\"and \\\"now\\\"?\"}]}")
+        }
+    }
+}
