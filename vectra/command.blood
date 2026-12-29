@@ -9,16 +9,22 @@ pub enum Command {
     FromCurl { command: str },
     /// Turns a request into a cURL command, without sending it.
     ToCurl { request: str, variables: Vec<Variable> },
+    /// Names the saved requests and environments.
+    List { workspace: Workspace },
+    /// Sends the saved request at `path`, such as `Shop/Users/Add`.
+    SendSaved { workspace: Workspace, path: str, environment: Option<str>, variables: Vec<Variable> },
 }
 
 /// The name of every command, for checking that each program offers them all.
-pub const COMMAND_NAMES: [str; 3] = ["send", "from-curl", "to-curl"]
+pub const COMMAND_NAMES: [str; 5] = ["send", "from-curl", "to-curl", "list", "send-saved"]
 
 pub fn Command.name(c: Command) -> str {
     match c {
         .Send { .. } => "send"
         .FromCurl { .. } => "from-curl"
         .ToCurl { .. } => "to-curl"
+        .List { .. } => "list"
+        .SendSaved { .. } => "send-saved"
     }
 }
 
@@ -52,6 +58,8 @@ pub struct SendPolicy {
     pub allowed: bool = false,
     /// Host names, or `name:port`. Empty means every host. With a list, redirects aren't followed, because one could leave it.
     pub hosts: Vec<str> = [],
+    /// The caller's variables can't change where a saved request goes. For agents.
+    pub keep_host: bool = false,
 }
 
 pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport } fails { CommandError } {
@@ -69,17 +77,34 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
             .Text { text: (prepared.to_curl() catch { e => fail .BadInput { message: "it can't be written as cURL: ${e}" } }), notes }
         }
         .Send { request, variables } => {
-            if !policy.allowed { fail .NotAllowed { message: "sending is off. Start the server with --allow-send to turn it on" } }
+            check_allowed(policy)?
             let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
-            if !policy.hosts.is_empty() {
-                if !allows(policy.hosts, prepared.url) { fail .NotAllowed { message: "this host isn't in the list given with --allow-host" } }
-                if escape_in(prepared) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
-                prepared.follow_redirects = false
-            }
-            if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
-            .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
+            send_prepared(move prepared, move notes, policy, cancel)?
+        }
+        .List { workspace } => {
+            let (text, notes) = list_workspace(workspace)
+            .Text { text, notes }
+        }
+        .SendSaved { workspace, path, environment, variables } => {
+            check_allowed(policy)?
+            let (prepared, notes) = prepare_saved(workspace, path, environment, variables, policy.keep_host)?
+            send_prepared(move prepared, move notes, policy, cancel)?
         }
     }
+}
+
+priv fn check_allowed(policy: SendPolicy) fails { CommandError } {
+    if !policy.allowed { fail .NotAllowed { message: "sending is off. Start the server with --allow-send to turn it on" } }
+}
+
+priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport } fails { CommandError } {
+    if !policy.hosts.is_empty() {
+        if !allows(policy.hosts, prepared.url) { fail .NotAllowed { message: "this host isn't in the list given with --allow-host" } }
+        if escape_in(prepared) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
+        prepared.follow_redirects = false
+    }
+    if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
+    .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
 }
 
 priv fn read_curl(command: str) -> CurlImport fails { CommandError } {
@@ -106,10 +131,17 @@ priv fn prepare_text(text: str, variables: Variables) -> (Request, Vec<str>) fai
         read_request("request.toml", text) catch { e => fail .BadInput { message: "the request can't be read: ${e}" } }
     }
     let prepared = saved.prepare(variables, .NoAuth)
-    for problem in prepared.problems {
+    for note in problem_notes(prepared.problems)? { notes.push(note.clone()) }
+    (prepared.request, notes)
+}
+
+/// What to tell the caller about a prepared request. It fails if something is missing from it.
+fn problem_notes(problems: [PrepareProblem]) -> Vec<str> fails { CommandError } {
+    let notes: Vec<str> = []
+    for problem in problems {
         if problem is .SettingNotUsed { .. } { notes.push("${problem}") } else { fail .BadInput { message: "the request isn't complete: ${problem}" } }
     }
-    (prepared.request, notes)
+    notes
 }
 
 /// Whether `url` goes to one of `hosts`. A URL that isn't written plainly is refused, so that this and the network can't read it
