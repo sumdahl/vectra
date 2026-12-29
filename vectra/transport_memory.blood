@@ -9,6 +9,8 @@ pub shareable service TransportControl {
     fn fail_with(error: SendError);
     /// Makes every later send take this long, unless it is cancelled first.
     fn delay(time: std.time.Duration);
+    /// Makes every later check of files fail.
+    fn refuse_files(error: SendError);
     /// Every request sent so far, oldest first.
     fn sent() -> Vec<Request>;
 }
@@ -16,6 +18,7 @@ pub shareable service TransportControl {
 priv struct MemoryState {
     answers: Vec<Result<Response, SendError>> = [],
     sent: Vec<Request> = [],
+    refused: Option<SendError> = .None,
     delay: std.time.Duration = std.time.millis(0),
 }
 
@@ -37,6 +40,11 @@ pub layer Transport.Memory: Transport, TransportControl needs { std.tasks.Tasks 
             .Err(error) => fail error
         }
     }
+    fn check_files(request: Request) fails { SendError } {
+        if request.files.is_empty() { return }
+        if std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.refused.clone()) is .Some(error) { fail error }
+    }
+    fn refuse_files(error: SendError) { std.sync.Shared.with_mutex(state, |mut s: MemoryState| { s.refused = .Some(error.clone()) }) }
     fn respond(response: Response) {
         std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.answers.push(.Ok(response.clone())))
     }

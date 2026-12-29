@@ -152,6 +152,14 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
     }
 
     let template = item.saved.for_script()
+    if !template.files.is_empty() {
+        // Scripts can change things, so a file that can't be sent has to be known before they run.
+        use_files(mut template, policy)?
+        let early = item.saved.prepare(item.variables_after(r.changes), item.around.auth)
+        early.request.file_use = policy.files.clone()
+        // With something missing, only a script can say which host gets them. They are checked again when they are sent.
+        if early.problems.is_empty() { Transport.check_files(early.request) catch { error => fail .NoResponse { error } } }
+    }
     let changed = false
     for s in scripts {
         if is_blank(s.pre_request) { continue }

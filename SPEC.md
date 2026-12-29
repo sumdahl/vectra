@@ -59,7 +59,7 @@ A package exists only for a new permission, C code or an optional part. Everythi
 | Package | Holds | Permissions |
 |---|---|---|
 | `vectra` | Request model, variables, auth, import, export, and the service definitions | None (`caps: []`) |
-| `vectra.curl` | `Transport.Curl`, the libcurl shim | C code, network |
+| `vectra.curl` | `Transport.Curl`, the libcurl shim | C code, network, files that the user allowed |
 | `vectra.script` | `ScriptEngine.QuickJs`, the quickjs-ng shim | C code only |
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |
@@ -163,6 +163,7 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 | A server's response | Fill memory, freeze the window, or attack the screen that shows it | Size limit, work outside the window's thread, only visible lines laid out, text shown as text |
 | A redirect | Collect credentials, or reach a local file | Credentials dropped for another host, only `http` and `https` |
 | An imported collection, cURL command or OpenAPI file | Run code, send a request, or write outside its folder | Parsed without running anything, scripts not trusted until allowed, file names made safe, depth and size limits |
+| A path in a request that somebody else wrote | Send a private file to a server | Asked for each file, collection and host, with its real path. Never for an agent |
 | A script | Read files, reach the network, or never end | No files or network of its own, time and memory limits |
 | A variable's value | Add a header or change the request | Line breaks refused in the method, URL and headers |
 | Someone reading the Git repository | Find secrets | Secret values kept outside the collection |

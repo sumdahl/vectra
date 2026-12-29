@@ -24,17 +24,22 @@ priv struct Measured {
     too_large: bool,
     /// The bytes of the body before it was decompressed.
     received: i64,
+    /// How much of a body with files libcurl hasn't asked for.
+    unsent: i64,
 }
 
 /// Sends with libcurl. `ca_pem` replaces the system's trusted certificates when it isn't empty.
 // ponytail: a new connection for every send. Keep one multi handle per worker when repeated sends to one host matter.
-pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock } {
+pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let ready: i32 = start_libcurl()
     defer stop_libcurl(ready)
 
+    fn check_files(request: vectra.Request) fails { vectra.SendError } { let _ = check_files(request)? }
     fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
         if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
-        let next = request.clone()
+        check(request)?
+        let files = check_files(request)?
+        let next = with_secret_boundary(request)?
         let left = std.num.max(request.timeout.ns / 1_000_000, 1)
         let spent = vectra.Timings {}
         let kept = request.cookies && !has_header(request.headers, "Cookie")
@@ -45,7 +50,7 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cook
                 let cookies = vectra.Cookies.header_for(next.url, unix_seconds())
                 if !cookies.is_empty() { sent.headers.push(vectra.Header { name: "Cookie", value: cookies }) }
             }
-            let (response, target) = exchange(sent, ca_pem, left, cancel)?
+            let (response, target) = exchange(sent, files, ca_pem, left, cancel)?
             if request.cookies { vectra.Cookies.store(next.url, response.headers, unix_seconds()) }
             left = std.num.max(left - length(response.timings).ns / 1_000_000, 1)
             spent = add_timings(spent, response.timings)
@@ -54,6 +59,8 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cook
                 return response
             }
             next = redirected(next, response.status, target)
+            // The user may have picked the files for the first host only.
+            let _ = check_files(next)?
         }
         fail .Other { message: "the server redirected more than ${MAX_REDIRECTS} times" }
     }
@@ -62,10 +69,14 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cook
 priv fn unix_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
 /// One request and its response, with the URL that the response redirects to, or an empty text.
-priv fn exchange(request: vectra.Request, ca_pem: str, ms: i64, cancel: std.tasks.CancelSource) -> (vectra.Response, str) needs { Sys } fails { vectra.SendError } {
+priv fn exchange(request: vectra.Request, files: [CheckedFile], ca_pem: str, ms: i64, cancel: std.tasks.CancelSource) -> (vectra.Response, str) needs { Sys, std.sys.Fs } fails { vectra.SendError } {
     check(request)?
+    // A redirect can take the body away. libcurl sends none with HEAD.
+    let has_files = !request.files.is_empty() && request.method != "HEAD"
+    let nothing: Vec<u8> = []
+    let body: [u8] = if has_files { nothing.view_of() } else { request.body.view_of() }
     let verify: i32 = if request.verify_tls { 1 } else { 0 }
-    let .Some(x) = Sys.open(request.method, request.url, request.body, ca_pem, ms, request.max_body, verify) else {
+    let .Some(x) = Sys.open(request.method, request.url, body, ca_pem, ms, request.max_body, verify) else {
         fail .Other { message: "libcurl couldn't prepare the request" }
     }
     defer Sys.close(x)
@@ -73,9 +84,10 @@ priv fn exchange(request: vectra.Request, ca_pem: str, ms: i64, cancel: std.task
         if Sys.add_header(x, line) != 0 { fail .Other { message: "libcurl refused a header" } }
     }
     if request.plain_http2 && request.url.starts_with("http:") && Sys.plain_http2(x) != 0 { fail .Other { message: "libcurl can't speak HTTP/2" } }
-    if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
-
-    let measured = run(x, request, cancel)?
+    let measured = if has_files { run_upload(x, request, Upload { text: request.body.clone(), files: [f.clone() for f in files] }, cancel)? } else {
+        if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
+        run(x, request, cancel)?
+    }
     let head = std.text.from_utf8_lossy(part(x, HEAD))
     let fields = parse_headers(head)
     let response = vectra.Response {
@@ -98,6 +110,26 @@ priv fn run(x: Handle, request: vectra.Request, cancel: std.tasks.CancelSource) 
         if cancel.is_cancelled() { fail .Cancelled }
         code = Sys.step(x, STEP_MS)
     }
+    finish(x, code, request)?
+}
+
+/// Like `run`, and gives libcurl the body when it asks for it.
+priv fn run_upload(x: Handle, request: vectra.Request, upload: Upload, cancel: std.tasks.CancelSource) -> Measured needs { Sys, std.sys.Fs } fails { vectra.SendError } {
+    if Sys.in_pieces(x, upload_size(upload)) != 0 { fail .Other { message: "libcurl couldn't prepare the files" } }
+    if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
+    let code = RUNNING
+    while code == RUNNING {
+        if cancel.is_cancelled() { fail .Cancelled }
+        code = Sys.step(x, STEP_MS)
+        let at = Sys.wants(x)
+        if code != RUNNING || at < 0 { continue }
+        let piece = piece_of(upload, at.to_u64())?
+        if Sys.give(x, at.to_u64(), piece) != 0 { fail .Other { message: "libcurl refused a part of the body" } }
+    }
+    finish(x, code, request)?
+}
+
+priv fn finish(x: Handle, code: i32, request: vectra.Request) -> Measured needs { Sys } fails { vectra.SendError } {
     let measured = measure(x)
     if code != 0 { fail error_of(code, measured, request, std.text.from_utf8_lossy(part(x, ERROR))) }
     measured
@@ -176,11 +208,11 @@ priv fn part(x: Handle, which: i32) -> Vec<u8> needs { Sys } {
 }
 
 priv fn measure(x: Handle) -> Measured needs { Sys } {
-    let out: [i64; 9] = [0; 9]
+    let out: [i64; 10] = [0; 10]
     Sys.result(x, mut out)
     Measured {
         status: out[0], version: out[1], dns: out[2], connect: out[3], tls: out[4], first_byte: out[5], total: out[6],
-        too_large: out[7] != 0, received: out[8],
+        too_large: out[7] != 0, received: out[8], unsent: out[9],
     }
 }
 
@@ -228,6 +260,7 @@ priv fn phase_of(m: Measured, url: str) -> vectra.Phase {
     if m.dns == 0 { return .Dns }
     if m.connect == 0 { return .Connect }
     if m.tls == 0 && url.starts_with("https:") { return .Tls }
+    if m.unsent > 0 { return .Upload }
     if m.first_byte == 0 { return .Wait }
     .Download
 }

@@ -24,6 +24,8 @@ pub struct Tab {
     pub socket: Session = Session {},
     /// Whether the scripts may run while the request isn't in a collection. The user wrote those of a new tab.
     pub choice: ScriptChoice = .Trusted,
+    /// The files that the user allowed while the request isn't in a collection.
+    picked: Vec<vectra.PickedFile> = [],
     priv sent_with: SentWith = SentWith {},
     /// Whether the latest send left out scripts.
     priv refused_scripts: bool = false,
@@ -150,8 +152,8 @@ priv fn edit_tab(mut tab: Tab, move msg: EditorMsg) {
 }
 
 /// Sends the active tab's request, unless it is empty or already being sent.
-pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {}, inherited: vectra.Auth = .NoAuth, scripts: ScriptUse = .Nothing) needs { Sender, std.sys.Clock } {
-    send_tab(mut t.list[t.active], variables, inherited, scripts)
+pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {}, inherited: vectra.Auth = .NoAuth, scripts: ScriptUse = .Nothing, files: vectra.FileUse = .Refused) needs { Sender, std.sys.Clock } {
+    send_tab(mut t.list[t.active], variables, inherited, scripts, files)
 }
 
 /// Whether Send does something.
@@ -164,7 +166,7 @@ pub fn Tab.is_for_socket(tab: Tab, variables: vectra.Variables) -> bool {
     vectra.is_socket_url(variables.fill(std.text.trim(tab.request.url.value)).text)
 }
 
-priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, scripts: ScriptUse) needs { Sender, std.sys.Clock } {
+priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, scripts: ScriptUse, files: vectra.FileUse) needs { Sender, std.sys.Clock } {
     if !tab.can_send() { return }
     if curl_problem(tab.request.url.value) is .Some(problem) {
         tab.fail_before_sending(problem)
@@ -172,6 +174,7 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
     }
     let saved = tab.request.saved()
     let prepared = saved.prepare(variables, inherited)
+    prepared.request.file_use = files.clone()
     // A script can still set what is missing.
     if !(scripts is .Run { .. }) && problem_before_sending(prepared) is .Some(problem) {
         tab.fail_before_sending(problem)
@@ -190,7 +193,7 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
     let started = match scripts {
         .Run { around, sent_with } => {
             tab.sent_with = sent_with.clone()
-            Sender.start_scripted(vectra.ScriptedRequest { saved, around: around.clone(), variables: variables.clone() })
+            Sender.start_scripted(vectra.ScriptedRequest { saved, around: around.clone(), variables: variables.clone() }, files)
         }
         .Nothing | .Refused => Sender.start(prepared.request)
     }
@@ -299,7 +302,7 @@ priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendErr
         }
         .Err(error) => {
             let url = if tab.exchange is .Sending { url, .. } { url.clone() } else { "" }
-            tab.exchange = .Failed { problem: problem_of(error, url) }
+            tab.exchange = if error is .FilesNotPicked { files } { .AskingFiles { files: files.clone() } } else { .Failed { problem: problem_of(error, url) } }
             tab.viewer.close()
             tab.viewer = vectra_app.viewer.Viewer {}
             tab.response = ResponseView {}

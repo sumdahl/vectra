@@ -1,0 +1,245 @@
+/// Bodies with files: which files may be read, and what arrives.
+namespace vectra.curl
+
+priv fn uploading(url: str, files: [vectra.BodyFile], folder: str, picked: [vectra.PickedFile]) -> vectra.Request {
+    vectra.Request { method: "POST", url: url.clone(), files: files.to_vec(), file_use: .Picked { folder: folder.clone(), home: "${folder}/home", files: picked.to_vec() } }
+}
+
+priv fn one(path: str, folder: str, picked: [vectra.PickedFile] = []) -> vectra.Request { uploading("https://a.test/up", [vectra.BodyFile { path: path.clone(), at: 0 }], folder, picked) }
+
+/// Why the file can't be sent, or an empty text.
+priv fn why_not(request: vectra.Request) -> str needs { std.sys.Fs } {
+    match try check_files(request) {
+        .Ok(_) => ""
+        .Err(.FilesNotPicked { files }) => "ask ${files[0].file.real} ${files[0].changed}"
+        .Err(.BadFile { problem, .. }) => problem.message()
+        .Err(_) => "other"
+    }
+}
+
+test "only a file that was picked for this host is read, and only while it is the same" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$top/work/in")?
+        std.sys.Fs.make_dir_all("$top/work/home")?
+        let work = "$top/work"
+        for name in ["work/in/a", "work/home/b", "secret"] { std.sys.write_text("$top/$name", "one")? }
+        // Nothing is read without a decision.
+        assert why_not(vectra.Request { url: "https://a.test/", files: [vectra.BodyFile { path: "in/a", at: 0 }] }) == vectra.BodyFileProblem.message(.NotAllowed)
+        for (path, real) in [("in/a", "$work/in/a"), ("$work/in/a", "$work/in/a"), ("in/../in/a", "$work/in/a"), ("~/b", "$work/home/b"), ("../secret", "$top/secret")] {
+            assert why_not(one(path, work)) == "ask ${real} false"
+        }
+        let picked = pick_file("in/a", work, "")?
+        assert why_not(one("in/a", work, [picked.clone()])).is_empty() && why_not(one("../work/in/a", work, [picked.clone()])).is_empty()
+        assert why_not(one("../secret", work, [picked.clone()])) == "ask $top/secret false"
+        let here = vectra.PickedFile { to: "https://a.test:443", ..picked.clone() }
+        assert why_not(one("in/a", work, [here.clone()])).is_empty()
+        let elsewhere = vectra.PickedFile { to: "https://b.test:443", ..picked.clone() }
+        assert why_not(one("in/a", work, [elsewhere])) == "ask $work/in/a false"
+        std.sys.write_text("$work/in/a", "longer")?
+        assert why_not(one("in/a", work, [here])) == "ask $work/in/a true"
+        assert why_not(one("in/none", work)) == vectra.BodyFileProblem.message(.NotFound)
+        assert why_not(one("in", work)) == vectra.BodyFileProblem.message(.NotAFile)
+        assert why_not(one("in/a", "")) == vectra.BodyFileProblem.message(.NoFolder)
+    }
+}
+
+test "a link shows the file that it leads to, and a device isn't opened" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$top/work")?
+        std.sys.Fs.make_dir_all("$top/keys")?
+        std.sys.write_text("$top/keys/id", "secret")?
+        std.sys.write_text("$top/work/photo.png", "image")?
+        let picked = pick_file("photo.png", "$top/work", "")?
+        std.sys.Fs.symlink("$top/keys/id", "$top/work/cat.png")?
+        std.sys.Fs.symlink("$top/keys", "$top/work/images")?
+        for path in ["cat.png", "images/id"] { assert why_not(one(path, "$top/work", [picked.clone()])) == "ask $top/keys/id false" }
+        // A link in the place of a file that was picked.
+        std.sys.Fs.remove("$top/work/photo.png")?
+        std.sys.Fs.symlink("$top/keys/id", "$top/work/photo.png")?
+        assert why_not(one("photo.png", "$top/work", [picked])) == "ask $top/keys/id false"
+        for device in ["/dev/zero", "/dev/stdin", "/dev/tty"] { assert !why_not(one(device, "/")).is_empty() && !why_not(one(device, "/")).starts_with("ask") }
+    }
+}
+
+test "a file that changes after it was checked isn't read any further" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = std.sys.Fs.resolve(dir.path())?
+        let out = std.bytes.Bytes.new()
+        for how in ["longer", "same time", "link"] {
+            if std.os.windows() && how != "longer" { continue }
+            std.sys.write_text("$top/a", "0123456789")?
+            let file = look_at("a", 0, top, "")?
+            read_from(file, 0, 4, mut out)?
+            match how {
+                "longer" => std.sys.write_text("$top/a", "0123456789a")?
+                "same time" => {
+                    std.sys.write_text("$top/a", "9876543210")?
+                    std.sys.Fs.set_times("$top/a", .Omit, .At { value: file.stat.modified })?
+                }
+                _ => {
+                    std.sys.Fs.rename("$top/a", "$top/b")?
+                    std.sys.Fs.symlink("$top/b", "$top/a")?
+                }
+            }
+            assert (try read_from(file, 4, 4, mut out)).is_err()
+        }
+        assert out.len() == 12
+    }
+}
+
+test "pieces that start anywhere join to the text with its files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = std.sys.Fs.resolve(dir.path())?
+        let large = Vec.filled<u8>(PIECE * 2 + 17, 'x')
+        for i in 0..large.len() { large[i] = (i % 251).to_u8() }
+        std.sys.Fs.write("$top/large", large)?
+        std.sys.write_text("$top/small", "small")?
+        std.sys.write_text("$top/empty", "")?
+        let files: Vec<CheckedFile> = []
+        for (name, at) in [("empty", 0u64), ("small", 0u64), ("large", 3u64), ("small", 3u64), ("empty", 5u64), ("small", 8u64)] { files.push(look_at(name, at, top, "")?) }
+        let upload = Upload { text: b"abcdefgh".to_vec(), files }
+        let whole = b"smallabc".to_vec()
+        whole.push_bytes(large)
+        whole.push_bytes(b"smalldefghsmall")
+        assert upload_size(upload) == whole.len()
+        let starts: Vec<u64> = [i for i in 0..12]
+        starts.append_cloned([8 + PIECE - 1, 8 + PIECE, large.len() + 7, large.len() + 8])
+        for i in 0..17u64 { starts.push(whole.len() - i) }
+        for start in starts {
+            let at = start
+            while at < whole.len() {
+                let piece = piece_of(upload, at)?
+                assert piece.len() > 0 && piece.len() <= PIECE + upload.text.len()
+                assert piece.view_of() == whole[at..at + piece.len()]
+                at += piece.len()
+            }
+            assert at == whole.len()
+        }
+    }
+}
+
+test "a form gets a boundary that can't be guessed, in every place and of the same length" {
+    provide { std.sys.Host } {
+        let b = "vectra-form-${std.text.repeat("0", 32)}"
+        let request = vectra.Request { url: "", body: std.bytes.of_str("--$b\r\n\r\n\r\n--$b--"), form_boundary: b.clone(), headers: [vectra.Header { name: "Content-Type", value: "multipart/form-data; boundary=$b" }] }
+        let next = with_secret_boundary(request)?
+        let new = next.form_boundary.clone()
+        assert new.len() == b.len() && new != with_secret_boundary(request)?.form_boundary
+        assert next.body == std.bytes.of_str("--$new\r\n\r\n\r\n--$new--") && next.headers[0].value.ends_with("boundary=$new")
+    }
+}
+
+@derive(std.Json)
+priv struct Received { method: str, length: i64, parts: Vec<ReceivedPart> }
+
+@derive(std.Eq, std.Json)
+priv struct ReceivedPart { name: str = "", file: str = "", r#type: str, size: u64, sha256: str }
+
+priv fn received(r: vectra.Response) -> Received fails { std.json.Bad } { std.json.decode<Received>(std.text.from_utf8_lossy(r.body))? }
+
+/// A form with a text and the file, as `prepare` makes it.
+priv fn form_with(path: str, url: str, picked: vectra.PickedFile) -> vectra.Request {
+    let saved = vectra.SavedRequest { method: "POST", url: url.clone(), body: .Form { fields: [
+        vectra.FormField { name: "a", value: .Text { text: "é" } }, vectra.FormField { name: "f", value: .File { path: path.clone() } }
+    ] } }
+    let request = saved.prepare(vectra.Variables {}, .NoAuth).request
+    request.file_use = .Picked { folder: "", home: "", files: [picked.clone()] }
+    request
+}
+
+@tag("network")
+test "files arrive whole over HTTP/1.1 and HTTP/2, also after a redirect that sends them again" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        let bases = [at.http.clone(), at.https.clone()]
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/a.png"
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            for size in [0u64, 1, PIECE, PIECE * 12 + 5] {
+                let content = Vec.filled<u8>(size, 0)
+                for i in 0..size { content[i] = (i * 7 % 253).to_u8() }
+                std.sys.Fs.write(path, content)?
+                let hash = std.enc.hex_32(std.crypto.sha256(content))
+                let picked = pick_file(path, "", "")?
+                for base in bases {
+                    for url in ["$base/vectra/upload", "$base/redirect-to?status_code=307&url=$base/vectra/upload"] {
+                        let form = received(send(form_with(path, url, picked))?)?
+                        assert form.method == "POST" && form.parts.len() == 2 && form.parts[0].size == 2
+                        assert form.parts[1] == ReceivedPart { name: "f", file: "a.png", r#type: "image/png", size, sha256: hash.clone() }
+                        let whole = uploading(url, [vectra.BodyFile { path: path.clone(), at: 0 }], "", [picked.clone()])
+                        whole.method = "PUT"
+                        whole.follow_redirects = true
+                        let binary = received(send(whole)?)?
+                        assert binary.method == "PUT" && binary.length == size.to_i64() && binary.parts[0].sha256 == hash
+                    }
+                    // This one becomes a GET, without the file.
+                    let seen = received(send(form_with(path, "$base/redirect-to?status_code=302&url=$base/vectra/upload", picked))?)?
+                    assert seen.method == "GET" && seen.length == 0
+                }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a redirect to another host doesn't get a file that was allowed for the first one" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/a"
+        std.sys.write_text(path, "hi")?
+        let first = vectra.PickedFile { to: origin_of(at.http), ..pick_file(path, "", "")? }
+        let second = vectra.PickedFile { to: origin_of(at.https), ..first.clone() }
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let url = "${at.http}/redirect-to?status_code=307&url=${at.https}/vectra/upload"
+            assert (try send(form_with(path, url, first))).err() is .Some(.FilesNotPicked { files }) && files[0].file == second
+            let both = form_with(path, url, first)
+            both.file_use = .Picked { folder: "", home: "", files: [first, second] }
+            assert send(both)?.status == 200
+        } }
+    }
+}
+
+@tag("network")
+test "an upload that stands still can be cancelled, and a timeout says that it was sending" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/a"
+        std.sys.Fs.write(path, Vec.filled<u8>(30_000_000, 1))?
+        let picked = pick_file(path, "", "")?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            for base in [at.http.clone(), at.https.clone()] {
+                let request = uploading("$base/vectra/upload/stall", [vectra.BodyFile { path: path.clone(), at: 0 }], "", [picked.clone()])
+                let short = request.clone()
+                short.timeout = std.time.millis(400)
+                assert (try send(short)) is .Err(.TimedOut { phase: .Upload })
+                let cancel = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move cancel)
+                let (result, waited) = scope {
+                    let sending = fork { vectra.Transport.send(request, cancel)? }
+                    let _ = cancel.token().wait_timeout(300_000_000)
+                    let started = std.sys.Clock.now()
+                    cancel.cancel()
+                    let result = sending.join()
+                    (move result, std.sys.Clock.now() - started)
+                }
+                assert result is .Err(.Cancelled) && waited < 100_000_000
+            }
+        } }
+    }
+}

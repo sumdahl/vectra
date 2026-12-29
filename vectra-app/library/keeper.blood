@@ -9,8 +9,9 @@ pub enum DiskJob {
     Resume,
     /// Makes the folder when it is missing, loads it, and remembers it for the next start.
     Load { path: str },
-    /// `trusted` is whether its scripts may run. Once they are on the disk, that is remembered for the next start.
-    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool },
+    /// `trusted` is whether its scripts may run, and `picked` the files that it may send. Once it is on the disk, both are remembered for
+    /// the next start.
+    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool, picked: Vec<vectra.PickedFile> },
     /// `screen` is the variables screen that asked, if one did.
     SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment },
     Delete { workspace: str, on_disk: vectra.OnDisk },
@@ -27,8 +28,8 @@ pub enum DiskJob {
 
 pub enum DiskResult {
     NoWorkspace,
-    /// `trusted` is, for each collection, whether its scripts may run.
-    Loaded { path: str, workspace: vectra.Workspace, trusted: Vec<bool> },
+    /// `trusted` is what each collection may do.
+    Loaded { path: str, workspace: vectra.Workspace, trusted: Vec<Trusted> },
     CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
     EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
@@ -94,13 +95,13 @@ priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { v
             if result is .Loaded { .. } { remember(remembered, path) }
             result
         }
-        .SaveCollection { workspace, id, saved, trusted } => {
+        .SaveCollection { workspace, id, saved, trusted, picked } => {
             let before = saved.on_disk.path.clone()
             let error = (try vectra.Collections.save_collection(workspace, mut saved)).err()
             if error.is_none() {
                 let file = trust_file(remembered)
-                if before != saved.on_disk.path { record_trust(file, workspace, before, .None) }
-                record_trust(file, workspace, saved.on_disk.path, if trusted { .Some(scripts_hash(saved.collection)) } else { .None })
+                if before != saved.on_disk.path { record_trust(file, workspace, before, .None, []) }
+                record_trust(file, workspace, saved.on_disk.path, if trusted { .Some(scripts_hash(saved.collection)) } else { .None }, picked)
             }
             .CollectionSaved { id, on_disk: saved.on_disk.clone(), error: store_reason(error) }
         }
@@ -111,7 +112,7 @@ priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { v
         .Delete { workspace, on_disk } => {
             let path = on_disk.path.clone()
             vectra.Collections.delete(workspace, mut on_disk) catch { e => return .Failed { title: "Couldn't delete ${on_disk.name}", reason: store_text(e) } }
-            record_trust(trust_file(remembered), workspace, path, .None)
+            record_trust(trust_file(remembered), workspace, path, .None, [])
             .Deleted
         }
         .Import { path } => import_file(path)

@@ -215,6 +215,7 @@ priv fn choose_and_send(mut s: State, tab: TabId, choice: ScriptChoice, send: bo
 
 priv fn save_as(mut s: State, tab: TabId, name: str, parent: Option<NodeId>) needs { Keeper } {
     let .Some(i) = s.tabs.all().find_index({ t => t.id == tab }) else { return }
+    s.tabs.list[i].request.shorten_paths(s.library.path, s.home)
     let request = s.tabs.list[i].request.saved()
     request.name = name.clone()
     let folder = match parent {
@@ -222,6 +223,8 @@ priv fn save_as(mut s: State, tab: TabId, name: str, parent: Option<NodeId>) nee
         .None => s.library.add_collection(vectra.Folder { name: "My collection" })
     }
     if s.tabs.list[i].choice != .Trusted && !request.scripts.is_empty() && s.library.home_of(folder) is .Some(home) { s.library.distrust(home) }
+    if s.library.home_of(folder) is .Some(home) { add_picked(mut s.library.collections[home].picked, s.tabs.list[i].picked) }
+    s.tabs.list[i].picked = []
     let id = s.library.add_item(folder, .Request { request })
     s.tabs.list[i].node = .Some(id)
     s.tabs.rename_node(id, name)
@@ -243,6 +246,7 @@ fn save_tab(mut s: State) needs { Keeper } {
     }
     let tab = s.tabs.active_index()
     if s.tabs.list[tab].node is .Some(id) {
+        s.tabs.list[tab].request.shorten_paths(s.library.path, s.home)
         let request = s.tabs.list[tab].request.saved()
         s.library.change(id, .Replace { request })
     } else {

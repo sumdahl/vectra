@@ -6,7 +6,7 @@ fn draw_table(t: Table, name: str, look: Look, mut v: ui.View<TableMsg>, fixed: 
     v.col("rows", ui.Box { gap: 4.0 }) { mut v =>
         for i in 0..t.rows.len() {
             if fixed && i + 1 == t.rows.len() { break }
-            draw_row(t.rows[i], name, i + 1 == t.rows.len(), t.secrets, t.reveal, look, mut v, fixed)
+            draw_row(t.rows[i], name, i + 1 == t.rows.len(), t.secrets, t.files, t.reveal, look, mut v, fixed)
         }
         if t.secrets && t.rows.find_index({ r => r.secret }).is_some() {
             ui.kit.button(mut v, "reveal", if t.reveal { "Hide secret values" } else { "Show secret values" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
@@ -14,7 +14,7 @@ fn draw_table(t: Table, name: str, look: Look, mut v: ui.View<TableMsg>, fixed: 
     }
 }
 
-priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, reveal: bool, look: Look, mut v: ui.View<TableMsg>, fixed: bool) {
+priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, files: bool, reveal: bool, look: Look, mut v: ui.View<TableMsg>, fixed: bool) {
     let id = row.id
     let dim = v.style(ui.Style { opacity: if row.enabled { 1.0 } else { 0.45 } })
     v.row_ix(id, ui.Box { gap: 4.0, align: .Center }) { mut v =>
@@ -37,7 +37,7 @@ priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, reveal:
                     // Always the same length, so that it says nothing about the secret.
                     v.text_box("hidden", "••••••••", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: body_font() }))
                 } else {
-                    text_input(mut v, "field", if fixed { "Value of ${row.key.value}" } else { "Value" }, row.value, look.theme,
+                    text_input(mut v, "field", if fixed { "Value of ${row.key.value}" } else if row.file { "Path of the file" } else { "Value" }, row.value, look.theme,
                         |move change| .Edit { row: id, column: .Value, change: move change })
                     if !is_last && !fixed { move_keys(id, mut v) }
                 }
@@ -47,6 +47,14 @@ priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, reveal:
                     if !is_last {
                         tick_box(mut v, "box", "${row.key.value} is secret", row.secret, look, .ToggleSecret { row: id })
                         v.text("label", "Secret", v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
+                    }
+                }
+            }
+            if files {
+                v.row("file", ui.Box { w: .Fixed(56.0), gap: 4.0, align: .Center }) { mut v =>
+                    if !is_last {
+                        tick_box(mut v, "box", "${row.key.value} is a file", row.file, look, .ToggleFile { row: id })
+                        v.text("label", "File", v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
                     }
                 }
             }

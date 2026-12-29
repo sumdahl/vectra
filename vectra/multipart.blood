@@ -8,22 +8,26 @@ priv struct MultipartPart {
     file_name: Option<str> = .None,
     content_type: Option<str> = .None,
     content: Vec<u8> = [],
+    /// The path of a file whose content follows `content`.
+    file: Option<str> = .None,
 }
 
 /// A body and the `Content-Type` that goes with it.
 @derive(std.Eq)
-priv struct MultipartBody { content_type: str, body: Vec<u8> }
+priv struct MultipartBody { content_type: str, body: Vec<u8>, files: Vec<BodyFile> = [], boundary: str }
 
 /// Writes `parts` in order. The boundary is the first of a fixed series that no part contains, so the same parts always give
-/// the same bytes.
+/// the same bytes. What is in a file isn't known here, so with files it is long enough to be replaced by a random one.
 priv fn write_multipart(parts: Vec<MultipartPart>) -> MultipartBody {
     let n: u64 = 0
-    let boundary = "vectra-form-0"
+    let start = if parts.any({ p => p.file.is_some() }) { "vectra-form-${std.text.repeat("0", 31)}" } else { "vectra-form-" }
+    let boundary = "${start}0"
     while contains_boundary(parts, boundary) {
         n += 1
-        boundary = "vectra-form-$n"
+        boundary = "${start}${n}"
     }
     let out = std.bytes.Bytes.new()
+    let files: Vec<BodyFile> = []
     for part in parts {
         out.push_str("--${boundary}\r\nContent-Disposition: form-data; name=\"${quoted_parameter(part.name)}\"")
         if part.file_name is .Some(name) { out.push_str("; filename=\"${quoted_parameter(name)}\"") }
@@ -33,10 +37,11 @@ priv fn write_multipart(parts: Vec<MultipartPart>) -> MultipartBody {
         }
         out.push_str("\r\n\r\n")
         out.push_bytes(part.content)
+        if part.file is .Some(path) { files.push(BodyFile { path: path.clone(), at: out.len() }) }
         out.push_str("\r\n")
     }
     out.push_str("--${boundary}--\r\n")
-    MultipartBody { content_type: "multipart/form-data; boundary=${boundary}", body: out.into_vec() }
+    MultipartBody { content_type: "multipart/form-data; boundary=${boundary}", body: out.into_vec(), files, boundary }
 }
 
 priv fn contains_boundary(parts: Vec<MultipartPart>, boundary: str) -> bool {

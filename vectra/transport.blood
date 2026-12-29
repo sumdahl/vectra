@@ -12,6 +12,13 @@ pub struct Request {
     pub url: str,
     pub headers: Vec<Header> = [],
     pub body: Vec<u8> = [],
+    /// Files whose content is put into `body` while it is sent, in the order of their places.
+    pub files: Vec<BodyFile> = [],
+    /// What separates the parts of a form that has files. A file could hold it, so whoever sends replaces it by a random text of the same
+    /// length.
+    pub form_boundary: str = "",
+    /// Whether `files` may be read.
+    pub file_use: FileUse = .Refused,
     /// How long the whole exchange may take.
     pub timeout: std.time.Duration = std.time.seconds(30),
     /// The largest body to accept, in bytes, after decompression.
@@ -61,7 +68,7 @@ pub struct Response {
 
 /// What a send was doing.
 @derive(Copy, std.Eq, std.Show)
-pub enum Phase { Dns, Connect, Tls, Wait, Download }
+pub enum Phase { Dns, Connect, Tls, Upload, Wait, Download }
 
 /// Why there is no response.
 @derive(std.Eq, std.Show)
@@ -75,6 +82,10 @@ pub enum SendError {
     TimedOut { phase: Phase },
     BodyTooLarge { limit: u64 },
     Cancelled,
+    /// The user has to pick these files first. None was sent to the host that they name, but an earlier one may have redirected there.
+    FilesNotPicked { files: Vec<AskedFile> },
+    /// `path` is as the request has it.
+    BadFile { path: str, problem: BodyFileProblem },
     Other { message: str },
 }
 
@@ -82,4 +93,6 @@ pub enum SendError {
 pub shareable service Transport {
     /// Sends `request` and waits for the whole response. Cancelling `cancel` from another thread ends the wait.
     fn send(request: Request, cancel: std.tasks.CancelSource) -> Response fails { SendError };
+    /// Fails if `send` would fail because of a file. For what has to happen before a send, such as its scripts.
+    fn check_files(request: Request) fails { SendError };
 }

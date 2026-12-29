@@ -1,5 +1,5 @@
-/// Which collections may run their scripts. A list outside every workspace says so, with a hash of the scripts, so that a collection
-/// can't trust itself and trust ends when a script changes outside Vectra.
+/// Which collections may run their scripts, and which files each of them may send. A list outside every workspace says so, with a hash of
+/// the scripts, so that a collection can't trust itself and trust ends when a script changes outside Vectra.
 namespace vectra_app
 
 @derive(Copy, Eq, Show)
@@ -17,33 +17,38 @@ priv const MAX_TRUST_FILE: u64 = 4_194_304
 @derive(std.Json)
 priv struct TrustList { collections: Vec<TrustedCollection> }
 
-/// `folder` is the full path of the collection.
-@derive(std.Json)
-priv struct TrustedCollection { folder: str, scripts: str }
+/// `folder` is the full path of the collection. `scripts` is empty when they aren't trusted.
+@derive(Eq, std.Json)
+priv struct TrustedCollection { folder: str, scripts: str, files: Vec<vectra.PickedFile> = [] }
+
+/// What a collection may do.
+@derive(Eq)
+pub struct Trusted { pub scripts: bool = false, pub files: Vec<vectra.PickedFile> = [] }
 
 /// The list lies beside the file that remembers the workspace.
 fn trust_file(remembered: str) -> str { std.path.join(std.path.parent(remembered) ?? "", "trusted-scripts.json") }
 
-/// Whether each collection has exactly the scripts that the user trusted. Without a readable list, none has.
-fn trusted_now(file: str, workspace: str, collections: [vectra.SavedCollection]) -> Vec<bool> needs { std.sys.Fs } {
+/// What the user allowed each collection. Its scripts have to be exactly those that were trusted. Without a readable list, nothing is.
+fn trusted_now(file: str, workspace: str, collections: [vectra.SavedCollection]) -> Vec<Trusted> needs { std.sys.Fs } {
     let list = read_trust(file, workspace)
     [match full_path_of(workspace, c.on_disk.path) {
-        .Some(folder) => list.collections.any({ t => t.folder == folder && t.scripts == scripts_hash(c.collection) })
-        .None => false
+        .Some(folder) => match list.collections.find_index({ t => t.folder == folder }) {
+            .Some(i) => Trusted { scripts: list.collections[i].scripts == scripts_hash(c.collection), files: list.collections[i].files.clone() }
+            .None => Trusted {}
+        }
+        .None => Trusted {}
     } for c in collections]
 }
 
-/// Trusts the scripts of the collection at `path`, or none when `scripts` is `.None`. Without the list the user is only asked again, so a
+/// Trusts the scripts of the collection at `path`, or none when `scripts` is `.None`, and lets it send `files`. Without the list the user is only asked again, so a
 /// failure isn't reported.
-fn record_trust(file: str, workspace: str, path: str, scripts: Option<str>) needs { std.sys.Fs } {
+fn record_trust(file: str, workspace: str, path: str, scripts: Option<str>, files: [vectra.PickedFile]) needs { std.sys.Fs } {
     let .Some(folder) = full_path_of(workspace, path) else { return }
     let list = read_trust(file, workspace)
-    let new: Vec<TrustedCollection> = [TrustedCollection { folder: t.folder.clone(), scripts: t.scripts.clone() } for t in list.collections if t.folder != folder]
-    if scripts is .None && new.len() == list.collections.len() { return }
-    if scripts is .Some(hash) {
-        if list.collections.any({ t => t.folder == folder && t.scripts == hash }) { return }
-        new.push(TrustedCollection { folder, scripts: hash.clone() })
-    }
+    let new = [t.clone() for t in list.collections if t.folder != folder]
+    if scripts.is_some() || files.len() > 0 { new.push(TrustedCollection { folder, scripts: scripts.clone() ?? "", files: files.to_vec() }) }
+    if new.len() == list.collections.len() && new.all({ t => list.collections.contains(t) }) { return }
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "") ?? ()
     let _ = (try write_private(file, std.json.encode(TrustList { collections: new }))).ok()
 }
 
@@ -132,6 +137,50 @@ fn State.choose(mut s: State, tab: TabId, choice: ScriptChoice) needs { Keeper }
         if (old is .Trusted) != (choice is .Trusted) { s.library.save(i) }
     } else {
         s.tabs.list[at].choice = choice
+    }
+}
+
+/// The files that a tab may send. As with scripts, the collection decides, or the tab outside of one.
+fn State.files_of(s: State, tab: Tab) -> vectra.FileUse {
+    let picked = if tab.node is .Some(id) && s.library.home_of(id) is .Some(i) { s.library.collections[i].picked } else { tab.picked }
+    .Picked { folder: s.library.path.clone(), home: s.home.clone(), files: picked.clone() }
+}
+
+/// Allows the files that the active tab asks about, exactly as they were shown.
+fn allow_files(mut s: State) needs { Keeper } {
+    let at = s.tabs.active_index()
+    let files: Vec<vectra.PickedFile> = if s.tabs.list[at].exchange is .AskingFiles { files } { [f.file.clone() for f in files] } else { return }
+    if s.tabs.list[at].node is .Some(id) && s.library.home_of(id) is .Some(i) {
+        add_picked(mut s.library.collections[i].picked, files)
+        s.library.save(i)
+    } else { add_picked(mut s.tabs.list[at].picked, files) }
+}
+
+/// Adds files, each in place of an older version for the same host.
+fn add_picked(mut picked: Vec<vectra.PickedFile>, files: [vectra.PickedFile]) {
+    for f in files {
+        picked.retain({ p => p.real != f.real || p.to != f.to })
+        picked.push(f.clone())
+    }
+}
+
+/// The files that a send waits for, by their real paths, and who would get them.
+fn draw_asked_files(files: [vectra.AskedFile], look: Look, mut v: ui.View<Msg>) {
+    let p = Palette.of(look.theme)
+    if files.len() == 0 { return }
+    // All of it scrolls, so that the button can be reached in a low window, after the files.
+    v.scroll("asking", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+        ui.kit.callout(mut v, "why", .Warn, "Send ${if files.len() == 1 { "this file" } else { "these ${files.len()} files" }} to ${shown_path(files[0].file.to)}?",
+            "Vectra sends a file only after you allowed it for this collection and host, because a request that came from somebody else can name any file.", look.theme)
+        for i in 0..files.len() {
+            let f = files[i]
+            v.col_ix(i, ui.Box { gap: SPACING_1 }) { mut v =>
+                v.text_box("path", shown_path(f.file.real), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
+                let changed = if f.changed { ". It changed since you allowed it" } else { "" }
+                v.text_box("about", "${size_text(f.file.size)}${changed}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+            }
+        }
+        v.row("actions", ui.Box {}) { mut v => ui.kit.button(mut v, "allow", "Allow and send", ui.kit.ButtonStyle { kind: .Primary }, look.theme, .AllowFiles) }
     }
 }
 

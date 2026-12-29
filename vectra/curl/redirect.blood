@@ -19,6 +19,7 @@ priv fn redirected(request: vectra.Request, status: u16, target: str) -> vectra.
     if to_get {
         next.method = "GET"
         next.body = []
+        next.files = []
         next.headers = [h.clone() for h in next.headers if !h.name.lower().starts_with("content-")]
     }
     next
