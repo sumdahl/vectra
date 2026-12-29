@@ -48,3 +48,32 @@ test "closing the window during stalled sends takes less than a second" {
         } }
     }
 }
+
+/// `scripts/budgets/send.py` reads these times.
+@tag("budget")
+test "time from Send to the result in the window" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        let runs = std.num.parse_u64(std.sys.Env.var("VECTRA_RUNS") ?? "10")?
+        provide { vectra.curl.Transport.Curl("") } { provide { Sender.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                defer { SendWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                let never = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move never)
+                for _ in 0..runs {
+                    let started = std.sys.Clock.now()
+                    send_to(mut d, "${http}/get")
+                    while d.state.exchange is .Sending { .. } {
+                        let _ = never.token().wait_timeout(LOOK_EVERY.ns.to_u64())
+                        tell(mut d, .Look)
+                    }
+                    let took = std.sys.Clock.now() - started
+                    assert d.state.exchange is .Done { .. }
+                    std.sys.Stdio.eprintln("send-ns ${took}")
+                }
+            }
+        } }
+    }
+}

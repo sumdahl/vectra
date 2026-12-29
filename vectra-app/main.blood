@@ -14,8 +14,10 @@ macOS and Windows: update the graphics driver and the system.
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.curl.Sys } {
+        let started = std.sys.Clock.now()
         provide { vectra.curl.Transport.Curl("") } {
             provide { Sender.Threads } {
+                report_startup(started)
                 let status = scope {
                     let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
                     let status = open_window()
@@ -32,4 +34,11 @@ pub fn main() -> u8 {
 
 priv fn open_window() -> u8 needs { ui.WindowHost, Sender, std.sys.Clock } {
     ui.app.run("Vectra", WIDTH, HEIGHT, State {}, draw, |mut s, move msg, mut cmds| { on(mut s, move msg, mut cmds) })
+}
+
+/// Tells `scripts/budgets.py` how long the program took before opening its window.
+priv fn report_startup(started: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("VECTRA_STARTUP") is .Some(_) {
+        std.sys.Stdio.eprintln("startup-ms ${(std.sys.Clock.now() - started) / 1_000_000}")
+    }
 }
