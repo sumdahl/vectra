@@ -343,3 +343,54 @@ test "the GraphQL editor and the schema are drawn" {
         save_response(response, "graphql-errors-narrow", .Light, 640.0, 800.0, { mut tab => tab.viewer = vectra_app.viewer.Viewer.prepared(body.clone(), "application/json", true) })?
     }
 }
+
+/// A request with both scripts, in its Scripts section.
+priv fn with_scripts() -> State {
+    let state = with_body("{\n  \"id\": 7\n}", true)
+    let i = state.tabs.active
+    state.tabs.list[i].request = RequestEditor.open(vectra.SavedRequest {
+        method: "POST", url: "https://api.example.com/items/1", scripts: vectra.Scripts {
+            pre_request: "const now = Date.now();\npm.request.headers.add({ key: 'X-Time', value: `$${now}` });\n"
+            post_response: "pm.test('status is 200', () => {\n  pm.response.to.have.status(200);\n});\n"
+        }
+    })
+    state.tabs.edit(.Show(.Scripts))
+    state
+}
+
+@tag("screens")
+test "scripts, the question about them, and their results are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let step = vectra.RunStep { path: "", iteration: 1 }
+        step.tests = [
+            vectra.ScriptTest { name: "has an id", passed: true, skipped: false, message: "" }
+            vectra.ScriptTest { name: "status is 200", passed: false, skipped: false, message: "expected response to have status 200 but got 500" }
+            vectra.ScriptTest { name: "is fast", passed: true, skipped: true, message: "" }
+        ]
+        step.logs = [vectra.ScriptLog { level: "log", text: "id is 7" }, vectra.ScriptLog { level: "warn", text: "hidden \u{202e} mark" }]
+        let changed = [vectra.VariableChange { scope: .Environment, name: "token", value: .Some("x") }]
+        for (theme, end, w, h) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32, 800.0f32), (ui.tokens.Theme.Light, "light", 1000.0f32, 700.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32, 480.0f32)] {
+            for name in ["editor", "ask", "results", "failed"] {
+                let state = with_scripts()
+                state.look.theme = theme
+                let i = state.tabs.active
+                match name {
+                    "editor" => if end == "light" { state.tabs.edit(.ShowScript(.PostResponse)) } else { state.tabs.list[i].choice = .NotAsked }
+                    "ask" => ask_trust(mut state, true)
+                    "results" => {
+                        state.tabs.list[i].response.part = .Tests
+                        state.tabs.list[i].response.cookie_count = 12
+                        let headers = [header("X-H${n}", "v") for n in 0..14u64]
+                        state.tabs.list[i].exchange = .Done { response: completed(vectra.Response { status: 200, headers }) }
+                        state.tabs.list[i].response.show_report(report_of(step, "", changed))
+                    }
+                    _ => {
+                        state.tabs.list[i].exchange = .Failed { problem: Problem { title: "The request wasn't sent", help: "a pre-request script failed in line 3: TypeError: x is not a function" } }
+                        state.tabs.list[i].response.show_report(report_of(vectra.RunStep { logs: step.logs.clone(), path: "", iteration: 1 }, "a pre-request script failed in line 3: TypeError: x is not a function", []))
+                    }
+                }
+                save_screen(move state, "scripts-${name}-${end}", w, h)?
+            }
+        }
+    }
+}

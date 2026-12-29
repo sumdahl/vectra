@@ -35,13 +35,15 @@ pub fn Node.of_folder(folder: vectra.Folder, mut ids: NodeIds) -> Node {
 pub fn Node.to_folder(n: Node) -> vectra.Folder {
     let .Folder { folder } = n.kind else { return vectra.Folder {} }
     let whole = folder.clone()
-    for child in n.children {
-        whole.items.push(match child.kind {
-            .Folder { .. } => vectra.Item.Folder { folder: child.to_folder() }
-            .Request { request } => vectra.Item.Request { request: request.clone() }
-        })
-    }
+    for child in n.children { whole.items.push(item_of(child)) }
     whole
+}
+
+fn item_of(n: Node) -> vectra.Item {
+    match n.kind {
+        .Folder { .. } => .Folder { folder: n.to_folder() }
+        .Request { request } => .Request { request: request.clone() }
+    }
 }
 
 /// The folders on the way to `path`, each with only the next one in it. Copying the whole collection would slow each send.

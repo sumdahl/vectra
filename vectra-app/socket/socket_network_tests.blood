@@ -21,7 +21,7 @@ priv fn wait_for_count(count: str) -> bool needs { vectra.Transport, std.sys.Env
 @tag("network")
 test "the window talks to a real server, and closing the tab hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl("") } { provide { Keeper.Idle, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SocketWorkers.work() }
                 defer { SocketWorkers.stop(); worker.join_ok() }
@@ -74,7 +74,7 @@ test "closing the window hangs up in less than a second" {
 @tag("network")
 test "ten thousand quick messages never hold up a frame or typing" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl("") } { provide { Keeper.Idle, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SocketWorkers.work() }
                 defer { SocketWorkers.stop(); worker.join_ok() }

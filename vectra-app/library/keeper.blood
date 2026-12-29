@@ -9,7 +9,8 @@ pub enum DiskJob {
     Resume,
     /// Makes the folder when it is missing, loads it, and remembers it for the next start.
     Load { path: str },
-    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection },
+    /// `trusted` is whether its scripts may run. Once they are on the disk, that is remembered for the next start.
+    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool },
     /// `screen` is the variables screen that asked, if one did.
     SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment },
     Delete { workspace: str, on_disk: vectra.OnDisk },
@@ -19,7 +20,8 @@ pub enum DiskJob {
 
 pub enum DiskResult {
     NoWorkspace,
-    Loaded { path: str, workspace: vectra.Workspace },
+    /// `trusted` is, for each collection, whether its scripts may run.
+    Loaded { path: str, workspace: vectra.Workspace, trusted: Vec<bool> },
     CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
     EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
@@ -74,16 +76,22 @@ priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { v
     match move job {
         .Resume => {
             let path = std.text.trim(std.sys.Fs.read_text(remembered) ?? "")
-            if path.is_empty() { .NoWorkspace } else { load(path) }
+            if path.is_empty() { .NoWorkspace } else { load(path, trust_file(remembered)) }
         }
         .Load { path } => {
             std.sys.Fs.make_dir_all(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: "${e}" } }
-            let result = load(path)
+            let result = load(path, trust_file(remembered))
             if result is .Loaded { .. } { remember(remembered, path) }
             result
         }
-        .SaveCollection { workspace, id, saved } => {
+        .SaveCollection { workspace, id, saved, trusted } => {
+            let before = saved.on_disk.path.clone()
             let error = (try vectra.Collections.save_collection(workspace, mut saved)).err()
+            if error.is_none() {
+                let file = trust_file(remembered)
+                if before != saved.on_disk.path { record_trust(file, workspace, before, .None) }
+                record_trust(file, workspace, saved.on_disk.path, if trusted { .Some(scripts_hash(saved.collection)) } else { .None })
+            }
             .CollectionSaved { id, on_disk: saved.on_disk.clone(), error: store_reason(error) }
         }
         .SaveEnvironment { workspace, index, screen, saved } => {
@@ -91,16 +99,18 @@ priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { v
             .EnvironmentSaved { index, screen, saved, error: store_reason(error) }
         }
         .Delete { workspace, on_disk } => {
+            let path = on_disk.path.clone()
             vectra.Collections.delete(workspace, mut on_disk) catch { e => return .Failed { title: "Couldn't delete ${on_disk.name}", reason: store_text(e) } }
+            record_trust(trust_file(remembered), workspace, path, .None)
             .Deleted
         }
         .Import { path } => import_file(path)
     }
 }
 
-priv fn load(path: str) -> DiskResult needs { vectra.Collections } {
+priv fn load(path: str, trust: str) -> DiskResult needs { vectra.Collections, std.sys.Fs } {
     let workspace = vectra.Collections.load(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: store_text(e) } }
-    .Loaded { path: path.clone(), workspace }
+    .Loaded { path: path.clone(), workspace, trusted: trusted_now(trust, path, workspace.collections) }
 }
 
 priv fn store_reason(error: Option<vectra.StoreError>) -> Option<str> { if error is .Some(e) { .Some(store_text(e)) } else { .None } }

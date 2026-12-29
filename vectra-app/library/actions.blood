@@ -9,6 +9,8 @@ pub enum LibraryMsg {
     DialogText(ui.FieldChange),
     PickParent { id: NodeId },
     Confirm,
+    /// Sends a request whose scripts the user doesn't allow.
+    SendWithoutScripts,
     Dismiss,
     AddRequest { parent: NodeId },
     Duplicate { id: NodeId },
@@ -37,6 +39,10 @@ fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
         .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
         .PickParent { id } => pick_parent(mut s.library.dialog, id)
         .Confirm => confirm(mut s)
+        .SendWithoutScripts => if s.library.dialog is .Some(d) && d.kind is .TrustScripts { tab, .. } {
+            s.library.dialog = .None
+            choose_and_send(mut s, tab, .Without, true)
+        }
         .Dismiss => s.library.dialog = .None
         .AddRequest { parent } => if leave_settings(mut s) {
             let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: "New request" } })
@@ -124,7 +130,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -177,6 +183,15 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .AbandonFailed => ask(mut s, .Workspace)
         .Quit { .. } => s.quitting = true
         .LeftOut { .. } => ()
+        .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
+    }
+}
+
+priv fn choose_and_send(mut s: State, tab: TabId, choice: ScriptChoice, send: bool) needs { Keeper } {
+    s.choose(tab, choice)
+    if s.tabs.all().find_index({ t => t.id == tab }) is .Some(i) {
+        s.tabs.show(i)
+        s.send_now = send
     }
 }
 
@@ -188,6 +203,7 @@ priv fn save_as(mut s: State, tab: TabId, name: str, parent: Option<NodeId>) nee
         .Some(id) => id
         .None => s.library.add_collection(vectra.Folder { name: "My collection" })
     }
+    if s.tabs.list[i].choice != .Trusted && !request.scripts.is_empty() && s.library.home_of(folder) is .Some(home) { s.library.distrust(home) }
     let id = s.library.add_item(folder, .Request { request })
     s.tabs.list[i].node = .Some(id)
     s.tabs.rename_node(id, name)
@@ -232,6 +248,8 @@ priv fn detach_tabs(mut s: State, unsaved: bool) {
     for i in 0..s.tabs.list.len() {
         if s.tabs.list[i].node is .Some(node) && !s.library.has(node) {
             s.tabs.list[i].node = .None
+            // Its scripts may be from somebody else.
+            s.tabs.list[i].choice = .NotAsked
             if unsaved { s.tabs.list[i].edited = true }
         }
     }

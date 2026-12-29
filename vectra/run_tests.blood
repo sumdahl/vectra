@@ -112,6 +112,32 @@ test "a failed test or send fails the run, which can stop there or repeat" {
     }
 }
 
+test "one request sent with its scripts keeps its response and what was set, also when the last script fails" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        answer(1)
+        ScriptEngineControl.outcome("before", sets(.Data, "id", "7"))
+        ScriptEngineControl.outcome("after", ScriptOutcome {
+            tests: tests(true).tests, changes: [VariableChange { scope: .Environment, name: "token", value: .Some("new") }]
+            error: .Some(ScriptError { message: "no", line: 0 })
+        })
+        let item = ScriptedRequest {
+            saved: SavedRequest { url: "http://a.test/{{id}}", scripts: Scripts { pre_request: "before", post_response: "after" } }
+            variables: Variables { environment: [Variable { name: "token", value: "old", secret: true }] }
+        }
+        let never = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move never)
+        // An earlier script removed the token. It was a secret, so the new one is too.
+        let result = item.send([VariableChange { scope: .Environment, name: "token", value: .None }], RUNS, never)
+        assert TransportControl.sent()[0].url == "http://a.test/7"
+        assert result.response is .Some(r) && r.status == 200 && r.body == [1, 2]
+        assert result.error is .Some(e) && e.message() == "a post-response script failed: no" && result.step.tests.len() == 1
+        assert result.changes == [VariableChange { scope: .Local, name: "id", value: .Some("7") }, VariableChange { scope: .Environment, name: "token", value: .Some("new") }]
+        let variables = item.variables.clone()
+        variables.apply(result.changes)
+        assert variables.environment.len() == 1 && variables.environment[0].secret && variables.environment[0].value == "new"
+    }
+}
+
 test "scripts that the user didn't allow don't run, and the report says so" {
     provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         answer(1)
