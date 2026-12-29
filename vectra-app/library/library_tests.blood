@@ -2,7 +2,7 @@ namespace vectra_app
 
 /// A disk that never answers, for tests about something else.
 layer Keeper.Idle: Keeper {
-    fn give(job: DiskJob) {}
+    fn give(move job: DiskJob) {}
     fn next_result() -> Option<DiskResult> { .None }
 }
 

@@ -139,6 +139,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, mut v) }
                     return
                 }
+                if s.library.example is .Some(x) {
+                    if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                    v.scope("library", |move m| .Library(move m)) { mut v => draw_example(s.library, x, s.look, workspace, mut v) }
+                    return
+                }
                 if s.runner_shown && s.runner is .Some(r) {
                     if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
                     v.scope("run", |move m| .Run(move m)) { mut v => draw_runner(r, s.look, workspace, mut v) }
@@ -168,7 +173,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Whether the tabs can be seen, and not a screen that lies over them.
-priv fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && !s.runner_shown }
+priv fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && s.library.example.is_none() && !s.runner_shown }
 
 priv fn shows_sidebar(s: State, window: f32) -> bool { s.sidebar && window >= WIDE + (if s.assistant.shown { ASSISTANT_WIDTH } else { 0.0 }) }
 
@@ -200,7 +205,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         match s.area {
             .Collections => {
                 ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
-                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, s.tabs.current().node, s.look, mut v) }
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, if s.library.example is .Some(x) { x.node } else { s.tabs.current().node }, s.look, mut v) }
             }
             .Environments => {
                 ui.kit.section_heading(mut v, "heading", "Environments", s.look.theme)
@@ -356,6 +361,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             let asked = s.library.dialog.is_some()
             on_library(mut s, move m)
             if s.quitting { cmds.quit() }
+            if std.mem.replace(mut s.library.walked, .None) is .Some(id) { cmds.focus(tree_row(id)) }
             s.tabs.stop_closed()
             if !asked && s.library.dialog.is_some() { cmds.focus(dialog_field()) }
             if s.send_now {
@@ -377,6 +383,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             look_again(mut s, mut cmds)
         }
         .Response(m) => {
+            if m is .KeepExample { keep_example(mut s) }
             let save = m is .OpenSave
             update_response(mut s.tabs.list[s.tabs.active], move m, mut s.save_folder)
             if save { cmds.focus(save_name_field(s.tabs.current())) }

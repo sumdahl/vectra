@@ -5,6 +5,10 @@ pub enum LibraryMsg {
     /// Opens or closes a folder, or shows a request in a tab.
     Pick { id: NodeId, folder: bool },
     ToggleMenu { id: NodeId },
+    /// Scrolls the tree, which is `room` high.
+    ScrollTree { by: f32, room: f32 },
+    /// Moves the focus from one row to another.
+    WalkTree { from: NodeId, by: i64, room: f32 },
     Ask(DialogKind),
     DialogText(ui.FieldChange),
     PickParent { id: NodeId },
@@ -26,6 +30,9 @@ pub enum LibraryMsg {
     HideTrouble,
     OpenSettings(SettingsTarget),
     Settings(SettingsMsg),
+    /// Something on the screen of an example.
+    Example(ExampleMsg),
+    /// Saves or closes the screen that lies over the tabs.
     SaveSettings,
     CloseSettings,
     /// Shows the runner for a folder or collection.
@@ -46,10 +53,12 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         s.library.busy()
         return
     }
-    if !(msg is .ToggleMenu { .. }) { s.library.menu = .None }
+    if !(msg is .ToggleMenu { .. } || msg is .ScrollTree { .. }) { s.library.menu = .None }
     match move msg {
-        .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else if leave_settings(mut s) { show_request(mut s, id) }
+        .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else if !s.library.shows(id) && leave_settings(mut s) { if s.library.example_of(id).is_some() { open_example(mut s, id) } else { show_request(mut s, id) } }
         .ToggleMenu { id } => s.library.menu = if s.library.menu == .Some(id) { .None } else { .Some(id) }
+        .ScrollTree { by, room } => s.library.scroll_tree(by, room)
+        .WalkTree { from, by, room } => s.library.walk_tree(from, by, room)
         .Ask(kind) => if kind is .Workspace { ask_workspace(mut s) } else {
             if kind is .Cookies { s.library.give_quietly(.ListCookies) }
             ask(mut s, kind)
@@ -85,6 +94,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .HideTrouble => s.library.trouble = .None
         .OpenSettings(target) => if leave_settings(mut s) { open_settings(mut s, target) }
         .Settings(m) => edit_settings(mut s.library.settings, move m)
+        .Example(m) => on_example(mut s, move m)
         .SaveSettings => save_settings(mut s)
         .RevealCookies => s.library.cookies_shown = !s.library.cookies_shown
         .DeleteCookie { index } => if index < s.library.cookies.len() {
@@ -192,11 +202,17 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
                 return
             }
             match d.kind {
-                .Export { what } => if s.library.export(what, path) is .Some(job) {
-                    s.library.give(job)
-                    s.save_folder = path
+                .Export { what } => {
+                    s.learn_secrets()
+                    if move s.library.export(what, path, mask_of(s.assistant.known_secrets())) is .Some(job) {
+                        s.library.give(move job)
+                        s.save_folder = path
+                    }
                 }
-                .Import => s.library.give(.Import { path })
+                .Import => {
+                    s.learn_secrets()
+                    s.library.give(.Import { path, secrets: s.assistant.known_secrets() })
+                }
                 _ => s.library.give(.Load { path })
             }
         }
@@ -204,12 +220,14 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .NewFolder { parent } => { let _ = s.library.add_item(parent, .Folder { folder: vectra.Folder { name: text } }) }
         .Rename { id } => {
             s.library.change(id, .Rename { name: text.clone() })
+            if s.library.example is .Some(x) && x.node == .Some(id) { with_example(mut s.library.example) { mut x => x.name.set(text) } }
             s.tabs.rename_node(id, text)
         }
         .Delete { id } => {
             s.library.delete(id)
             // Their tabs stay open as unsaved requests, so that a wrong click loses nothing.
             detach_tabs(mut s, true)
+            s.library.settle_example()
         }
         .Move { id } => if d.parent is .Some(to) { s.library.move_node(id, to) }
         .SaveAs { tab } => save_as(mut s, tab, text, d.parent)
@@ -288,7 +306,7 @@ fn save_tab(mut s: State) needs { Keeper } {
         s.library.busy()
         return
     }
-    if s.library.settings.is_some() {
+    if s.library.settings.is_some() || s.library.example.is_some() {
         save_settings(mut s)
         return
     }
@@ -343,6 +361,8 @@ fn collect_library(mut s: State) needs { Sender, Keeper, std.sys.Clock } {
     let recovered = std.mem.take(mut s.library.recovered)
     restore_tabs(mut s, recovered)
     settle_settings(mut s.library)
+    s.library.settle_example()
+    if move std.mem.replace(mut s.library.checked, .None) is .Some(checked) { take_checked(mut s, checked) }
     if !written { return }
     for i in 0..s.tabs.list.len() {
         if !s.tabs.list[i].edited { continue }

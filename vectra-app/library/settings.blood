@@ -110,17 +110,19 @@ fn open_settings(mut s: State, target: SettingsTarget) {
 
 /// Closes the screen, or asks when that would lose something. Returns whether it is closed.
 fn leave_settings(mut s: State) -> bool {
-    if s.library.settings is .Some(settings) && settings.edited {
+    if (s.library.settings is .Some(settings) && settings.edited) || (s.library.example is .Some(x) && x.edited) {
         ask(mut s, .LeaveSettings)
         return false
     }
     s.library.settings = .None
+    s.library.example = .None
     s.runner_shown = false
     true
 }
 
 /// Closes the screen without its changes, also when a save of them failed.
 fn discard_settings(mut s: State) {
+    s.library.discard_example()
     if s.library.settings is .Some(settings) && settings.target is .Folder { id } && s.library.folder(id) is .Some(f) {
         s.library.discard(id, is_shown_in(f, settings))
     }
@@ -131,6 +133,10 @@ fn discard_settings(mut s: State) {
 priv fn is_shown_in(f: vectra.Folder, s: Settings) -> bool { f.variables == s.saved_variables() && f.auth == s.saved_auth() && f.certificates == s.certificates.saved() }
 
 fn save_settings(mut s: State) needs { Keeper } {
+    if s.library.example.is_some() {
+        save_example(mut s)
+        return
+    }
     shorten_certificates(mut s.library.settings, s.library.path, s.home)
     let .Some(settings) = s.library.settings else { return }
     match settings.target {
@@ -203,7 +209,7 @@ fn edit_settings(mut settings: Option<Settings>, move msg: SettingsMsg) {
 
 /// How many tabs and screens would lose something if the window closed now.
 fn unsaved_count(s: State) -> u64 {
-    let count: u64 = s.library.failed_count() + (if s.library.settings is .Some(settings) && settings.edited { 1 } else { 0 })
+    let count: u64 = s.library.failed_count() + (if s.library.settings is .Some(settings) && settings.edited { 1 } else { 0 }) + (if s.library.example is .Some(x) && x.edited { 1 } else { 0 })
     for t in s.tabs.all() { if t.would_lose() { count += 1 } }
     count
 }

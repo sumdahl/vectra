@@ -15,12 +15,16 @@ pub enum DiskJob {
     /// `screen` is the variables screen that asked, if one did.
     SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, typed: Vec<str> = [] },
     Delete { workspace: str, on_disk: vectra.OnDisk },
-    /// Reads a Postman collection or environment.
-    Import { path: str },
+    /// Reads a Postman collection or environment. `secrets` are looked for in its examples.
+    Import { path: str, secrets: Vec<vectra.SecretValue> },
     /// Writes a new file in the folder.
     Export { folder: str, name: str, text: str, left_out: Vec<str> },
     /// The same with a collection's documentation. `mask` hides its secrets.
     ExportDocs { folder: str, collection: vectra.Folder, format: vectra.DocsFormat, mask: vectra.SecretMask },
+    /// The same with a collection's Postman file. `mask` hides secrets in its examples.
+    ExportCollection { folder: str, collection: vectra.Folder, mask: vectra.SecretMask },
+    /// Takes the secrets out of an example. It touches no file, but it can take long.
+    CheckExample { screen: NodeId, example: vectra.Example, secrets: Vec<vectra.SecretValue>, guess: bool },
     /// Fills the cookie jar from its file.
     LoadCookies,
     /// Writes the cookies when they changed. Like the next three, it answers with those that are kept now.
@@ -37,8 +41,8 @@ pub enum DiskJob {
 
 pub enum DiskResult {
     NoWorkspace,
-    /// `trusted` is what each collection may do.
-    Loaded { path: str, workspace: vectra.Workspace, trusted: Vec<Trusted>, typed: Vec<str> },
+    /// The contents of the collections are in `roots`, numbered by `ids`. `trusted` is what each may do.
+    Loaded { path: str, workspace: vectra.Workspace, roots: Vec<Node>, ids: NodeIds, trusted: Vec<Trusted>, typed: Vec<str> },
     CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
     EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
@@ -51,14 +55,15 @@ pub enum DiskResult {
     HistoryRead { sent: Vec<Sent>, on: bool, trouble: Option<Trouble> },
     Recovered { tabs: Vec<RecoveredTab>, trouble: Option<Trouble> },
     UnsavedKept { trouble: Option<Trouble> },
+    ExampleChecked(CheckedExample),
 }
 
 /// Whether it answers a job of `Library.give_quietly`.
-fn DiskResult.is_quiet(r: DiskResult) -> bool { r is .Cookies { .. } || r is .HistoryRead { .. } || r is .Recovered { .. } || r is .UnsavedKept { .. } }
+fn DiskResult.is_quiet(r: DiskResult) -> bool { r is .Cookies { .. } || r is .HistoryRead { .. } || r is .Recovered { .. } || r is .UnsavedKept { .. } || r is .ExampleChecked(_) }
 
 /// Jobs run one after another, in the order they were given.
 pub shareable service Keeper {
-    fn give(job: DiskJob);
+    fn give(move job: DiskJob);
     /// Takes the next result, if there is one. Never waits.
     fn next_result() -> Option<DiskResult>;
 }
@@ -77,7 +82,7 @@ pub layer Keeper.Thread(remembered: str): Keeper, KeeperWork needs { vectra.Coll
     let results: std.sync.Channel<DiskResult> = new_disk_results()
     defer drop_disk_results(move results)
 
-    fn give(job: DiskJob) { let _ = jobs.send(job.clone()) }
+    fn give(move job: DiskJob) { let _ = jobs.send(move job) }
     fn next_result() -> Option<DiskResult> {
         match results.try_recv() {
             .Ok(result) => .Some(move result)
@@ -140,11 +145,20 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> Di
             record_trust(trust_file(remembered), workspace, path, .None, [])
             .Deleted
         }
-        .Import { path } => import_file(path)
+        .Import { path, secrets } => import_file(path, mask_of(secrets))
         .Export { folder, name, text, left_out } => export_to(folder, name, text, left_out)
         .ExportDocs { folder, collection, format, mask } => {
             let made = vectra.export_docs(collection, format, mask)
             export_to(folder, "${collection.name}${format.ending()}", made.text, made.left_out)
+        }
+        .ExportCollection { folder, collection, mask } => {
+            let made = vectra.export_postman_collection(collection, mask)
+            export_to(folder, "${collection.name}.postman_collection.json", made.text, made.left_out)
+        }
+        .CheckExample { screen, example, secrets, guess } => {
+            let clean = mask_of(secrets).clean(example, guess)
+            let problem = clean.example.problem();
+            .ExampleChecked(CheckedExample { screen, given: example, clean, problem })
         }
         .LoadCookies => cookies_result(load_cookies(cookie_file(remembered)))
         .SaveCookies => cookies_result(save_cookies(cookie_file(remembered)))
@@ -174,7 +188,12 @@ priv fn load(path: str, remembered: str) -> DiskResult needs { vectra.Collection
         return .Failed { title: "Couldn't open ${path}", reason: "Vectra's own settings are in it, with cookies and unsaved tabs. They must not get into Git. Pick another folder." }
     }
     let workspace = vectra.Collections.load(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: store_text(e) } }
-    .Loaded { path: path.clone(), workspace, trusted: trusted_now(trust_file(remembered), path, workspace.collections), typed: typed_in(trust_file(remembered), path) }
+    let trusted = trusted_now(trust_file(remembered), path, workspace.collections)
+    // Making thousands of nodes takes longer than a frame.
+    let ids = NodeIds {}
+    let roots: Vec<Node> = []
+    for c in mut workspace.collections { roots.push(Node.of_folder(std.mem.replace(mut c.collection, vectra.Folder {}), mut ids)) }
+    .Loaded { path: path.clone(), workspace, roots, ids, trusted, typed: typed_in(trust_file(remembered), path) }
 }
 
 /// Whether the folder of the settings is `path` or inside it.
@@ -198,11 +217,17 @@ fn store_text(e: vectra.StoreError) -> str {
     "${e.path}: ${why}"
 }
 
-priv fn import_file(path: str) -> DiskResult needs { std.sys.Fs } {
+priv fn mask_of(secrets: [vectra.SecretValue]) -> vectra.SecretMask {
+    let mask = vectra.SecretMask.of(vectra.Workspace {})
+    mask.add(secrets)
+    mask
+}
+
+priv fn import_file(path: str, mask: vectra.SecretMask) -> DiskResult needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) catch { e => return .Failed { title: "Couldn't read ${path}", reason: "${e}" } }
     if bytes.len() > MAX_IMPORT { return .Failed { title: "The file is too large", reason: "Vectra imports files up to 64 MB." } }
     let text = bytes.to_str() catch { std.Malformed {} => return .Failed { title: "Couldn't read ${path}", reason: "It isn't text." } }
-    match (vectra.import_file(text) catch { e => return .Failed { title: "Couldn't import ${path}", reason: "${e.message}." } }) {
+    match (vectra.import_file(text, mask) catch { e => return .Failed { title: "Couldn't import ${path}", reason: "${e.message}." } }) {
         .Collection { found } => .CollectionImported { collection: found.collection.clone(), left_out: vectra.left_out(found.notes, found.unlisted) }
         .Environment { found } if found.is_globals => .GlobalsImported { variables: found.environment.variables.clone(), left_out: vectra.left_out(found.notes, found.unlisted) }
         .Environment { found } => .EnvironmentImported { environment: found.environment.clone(), left_out: vectra.left_out(found.notes, found.unlisted) }

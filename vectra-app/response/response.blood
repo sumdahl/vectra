@@ -34,6 +34,8 @@ pub enum ResponseMsg {
     Explain(Detail),
     /// Copies the status, the headers and the body.
     CopyAll,
+    /// Keeps the response as an example of its request.
+    KeepExample,
     OpenSave,
     Folder(ui.FieldChange),
     Name(ui.FieldChange),
@@ -107,6 +109,8 @@ fn update_response(mut tab: Tab, move msg: ResponseMsg, mut folder: str) needs {
         .CopyAll => if tab.exchange is .Done { response } && tab.viewer.is_ready() {
             tab.viewer.copy_text(response_text(response, tab.viewer.body_text()))
         }
+        // The window does it, because it needs the library.
+        .KeepExample => ()
         .OpenSave => if !tab.response.save.open && tab.viewer.is_ready() {
             let form = SaveForm { open: true }
             form.folder.set(folder)

@@ -1,0 +1,171 @@
+/// Answers that are kept with a request, as examples of what the server sends.
+namespace vectra
+
+/// The largest body that an example can have, in bytes. All of them are in memory while the workspace is open.
+pub const MAX_EXAMPLE_BODY: u64 = 1_048_576
+
+/// How many examples one request can have. A longer list could make its file too large to save.
+pub const MAX_EXAMPLES: u64 = 100
+
+/// How much an example can take up in its request's file, in bytes.
+pub const MAX_EXAMPLE_TEXT: u64 = 262_144
+
+/// The longest body that is written in the request's own file, in bytes as TOML has it.
+priv const MAX_BODY_INSIDE: u64 = 65_536
+
+/// What every file with a body has before its ending. Vectra only touches files with such a name.
+priv const BODY_MARK: str = ".example"
+
+/// What an example's own file can end in. Never `.toml`, because that would be a request.
+priv const BODY_ENDINGS: [str; 11] = [".json", ".xml", ".html", ".csv", ".txt", ".png", ".jpg", ".gif", ".webp", ".pdf", ".bin"]
+
+/// A status that a server can send.
+pub type AnswerStatus = u16 where self >= 100 && self <= 999
+
+impl std.Eq for AnswerStatus {
+    fn eq(a: AnswerStatus, b: AnswerStatus) -> bool { a.to_u64() == b.to_u64() }
+}
+
+pub fn AnswerStatus.number(s: AnswerStatus) -> u16 {
+    let n: u16 = s
+    n
+}
+
+@derive(std.Eq)
+pub struct Example {
+    pub name: str = "",
+    pub status: AnswerStatus = AnswerStatus(200),
+    pub headers: Vec<Header> = [],
+    pub body: ExampleBody = .Text { text: "" },
+    pub request: ExampleRequest = ExampleRequest {},
+}
+
+@derive(std.Eq)
+pub enum ExampleBody {
+    Text { text: str },
+    /// Not UTF-8. `ExampleBody.of` decides that.
+    Binary { bytes: Vec<u8> },
+    /// It is in `file`, beside the request's file, but that can't be read. A save leaves both as they are.
+    Unread { file: str },
+}
+
+/// What was sent to get the answer, as it was typed: variables aren't filled in. It has no login, no scripts and no settings.
+@derive(std.Eq)
+pub struct ExampleRequest {
+    pub method: str = "GET",
+    pub url: str = "",
+    pub path_variables: Vec<Row> = [],
+    pub params: Vec<Row> = [],
+    pub headers: Vec<Row> = [],
+    pub body: Body = .Empty,
+}
+
+pub fn ExampleBody.of(bytes: [u8]) -> ExampleBody {
+    match try std.bytes.validate_utf8(bytes) {
+        .Ok(_) => .Text { text: std.text.from_utf8_lossy(bytes) }
+        .Err(_) => .Binary { bytes: bytes.to_vec() }
+    }
+}
+
+pub fn ExampleBody.len(b: ExampleBody) -> u64 { match b { .Text { text } => text.len(), .Binary { bytes } => bytes.len(), .Unread { .. } => 0 } }
+
+pub fn ExampleRequest.of(r: SavedRequest) -> ExampleRequest {
+    ExampleRequest {
+        method: r.method.clone(), url: r.url.clone(), path_variables: r.path_variables.clone(), params: r.params.clone(), headers: r.headers.clone(), body: r.body.clone()
+    }
+}
+
+/// The same as a request that can be shown, sent or exported.
+pub fn ExampleRequest.saved(r: ExampleRequest) -> SavedRequest {
+    SavedRequest {
+        method: r.method.clone(), url: r.url.clone(), path_variables: r.path_variables.clone(), params: r.params.clone(), headers: r.headers.clone(), body: r.body.clone()
+    }
+}
+
+/// The value of the first header with this name, or nothing.
+pub fn Example.header(e: Example, name: str) -> str {
+    for h in e.headers { if std.text.eq_ignore_ascii_case(h.name, name) { return h.value.clone() } }
+    ""
+}
+
+/// Why it can't be kept, or nothing. The caller also has to look at how many there are.
+pub fn Example.problem(e: Example) -> Option<str> {
+    if e.body.len() > MAX_EXAMPLE_BODY { return .Some("its body is larger than ${MAX_EXAMPLE_BODY / 1_048_576} MB") }
+    let out = ""
+    write_example(mut out, e, if e.is_inside() { "" } else { "x" })
+    if out.len() > MAX_EXAMPLE_TEXT { return .Some("its headers and what was sent are larger than ${MAX_EXAMPLE_TEXT / 1_024} KB") }
+    .None
+}
+
+/// Whether the body is written in the request's own file.
+fn Example.is_inside(e: Example) -> bool {
+    let .Text { text } = e.body else { return false }
+    text.len() <= MAX_BODY_INSIDE && toml.format_toml_string(text).len() <= MAX_BODY_INSIDE
+}
+
+/// What the name of the body's own file ends in, such as `.example.json`.
+fn Example.file_ending(e: Example) -> str {
+    let kind = plain_type(e.header("Content-Type"))
+    let ending = if e.body is .Text { .. } {
+        if kind == "application/json" || kind.ends_with("+json") { ".json" } else if kind.ends_with("xml") { ".xml" } else if kind == "text/html" { ".html" } else if kind == "text/csv" { ".csv" } else { ".txt" }
+    } else {
+        match kind { "image/png" => ".png", "image/jpeg" => ".jpg", "image/gif" => ".gif", "image/webp" => ".webp", "application/pdf" => ".pdf", _ => ".bin" }
+    }
+    "${BODY_MARK}${ending}"
+}
+
+/// Whether `name` is a plain name in the same folder that an example's file can have. A file that somebody else wrote could name any file.
+fn is_body_file(name: str) -> bool {
+    if name.starts_with(".") || std.text.skip_bytes(name, 0, { b => b >= 0x20 && b != '/' && b != '\\' && b != ':' }) < name.len() { return false }
+    BODY_ENDINGS.any({ ending => name.ends_with("${BODY_MARK}${ending}") })
+}
+
+/// `file` is where its body is, or empty when that is written here.
+fn write_example(mut out: str, e: Example, file: str) {
+    out.push("\n[[examples]]\n")
+    write_field(mut out, "name", e.name)
+    out.push("status = ${e.status.number()}\n")
+    write_tables(mut out, "headers", ["name = ${toml.format_toml_string(h.name)}, value = ${toml.format_toml_string(h.value)}" for h in e.headers])
+    if !file.is_empty() { write_field(mut out, "body_file", file) } else if e.body is .Text { text } { write_optional_field(mut out, "body", text) }
+    let r = e.request
+    out.push("\n[examples.request]\n")
+    write_field(mut out, "method", r.method)
+    write_field(mut out, "url", r.url)
+    write_rows(mut out, "path_variables", r.path_variables)
+    write_rows(mut out, "params", r.params)
+    write_rows(mut out, "headers", r.headers)
+    write_body(mut out, r.body, "examples.request.body")
+}
+
+/// Reads the examples of a request's file. `body_of` gives the content of a file in the same folder.
+fn Fields.take_examples(mut f: Fields, body_of: |str| -> Option<Vec<u8>>) -> Vec<Example> fails { CollectionError } {
+    let found: Vec<Example> = []
+    for table in f.take_tables("examples")? {
+        let t = table.clone()
+        let status: AnswerStatus = match t.take("status") {
+            .None => AnswerStatus(200)
+            .Some(.Int(n)) if n >= 100 && n <= 999 => AnswerStatus.check(n.to_u16()) ?? fail t.invalid("examples.status")
+            .Some(_) => fail t.invalid("examples.status")
+        }
+        let headers = [Header { name: r.name.clone(), value: r.value.clone() } for r in t.take_rows("headers")?]
+        let text = t.take_text("body")?
+        let body: ExampleBody = match t.take_text("body_file")? {
+            .None => .Text { text: text ?? "" }
+            .Some(file) => {
+                if text.is_some() || !is_body_file(file) { fail t.invalid("examples.body_file") }
+                if body_of(file) is .Some(bytes) { ExampleBody.of(bytes) } else { .Unread { file } }
+            }
+        }
+        let r = t.take_table("request")?
+        found.push(Example {
+            name: t.take_text("name")? ?? "", status, headers, body
+            request: ExampleRequest {
+                method: r.take_text("method")? ?? "GET", url: r.take_text("url")? ?? ""
+                path_variables: r.take_rows("path_variables")?, params: r.take_rows("params")?, headers: r.take_rows("headers")?, body: take_body(mut r)?
+            }
+        })
+        r.finish()?
+        t.finish()?
+    }
+    found
+}

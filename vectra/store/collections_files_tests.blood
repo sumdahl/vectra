@@ -142,3 +142,24 @@ test "1,000 requests load in less than 200 ms" {
         assert ended - written < 200_000_000
     }
 }
+
+test "an example's body isn't read or written through a symbolic link" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.join("work")?
+        std.sys.Fs.make_dir_all("$top/collections/Shop")?
+        std.sys.Fs.write_atomic("$top/private", "private")?
+        std.sys.Fs.write_atomic("$top/collections/Shop/collection.toml", "name = \"Shop\"")?
+        std.sys.Fs.write_atomic("$top/collections/Shop/Get.toml", "name = \"Get\"\n[[examples]]\nname = \"a\"\nbody_file = \"Get - a.example.txt\"")?
+        std.sys.Fs.symlink("$top/private", "$top/collections/Shop/Get - a.example.txt")?
+        let loaded = vectra.Collections.load(top)?
+        assert loaded.problems.any({ p => p.path == "collections/Shop/Get - a.example.txt" && p.reason is .Link })
+        let saved = loaded.collections[0].clone()
+        assert saved.collection.items[0] is .Request { request } && request.examples[0].body is .Unread { .. }
+        saved.collection.items = [.Request(vectra.SavedRequest { name: "Get", examples: [vectra.Example { name: "a", body: .Text { text: std.text.repeat("x", 70_000) } }] })]
+        assert (try vectra.Collections.save_collection(top, mut saved)).is_err()
+        assert std.sys.Fs.read_text("$top/private")? == "private"
+    }
+}

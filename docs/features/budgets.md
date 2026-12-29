@@ -17,6 +17,9 @@ On the maintainer's laptop, 2026-12-29, with the screen locked:
 | Idle memory with 1,000 saved requests, 3 runs | 59.4 MB | 59.5 MB | 150 MB |
 | Idle processor use, 3 runs | 0.0% | 0.0% | 1% of one core |
 | Added to a request compared with `curl`, 200 runs | 3.9 ms | 7.9 ms | 5 ms |
+| Slowest frame while 5,000 requests with [examples](examples.md) open, 48 frames, 2026-12-30 | | 6.8 ms | 16 ms |
+| Slowest frame while their folders open, 71 frames | | 5.3 ms | 16 ms |
+| Slowest frame while they scroll, 40 frames | | 5.0 ms | 16 ms |
 
 An impossible limit fails with status 1, and a missing desktop is reported with status 2 instead of passing.
 

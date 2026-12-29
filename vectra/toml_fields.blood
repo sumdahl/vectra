@@ -217,14 +217,14 @@ fn Fields.take_scripts(mut f: Fields) -> Scripts fails { CollectionError } {
     scripts
 }
 
-priv fn write_field(mut out: str, name: str, value: str) {
+fn write_field(mut out: str, name: str, value: str) {
     out.push("$name = ")
     write_value(mut out, value)
     out.push("\n")
 }
 
 /// Writes `value` unless it is empty.
-priv fn write_optional_field(mut out: str, name: str, value: str) {
+fn write_optional_field(mut out: str, name: str, value: str) {
     if !value.is_empty() { write_field(mut out, name, value) }
 }
 
@@ -255,14 +255,14 @@ priv fn write_value(mut out: str, value: str) {
 priv fn split_lines(text: str) -> Vec<str> { text.split("\n") }
 
 /// Writes a list with one table on each line, unless it is empty.
-priv fn write_tables(mut out: str, name: str, tables: Vec<str>) {
+fn write_tables(mut out: str, name: str, tables: Vec<str>) {
     if tables.is_empty() { return }
     out.push("$name = [\n")
     for table in tables { out.push("  { $table },\n") }
     out.push("]\n")
 }
 
-priv fn write_rows(mut out: str, name: str, rows: Vec<Row>) {
+fn write_rows(mut out: str, name: str, rows: Vec<Row>) {
     write_tables(mut out, name, [
         "name = ${toml.format_toml_string(row.name)}, value = ${toml.format_toml_string(row.value)}${row_ending(row.description, row.enabled)}"
         for row in rows

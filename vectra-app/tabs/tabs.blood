@@ -19,6 +19,9 @@ pub struct Tab {
     pub exchange: Exchange = .Idle,
     /// The URL of the latest send, to suggest a file name.
     priv sent_url: str = "",
+    /// What the latest send came from, and what it logged in with, to save an example of it.
+    sent: Option<vectra.SavedRequest> = .None,
+    sent_logins: Vec<vectra.SecretValue> = [],
     /// Whether the latest send was a GraphQL request.
     pub sent_graphql: bool = false,
     /// The body of the latest response.
@@ -241,6 +244,8 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
     let previous = if tab.events.shown { Option<Completed>.None } else { Exchange.into_completed(std.mem.replace(mut tab.exchange, .Idle)) }
     tab.events = EventSession {}
     tab.sent_url = prepared.request.url.clone()
+    tab.sent = .Some(saved.clone())
+    tab.sent_logins = prepared.request.logins()
     tab.sent_graphql = saved.body is .GraphQl { .. }
     tab.refused_scripts = scripts is .Refused
     let started = match scripts {

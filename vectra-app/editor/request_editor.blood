@@ -7,6 +7,8 @@ const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPT
 pub enum Section { Params, Authorization, Headers, Body, Scripts, Settings }
 
 const SECTIONS: [Section; 6] = [.Params, .Authorization, .Headers, .Body, .Scripts, .Settings]
+/// Those of what was sent for an example.
+const EXAMPLE_SECTIONS: [Section; 3] = [.Params, .Headers, .Body]
 /// Those of gRPC and MCP.
 const CALL_SECTIONS: [Section; 4] = [.Body, .Headers, .Authorization, .Settings]
 
@@ -80,6 +82,8 @@ pub struct RequestEditor {
     /// The whole URL, with the params that are switched on.
     pub url: ui.TextField = ui.TextField {},
     pub section: Section = .Params,
+    /// Whether it is what was sent for an example. That has no login, scripts or settings.
+    pub example: bool = false,
     pub params: Table = Table.new(),
     /// The values for the `:name` parts of the path. The URL decides which rows there are.
     pub path: Table = Table.new(),
@@ -162,6 +166,13 @@ pub fn RequestEditor.open(saved: vectra.SavedRequest) -> RequestEditor {
     e.follow_redirects = saved.settings.follow_redirects ?? true
     e.verify_tls = saved.settings.verify_tls ?? true
     e.cookies = saved.settings.cookies ?? true
+    e
+}
+
+/// For what was sent for an example, which has only some of the sections.
+fn RequestEditor.for_example(saved: vectra.SavedRequest) -> RequestEditor {
+    let e = RequestEditor.open(saved)
+    e.example = true
     e
 }
 
@@ -285,7 +296,7 @@ pub fn RequestEditor.is_call(e: RequestEditor) -> bool { e.is_grpc() || e.is_mcp
 /// What stands in the place of the method.
 fn RequestEditor.method_word(e: RequestEditor) -> str { if e.is_grpc() { GRPC } else if e.is_mcp() { MCP } else { e.method.value.clone() } }
 
-fn RequestEditor.sections(e: RequestEditor) -> Vec<Section> { if e.is_call() { [s for s in CALL_SECTIONS] } else { [s for s in SECTIONS] } }
+fn RequestEditor.sections(e: RequestEditor) -> Vec<Section> { if e.example { [s for s in EXAMPLE_SECTIONS] } else if e.is_call() { [s for s in CALL_SECTIONS] } else { [s for s in SECTIONS] } }
 
 pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
     let saved = e.from.clone()

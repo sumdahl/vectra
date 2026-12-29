@@ -1,0 +1,72 @@
+/// Which rows of the tree are in view. The library draws only those, because a workspace can have thousands.
+namespace vectra_app
+
+/// What is above and below the tree in the sidebar.
+priv const AROUND_TREE: f32 = 120.0
+/// About how high the actions of a row are. The list measures them. This only says how far it can scroll.
+priv const ACTIONS_HEIGHT: f32 = 96.0
+/// How many rows Page Up and Page Down go.
+const PAGE_ROWS: i64 = 10
+
+/// The height of the tree in a window of this height.
+fn tree_room(window: f32) -> f32 { std.f32.max(window - AROUND_TREE, ROW_HEIGHT) }
+
+/// Every row that the tree has now, in view or not.
+fn Library.rows(l: Library) -> Vec<TreeRow> {
+    let query = std.text.trim(l.search.value)
+    let out: Vec<TreeRow> = []
+    for c in l.collections { out.append_cloned(if query.is_empty() { c.root.rows() } else { c.root.search(query) }) }
+    out
+}
+
+/// Whether the open screen already has this example.
+fn Library.shows(l: Library, id: NodeId) -> bool { l.example is .Some(x) && x.node == .Some(id) }
+
+/// The rows to draw when the tree is scrolled by `top`. `menu` is the row that shows its actions.
+fn tree_window(count: u64, menu: Option<u64>, top: f32, room: f32) -> ui.ListAt {
+    let at = std.f32.clamp(top, 0.0, tree_end(count, menu, room))
+    let (row, within) = match menu {
+        .Some(m) => row_below(at, m)
+        .None => split_row(at)
+    }
+    // One more at the bottom, which can be cut.
+    let end = std.num.min(row + std.f32.ceil((room + within) / ROW_HEIGHT).to_u64() + 1, count)
+    ui.ListAt { first: row, end, anchor: row, top: -within, sticky: .None, count }
+}
+
+/// The same when row `m` has its actions below it.
+priv fn row_below(at: f32, m: u64) -> (u64, f32) {
+    let past = at - (m + 1).to_f32() * ROW_HEIGHT
+    if past < 0.0 { split_row(at) } else if past < ACTIONS_HEIGHT { (m, ROW_HEIGHT + past) } else { split_row(at - ACTIONS_HEIGHT) }
+}
+
+/// The row at this height, and how much of it is above.
+priv fn split_row(at: f32) -> (u64, f32) {
+    let row = std.f32.floor(at / ROW_HEIGHT)
+    (row.to_u64(), at - row * ROW_HEIGHT)
+}
+
+/// How far the tree can scroll.
+priv fn tree_end(count: u64, menu: Option<u64>, room: f32) -> f32 {
+    std.f32.max(count.to_f32() * ROW_HEIGHT + (if menu.is_some() { ACTIONS_HEIGHT } else { 0.0 }) - room, 0.0)
+}
+
+fn Library.scroll_tree(mut l: Library, by: f32, room: f32) {
+    let rows = l.rows()
+    let end = tree_end(rows.len(), rows.find_index({ r => l.menu == .Some(r.id) }), room)
+    // It can have become shorter since.
+    if std.f32.is_finite(by) { l.tree_top = std.f32.clamp(std.f32.min(l.tree_top, end) + by, 0.0, end) }
+}
+
+/// Moves the focus `by` rows, and scrolls just far enough to show that row. The actions of a row close first.
+fn Library.walk_tree(mut l: Library, from: NodeId, by: i64, room: f32) {
+    let rows = l.rows()
+    let .Some(i) = rows.find_index({ r => r.id == from }) else { return }
+    let to = std.num.clamp(i.to_i64() + by, 0, rows.len().to_i64() - 1).to_u64()
+    let y = to.to_f32() * ROW_HEIGHT
+    l.tree_top = std.f32.clamp(l.tree_top, std.f32.max(y + ROW_HEIGHT - room, 0.0), y)
+    l.walked = .Some(rows[to].id)
+}
+
+/// Where a row is in the window, to move the focus there.
+fn tree_row(id: NodeId) -> ui.Id { ui.key("window").child("root").child("sidebar").child("library").child("tree").index(id.n).child("line") }

@@ -1,0 +1,84 @@
+/// Draws a saved example.
+namespace vectra_app
+
+priv const STATUS_WIDTH: f32 = 64.0
+priv const HEADERS_HEIGHT: f32 = 132.0
+priv const FOUND_HEIGHT: f32 = 76.0
+
+priv const EXAMPLE_HELP: str = "Everything here goes into the collection's files, which Git sees. Vectra takes out the secrets that it knows, logins, and JSON fields whose names say that they are secret. It can't know others, such as a new token in a field called \"id\", or somebody's name and address. Look before you save."
+
+/// `width` is the room for the screen.
+fn draw_example(l: Library, x: ExampleScreen, look: Look, width: f32, mut v: ui.View<LibraryMsg>) {
+    v.key(.Escape, ui.Mods {}, .CloseSettings)
+    let p = Palette.of(look.theme)
+    let muted = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let checking = x.state is .Checking { .. }
+    v.col("example", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        v.row("head", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            v.row("status", ui.Box { w: .Fixed { pt: STATUS_WIDTH } }) { mut v =>
+                text_input(mut v, "field", "Status", x.status, look.theme, |move change| .Example(.Status(move change)))
+            }
+            v.row("name", ui.Box { w: .Fill }) { mut v =>
+                text_input(mut v, "field", "Name of the example", x.name, look.theme, |move change| .Example(.Name(move change)))
+            }
+            ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary, disabled: checking || !x.edited }, look.theme, .SaveSettings)
+            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .CloseSettings)
+        }
+        let (request, _) = l.about(x.request)
+        v.text_box("about", "An example of ${if request.is_empty() { "a request without a name" } else { request }}. ${EXAMPLE_HELP}", .Fill, .Hug, muted)
+        if checking {
+            v.text_box("checking", "Looking for secrets...", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+            v.describe_live_polite()
+            return
+        }
+        draw_found(x, look, mut v)
+        v.row("part", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            ui.kit.tabs(mut v, "tabs", ["Answer", "What was sent"], if x.shows_sent { 1 } else { 0 }, .Pill, look.theme, |i| .Example(.ShowSent(i == 1)))
+            if x.shows_sent { ui.kit.button(mut v, "open", "Open as request", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Example(.OpenRequest)) }
+        }
+        let room = width - 2.0 * SPACING_3
+        if x.shows_sent {
+            v.scope("sent", |move m| .Example(.Sent(move m))) { mut v => draw_sent(x.sent, look, room, mut v) }
+        } else { draw_kept_answer(x, look, room, mut v) }
+    }
+}
+
+/// What the search for secrets did, and what the user has to look at.
+priv fn draw_found(x: ExampleScreen, look: Look, mut v: ui.View<LibraryMsg>) {
+    if x.removed.is_empty() && x.doubtful.is_empty() { return }
+    let p = Palette.of(look.theme)
+    v.scroll("found", ui.Box { h: .Fixed { pt: FOUND_HEIGHT }, gap: SPACING_1 }) { mut v =>
+        if !x.doubtful.is_empty() {
+            v.text_box("doubtful", "Still in it, and may be secret: ${std.text.join(x.doubtful, ", ")}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.warning), font: small_font() }))
+        }
+        if !x.removed.is_empty() {
+            v.text_box("removed", "Replaced or left out:\n${std.text.join(x.removed, "\n")}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
+        }
+    }
+    v.describe_live_polite()
+}
+
+priv fn draw_kept_answer(x: ExampleScreen, look: Look, width: f32, mut v: ui.View<LibraryMsg>) {
+    let p = Palette.of(look.theme)
+    ui.kit.section_heading(mut v, "headers_heading", with_count("Headers", x.headers.filled().len()), look.theme)
+    v.scroll("headers", ui.Box { h: .Fixed { pt: HEADERS_HEIGHT } }) { mut v =>
+        v.scope("table", |move m| .Example(.Headers(move m))) { mut v => draw_table(x.headers, "Header", look, mut v) }
+    }
+    ui.kit.section_heading(mut v, "body_heading", "Body", look.theme)
+    let words = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    match x.from.body {
+        .Text { .. } => v.scope("body", |move m: vectra_app.code_editor.Msg| -> LibraryMsg { .Example(.Body(move m)) }) { mut v =>
+            vectra_app.code_editor.draw(x.body, look, width, mut v, "Body of the example")
+        }
+        .Binary { bytes } => v.text_box("binary", "${size_text(bytes.len())} that aren't text. They are kept as they are, in a file of their own. Vectra can't show what is in them.", .Fill, .Hug, words)
+        .Unread { file } => v.text_box("unread", "The file ${file} can't be read, so it isn't changed. The trouble at the top of the window said why when the workspace was opened.", .Fill, .Hug, words)
+    }
+}
+
+priv fn draw_sent(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>) {
+    v.row("line", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        v.row("method", ui.Box { w: .Fixed { pt: 96.0 } }) { mut v => text_input(mut v, "field", "Method", e.method, look.theme, |move change| .Method(move change)) }
+        v.row("url", ui.Box { w: .Fill }) { mut v => text_input(mut v, "field", "URL", e.url, look.theme, |move change| .Url(move change)) }
+    }
+    draw_editor(e, look, width, mut v)
+}

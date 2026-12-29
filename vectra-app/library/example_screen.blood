@@ -1,0 +1,300 @@
+/// The screen for one saved example: what will be written, before it is written.
+namespace vectra_app
+
+/// These say how the body was sent. The example has it as it was read, so they would be wrong.
+priv const TRANSFER_HEADERS: [str; 3] = ["Content-Encoding", "Content-Length", "Transfer-Encoding"]
+
+@derive(Copy, Eq, Show)
+pub enum ExampleState {
+    /// The library's thread looks for secrets. `save` is whether to write it, if there is nothing new to look at.
+    Checking { save: bool },
+    Editing,
+}
+
+pub struct ExampleScreen {
+    /// Tells this screen from others.
+    screen: NodeId,
+    /// The request that the example belongs to.
+    pub request: NodeId,
+    /// `.None` is one that was never saved.
+    pub node: Option<NodeId> = .None,
+    pub name: ui.TextField = ui.TextField {},
+    pub status: ui.TextField = ui.TextField {},
+    pub headers: Table,
+    pub body: vectra_app.code_editor.CodeEditor,
+    /// What was sent. It has no login, scripts or settings.
+    pub sent: RequestEditor,
+    /// Whether that is shown, and not the answer.
+    pub shows_sent: bool = false,
+    pub state: ExampleState = .Editing,
+    /// What was replaced or left out, without values.
+    pub removed: Vec<str> = [],
+    /// Names of fields that still look like secrets.
+    pub doubtful: Vec<str> = [],
+    pub edited: bool = false,
+    priv body_edited: bool = false,
+    priv sent_edited: bool = false,
+    /// What the fields were filled with.
+    priv from: vectra.Example,
+}
+
+pub enum ExampleMsg {
+    Name(ui.FieldChange),
+    Status(ui.FieldChange),
+    Headers(TableMsg),
+    Body(vectra_app.code_editor.Msg),
+    Sent(EditorMsg),
+    ShowSent(bool),
+    /// Opens what was sent as a new request.
+    OpenRequest,
+}
+
+/// What the library's thread says about an example.
+pub struct CheckedExample { screen: NodeId, given: vectra.Example, clean: vectra.CleanExample, problem: Option<str> }
+
+fn ExampleScreen.open(e: vectra.Example, screen: NodeId, request: NodeId, node: Option<NodeId>) -> ExampleScreen {
+    let x = ExampleScreen { screen, request, node, headers: Table.new().without_notes(), body: vectra_app.code_editor.CodeEditor.new("", false), sent: RequestEditor.for_example(e.request.saved()), from: e.clone() }
+    x.name.set(e.name)
+    x.status.set("${e.status.number()}")
+    for h in e.headers { x.headers.add(h.name, h.value) }
+    if e.body is .Text { text } { x.body = vectra_app.code_editor.CodeEditor.new(text, is_json(e.header("Content-Type"))) }
+    x
+}
+
+priv fn is_json(kind: str) -> bool { kind.lower().contains("json") }
+
+/// The example as the fields have it. The error is for the user.
+fn ExampleScreen.saved(x: ExampleScreen) -> Result<vectra.Example, str> {
+    let name = std.text.trim(x.name.value)
+    if name.is_empty() { return .Err("It needs a name.") }
+    let .Some(status) = vectra.AnswerStatus.check((try std.num.parse_u16(std.text.trim(x.status.value))).ok() ?? 0) else { return .Err("Its status has to be a number from 100 to 999.") }
+    .Ok(vectra.Example {
+        name, status
+        headers: [vectra.Header { name: r.saved().name, value: r.saved().value } for r in x.headers.filled() if r.enabled]
+        body: if x.body_edited { .Text { text: x.body.text() } } else { x.from.body.clone() }
+        request: if x.sent_edited { vectra.ExampleRequest.of(x.sent.saved()) } else { x.from.request.clone() }
+    })
+}
+
+/// Changes nothing while the thread looks at it, because the answer replaces the fields.
+fn ExampleScreen.apply(mut x: ExampleScreen, move msg: ExampleMsg) {
+    if msg is .ShowSent(sent) {
+        x.shows_sent = sent
+        return
+    }
+    if x.state is .Checking { .. } { return }
+    let changed = match move msg {
+        .Name(change) => edit_field(mut x.name, change)
+        .Status(change) => edit_field(mut x.status, change)
+        .Headers(m) => x.headers.apply(move m)
+        .Body(m) => {
+            let changed = vectra_app.code_editor.update(mut x.body, move m)
+            if changed { x.body_edited = true }
+            changed
+        }
+        .Sent(m) => {
+            let changed = x.sent.apply(move m)
+            if changed { x.sent_edited = true }
+            changed
+        }
+        .ShowSent(_) | .OpenRequest => false
+    }
+    if changed { x.edited = true }
+}
+
+priv fn edit_example(mut example: Option<ExampleScreen>, move msg: ExampleMsg) {
+    if move std.mem.replace(mut example, .None) is .Some(x) {
+        x.apply(move msg)
+        example = .Some(move x)
+    }
+}
+
+fn with_example(mut example: Option<ExampleScreen>, change: |mut ExampleScreen| -> ()) {
+    if move std.mem.replace(mut example, .None) is .Some(x) {
+        change(mut x)
+        example = .Some(move x)
+    }
+}
+
+/// Shows the answer of the open tab as a new example, once the library's thread has taken the secrets out. Nothing is written yet.
+fn keep_example(mut s: State) needs { Keeper } {
+    if s.library.loading {
+        s.library.busy()
+        return
+    }
+    let tab = s.tabs.current()
+    let .Done { response } = tab.exchange else { return }
+    let .Some(sent) = tab.sent else { return }
+    if !tab.viewer.is_ready() || tab.events.shown { return }
+    let .Some(request) = tab.node else {
+        s.library.trouble = .Some(Trouble { title: "Save the request first", reason: "An example is kept with its request. Press Ctrl+S, then save the example." })
+        return
+    }
+    if response.size > vectra.MAX_EXAMPLE_BODY {
+        s.library.trouble = .Some(Trouble { title: "This answer is too large for an example", reason: "Examples hold up to ${size_text(vectra.MAX_EXAMPLE_BODY)}. Save to file has no such limit." })
+        return
+    }
+    if !s.library.has_room_for_example(request) { return }
+    let example = vectra.Example {
+        name: std.text.trim("${response.status} ${response.reason}"), status: vectra.AnswerStatus.check(response.status) ?? vectra.AnswerStatus(200)
+        headers: [h.clone() for h in response.headers if !TRANSFER_HEADERS.any({ t => std.text.eq_ignore_ascii_case(t, h.name) })]
+        body: vectra.ExampleBody.of(tab.viewer.body()), request: vectra.ExampleRequest.of(sent)
+    }
+    let logins = tab.sent_logins.clone()
+    s.learn_secrets()
+    let secrets = s.assistant.known_secrets()
+    secrets.append_cloned(logins)
+    if !leave_settings(mut s) { return }
+    let screen = s.library.ids.take()
+    // Until it is checked, the screen has nothing of the answer, so that nothing secret is shown as if it would be saved.
+    let opened = ExampleScreen.open(vectra.Example { name: example.name.clone(), status: example.status }, screen, request, .None)
+    opened.state = .Checking { save: false }
+    opened.edited = true
+    s.library.example = .Some(move opened)
+    s.library.give_quietly(.CheckExample { screen, example, secrets, guess: true })
+}
+
+/// Shows a saved example.
+fn open_example(mut s: State, id: NodeId) {
+    let .Some(example) = s.library.example_of(id) else { return }
+    let .Some(i) = s.library.home_of(id) else { return }
+    let .Some(request) = s.library.collections[i].root.parent_of(id) else { return }
+    let screen = s.library.ids.take()
+    s.library.example = .Some(ExampleScreen.open(example, screen, request, .Some(id)))
+}
+
+fn on_example(mut s: State, move msg: ExampleMsg) {
+    if msg is .OpenRequest {
+        let .Some(x) = s.library.example else { return }
+        if x.state is .Checking { .. } { return }
+        let request = if x.sent_edited { x.sent.saved() } else { x.from.request.saved() }
+        if !leave_settings(mut s) { return }
+        s.tabs.open_request(request)
+        // Somebody else can have written it.
+        s.tabs.list[s.tabs.active].by_user = s.library.wrote(request)
+        return
+    }
+    edit_example(mut s.library.example, move msg)
+}
+
+/// Looks for secrets once more, because the user can have pasted one. `take_checked` writes it.
+fn save_example(mut s: State) needs { Keeper } {
+    let .Some(x) = s.library.example else { return }
+    if !x.edited || x.state is .Checking { .. } { return }
+    let screen = x.screen
+    match x.saved() {
+        .Err(reason) => s.library.trouble = .Some(Trouble { title: "The example isn't saved", reason })
+        .Ok(example) => {
+            s.learn_secrets()
+            with_example(mut s.library.example) { mut x => x.state = .Checking { save: true } }
+            s.library.give_quietly(.CheckExample { screen, example, secrets: s.assistant.known_secrets(), guess: false })
+        }
+    }
+}
+
+/// Fills the screen with what the thread checked, or writes it when there is nothing new to look at.
+fn take_checked(mut s: State, c: CheckedExample) needs { Keeper } {
+    let .Some(x) = s.library.example else { return }
+    if x.screen != c.screen { return }
+    let .Checking { save } = x.state else { return }
+    let (request, node) = (x.request, x.node)
+    if save && c.clean.example == c.given && c.problem.is_none() {
+        with_example(mut s.library.example) { mut x => x.state = .Editing }
+        s.library.write_example(request, node, c.given)
+        return
+    }
+    if c.problem is .Some(problem) { s.library.trouble = .Some(Trouble { title: "The example can't be saved like this", reason: "It is too large: ${problem}." }) }
+    let shown = ExampleScreen.open(c.clean.example, c.screen, request, node)
+    shown.shows_sent = x.shows_sent
+    shown.sent.section = x.sent.section
+    shown.edited = true
+    shown.removed = c.clean.removed.clone()
+    if save && c.clean.example != c.given { shown.removed.push("Nothing is written yet. Look at it again, then press Save") }
+    shown.doubtful = c.clean.doubtful.clone()
+    s.library.example = .Some(move shown)
+}
+
+/// Whether a request can take one more example. Says why not.
+fn Library.has_room_for_example(mut l: Library, request: NodeId) -> bool {
+    let .Some(i) = l.home_of(request) else { return false }
+    let .Some(node) = l.collections[i].root.find(request) else { return false }
+    if node.children.len() < vectra.MAX_EXAMPLES { return true }
+    l.trouble = .Some(Trouble { title: "This request has enough examples", reason: "It can have ${vectra.MAX_EXAMPLES}. Delete one first." })
+    false
+}
+
+priv fn Library.write_example(mut l: Library, request: NodeId, node: Option<NodeId>, example: vectra.Example) needs { Keeper } {
+    if node is .Some(id) {
+        l.change(id, .ReplaceExample { example: example.clone() })
+        return
+    }
+    if !l.has_room_for_example(request) { return }
+    let id = l.add_item(request, .Example { example: example.clone() })
+    with_example(mut l.example) { mut x => x.node = .Some(id) }
+}
+
+/// Whether the screen has what the tree has.
+priv fn Library.shows_example(l: Library, x: ExampleScreen) -> bool {
+    x.node is .Some(id) && l.example_of(id) is .Some(saved) && x.saved() is .Ok(now) && saved == now
+}
+
+/// Closes the screen without its changes, also when a save of them failed.
+fn Library.discard_example(mut l: Library) {
+    if l.example is .Some(x) && x.node is .Some(id) {
+        let newest = l.shows_example(x)
+        l.discard(id, newest)
+    }
+    l.example = .None
+}
+
+/// Drops the unsaved mark once the example is on the disk, and closes the screen when its request is gone.
+fn Library.settle_example(mut l: Library) {
+    let .Some(x) = l.example else { return }
+    if !l.has(x.node ?? x.request) {
+        l.example = .None
+        return
+    }
+    if x.edited && x.state is .Editing && x.node is .Some(id) && l.is_written(id) && l.shows_example(x) {
+        with_example(mut l.example) { mut x =>
+            x.edited = false
+            x.removed = []
+            x.doubtful = []
+        }
+    }
+}
+
+/// Copies and pastes what the screen's editors asked for. Like `Tabs.serve_window`.
+fn Library.serve_window(mut l: Library, mut window: ui.Window) -> bool needs { ui.WindowHost } {
+    l.serve_clipboard_with({ => window.clipboard_read() }, { text => window.clipboard_write(text) })
+}
+
+fn Library.serve_clipboard_with(mut l: Library, read: || -> Option<str>, write: |str| -> bool) -> bool {
+    let served = false
+    with_example(mut l.example) { mut x =>
+        if x.body.needs_clipboard() {
+            if x.body.serve_clipboard_with(read, write) {
+                x.body_edited = true
+                x.edited = true
+            }
+            served = true
+        }
+        let changed = false
+        if x.sent.body.text.needs_clipboard() {
+            changed = x.sent.body.text.serve_clipboard_with(read, write)
+            served = true
+        }
+        if x.sent.body.graphql.query.needs_clipboard() {
+            changed = x.sent.body.graphql.query.serve_clipboard_with(read, write) || changed
+            served = true
+        }
+        if x.sent.body.graphql.variables.needs_clipboard() {
+            changed = x.sent.body.graphql.variables.serve_clipboard_with(read, write) || changed
+            served = true
+        }
+        if changed {
+            x.sent_edited = true
+            x.edited = true
+        }
+    }
+    served
+}

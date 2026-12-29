@@ -308,3 +308,95 @@ test "globals have a file of their own, which isn't there until they are saved" 
         assert (try vectra.Collections.save_environment(TOP, mut broken.globals)).err() == changed("globals.toml")
     }
 }
+
+priv const PICTURE: str = "collections/Shop/Get - Logo.example.png"
+
+/// A collection with one request that has a picture as its example.
+priv fn pictured(byte: u8, name: str = "Logo") -> vectra.SavedCollection {
+    let logo = vectra.Example { name: name.clone(), headers: [vectra.Header { name: "Content-Type", value: "image/png" }], body: .Binary { bytes: [0xff, byte] } }
+    vectra.SavedCollection { collection: vectra.Folder { name: "Shop", items: [.Request(vectra.SavedRequest { name: "Get", examples: [logo] })] } }
+}
+
+test "an example's body has a file of its own, which follows its name and goes with it" {
+    provide { vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = pictured(1)
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert std.sys.Fs.read("$TOP/$PICTURE")? == [0xffu8, 1u8]
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.problems.is_empty() && loaded.collections[0].collection == saved.collection
+
+        saved.collection = pictured(2, "Icon").collection
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert files_in("$TOP/collections/Shop")? == ["Get - Icon.example.png", "Get.toml", "collection.toml"]
+        saved.collection.items = []
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert files_in("$TOP/collections/Shop")? == ["collection.toml"]
+    }
+}
+
+test "a body that another program changed isn't overwritten or removed" {
+    provide { vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = pictured(1)
+        vectra.Collections.save_collection(TOP, mut saved)?
+        write(PICTURE, "theirs")?
+        let edited = vectra.SavedCollection { collection: pictured(2).collection, on_disk: saved.on_disk.clone() }
+        assert (try vectra.Collections.save_collection(TOP, mut edited)).err() == changed(PICTURE)
+        assert (try vectra.Collections.delete(TOP, mut saved.on_disk)).err() == changed(PICTURE)
+        assert std.sys.Fs.read_text("$TOP/$PICTURE")? == "theirs"
+    }
+}
+
+test "a body that is missing or too large is a problem, and a save keeps what the request's file says" {
+    provide { vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        for large in [false, true] {
+            let saved = pictured(1)
+            if large { write(PICTURE, std.text.repeat("x", vectra.MAX_EXAMPLE_BODY + 1))? } else {
+                vectra.Collections.save_collection(TOP, mut saved)?
+                std.sys.Fs.remove("$TOP/$PICTURE")?
+            }
+            let loaded = vectra.Collections.load(TOP)?
+            assert [p.path.clone() for p in loaded.problems] == [PICTURE]
+            let kept = loaded.collections[0].clone()
+            assert kept.collection.items[0] is .Request { request } && request.examples[0].body == .Unread { file: "Get - Logo.example.png" }
+            kept.collection.description = "Changed"
+            vectra.Collections.save_collection(TOP, mut kept)?
+            assert std.sys.Fs.read_text("$TOP/collections/Shop/Get.toml")?.contains("body_file = \"Get - Logo.example.png\"")
+            assert std.sys.Fs.exists("$TOP/$PICTURE")? == large
+        }
+    }
+}
+
+test "a request's file that somebody wrote by hand keeps its example when Vectra renames the body" {
+    provide { vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("$TOP/collections/api")?
+        write("collections/api/collection.toml", "name = \"api\"\n")?
+        write("collections/api/Get.toml", "# Mine\nname = \"Get\"\n[[examples]]\nname = \"One\"\nbody_file = \"mine.example.bin\"\n")?
+        std.sys.Fs.write("$TOP/collections/api/mine.example.bin", [0xff])?
+        write("collections/api/notes.example.txt", "not named by a request")?
+        let saved = vectra.Collections.load(TOP)?.collections[0].clone()
+        saved.collection.description = "Changed"
+        vectra.Collections.save_collection(TOP, mut saved)?
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.problems.is_empty() && loaded.collections[0].collection == saved.collection
+        assert loaded.collections[0].collection.items[0] is .Request { request } && request.examples[0].body == .Binary { bytes: [0xff] }
+        assert files_in("$TOP/collections/api")? == ["Get - One.example.bin", "Get.toml", "collection.toml", "notes.example.txt"]
+    }
+}
+
+test "the body of a request whose file is broken stays where it is" {
+    provide { vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = pictured(1)
+        vectra.Collections.save_collection(TOP, mut saved)?
+        let text = std.sys.Fs.read_text("$TOP/collections/Shop/Get.toml")?
+        write("collections/Shop/Get.toml", "${text}\nother = 1\n")?
+        let loaded = vectra.Collections.load(TOP)?.collections[0].clone()
+        assert loaded.collection.items.is_empty()
+        loaded.collection.description = "Changed"
+        vectra.Collections.save_collection(TOP, mut loaded)?
+        assert std.sys.Fs.exists("$TOP/$PICTURE")? && std.sys.Fs.exists("$TOP/collections/Shop/Get.toml")?
+    }
+}

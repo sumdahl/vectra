@@ -46,10 +46,22 @@ priv fn any_body(mut random: std.rand.Rng) -> Body {
     }
 }
 
+/// Its URLs have no login and no part after `#`, because an export leaves those out.
+priv fn any_example(mut random: std.rand.Rng) -> Example {
+    let urls = ["", "http://a.test", "{{base}}/users/:id", "a.test:{{port}}/x", "http://[::1]:80/"]
+    let sent = SavedRequest { method: "PUT", url: urls[random.below(urls.len())].clone(), path_variables: any_rows(mut random), params: any_rows(mut random), headers: any_rows(mut random), body: any_body(mut random) }
+    Example {
+        name: any_text(mut random), status: [AnswerStatus(200), AnswerStatus(404), AnswerStatus(299), AnswerStatus(999)][random.below(4)], request: ExampleRequest.of(sent)
+        headers: [Header { name: r.name.clone(), value: r.value.clone() } for r in any_rows(mut random)], body: .Text { text: "${any_text(mut random)}${any_text(mut random)}" }
+    }
+}
+
 priv fn any_request(mut random: std.rand.Rng) -> SavedRequest {
     let urls = ["", "http://a.test", "{{base}}/users/:id", "https://me:pw@a.b.test:8080/x//y/", "a.test:{{port}}/#part", "http://[::1]:80/", "/only/path", "http://a.test/a:b", "localhost:3000", "a.test", "http://a.test/", "{{base}}", "{{base}}{{path}}/x", "https://{{host}}:{{port}}/", "https:///a.test/x", "http://a.test/x/#", "/", "http://", "me:pw@a.test", "a.test:80:90/x", "a..b.test/x", "wsx://a", "a b/c d"]
+    let examples: Vec<Example> = []
+    for _ in 0..random.below(3) { examples.push(any_example(mut random)) }
     SavedRequest {
-        name: any_text(mut random), description: any_text(mut random), method: ["GET", "POST", "X-Y"][random.below(3)].clone(), url: urls[random.below(urls.len())].clone()
+        examples, name: any_text(mut random), description: any_text(mut random), method: ["GET", "POST", "X-Y"][random.below(3)].clone(), url: urls[random.below(urls.len())].clone()
         path_variables: any_rows(mut random), params: any_rows(mut random), headers: any_rows(mut random), body: any_body(mut random), auth: any_auth(mut random)
         scripts: Scripts { pre_request: any_script(mut random), post_response: any_script(mut random) }
         settings: RequestSettings { follow_redirects: [Option<bool>.None, .Some(true), .Some(false)][random.below(3)], cookies: [Option<bool>.None, .Some(false)][random.below(2)], http_version: [Option<HttpVersion>.None, .Some(.Http2)][random.below(2)] }
@@ -124,4 +136,20 @@ test "a request with a query in its URL is sent to the same address after an exp
         let Item.Request { request } = back.collection.items[0] else { assert false; return }
         assert request.prepare(Variables {}, .NoAuth).request.url == saved.prepare(Variables {}, .NoAuth).request.url
     }
+}
+
+test "an example is exported without secrets, and what Postman can't hold is listed" {
+    let answer = Example {
+        name: "Created", status: AnswerStatus(201), headers: [Header { name: "Content-Type", value: "application/json" }, Header { name: "Set-Cookie", value: "sid=1" }]
+        body: .Text { text: "{\"mine\":\"hunter2\",\"theirs\":\"staging-key\",\"refresh_token\":\"new\"}" }, request: ExampleRequest { method: "POST", url: "http://a.test/hunter2", headers: [Row { name: "Authorization", value: "Bearer abc" }] }
+    }
+    let picture = Example { name: "Logo", body: .Binary { bytes: [0xff] } }
+    let folder = Folder { name: "Shop", variables: [Variable { name: "key", value: "hunter2", secret: true }], items: [.Request { request: SavedRequest { name: "Get", examples: [answer, picture] } }] }
+    let made = export_postman_collection(folder, mask_for([("staging", "staging-key")]))
+    for secret in ["hunter2", "staging-key", "sid=1", "abc"] { assert !made.text.contains(secret) }
+    for part in ["\"status\":\"Created\",\"code\":201,\"_postman_previewlanguage\":\"json\"", "\\\"mine\\\":\\\"{{key}}\\\",\\\"theirs\\\":\\\"{{staging}}\\\"", "\"originalRequest\":{\"method\":\"POST\"", "\"cookie\":[]"] { assert made.text.contains(part) }
+    assert made.left_out == [
+        "Get / Created: the value of the header Set-Cookie", "Get / Created: the value of the header Authorization", "Get / Created: secrets of this workspace. Their names are in their place"
+        "Get / Created: the value of refresh_token is in the file, and looks like a secret", "Get / Logo: its body, which isn't text", "the value of the secret variable key"
+    ]
 }

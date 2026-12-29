@@ -26,6 +26,7 @@ pub struct SavedRequest {
     pub auth: Auth = .Inherit,
     pub scripts: Scripts = Scripts {},
     pub settings: RequestSettings = RequestSettings {},
+    pub examples: Vec<Example> = [],
 }
 
 @derive(std.Eq)

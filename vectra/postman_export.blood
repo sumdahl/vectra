@@ -5,9 +5,10 @@ namespace vectra
 @derive(std.Eq)
 pub struct PostmanExport { pub text: str, pub left_out: Vec<str> = [] }
 
-/// A file for "Import" in Postman. The values of secret variables and of private logins stay here.
-pub fn export_postman_collection(collection: Folder) -> PostmanExport {
-    let ex = Exporting { certificates: collection.certificates.clone(), variables: collection.variables.clone() }
+/// A file for "Import" in Postman. The values of secret variables and of private logins stay here, also when an example has them. `mask` has the
+/// secrets that aren't in the collection, such as those of environments.
+pub fn export_postman_collection(collection: Folder, mask: SecretMask = SecretMask {}) -> PostmanExport {
+    let ex = Exporting { mask: mask.with_collection(collection), certificates: collection.certificates.clone(), variables: collection.variables.clone() }
     let info = object([
         text_field("name", collection.name), filled("description", collection.description)
         text_field("schema", "https://schema.getpostman.com/json/collection/v2.1.0/collection.json")
@@ -35,7 +36,7 @@ pub fn export_postman_environment(environment: Environment, globals: bool) -> Po
     PostmanExport { text, left_out: ex.left_out }
 }
 
-struct Exporting { place: Vec<str> = [], left_out: Vec<str> = [], certificates: Vec<ClientCertificate> = [], variables: Vec<Variable> = [], placed: Vec<str> = [] }
+struct Exporting { place: Vec<str> = [], left_out: Vec<str> = [], certificates: Vec<ClientCertificate> = [], variables: Vec<Variable> = [], placed: Vec<str> = [], mask: SecretMask = SecretMask {} }
 
 fn Exporting.note(mut ex: Exporting, item: str) {
     ex.left_out.push(if ex.place.is_empty() { item.clone() } else { "${std.text.join(ex.place, " / ")}: ${item}" })
@@ -108,7 +109,36 @@ priv fn export_request(r: SavedRequest, mut ex: Exporting) -> str {
         text_field("method", r.method), filled("description", r.description), ("url", export_url(r)), ("header", list([row_json(h) for h in r.headers]))
         ("body", export_body(r.body)), ("auth", export_auth(r.auth, mut ex)), ("certificate", export_certificate(r.url, mut ex))
     ])
-    object([text_field("name", r.name), ("request", request), ("event", export_scripts(r.scripts)), ("protocolProfileBehavior", if settings == "{}" { "" } else { settings })])
+    object([text_field("name", r.name), ("request", request), ("event", export_scripts(r.scripts)), ("response", export_examples(r.examples, mut ex)), ("protocolProfileBehavior", if settings == "{}" { "" } else { settings })])
+}
+
+/// The answers as Postman's saved examples. They are cleaned again, because a value can have become a secret after they were saved.
+priv fn export_examples(examples: Vec<Example>, mut ex: Exporting) -> str {
+    let out: Vec<str> = []
+    for e in examples {
+        ex.place.push(e.name.clone())
+        let clean = ex.mask.clean(e, false)
+        for line in clean.removed { ex.note(line) }
+        for name in clean.doubtful { ex.note("the value of ${name} is in the file, and looks like a secret") }
+        let body = match clean.example.body {
+            .Text { text } => text.clone()
+            .Binary { .. } | .Unread { .. } => {
+                ex.note(if clean.example.body is .Binary { .. } { "its body, which isn't text" } else { "its body, whose file couldn't be read" })
+                ""
+            }
+        }
+        let r = clean.example.request.saved()
+        let kind = clean.example.header("Content-Type").lower()
+        out.push(object([
+            text_field("name", clean.example.name)
+            ("originalRequest", object([text_field("method", r.method), ("header", list([row_json(h) for h in r.headers])), ("body", export_body(r.body)), ("url", export_url(r))]))
+            text_field("status", reason_of(e.status.number())), ("code", "${e.status.number()}")
+            text_field("_postman_previewlanguage", if kind.contains("json") { "json" } else if kind.contains("html") { "html" } else if kind.contains("xml") { "xml" } else { "plain" })
+            ("header", list([object([text_field("key", h.name), text_field("value", h.value)]) for h in clean.example.headers])), ("cookie", "[]"), text_field("body", body)
+        ]))
+        ex.place.truncate(ex.place.len() - 1)
+    }
+    if out.is_empty() { "" } else { list(out) }
 }
 
 priv fn row_fields(r: Row) -> Vec<(str, str)> {

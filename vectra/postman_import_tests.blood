@@ -150,12 +150,12 @@ test "whatever isn't imported is listed by name and place, without its value" {
   { "name": "P", "request": { "body": { "mode": "file", "file": { "content": "s3cret" } } } }
 ]"#)?
     assert notes == [
-        "F: settings of a folder", "F/R: request field x", "F/R: variables of a request: 1", "F/R: saved examples: 2"
+        "F: settings of a folder", "F/R: request field x", "F/R: variables of a request: 1"
         "F/R: disabled script test", "F/R: script other", "F/R: script of type text/python", "F/R: script field src"
         "F/R: script packages", "F/R: script line 1, which isn't text", "F/R: setting field maxRedirects"
-        "F/R: HTTP version http3", "F/R: request field proxy", "F/R: client certificate without a file or a host"
+        "F/R: HTTP version http3", "F/R: request field proxy"
         "F/R: method, which isn't text", "F/R: header 1, which isn't an object", "F/R: header field z"
-        "F/R: body field urlencoded", "F/R: body language yaml"
+        "F/R: body field urlencoded", "F/R: body language yaml", "F/R: client certificate without a file or a host"
         ": item 2, which isn't an object", "N: item without a request", "B: url field auth", "B: body new", "D: disabled body", "G: graphql field operationName", "P: body file field content"
     ]
 }
@@ -253,4 +253,43 @@ test "Postman's globals are told from an environment, and join the ones that are
     assert globals.add_missing(import.environment.variables) == ["host, because the globals have it with another value"]
     assert ["${v.name}=${v.value}" for v in globals.variables] == ["host=old.test", "id=1", "token=s3cret"] && globals.variables[2].secret
     assert globals.name == "Globals"
+}
+
+priv fn examples_of(json: str, mask: SecretMask = SecretMask {}) -> (Vec<Example>, Vec<str>) fails { ImportError } {
+    let text = "{\"info\":{\"name\":\"C\",\"schema\":\"/v2.1.0/\"},\"item\":[{\"name\":\"R\",\"request\":{},\"response\":${json}}],\"variable\":[{\"key\":\"mine\",\"value\":\"hunter2\",\"type\":\"secret\"}]}"
+    let .Collection { found } = import_file(text, mask)? else { return ([], []) }
+    if found.collection.items[0] is .Request { request } { (request.examples.clone(), left_out(found.notes, found.unlisted)) } else { ([], []) }
+}
+
+test "Postman's saved examples are imported with what was sent" {
+    let (found, notes) = examples_of(r#"[{"id":"1","name":"Created","originalRequest":{"method":"POST","header":[{"key":"Accept","value":"*/*"}],"body":{"mode":"raw","raw":"{}","options":{"raw":{"language":"json"}}},"url":{"raw":"{{base}}/users/:id?q=1","query":[{"key":"q","value":"1"}],"variable":[{"key":"id","value":"7"}]}},"status":"Created","code":201,"_postman_previewlanguage":"json","header":[{"key":"Content-Type","value":"application/json","name":"Content-Type","description":""}],"cookie":[],"responseTime":null,"body":"{\"id\":7}"},{"name":"Short","originalRequest":"http://a.test/?x=1","header":"X-A: 1\nX-B: 2","code":404,"body":null},{}]"#)?
+    assert notes.is_empty() && found == [
+        Example {
+            name: "Created", status: AnswerStatus(201), headers: [Header { name: "Content-Type", value: "application/json" }], body: .Text { text: "{\"id\":7}" }
+            request: ExampleRequest { method: "POST", url: "{{base}}/users/:id", path_variables: [Row { name: "id", value: "7" }], params: [Row { name: "q", value: "1" }], headers: [Row { name: "Accept", value: "*/*" }], body: .Raw { format: .Json, text: "{}" } }
+        }
+        Example { name: "Short", status: AnswerStatus(404), headers: [Header { name: "X-A", value: "1" }, Header { name: "X-B", value: "2" }], request: ExampleRequest { url: "http://a.test/", params: [Row { name: "x", value: "1" }] } }
+        Example {}
+    ]
+}
+
+test "an imported example loses the secrets of the file and of the workspace, and what lets somebody in" {
+    let (found, notes) = examples_of(r#"[{"name":"A","header":[{"key":"Set-Cookie","value":"sid=s3cret"}],"originalRequest":{"url":"http://me:s3cret@a.test/","header":[{"key":"Authorization","value":"Bearer s3cret"}]},"body":"{\"a\":\"hunter2\",\"b\":\"staging-key\",\"session\":\"kept\"}"}]"#, mask_for([("staging", "staging-key")]))?
+    assert found[0].body == .Text { text: "{\"a\":\"{{mine}}\",\"b\":\"{{staging}}\",\"session\":\"kept\"}" } && found[0].headers == [Header { name: "Set-Cookie", value: "" }] && found[0].request.headers == [Row { name: "Authorization" }]
+    assert notes == [
+        "R / A: the value of the header Set-Cookie", "R / A: a login or the part after # in the URL", "R / A: the value of the header Authorization", "R / A: secrets of this workspace. Their names are in their place"
+        "R / A: the value of session looks like a secret, and was kept. Look at it before you share the collection"
+    ]
+}
+
+test "a broken or too large example is listed, and the others are imported" {
+    let large = std.text.repeat("x", MAX_EXAMPLE_BODY + 1)
+    let (found, notes) = examples_of("[5,{\"name\":\"Big\",\"body\":\"${large}\"},{\"name\":\"Odd\",\"code\":-1,\"status\":\"Fine\",\"cookie\":[{\"name\":\"s3cret\"}],\"other\":1,\"originalRequest\":{\"auth\":{}},\"body\":[1]},{\"name\":\"Far\",\"code\":99999999999}]")?
+    assert [e.name.clone() for e in found] == ["Odd", "Far"] && found[0] == (Example { name: "Odd" })
+    assert notes == [
+        "R: example 1, which isn't an object", "R / Big: the example, because its body is larger than 1 MB", "R / Odd: example field other", "R / Odd: its cookies: 1", "R / Odd: its status, which isn't between 100 and 999"
+        "R / Odd: its reason Fine", "R / Odd: original request field auth", "R / Odd: body, which isn't text", "R / Far: its status, which isn't between 100 and 999"
+    ]
+    let (many, more) = examples_of("[${std.text.join(["{}" for _ in 0..103], ",")}]")?
+    assert many.len() == 100 && more == ["R: 3 of its 103 examples"]
 }

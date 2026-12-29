@@ -867,3 +867,52 @@ test "an event stream, and a gRPC call that goes on, are drawn in both themes" {
         }
     }
 }
+
+priv fn with_examples_open(name: str) -> State needs { Keeper } {
+    let state = State {}
+    let sent = vectra.SavedRequest { name: "Add an order", method: "POST", url: "https://api.example.com/orders?dry=1", headers: [vectra.Row { name: "Accept", value: "application/json" }, vectra.Row { name: "Authorization", value: "" }], body: .Raw { format: .Json, text: "{\n  \"item\": 7,\n  \"count\": 2\n}" } }
+    let made = vectra.Example {
+        name: "201 Created", status: vectra.AnswerStatus(201), request: vectra.ExampleRequest.of(sent)
+        headers: [vectra.Header { name: "Content-Type", value: "application/json" }, vectra.Header { name: "Set-Cookie", value: "" }, vectra.Header { name: "Location", value: "/orders/19" }]
+        body: .Text { text: "{\n  \"id\": 19,\n  \"access_token\": \"{{access_token}}\",\n  \"state\": \"NEW\"\n}" }
+    }
+    let saved = vectra.SavedRequest { examples: [made.clone(), vectra.Example { name: "Out of stock, with a name that is much too long for the sidebar", status: vectra.AnswerStatus(409) }, vectra.Example { name: "Broken", status: vectra.AnswerStatus(503) }], ..sent }
+    state.library.path = "/work"
+    let _ = state.library.add_collection(vectra.Folder { name: "Shop", items: [.Request { request: saved }, .Request { request: vectra.SavedRequest { name: "All orders", url: "https://api.example.com/orders", examples: [made.clone()] } }] })
+    let request = state.library.collections[0].root.children[0].id
+    state.library.change(request, .Open)
+    let node = state.library.collections[0].root.children[0].children[0].id
+    state.library.menu = if name == "menu" { .Some(node) } else { .None }
+    if name == "menu" { return state }
+    let shown = match name { "binary" => vectra.Example { body: .Binary { bytes: Vec.filled<u8>(48_000, 0xff) }, ..made }, _ => made }
+    let x = ExampleScreen.open(shown, node, request, .Some(node))
+    if name != "binary" && name != "sent" {
+        x.node = .None
+        x.edited = true
+        x.removed = ["the value of the header Set-Cookie", "the value of access_token, which looks like a secret"]
+        x.doubtful = ["session"]
+    }
+    if name == "checking" { x.state = .Checking { save: false } }
+    if name == "sent" {
+        x.shows_sent = true
+        x.sent.section = .Body
+    }
+    state.library.example = .Some(move x)
+    state
+}
+
+@tag("screens")
+test "saved examples are drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost, Keeper.Idle } {
+        for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 1280.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32)] {
+            for name in ["menu", "new", "sent", "binary", "checking"] {
+                let state = with_examples_open(name)
+                state.look.theme = theme
+                save_screen(move state, "example-${name}-${end}", w, 800.0)?
+            }
+        }
+        let state = with_body("{\"id\": 1}", true)
+        save_screen(move state, "example-button", 1280.0, 800.0)?
+        save_screen(with_body("{\"id\": 1}", true), "example-button-narrow", 640.0, 800.0)?
+    }
+}

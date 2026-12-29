@@ -1,0 +1,68 @@
+/// Times the sidebar with 5,000 requests that have examples. `scripts/budgets/library.py` runs this and judges the times.
+namespace vectra_app
+
+priv fn many_examples(count: u64, size: u64) -> vectra.Folder {
+    let shop = vectra.Folder { name: "Shop" }
+    let body = "x".repeat(size)
+    for f in 0..count / 100 {
+        let folder = vectra.Folder { name: "Folder ${f}" }
+        for i in 0..100u64 {
+            let sent = vectra.SavedRequest { name: "Request ${f * 100 + i}", method: "POST", url: "https://api.example.com/folders/${f}/items/${i}" }
+            sent.examples = [vectra.Example { name: "Answer ${n}", headers: [vectra.Header { name: "Content-Type", value: "application/json" }], body: .Text { text: body.clone() }, request: vectra.ExampleRequest.of(sent) } for n in 0..2u64]
+            folder.items.push(.Request { request: sent })
+        }
+        shop.items.push(.Folder { folder })
+    }
+    shop
+}
+
+/// Prints how long `msg` takes until its frame is drawn by the real renderer.
+priv fn time_library(name: str, mut state: State, mut scene: ui.Scene<Msg>, mut shell: ui.Window, move msg: Msg) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, Sender, Keeper, vectra_app.viewer.Preparer } {
+    let cmds = ui.Cmds.new<Msg>()
+    let started = std.sys.Clock.now()
+    on(mut state, move msg, mut cmds)
+    let done = std.sys.Clock.now()
+    scene.invalidate()
+    let kind = scene.step_host_with(state, mut shell, draw)
+    let _ = shell.present_offscreen(mut scene, kind, false)
+    std.sys.Stdio.eprintln("${name}-ns ${std.sys.Clock.now() - started} ${done - started}")
+}
+
+@tag("budget")
+test "time to show 5,000 requests with examples" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Secrets.Files, vectra.Collections.Files, vectra.Cookies.InMemory("") } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = "${dir.path()}/config"
+        std.sys.Fs.make_dir_all("${dir.path()}/work")?
+        let saved = vectra.SavedCollection { collection: many_examples(5_000, 2_000) }
+        vectra.Collections.save_collection("${dir.path()}/work", mut saved)?
+        provide { Keeper.Thread("${folder}/workspace"), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let state = State {}
+                let shell = ui.Window.open(1280.0, 800.0, "Vectra", .Dark, .Headless {})
+                assert shell.is_open()
+                let scene = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+                scene.prefer(.Instant)
+                let _ = scene.step_host_with(state, mut shell, draw)
+                for _ in 0..5 { time_library("warm", mut state, mut scene, mut shell, .Library(.HideTrouble)) }
+                state.library.give(.Load { path: "${dir.path()}/work" })
+                while state.library.is_waiting() { time_library("library-open", mut state, mut scene, mut shell, .Look) }
+                assert state.library.count() == 5_000
+                time_library("library-unfold", mut state, mut scene, mut shell, .Library(.Pick { id: state.library.collections[0].root.id, folder: true }))
+                let folders = [c.id for c in state.library.collections[0].root.children]
+                for f in folders { time_library("library-unfold", mut state, mut scene, mut shell, .Library(.Pick { id: f, folder: true })) }
+                for r in state.library.collections[0].root.all_requests()[0..20] { time_library("library-unfold", mut state, mut scene, mut shell, .Library(.Pick { id: r, folder: true })) }
+                for _ in 0..20 { time_library("library-draw", mut state, mut scene, mut shell, .Library(.HideTrouble)) }
+                for i in 0..40 { time_library("library-scroll", mut state, mut scene, mut shell, .Library(.ScrollTree { by: if i < 20 { 5_000.0 } else { -700.0 }, room: 600.0 })) }
+                let get = state.library.collections[0].root.all_requests()[4_000]
+                time_library("library-save", mut state, mut scene, mut shell, .Library(.Duplicate { id: get }))
+                while state.library.is_waiting() { time_library("library-saved", mut state, mut scene, mut shell, .Look) }
+                time_library("library-search", mut state, mut scene, mut shell, .Library(.Search(typed_over(state.library.search, "4999"))))
+                shell.close()
+            }
+        }
+    }
+}
