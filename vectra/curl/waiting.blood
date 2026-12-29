@@ -1,0 +1,45 @@
+/// Waits for the network. While a C function waits, its thread keeps its turn, and then no other task can use that processor. Waiting in Blood
+/// gives the turn to others.
+namespace vectra.curl
+
+
+// As `shim.h` numbers them.
+priv const TO_READ: i64 = 1
+priv const TO_WRITE: i64 = 2
+
+/// Works on an exchange, and waits a moment when it isn't done.
+priv fn step(x: Handle) -> i32 needs { Sys, std.sys.Poll } {
+    let code = Sys.step(x)
+    if code == RUNNING { wait_for_news(x, STEP_MS) }
+    code
+}
+
+/// Waits until libcurl can go on, or for `ms`.
+priv fn wait_for_news(x: Handle, ms: i32) needs { Sys, std.sys.Poll } {
+    let sockets: [i64; 16] = [0; 16]
+    let limit = Sys.waits_for(x, ms, mut sockets)
+    if limit < 0 || !wait_in_blood(sockets, limit) { Sys.idle(x, ms) }
+}
+
+/// Waits until the WebSocket's connection can go on, or for `ms`.
+priv fn wait_for_socket(x: Handle, to_read: bool, to_write: bool, ms: i32) needs { Sys, std.sys.Poll } {
+    let socket = Sys.socket(x).to_i64()
+    let what = (if to_read { TO_READ } else { 0 }) + (if to_write { TO_WRITE } else { 0 })
+    if socket < 0 || !wait_in_blood([if what == 0 { 0 } else { socket * 4 + what }], ms) { let _ = Sys.wait(x, flag(to_read), flag(to_write), ms) }
+}
+
+/// `false` when it couldn't wait.
+priv fn wait_in_blood(sockets: [i64], ms: i32) -> bool needs { std.sys.Poll } { ms <= 0 || (try wait_with_queue(sockets, ms)).is_ok() }
+
+/// The queue is new each time, because libcurl can close a socket and open another one with the same number.
+priv fn wait_with_queue(sockets: [i64], ms: i32) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let queue = std.sys.Poll.open()?
+    defer { let _ = (try std.sys.Poll.close(mut queue)).ok() }
+    for s in sockets {
+        if s == 0 { break }
+        let interest = if s % 4 == TO_READ { std.sys.Interest.of(.Readable) } else if s % 4 == TO_WRITE { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable).with(.Writable) }
+        std.sys.Poll.register(mut queue, (s / 4).to_i32(), std.sys.Token { raw: 1 }, interest)?
+    }
+    let news: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut queue, mut news, .Some(ms.to_u64() * 1_000_000))?
+}
