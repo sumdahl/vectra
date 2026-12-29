@@ -10,18 +10,18 @@ priv fn open_driver() -> Driver {
     driver
 }
 
-priv fn tell(mut d: Driver, move msg: Msg) needs { Sender, std.sys.Clock } {
+priv fn tell(mut d: Driver, move msg: Msg) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } {
     let cmds = ui.Cmds.new<Msg>()
     on(mut d.state, move msg, mut cmds)
 }
 
-priv fn send_to(mut d: Driver, url: str) needs { Sender, std.sys.Clock } {
+priv fn send_to(mut d: Driver, url: str) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } {
     d.state.url.set(url)
     tell(mut d, .Send)
 }
 
 /// Looks for results until the send ends.
-priv fn wait_until_done(mut d: Driver) needs { Sender, std.sys.Clock, std.tasks.Tasks } {
+priv fn wait_until_done(mut d: Driver) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..2000 {
@@ -40,7 +40,7 @@ test "the window fills its size and shows where to type" {
 }
 
 test "a 500 is shown as a response, and an unknown host as a problem" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.respond(vectra.Response { status: 500, body: b"broken".to_vec() })
         vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
         scope {
@@ -49,7 +49,7 @@ test "a 500 is shown as a response, and an unknown host as a problem" {
             let d = open_driver()
             send_to(mut d, "http://a.test/")
             wait_until_done(mut d)
-            assert d.state.exchange is .Done { response } && response.status == 500 && response.text == "broken"
+            assert d.state.exchange is .Done { response } && response.status == 500 && response.size == 6
             send_to(mut d, "http://b.test/")
             wait_until_done(mut d)
             assert d.state.exchange is .Failed { problem } && problem.title == "Couldn't find the host b.test"
@@ -58,7 +58,7 @@ test "a 500 is shown as a response, and an unknown host as a problem" {
 }
 
 test "the window still handles input while a send is stalled" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.delay(std.time.seconds(20))
         scope {
             let worker = fork { SendWorkers.work() }
@@ -78,7 +78,7 @@ test "the window still handles input while a send is stalled" {
 }
 
 test "the result of a cancelled send never replaces a newer one" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let d = open_driver()
             send_to(mut d, "http://old.test/")
@@ -96,7 +96,7 @@ test "the result of a cancelled send never replaces a newer one" {
 }
 
 test "an empty URL sends nothing" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         send_to(mut d, "   ")
         assert d.state.exchange is .Idle
@@ -104,9 +104,7 @@ test "an empty URL sends nothing" {
     }
 }
 
-test "a long body is cut, and sizes and times read well" {
-    let long = completed(vectra.Response { status: 200, body: Vec.filled<u8>(200_000, 'a') })
-    assert long.cut && long.text.len() == SHOWN && long.size == 200_000
+test "sizes and times read well" {
     assert size_text(512) == "512 B"
     assert size_text(3_482) == "3.4 KB"
     assert size_text(10_485_760) == "10.0 MB"

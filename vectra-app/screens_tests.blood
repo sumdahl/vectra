@@ -55,16 +55,47 @@ test "every state of a send is drawn" {
     provide { std.sys.Host, ui.WindowHost } {
         let body = "{\n  \"id\": 10000000,\n  \"name\": \"item\",\n  \"price\": 12.50\n}"
         let timings = vectra.Timings { wait: std.time.millis(142) }
-        let ok = completed(vectra.Response { status: 200, body: std.bytes.of_str(body), timings })
         let broken = completed(vectra.Response { status: 500, body: b"Something broke".to_vec(), timings })
         let url = "https://api.example.com/items/1"
         save_screen(State {}, "idle", 1280.0, 800.0)?
-        save_screen(with_url(url, .Done { response: ok.clone() }), "done", 1280.0, 800.0)?
-        save_screen(with_url(url, .Done { response: move broken }), "error-500", 1280.0, 800.0)?
+        save_screen(with_body(body, true), "done", 1280.0, 800.0)?
+        let failed = with_url(url, .Done { response: move broken })
+        failed.viewer = vectra_app.viewer.prepared(b"Something broke")
+        save_screen(move failed, "error-500", 1280.0, 800.0)?
         save_screen(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) }), "failed", 1280.0, 800.0)?
-        save_screen(with_url(url, .Done { response: ok.clone() }), "narrow", 640.0, 480.0)?
-        save_screen(in_light(with_url(url, .Done { response: ok.clone() })), "done-light", 1280.0, 800.0)?
+        save_screen(with_body(body, true), "narrow", 640.0, 480.0)?
+        save_screen(in_light(with_body(body, true)), "done-light", 1280.0, 800.0)?
         save_screen(in_light(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) })), "failed-light", 1280.0, 800.0)?
+    }
+}
+
+/// A finished response whose body the viewer has.
+priv fn with_body(body: str, json: bool) -> State {
+    let response = vectra.Response { status: 200, body: std.bytes.of_str(body), timings: vectra.Timings { wait: std.time.millis(142) } }
+    let state = with_url("https://api.example.com/items/1", .Done { response: completed(response) })
+    state.viewer = vectra_app.viewer.prepared(body, json)
+    state
+}
+
+@tag("screens")
+test "every state of the viewer is drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let json = "{\"id\":10000000,\"name\":\"\u{928}\u{947}\u{92a}\u{93e}\u{932} \u{1f3d4} item\",\"price\":12.50,\"live\":true,\"note\":null,\"tags\":[\"a\",{}],\"long\":\"${"wrap me ".repeat(60)}\"}"
+        let lines = ""
+        for i in 0..5000u64 { lines.push("line ${i} of a plain text body\n") }
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let end = if theme is .Dark { "dark" } else { "light" }
+            for name in ["viewer-pretty", "viewer-invalid", "viewer-selected"] {
+                let state = match name {
+                    "viewer-pretty" => with_body(json, true)
+                    "viewer-invalid" => with_body("{\n  \"a\": 1,\n  \"b\" 2,\n  \"hidden\": \"\u{202e}\"\n}", true)
+                    _ => with_body(lines, false)
+                }
+                state.look.theme = theme
+                if name == "viewer-selected" { vectra_app.viewer.select(mut state.viewer, 50_000, 50_200) }
+                save_screen(move state, "${name}-${end}", 1280.0, 800.0)?
+            }
+        }
     }
 }
 

@@ -1,0 +1,103 @@
+namespace vectra_app.viewer
+
+fn document(text: str, coloured: bool = false) -> Document {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let .Some(doc) = Document.build(text.clone(), coloured, cancel) else { assert false; return document("") }
+    doc
+}
+
+/// Every row's text, laid out one character at a time. It is slow, but simple enough to trust.
+priv fn slow_rows(text: str, cols: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    for raw in text.split("\n") {
+        let line = if raw.ends_with("\r") { raw[..raw.len() - 1].clone() } else { raw.clone() }
+        let row = ""
+        let cell: u64 = 0
+        let limit = cols
+        for c in line.chars() {
+            if cell >= limit && cells_of(c) > 0 {
+                rows.push(row.clone())
+                row = ""
+                limit += cols
+            }
+            row.push_char(c)
+            cell += cells_of(c)
+        }
+        rows.push(move row)
+        if cell > limit { rows.push("") }
+    }
+    rows
+}
+
+priv fn rows_of(d: Document, cols: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    let row = Row { line: 0, part: 0 }
+    loop {
+        let (from, to) = d.row_bytes(row, cols)
+        assert d.row_of(from, cols) == row || from == to
+        rows.push(d.text[from..to].clone())
+        if row == d.last_row(cols) { break }
+        let next = d.down(row, 1, cols)
+        assert d.up(next, 1, cols) == row
+        row = next
+    }
+    rows
+}
+
+test "rows are the same as when every character is laid out in turn" (seed: u64) {
+    let text = ""
+    let random = seed * 2 + 1
+    // More than one block of 4096 bytes, so that characters cross from one block into the next.
+    for _ in 0..1200u64 {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        text.push(["a", "abcdefgh", " ", "\n", "\t", "é", "漢字", "e\u{301}", "🏔", "\r\n", "नेपाल", "\u{7}"][(random >> 33) % 12])
+    }
+    let doc = document(text)
+    for cols in [7u64, 80] {
+        assert rows_of(doc, cols) == slow_rows(text, cols)
+    }
+}
+
+test "line numbers count real lines, with either kind of line break" {
+    let doc = document("one\r\ntwo\n\nfour\n")
+    assert doc.line_count() == 5
+    assert doc.text[doc.line_start(0)..doc.line_end(0)] == "one"
+    assert doc.line_of(4) == 0 && doc.line_of(5) == 1
+    assert doc.parts(2, 10) == 1
+}
+
+test "moving far down and up stops at the ends" {
+    let doc = document("a\nbbbbbbbbbb\nc")
+    let first = Row { line: 0, part: 0 }
+    assert doc.down(first, 3, 4) == Row { line: 1, part: 2 }
+    assert doc.down(first, 1000, 4) == Row { line: 2, part: 0 }
+    assert doc.up(Row { line: 2, part: 0 }, 2, 4) == Row { line: 1, part: 1 }
+    assert doc.up(Row { line: 2, part: 0 }, 1000, 4) == first
+}
+
+priv fn parts(doc: Document, line: u64) -> Vec<(str, vectra_app.CodePart)> {
+    [(doc.text[t.from..t.to].clone(), t.part) for t in doc.tokens(line)]
+}
+
+test "JSON tokens are found, also in a line of a million characters" {
+    let long = "x".repeat(1_000_000)
+    let doc = document("{\n  \"a \\\" b\\\\\": -1.5e3,\n  \"k\": true,\n  \"s\": \"${long}\"\n}", true)
+    assert parts(doc, 1) == [("\"a \\\" b\\\\\"", .Key), (":", .Punctuation), ("-1.5e3", .Number), (",", .Punctuation)]
+    assert parts(doc, 2)[2] == ("true", .Literal)
+    assert doc.long.len() == 1 && doc.long[0].line == 3
+    let value = doc.tokens(3)[2]
+    assert value.part == .Text && value.to - value.from == 1_000_002
+}
+
+test "building stops when it is cancelled" {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    cancel.cancel()
+    assert Document.build("text", false, cancel) is .None
+}
+
+test "the cursor moves over a letter and its marks as one" {
+    let doc = document("ae\u{301}b")
+    assert doc.next(1) == 4 && doc.previous(4) == 1 && doc.next(5) == 5 && doc.previous(0) == 0
+}

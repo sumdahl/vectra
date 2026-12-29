@@ -17,7 +17,7 @@ Start the test server in one terminal: `cd testserver && go run .`. Copy the add
 | 6. While it runs, edit the URL | Typing isn't slowed down |
 | 7. Press Cancel | "Cancelled after ..." at once |
 | 8. Send step 5 again and close the window | The program ends within a second |
-| 9. Send `HTTP/vectra/json?size=10485760` | The first 100 KB, with a notice that the body is cut |
+| 9. Send `HTTP/vectra/json?size=10485760` | All of it, formatted. See [Response viewer](viewer.md) |
 | 10. Send `https://expired.badssl.com` (needs internet) | "The server's certificate isn't trusted" |
 
 ## Checked
@@ -38,7 +38,6 @@ Not checked: the steps above by hand, proxies, HTTP/3, IPv6 servers, very slow n
 ## Known problems
 
 - Only GET, with no headers or body yet. The network layer already supports them.
-- The body is plain text without colours, and can't be selected or copied yet. #7 replaces it.
 - Every send opens a new connection, so repeated requests to one host aren't as fast as they could be.
 - A URL without `http://` or `https://` is sent as `http://`, which is libcurl's choice.
 - Eight requests run at once. Others wait their turn.

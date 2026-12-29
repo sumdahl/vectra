@@ -1,15 +1,17 @@
 /// The application window: its state, messages and layout.
 namespace vectra_app
 
-/// How often the window looks for a result while a send is running.
+/// How often the window looks for a result while a send is running or a body is being prepared.
 priv const LOOK_EVERY: std.time.Duration = std.time.millis(4)
 
-pub enum Msg { Url(ui.FieldChange), Send, Cancel, Look, Quit }
+pub enum Msg { Url(ui.FieldChange), Send, Cancel, Look, Viewer(vectra_app.viewer.Msg), Quit }
 
 pub struct State {
     pub look: Look = Look {},
     pub url: ui.TextField = ui.TextField {},
     pub exchange: Exchange = .Idle,
+    /// The body of the latest response.
+    pub viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
     /// The time now, updated while a send is running.
     pub now: u64 = 0,
 }
@@ -53,11 +55,11 @@ priv fn response_area(s: State, mut v: ui.View<Msg>) {
                 if previous is .Some(response) {
                     v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v =>
                         note(s.look, mut v, "Previous response", "")
-                        show_response(s.look, response, mut v)
+                        show_response(s, response, mut v)
                     }
                 }
             }
-            .Done { response } => show_response(s.look, response, mut v)
+            .Done { response } => show_response(s, response, mut v)
             .Failed { problem } => ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), s.look.theme)
             .Cancelled { after } => note(s.look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
         }
@@ -80,7 +82,8 @@ priv fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
     }
 }
 
-priv fn show_response(look: Look, response: Completed, mut v: ui.View<Msg>) {
+priv fn show_response(s: State, response: Completed, mut v: ui.View<Msg>) {
+    let look = s.look
     let p = Palette.of(look.theme)
     v.row("summary", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
         ui.kit.badge(mut v, "status", status_text(response), tone_of(response.status), look.theme)
@@ -92,10 +95,9 @@ priv fn show_response(look: Look, response: Completed, mut v: ui.View<Msg>) {
         note(look, mut v, "The response has no body", "")
         return
     }
-    if response.cut { note(look, mut v, "Showing the first ${size_text(SHOWN)} of ${size_text(response.size)}", "") }
-    v.scroll("body", ui.Box { h: .Fill }) { mut v =>
-        let code = v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) })
-        v.text_box("text", response.text, .Fill, .Hug, code)
+    let width = v.width() - 2.0 * SPACING_3
+    v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v =>
+        vectra_app.viewer.draw(s.viewer, look, width, mut v)
     }
 }
 
@@ -113,12 +115,13 @@ priv fn tone_of(status: u16) -> ui.kit.BadgeTone {
     }
 }
 
-fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } {
     match move msg {
         .Url(change) => { let _ = s.url.apply_change(change) }
         .Send => send(mut s, mut cmds)
         .Cancel => cancel(mut s)
         .Look => look(mut s, mut cmds)
+        .Viewer(m) => vectra_app.viewer.update(mut s.viewer, move m)
         .Quit => cmds.quit()
     }
 }
@@ -139,7 +142,8 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock
     }
     s.now = std.sys.Clock.now()
     s.exchange = .Sending { id, started: s.now, previous: move previous }
-    cmds.after(LOOK_EVERY, .Look)
+    // While a body is being prepared, the window is already looking.
+    if !s.viewer.is_waiting() { cmds.after(LOOK_EVERY, .Look) }
 }
 
 /// Shows the cancelled state at once. The worker's own result arrives later and is dropped, because its id isn't current.
@@ -151,17 +155,28 @@ priv fn cancel(mut s: State) needs { Sender, std.sys.Clock } {
     }
 }
 
-priv fn look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
+priv fn look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } {
     while move Sender.next_finished() is .Some(done) {
         let current = if s.exchange is .Sending { id, .. } { id == done.id } else { false }
         if current {
-            s.exchange = match done.result {
-                .Ok(response) => .Done { response: completed(response) }
-                .Err(error) => .Failed { problem: problem_of(error) }
+            let Finished { result, .. } = move done
+            match move result {
+                .Ok(response) => {
+                    s.exchange = .Done { response: completed(response) }
+                    let json = is_json(response)
+                    let vectra.Response { body, .. } = move response
+                    s.viewer.open(move body, json)
+                }
+                .Err(error) => {
+                    s.exchange = .Failed { problem: problem_of(error) }
+                    s.viewer.close()
+                    s.viewer = vectra_app.viewer.Viewer {}
+                }
             }
         }
     }
-    if s.exchange is .Sending { .. } {
+    while move vectra_app.viewer.Preparer.next_part() is .Some(part) { s.viewer.accept(move part) }
+    if s.exchange is .Sending { .. } || s.viewer.is_waiting() {
         s.now = std.sys.Clock.now()
         cmds.after(LOOK_EVERY, .Look)
     }

@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as folder:
         url = json.loads(line)["http"] + "/get"
         curl = [float(subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{time_total}", url],
                                      capture_output=True, text=True, check=True).stdout) * 1000 for _ in range(RUNS)]
-        run = subprocess.run(["blood", "test", "--release", "--tag", "budget", "--show-output"], cwd=ROOT, text=True,
+        run = subprocess.run(["blood", "test", "--release", "--tag", "budget", "-k", "time from Send", "--show-output"], cwd=ROOT, text=True,
                              capture_output=True, env={**os.environ, "VECTRA_TESTSERVER": line, "VECTRA_RUNS": str(RUNS)})
         times = [float(n) / 1e6 for n in re.findall(r"send-ns (\d+)", run.stdout + run.stderr)]
         if len(times) != RUNS:

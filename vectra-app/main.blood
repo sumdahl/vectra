@@ -7,12 +7,15 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.curl.Sys } {
         let started = std.sys.Clock.now()
         provide { vectra.curl.Transport.Curl("") } {
-            provide { Sender.Threads } {
+            provide { Sender.Threads, vectra_app.viewer.Preparer.Threads } {
                 report_startup(started)
                 let status = scope {
                     let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
+                    let preparing = [fork { vectra_app.viewer.PrepareWorkers.work() } for _ in 0..vectra_app.viewer.WORKERS]
                     let status = run_window()
                     SendWorkers.stop()
+                    vectra_app.viewer.PrepareWorkers.stop()
+                    Vec.drain_with(move preparing) { move worker => worker.join_ok() }
                     Vec.drain_with(move workers) { move worker => worker.join_ok() }
                     status
                 }
@@ -24,7 +27,7 @@ pub fn main() -> u8 {
 }
 
 /// Shows the window until it closes. The program's exit status.
-priv fn run_window() -> u8 needs { ui.WindowHost, Sender, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+priv fn run_window() -> u8 needs { ui.WindowHost, Sender, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let state = State {}
     let runner = open_window<Msg>(TITLE, mut state.look)
     defer runner.close()
@@ -34,7 +37,11 @@ priv fn run_window() -> u8 needs { ui.WindowHost, Sender, std.sys.Clock, std.sys
         { s, mut shell => declare_window(mut shell, TITLE, s.look.theme) },
         { _, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
-    ) {}
+    ) {
+        let copied = false
+        runner.with_window(ui.app.MAIN) { mut window => copied = write_copied(window, mut state.viewer) }
+        if copied { runner.invalidate(ui.app.MAIN) }
+    }
     0
 }
 
