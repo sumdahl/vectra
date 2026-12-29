@@ -12,3 +12,5 @@
 .env
 __pycache__/
 /vectra/*/vendor/
+# What the screen tests draw.
+/*.ppm
