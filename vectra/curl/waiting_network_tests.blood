@@ -19,6 +19,8 @@ test "many more requests than processors wait at the same time" {
     }
 }
 
+// The libcurl of macOS can't send at all then, also without Vectra.
+@target(os: "linux", os: "windows")
 @tag("network")
 test "a request works when its socket has a number above 1024" {
     provide { std.sys.Host } {

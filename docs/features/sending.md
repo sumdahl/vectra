@@ -52,6 +52,7 @@ Not checked: the steps above by hand, proxies, HTTP/3, IPv6 servers, very slow n
 - A DNS lookup can't be stopped. After a cancelled send, its thread stays in the background until the system gives up.
 - On Windows, requests, streams and calls that wait each take one of the places that Vectra has for work, about one for each processor. With few processors, many slow ones hold up
   other requests and saves.
+- On macOS, nothing can be sent while Vectra has about 1,000 files and connections open. The system's libcurl can't do it.
 - `Transport.Memory` ignores `timeout` and `max_body`. Prepare `.TimedOut` or `.BodyTooLarge` with `fail_with` instead.
 
 ## Where it lives
