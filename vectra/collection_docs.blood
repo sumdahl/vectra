@@ -270,7 +270,9 @@ priv fn kind_of(r: SavedRequest) -> str {
 
 priv fn Docs.request(mut d: Docs, r: SavedRequest) {
     d.description(r.description)
-    d.code("Address", d.shown_url(r.url))
+    let program: Option<McpProgram> = if r.body is .Mcp { program, .. } { program.clone() } else { .None }
+    // The address doesn't count then.
+    if program is .Some(p) { d.program(p) } else { d.code("Address", d.shown_url(r.url)) }
     match r.body {
         .Grpc { method, .. } => d.line("Method", method)
         .Mcp { kind, name, .. } => d.line(match kind { .Tool => "Tool", .Prompt => "Prompt", .Resource => "Resource" }, name)
@@ -302,6 +304,15 @@ priv fn Docs.request(mut d: Docs, r: SavedRequest) {
         .Grpc { message, .. } => if !std.text.trim(message).is_empty() { d.code("Message", message) }
         .Mcp { arguments, .. } => if !std.text.trim(arguments).is_empty() { d.code("Arguments", arguments) }
     }
+}
+
+/// The values of the environment are often typed keys, so only the names are written.
+priv fn Docs.program(mut d: Docs, p: McpProgram) {
+    d.code("Program", p.command)
+    if !p.arguments.is_empty() { d.code("Arguments of the program, one on each line", std.text.join(p.arguments, "\n")) }
+    if !p.folder.is_empty() { d.line("Folder", p.folder) }
+    let names = [row.name.clone() for row in p.environment if row.enabled && !row.name.is_empty()]
+    if !names.is_empty() { d.line("Environment", std.text.join(names, ", ")) }
 }
 
 priv fn raw_format_words(f: RawFormat) -> str { match f { .Json => "JSON", .Text => "text", .JavaScript => "JavaScript", .Xml => "XML", .Html => "HTML" } }

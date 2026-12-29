@@ -18,7 +18,7 @@ priv fn Trial.ids(t: Trial) -> Vec<str> needs { std.sys.Fs } { [std.text.trim(l)
 /// The processes that are left. A zombie has ended.
 priv fn Trial.alive(t: Trial) -> u64 needs { std.sys.Fs } {
     let n: u64 = 0
-    for id in t.ids() { if (try std.sys.Fs.read_text("/proc/${id}/stat")).ok() is .Some(stat) && !stat.contains(") Z ") { n += 1 } }
+    for id in t.ids() { if (try std.sys.Fs.read("/proc/${id}/stat")).ok() is .Some(stat) && !std.text.from_utf8_lossy(stat).contains(") Z ") { n += 1 } }
     n
 }
 
@@ -26,6 +26,18 @@ priv fn Trial.wait_until(t: Trial, wanted: u64) -> bool needs { std.sys.Fs, std.
     let until = std.sys.Clock.now() + 10_000_000_000
     while std.sys.Clock.now() < until {
         if t.alive() == wanted && t.ids().len() >= wanted { return true }
+        std.time.sleep(LOOK_EVERY)
+    }
+    false
+}
+
+/// Whether a "hopper" says within a second that it still lives.
+priv fn Trial.beats(t: Trial) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let beat = "${t.dir}/ids.beat"
+    let _ = (try std.sys.Fs.remove(beat)).ok()
+    let until = std.sys.Clock.now() + 1_000_000_000
+    while std.sys.Clock.now() < until {
+        if (try std.sys.Fs.exists(beat)).ok() == .Some(true) { return true }
         std.time.sleep(LOOK_EVERY)
     }
     false
@@ -128,6 +140,42 @@ test "a program that ignores the polite signal ends with everything it started" 
             }
             // Closing the layer is what quitting Vectra does.
             assert t.wait_until(0)
+        }
+    }
+}
+
+@tag("network")
+test "a program can't get away with an unreadable name or by holding the pipe" {
+    provide { std.sys.Host } {
+        for how in ["unreadable", "holder"] {
+            let temporary = std.r#test.TempDir.new()?
+            defer temporary.close_quiet()
+            let t = trial(temporary.path(), how)
+            if t.guard.is_empty() { return }
+            provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+                let _ = begin(1, t)?
+                assert t.wait_until(1)
+                Programs.end(1)
+                assert t.wait_until(0) || how.is_empty()
+            }
+        }
+    }
+}
+
+@tag("network")
+test "a program can't get away by always being another process" {
+    provide { std.sys.Host } {
+        let temporary = std.r#test.TempDir.new()?
+        defer temporary.close_quiet()
+        let t = trial(temporary.path(), "hopper")
+        if t.guard.is_empty() { return }
+        provide { Programs.Guarded(t.guard, std.sys.Env.snapshot()) } {
+            let _ = begin(1, t)?
+            assert t.beats()
+            Programs.end(1)
+            let until = std.sys.Clock.now() + 10_000_000_000
+            while t.beats() && std.sys.Clock.now() < until {}
+            assert !t.beats()
         }
     }
 }

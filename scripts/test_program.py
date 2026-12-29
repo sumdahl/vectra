@@ -22,8 +22,8 @@ def check(name, passed, detail=""):
 
 def alive(pid):
     try:
-        with open(f"/proc/{pid}/stat") as f:
-            return ") Z " not in f.read()
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return b") Z " not in f.read()
     except OSError:
         return False
 
@@ -38,32 +38,54 @@ def given(program, *arguments, environment=()):
     return str(len(launch)).encode() + b"\n" + launch
 
 
-with tempfile.TemporaryDirectory() as folder:
-    ids = os.path.join(folder, "ids")
+def guarded(folder, how, wanted):
+    """Vectra's guard with a program, started by a process that stands for Vectra. Returns the ids of both, and the file with those of the program."""
+    ids = os.path.join(folder, how)
     open(ids, "w").close()
     parent = os.fork()
     if parent == 0:
         guard = subprocess.Popen([vectra, "--vectra-program-guard"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env={}, start_new_session=True)
-        guard.stdin.write(given("/usr/bin/env", "python3", server, "stubborn", ids, environment=["PATH=" + os.environ["PATH"], "KEY=s3cret"]))
+        guard.stdin.write(given("/usr/bin/env", "python3", server, how, ids, environment=["PATH=" + os.environ["PATH"], "KEY=s3cret"]))
         guard.stdin.flush()
         with open(ids + ".guard", "w") as f:
             f.write(str(guard.pid))
         time.sleep(60)
         os._exit(0)
     until = time.time() + 10
-    while len(left(ids)) < 3 and time.time() < until:
+    while len(left(ids)) < wanted and time.time() < until:
         time.sleep(0.05)
-    check("the program runs with its child and its daemon", len(left(ids)) == 3, left(ids))
+    check(f"{how}: the program runs with all that it starts", len(left(ids)) == wanted, left(ids))
     with open(ids + ".guard") as f:
-        guard = f.read()
+        return parent, int(f.read()), ids
+
+
+def check_end(name, guard, ids):
+    until = time.time() + 10
+    while (left(ids) or alive(guard)) and time.time() < until:
+        time.sleep(0.05)
+    check(name, not left(ids) and not alive(guard), left(ids))
+
+
+with tempfile.TemporaryDirectory() as folder:
+    parent, guard, ids = guarded(folder, "stubborn", 3)
     with open(f"/proc/{guard}/cmdline") as f:
         check("the command line has no part of the program", f.read().split("\0")[1:] == ["--vectra-program-guard", ""])
     os.kill(parent, 9)
     os.waitpid(parent, 0)
-    until = time.time() + 10
-    while (left(ids) or alive(guard)) and time.time() < until:
-        time.sleep(0.05)
-    check("nothing is left after Vectra was killed", not left(ids) and not alive(guard), left(ids))
+    check_end("nothing is left after Vectra was killed", guard, ids)
+
+    # It holds the pipe open, so the guard has to see in another way that Vectra is gone.
+    parent, guard, ids = guarded(folder, "holder", 1)
+    os.kill(parent, 9)
+    os.waitpid(parent, 0)
+    check_end("nor when the program keeps the pipe open", guard, ids)
+
+    # As a system does that shuts down. The guard is a child of `parent`, which doesn't take its result, so the id is still its own.
+    parent, guard, ids = guarded(folder, "children", 3)
+    os.kill(guard, 15)
+    check_end("the polite signal to the guard ends the program too", guard, ids)
+    os.kill(parent, 9)
+    os.waitpid(parent, 0)
 
     done = subprocess.run([vectra, "--vectra-program-guard"], input=given("/no/such/program"), capture_output=True, env={}, timeout=20)
     check("a program that can't be started says so", done.returncode == 125 and b"couldn't start the program" in done.stderr, done)

@@ -46,7 +46,7 @@ pub shareable service Programs {
     fn say(owner: u64, message: Vec<u8>, cancel: std.tasks.CancelSource) fails { vectra.SendError };
 }
 
-/// `child` is the guard. Closing its input is what ends it. It must never be killed, because then nobody would end the program.
+/// `child` is the guard. Closing its input and the polite signal are what ends it. It must never be killed, because then nobody would end the program.
 priv struct Running {
     owner: u64,
     key: str,
@@ -178,8 +178,8 @@ priv fn leave_all(move all: std.sync.Mutex<All>) needs { std.sys.Process } {
 }
 
 priv fn let_go(move r: Running) needs { std.sys.Process } {
+    r.tell_to_end()
     let Running { child, .. } = move r
-    child.close_stdin()
     // Only Windows can fail here, and nothing starts there.
     if move std.sys.IoChild.detach(move child) is .Err(e) {
         let std.sys.IoDetachError { child, .. } = move e
@@ -205,9 +205,16 @@ priv fn give_back(all: std.sync.Mutex<All>, move r: Running) needs { std.sys.Pro
 
 priv fn end_one(mut a: All, i: u64) needs { std.sys.Process } {
     if move a.running.try_remove(i) is .Some(r) {
-        r.child.close_stdin()
+        r.tell_to_end()
         a.ending.push(move r)
     }
+}
+
+/// The program can keep the pipe open, so closing it isn't enough. The guard's id is still its own, because only `try_wait` takes its result.
+priv fn Running.tell_to_end(mut r: Running) needs { std.sys.Process } {
+    let alive = r.is_alive()
+    r.child.close_stdin()
+    if alive { let _ = (try std.sys.Process.kill(r.child.pid().to_u64(), SIGTERM)).ok() }
 }
 
 /// Frees what is left of the guards that ended.

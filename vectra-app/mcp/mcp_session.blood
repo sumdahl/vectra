@@ -52,6 +52,7 @@ priv fn unfilled_program(e: vectra.ProgramError) -> Problem {
     match e {
         .Variable { problem } => variable_problem(problem)
         .NoCommand => Problem { title: "No program is written", help: "Type its command in the Server tab." }
+        .HidesSecret { name } => Problem { title: "The secret ${one_line(name)} can't be used there", help: "You have to see the whole command before you allow it, and other users of this computer can read arguments. Put the secret in the value of an environment variable in the Server tab." }
         .HasNul => Problem { title: "The program can't get a zero character", help: "Remove it from the command, the arguments, the folder and the environment." }
         .BadName { name } => Problem { title: "An environment variable has no usable name", help: "It can't be empty or have a = in it.", detail: shown_path(name) }
         .TwiceNamed { name } => Problem { title: "An environment variable is there twice", help: "Switch one of them off in the Server tab.", detail: shown_path(name) }

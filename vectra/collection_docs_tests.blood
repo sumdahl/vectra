@@ -104,6 +104,13 @@ test "documentation has everything about each request, in order" {
     }
 }
 
+test "a server that is a program has its command in the documentation, and only the names of its environment" {
+    let program = McpProgram { command: "npx", arguments: ["-y", "a b"], folder: "tools", environment: [Row { name: "PATH" }, Row { name: "KEY", value: "typed-s3cret" }, Row { name: "OFF", enabled: false }] }
+    let shop = Folder { name: "Shop", items: [.Request { request: SavedRequest { name: "Tool", url: "https://old.test", body: .Mcp { kind: .Tool, name: "add", arguments: "", program: .Some(program) } } }] }
+    let text = export_docs(shop, .Markdown, no_secrets()).text
+    assert text.contains("npx") && text.contains("-y\na b") && text.contains("tools") && text.contains("PATH, KEY") && !text.contains("s3cret") && !text.contains("OFF") && !text.contains("old.test")
+}
+
 test "no secret value is in the documentation" {
     let secrets = [SecretValue { name: "token", value: "hunter2-s3cret" }]
     let mask = no_secrets()

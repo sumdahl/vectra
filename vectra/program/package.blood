@@ -6,5 +6,5 @@ Package {
     test_caps: [.Clock, .Env, .Fs, .Process, .Scheduler]
     deps: [Dep { name: "vectra", caps: [] }]
     // It has no C code. These are functions of the system's own library, for the guard.
-    ffi: Ffi { symbols: ["fcntl", "kill", "poll", "prctl", "read", "waitpid"] }
+    ffi: Ffi { symbols: ["prctl", "waitpid"] }
 }

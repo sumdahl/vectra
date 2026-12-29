@@ -21,7 +21,7 @@ pub struct McpProgram {
 @derive(std.Eq, std.Show)
 pub struct ProgramValue { pub name: str, pub value: Option<str> }
 
-/// A program with every variable filled in. It can hold secret values.
+/// A program with every variable filled in. Only the values of its environment can hold secret values.
 @derive(std.Eq)
 pub struct FilledProgram {
     pub command: str,
@@ -35,6 +35,8 @@ pub struct FilledProgram {
 pub enum ProgramError {
     Variable { problem: VariableProblem },
     NoCommand,
+    /// Nobody could see what starts, and other users of the computer can read arguments.
+    HidesSecret { name: str },
     /// The system would cut it off there.
     HasNul,
     BadName { name: str },
@@ -50,13 +52,13 @@ priv const MAX_PROGRAM_SIZE: u64 = 32_768
 
 pub fn McpProgram.fill(p: McpProgram, variables: Variables) -> FilledProgram fails { ProgramError } {
     let out = FilledProgram { command: "", arguments: [], folder: "", environment: [], secrets: [] }
-    out.command = std.text.trim(out.fill_part(variables, p.command)?)
+    out.command = std.text.trim(out.fill_seen(variables, p.command)?)
     if out.command.is_empty() { fail .NoCommand }
-    for a in p.arguments { out.arguments.push(out.fill_part(variables, a)?) }
-    out.folder = std.text.trim(out.fill_part(variables, p.folder)?)
+    for a in p.arguments { out.arguments.push(out.fill_seen(variables, a)?) }
+    out.folder = std.text.trim(out.fill_seen(variables, p.folder)?)
     for row in p.environment {
         if !row.enabled || (row.name.is_empty() && row.value.is_empty()) { continue }
-        let name = out.fill_part(variables, row.name)?
+        let name = out.fill_seen(variables, row.name)?
         if name.is_empty() || name.contains("=") { fail .BadName { name: row.name.clone() } }
         if out.environment.any({ e => e.name == name }) { fail .TwiceNamed { name: row.name.clone() } }
         let value = if row.value.is_empty() { Option<str>.None } else { Option.Some(out.fill_part(variables, row.value)?) }
@@ -78,6 +80,13 @@ pub fn FilledProgram.mark(p: FilledProgram) -> str {
     // The length of each part comes first, so that two different lists never give the same text.
     for part in parts { all.push("${part.len()} ${part}") }
     std.enc.hex_32(std.hash.blake3(all))
+}
+
+/// Fills a part that the user has to see. The question has names in place of secrets, so one could hide what really starts.
+priv fn FilledProgram.fill_seen(mut out: FilledProgram, variables: Variables, text: str) -> str fails { ProgramError } {
+    let secrets = variables.fill(text).secrets
+    if !secrets.is_empty() { fail .HidesSecret { name: secrets[0].name.clone() } }
+    out.fill_part(variables, text)?
 }
 
 priv fn FilledProgram.fill_part(mut out: FilledProgram, variables: Variables, text: str) -> str fails { ProgramError } {

@@ -18,7 +18,8 @@ Build the test server with `(cd testserver && go build -o /tmp/testserver .)`, a
 | 5. Call `slow` with `{"name": "x", "count": 0}`, and press Cancel. Then call `greet` again | It stops at once, and the same program answers |
 | 6. Add an argument, and send | The question again |
 | 7. Write `{{who}}` in an argument, with a variable `who`. Allow it, change the variable, and send | The question shows the value, and comes again after the change |
-| 8. Do the same with a secret variable | The question has `{{who}}` and the name of the secret, never the value. It comes again after a change |
+| 8. Do the same with a secret variable | Nothing starts, and it says that a secret can't be used there |
+| | Write it as the value of an environment variable instead: the question has `{{who}}` and the name of the secret, never the value. It comes again after a change |
 | 9. Press Stop the program in Server | `pgrep -af testserver` finds nothing after about 3 seconds |
 | 10. Send, and close the tab. Send in another tab, and quit Vectra. Send, and run `kill -9` with the number of Vectra's process | Each time, nothing is left after about 4 seconds |
 | 11. Save the request, quit Vectra, open it again and send | No question. The collection's file has the command, and nothing about the permission |
@@ -38,6 +39,11 @@ Vectra asks before it starts anything, and shows all of it. The answer counts fo
 **Where it is kept:** in `trusted-scripts.json` in Vectra's settings folder, for one collection in one workspace. It has a hash of the above, and never the
 values. It is never in the collection. In a tab without a collection, it counts until the tab closes.
 
+**Secrets** can only be in the values of the environment. Anywhere else, whoever shared the folder could hide what really starts behind a name, and other users of
+the computer can read the arguments of every program, with `ps`. The question says that it doesn't show the value.
+
+**Characters that nobody can see**, such as a space without a width, have a `�` in the question.
+
 **What it can't cover:**
 
 - **A program that changed after you allowed it.** Vectra compares paths, not contents. An update of the program doesn't ask again.
@@ -46,6 +52,7 @@ values. It is never in the collection. In a tab without a collection, it counts 
 - **What it downloads.** `npx -y some-server` can fetch a newer version each time. Name the version, such as `some-server@1.2.3`, and even then its dependencies can change.
 - **Values of this computer.** A row without a value, such as `PATH`, gets what Vectra has. When that changes, Vectra doesn't ask, unless it finds the command
   somewhere else then.
+- **What a variable means.** `NODE_OPTIONS`, `BASH_ENV`, `LD_PRELOAD` and others make a program load code. The question shows them, but doesn't explain them.
 - **What it does.** It isn't in a sandbox. It can read and change your files and use the network, as every program that you start.
 
 ## How it works
@@ -56,9 +63,11 @@ values. It is never in the collection. In a tab without a collection, it counts 
 - **The environment** has only what the request names. A program that needs `PATH` or `HOME` has to have them in the list.
 - **The folder** starts at the workspace. Empty is the workspace itself, and `~` your home folder.
 - **One program for each tab.** It runs between calls. It ends with Stop, when the tab closes, when another one or an address takes its place, and with Vectra.
-- **Ending:** Vectra starts itself a second time as a small guard, and that starts the program. When the connection closes, or Vectra is gone for any reason, the guard waits
-  2 seconds, sends `SIGTERM`, waits 1 second more, and then sends `SIGKILL` until nothing is left. On Linux, a process whose parent ended comes to the guard, so
-  one that starts its own session doesn't get away.
+- **Ending:** Vectra starts itself a second time as a small guard, and that starts the program. The guard begins to end it when the connection closes, when Vectra
+  tells it to with `SIGTERM`, or when its parent changes, which means that Vectra is gone. It waits 2 seconds, sends `SIGTERM`, waits 1 second more, and then sends
+  `SIGKILL` until nothing is left.
+- **Whom it signals:** only its own children. On Linux, a process whose parent ended becomes a child of the guard, so one that starts its own session doesn't get away,
+  and what a child started comes next. The number of a child can't belong to another process before the guard takes its result.
 - **Error output** and lines that aren't messages are in Messages with a `-`. What it writes between two calls is shown with the next one.
 - **Older servers:** without an answer to the newest version within 10 seconds, Vectra tries `initialize`. If the program ended at that question, it is started
   once more.
@@ -93,10 +102,11 @@ env = [{ name = "PATH", value = "" }, { name = "TOKEN", value = "{{token}}" }]
 
 On Linux:
 
-- Tests start real programs through the real guard: one that ignores `SIGTERM` with a child, one that starts its own session, one that never answers, never reads,
-  ends early, writes without an end, and writes one line without an end. Nothing is left after the tab
+- Tests start real programs through the real guard: one that ignores `SIGTERM` with a child, one that starts its own session, one with a name that isn't text, one that
+  keeps the pipe to Vectra open, one that becomes another process every half a millisecond, one that never answers, never reads, ends early, writes without an end, and
+  writes one line without an end. Nothing is left after the tab
   closed, or after the part of Vectra that runs programs closed, as on a normal quit. A real window wasn't quit by hand with a program running.
-- A test from outside kills Vectra's side with `SIGKILL`, and looks for what is left.
+- A test from outside kills Vectra's side with `SIGKILL`, also while the program keeps the pipe open, sends `SIGTERM` to the guard, and looks for what is left.
 - The window's code calls the official Go SDK's server as a program, for all three groups of versions: lists, tools, a picture, progress and Cancel. Another test has
   an older server that ends at the first question and asks Vectra something.
 - Tests change each part of what was allowed, and look for the question. They check that a copy of the workspace asks, and that no value is in the question or the list.
@@ -107,8 +117,10 @@ On Linux:
 ## Known problems
 
 - macOS and Windows aren't supported. macOS can't catch a process that leaves its group. On Windows, a program that never reads could stop a thread for good.
-- A program that kills the guard, uses `setuid`, or asks another service such as systemd or Docker to start something can leave that behind.
+- The guard isn't a wall. A program runs as you, so one that wants to stay can: one that kills or stops the guard, uses `setuid`, or asks another service such as systemd or Docker to start something leaves that behind.
 - The permission for a program covers its path and not its contents, as above.
+- Only the program itself and what lost its parent get `SIGTERM`. What is still below another process gets `SIGKILL` when it comes to the guard late.
+- What a program writes is shown as it is, as with every answer, also when it has a secret in it.
 - Between calls, Vectra doesn't read. A program that writes a lot then has to wait until the next call.
 - The hash in `trusted-scripts.json` is made from the values, also of secrets. Someone who can read that file could test guesses of a short secret.
 

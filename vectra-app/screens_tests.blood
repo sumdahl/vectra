@@ -720,12 +720,12 @@ test "a gRPC request, its methods and its answers are drawn in both themes" {
 test "the program of an MCP request and the question before it starts are drawn in both themes" {
     provide { std.sys.Host, ui.WindowHost } {
         let program = vectra.McpProgram {
-            command: "npx", arguments: ["-y", "@example/notes-server", "--root=/home/ann/My notes", "--key={{key}}"], folder: "tools"
+            command: "npx", arguments: ["-y", "@example/notes-server", "--root=/home/ann/My notes", "--read-only"], folder: "tools"
             environment: [vectra.Row { name: "PATH" }, vectra.Row { name: "HOME" }, vectra.Row { name: "NOTES_TOKEN", value: "{{key}}" }]
         }
         let saved = vectra.SavedRequest { method: MCP, body: .Mcp { kind: .Tool, name: "find_notes", arguments: "{}", program: .Some(program) } }
         let asked = vectra.program.AskedProgram {
-            program: "/usr/bin/npx", real: "/usr/lib/node_modules/npm/bin/npx-cli.js", arguments: ["-y", "@example/notes-server", "--root=/home/ann/My notes", "--key={{key}}"], folder: "/home/ann/work/tools"
+            program: "/usr/bin/npx", real: "/usr/lib/node_modules/npm/bin/npx-cli.js", arguments: ["-y", "@example/notes-server", "--root=/home/ann/My notes", "--read-only"], folder: "/home/ann/work/tools"
             environment: [vectra.program.ShownValue { name: "PATH", value: .None, is_set: true }, vectra.program.ShownValue { name: "HOME", value: .None, is_set: false }, vectra.program.ShownValue { name: "NOTES_TOKEN", value: .Some("{{key}}"), is_set: true }]
             secrets: ["key"], grants: []
         }

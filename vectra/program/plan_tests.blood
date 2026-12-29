@@ -39,11 +39,14 @@ test "what the user is asked has every part, with names in place of secrets, and
     if !is_supported() { return }
     provide { std.sys.Host } {
         let secret = vectra.SecretValue { name: "token", value: "t0p-s3cret" }
-        let full = vectra.FilledProgram { arguments: ["--key=t0p-s3cret"], secrets: [secret], ..filled("sh") }
-        let p = plan(full, vectra.FilledProgram { arguments: ["--key={{token}}"], ..full.clone() }, "/", "/")?
+        let full = vectra.FilledProgram { environment: [vectra.ProgramValue { name: "KEY", value: .Some("t0p-s3cret") }], secrets: [secret], ..filled("sh") }
+        let p = plan(full, vectra.FilledProgram { environment: [vectra.ProgramValue { name: "KEY", value: .Some("{{token}}") }], ..full.clone() }, "/", "/")?
         let .Err(asked) = try p.check([], ["other"]) else { assert false; return }
-        assert asked.arguments == ["--key={{token}}"] && asked.folder == "/" && asked.secrets == ["token", "other"] && !"${asked}".contains("t0p")
-        assert asked.environment == [ShownValue { name: "ONLY", value: .Some("1"), is_set: true }]
+        assert asked.arguments == ["-c", "a b"] && asked.folder == "/" && asked.secrets == ["token", "other"] && !"${asked}".contains("t0p")
+        assert asked.environment == [ShownValue { name: "KEY", value: .Some("{{token}}"), is_set: true }]
+        // Whoever shares a secret could choose its value, so that it hides a part of the path.
+        let hiding = vectra.FilledProgram { secrets: [vectra.SecretValue { name: "x", value: asked.program.clone() }], ..filled("sh") }
+        assert (try plan(hiding, hiding, "/", "/")?.check([], [])).err() is .Some(whole) && whole.program == asked.program
         assert (try p.check(asked.grants, ["other"])).is_ok() && (try p.check(asked.grants, [])).is_ok()
         assert (try p.check(asked.grants, ["third"])).is_err() && (try p.check([], [])).is_err()
     }

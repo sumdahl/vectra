@@ -18,7 +18,43 @@ def stay():
         time.sleep(1)
 
 
+def last(seconds=25):
+    """For what could get away when a test fails: it ends by itself."""
+    until = time.time() + seconds
+    while time.time() < until:
+        yield
+
+
+if how in ("unreadable", "holder", "hopper"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if how == "unreadable":
+    # As the system does with a long name that isn't ASCII: it cuts it in the middle of a character.
+    with open("/proc/self/comm", "wb") as f:
+        f.write(b"\xd0\xb8\xd0")
+if how == "holder":
+    # Its own input and that of the guard are the pipe from Vectra, which now never ends.
+    kept = []
+    for path in ("/proc/self/fd/0", f"/proc/{os.getppid()}/fd/0"):
+        try:
+            kept.append(os.open(path, os.O_WRONLY))
+        except OSError:
+            pass
+# Only now, so that a test knows that all of the above is done.
 note_id()
+if how in ("unreadable", "holder"):
+    for _ in last():
+        time.sleep(0.05)
+    sys.exit(0)
+if how == "hopper":
+    # Another process every half a millisecond, so a list of them is old at once. It says that it lives, because its id says nothing.
+    for n, _ in enumerate(last()):
+        if os.fork():
+            os._exit(0)
+        if n % 100 == 0:
+            with open(ids + ".beat", "w") as f:
+                f.write("x")
+        time.sleep(0.0005)
+    sys.exit(0)
 if how in ("stubborn", "children", "daemon-only"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if os.fork() == 0:

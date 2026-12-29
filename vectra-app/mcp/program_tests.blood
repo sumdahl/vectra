@@ -4,7 +4,7 @@ namespace vectra_app
 /// A collection as somebody else could have written it. The program's path and its arguments use variables.
 priv fn shop_with_program() -> vectra.Folder {
     let program = vectra.McpProgram {
-        command: "notes", arguments: ["--user={{who}}", "a \u{202e}b", "--key={{key}}"]
+        command: "notes", arguments: ["--user={{who}}", "a \u{202e}b", "same\u{200b}\u{e0041}\u{a0}name"]
         environment: [vectra.Row { name: "PATH" }, vectra.Row { name: "NOWHERE" }, vectra.Row { name: "TOKEN", value: "{{key}}" }]
     }
     let run = vectra.SavedRequest { name: "Run", method: MCP, body: .Mcp { kind: .Tool, name: "greet", arguments: "{\"with\": \"{{other}}\"}", program: .Some(program) } }
@@ -81,10 +81,10 @@ test "nothing starts before the user allowed exactly this program, and that is r
                 let d = open_driver()
                 open_shop_in(mut d, "/work")?
                 let asked = asked_by(mut d) ?? fail std.sys.io(.NotFound, "question")
-                assert asked.program == "/bin/notes" && asked.folder == "/work" && asked.arguments == ["--user=sam", "a \u{202e}b", "--key={{key}}"]
+                assert asked.program == "/bin/notes" && asked.folder == "/work" && asked.arguments == ["--user=sam", "a \u{202e}b", "same\u{200b}\u{e0041}\u{a0}name"]
                 assert asked.secrets == ["key", "other"] && !"${asked}".contains("value\"") && !"${asked}".contains("s3cret")
                 assert asked.environment[0].is_set && !asked.environment[1].is_set && asked.environment[2].value == .Some("{{key}}")
-                assert quoted(asked.arguments[1]) == "\"a \u{fffd}b\""
+                assert quoted(asked.arguments[1]) == "\"a \u{fffd}b\"" && quoted(asked.arguments[2]) == "\"same\u{fffd}\u{fffd}\u{fffd}name\"" && quoted("naïve 日本") == "\"naïve 日本\""
                 // Asking twice allows nothing.
                 assert asked_by(mut d).is_some()
                 allow(mut d)
@@ -143,7 +143,7 @@ test "a program that can't be found, or without a name, is a problem and no ques
             scope {
                 let calling = fork { CallWorkers.work() }
                 defer { CallWorkers.stop(); calling.join_ok() }
-                for (command, title) in [("nope {{key}}", "There is no such program"), ("notes --flag", "There is no such program"), ("{{gone}}", "The variable gone has no value")] {
+                for (command, title) in [("nope {{key}}", "The secret key can't be used there"), ("notes --flag", "There is no such program"), ("{{gone}}", "The variable gone has no value")] {
                     let d = open_driver()
                     d.state.home = "/bin"
                     d.state.library.globals.environment.variables = local_values()

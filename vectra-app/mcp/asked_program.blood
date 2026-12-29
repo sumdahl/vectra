@@ -36,9 +36,20 @@ fn add_grants(mut known: Vec<str>, grants: [str]) {
 }
 
 /// `text` in quotes, so that it shows where it starts and ends. A character that could hide or reorder a part of it is written as a mark.
-fn quoted(text: str) -> str { shown_path(std.json.encode(text)) }
+fn quoted(text: str) -> str {
+    let out = ""
+    for c in std.json.encode(text).chars() { if vectra_app.viewer.is_unsafe(c) || looks_like_nothing(c) { out.push("\u{fffd}") } else { out.push_char(c) } }
+    out
+}
 
-/// Everything about the program that the user would allow. Secrets have their names in it.
+/// What Unicode calls ignorable, and every space except the usual one: two different programs would look the same with them.
+priv fn looks_like_nothing(c: u32) -> bool {
+    c == 0xa0 || c == 0xad || c == 0x034f || c == 0x115f || c == 0x1160 || c == 0x1680 || c == 0x17b4 || c == 0x17b5 || (c >= 0x180b && c <= 0x180f)
+        || (c >= 0x2000 && c <= 0x200f) || c == 0x202f || (c >= 0x205f && c <= 0x206f) || c == 0x2800 || c == 0x3000 || c == 0x3164 || (c >= 0xfe00 && c <= 0xfe0f)
+        || c == 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+/// Everything about the program that the user would allow. The values of secrets aren't in it, and it says so.
 fn draw_asked_program(a: vectra.program.AskedProgram, fetching: bool, look: Look, mut v: ui.View<Msg>) {
     let p = Palette.of(look.theme)
     let ink = v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) })
@@ -67,7 +78,7 @@ fn draw_asked_program(a: vectra.program.AskedProgram, fetching: bool, look: Look
                 v.row_ix(i, ui.Box {}) { mut v => v.text_box("variable", "${quoted(e.name)} ${value}", .Fill, .Hug, ink) }
             }
         }
-        if !a.secrets.is_empty() { v.text_box("secrets", "It gets the value of ${if a.secrets.len() == 1 { "this secret" } else { "these secrets" }}: ${std.text.join([quoted(name) for name in a.secrets], ", ")}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.warning), font: body_font() })) }
+        if !a.secrets.is_empty() { v.text_box("secrets", "It gets the value of ${if a.secrets.len() == 1 { "this secret" } else { "these secrets" }}: ${std.text.join([quoted(name) for name in a.secrets], ", ")}. Vectra doesn't show the value here. If somebody else gave you this folder, look at it in the variables first.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.warning), font: body_font() })) }
         v.row("actions", ui.Box {}) { mut v => ui.kit.button(mut v, "allow", if fetching { "Allow and connect" } else { "Allow and call" }, ui.kit.ButtonStyle { kind: .Primary }, look.theme, .AllowProgram) }
     }
 }

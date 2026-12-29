@@ -1,7 +1,7 @@
 /// What exactly would be started, and whether the user allowed exactly that.
 namespace vectra.program
 
-/// What the user has to see and allow before the program starts. It has names in the place of secret values.
+/// What the user has to see and allow before the program starts. Only the values of the environment can have names in the place of secrets.
 @derive(std.Eq, std.Show)
 pub struct AskedProgram {
     /// The full path of the program that was found.
@@ -11,7 +11,7 @@ pub struct AskedProgram {
     pub arguments: Vec<str>,
     pub folder: str,
     pub environment: Vec<ShownValue>,
-    /// The secrets that it gets, by name: those in the command, and those that the call sends it.
+    /// The secrets that it gets, by name: those in its environment, and those that the call sends it.
     pub secrets: Vec<str>,
     /// What to remember when the user allows it.
     pub grants: Vec<str>,
@@ -59,11 +59,10 @@ fn plan(filled: vectra.FilledProgram, shown: vectra.FilledProgram, workspace: st
         parts.push(if e.value is .Some(v) { "=${v}" } else { "" })
         values.push(ShownValue { name: shown.environment[i].name.clone(), value: shown.environment[i].value.clone(), is_set: own.is_some() })
     }
-    let mask = vectra.SecretMask.of(vectra.Workspace {})
-    mask.add(filled.secrets)
     let key = hash_of(parts)
     let asked = AskedProgram {
-        program: mask.hide(found), real: if real == found { "" } else { mask.hide(real) }, arguments: shown.arguments.clone(), folder: mask.hide(folder)
+        // Without a mask, because a secret with the right value would hide a part of the path.
+        program: found.clone(), real: if real == found { "" } else { real }, arguments: filled.arguments.clone(), folder: folder.clone()
         environment: values, secrets: [s.name.clone() for s in filled.secrets], grants: []
     }
     Plan { launch: Launch { program: found, arguments: filled.arguments.clone(), folder, environment }, key, asked }
