@@ -3,7 +3,8 @@ namespace vectra_app
 
 pub enum Exchange {
     Idle,
-    Sending { id: SendId, started: u64, previous: Option<Completed> },
+    /// `url` is as the user wrote it, with its variables not filled in.
+    Sending { id: SendId, started: u64, url: str, previous: Option<Completed> },
     Done { response: Completed },
     Failed { problem: Problem },
     Cancelled { after: std.time.Duration },
@@ -39,10 +40,11 @@ priv fn is_json(response: vectra.Response) -> bool {
     false
 }
 
-priv fn problem_of(error: vectra.SendError) -> Problem {
+/// `written` is the URL before its variables were filled in: the one in the error can hold a secret value.
+priv fn problem_of(error: vectra.SendError, written: str) -> Problem {
     match error {
-        .InvalidUrl { url } => Problem {
-            title: "The URL isn't valid", help: "Check it, and use http:// or https://.", detail: url.clone(),
+        .InvalidUrl { .. } => Problem {
+            title: "The URL isn't valid", help: "Check it, and use http:// or https://.", detail: written.clone(),
         }
         .HostNotFound { host } => Problem {
             title: "Couldn't find the host ${host}", help: "Check the spelling and your network connection.",

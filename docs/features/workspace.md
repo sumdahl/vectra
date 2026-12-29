@@ -17,6 +17,8 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
 - **Variables**, in a folder's or collection's actions, opens the same table and the authorization for requests that inherit it.
 - Secret values are masked until "Show secret values", and are kept in a private file that Git ignores.
 - Closing a changed table, or quitting with unsaved changes, asks first. Quitting waits for saves that are running. Quit again to stop waiting.
+  If an import left something out meanwhile, or something failed, the window stays open and says so.
+- **Closing without saving** goes back to what the disk holds. A save that is still running when a newer change is given up isn't undone.
 - While a workspace opens, nothing in the sidebar can be changed.
 - The disk is used on its own thread, so the window doesn't wait. A problem appears under the tabs, and the tab keeps its changes.
 
@@ -44,6 +46,8 @@ Start with an empty folder. Run `cd testserver && go run .` in another terminal.
 | 16. Search for a part of a URL | Only what matches and its folders are shown. Escape clears it |
 | 17. Move a request to another collection, then look in both folders on the disk | The file is only in the new one, and its tab still works |
 | 18. Import a large collection and press Ctrl+Q at once | Vectra closes when it is saved. After a restart the collection is there |
+| 19. Import a collection that uses OAuth 2 and press Ctrl+Q at once | The window stays open and says what was left out. Ctrl+Q then closes it |
+| 20. Save a request, change it again, and close the tab without saving | Opened again, it is as it was saved |
 
 ## Known problems
 
@@ -51,7 +55,8 @@ Start with an empty folder. Run `cd testserver && go run .` in another terminal.
 - There are no global variables, and nothing shows which value of a variable wins.
 - Making a saved value secret doesn't remove it from Git's history.
 - An environment can't be saved while another save is running. Vectra says so, and keeps the changes.
-- A save that fails while Vectra is closing isn't reported.
+- A save that fails after Vectra was told to stop waiting isn't reported.
+- When a save fails after it wrote some of its files, quitting asks until a save succeeds, also when the change was taken back.
 - Folders are typed as a path, because Blood has no file dialog on Linux.
 - Deleting has no Undo, and nothing can be dragged.
 - **A password or token typed in a collection's Authorization goes into a file that Git sees.** The screen says so. Use a secret variable.

@@ -136,6 +136,11 @@ test "a close by the server, a lost connection and a refusal look different" {
                 tell(mut d, .Send)
                 serve_until(mut d, { s => !s.is_alive() })
                 assert d.state.tabs.current().socket.link is .NotOpened { problem } && problem.title.contains("403 Forbidden")
+                // The URL in the error can hold a secret value, so the one that was typed is shown.
+                SocketControl.refuse(.Failed { error: .InvalidUrl { url: "ws://a.test:s3cret/" } })
+                tell(mut d, .Send)
+                serve_until(mut d, { s => !s.is_alive() })
+                assert d.state.tabs.current().socket.link is .NotOpened { problem } && problem.detail == "ws://a.test/"
             }
         }
     }
