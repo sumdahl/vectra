@@ -1,0 +1,174 @@
+/// The messages of an open WebSocket connection as bytes (RFC 6455), without a network. Blood's `http` package has these frames
+/// too, but it needs access to the network, files and processes, which this package must not have.
+namespace vectra
+
+/// How much may wait to be sent before pings go unanswered. A server that doesn't read can't make it grow.
+priv const MAX_WAITING_PONGS: u64 = 65_536
+
+priv const CONTINUED: u8 = 0x0
+priv const TEXT: u8 = 0x1
+priv const BINARY: u8 = 0x2
+priv const CLOSE: u8 = 0x8
+priv const PING: u8 = 0x9
+priv const PONG: u8 = 0xA
+
+priv const PROTOCOL_ERROR: u16 = 1002
+priv const NOT_TEXT: u16 = 1007
+priv const MESSAGE_TOO_LARGE: u16 = 1009
+
+/// The state of one connection. It masks what it sends with keys that the caller draws, because the keys must be random.
+pub struct SocketWire {
+    /// Bytes from the server. Those before `taken` are done with.
+    priv arrived: Vec<u8> = [],
+    priv taken: u64 = 0,
+    /// The parts so far of a message that comes in several frames.
+    priv parts: Vec<u8> = [],
+    /// What kind that message is, `TEXT` or `BINARY`.
+    priv kind: Option<u8> = .None,
+    priv leaving: Vec<u8> = [],
+    priv left: u64 = 0,
+    priv said_goodbye: bool = false,
+    priv ended: bool = false,
+}
+
+priv enum Found { Incomplete, Broken { why: str }, TooLarge, Frame { last: bool, kind: u8, start: u64, end: u64 } }
+
+/// Adds bytes that came from the server.
+pub fn SocketWire.arrive(mut w: SocketWire, bytes: [u8]) { w.arrived.push_bytes(bytes) }
+
+/// The bytes to send next.
+pub fn SocketWire.waiting(w: SocketWire) -> [u8] { w.leaving.view_of()[w.left..w.leaving.len()] }
+
+/// Says that the first `n` waiting bytes were sent.
+pub fn SocketWire.sent(mut w: SocketWire, n: u64) {
+    w.left += n
+    if w.left == w.leaving.len() {
+        w.leaving = []
+        w.left = 0
+    }
+}
+
+pub fn SocketWire.has_ended(w: SocketWire) -> bool { w.ended }
+
+pub fn SocketWire.say(mut w: SocketWire, message: SocketMessage, mask: [u8; 4]) {
+    if w.said_goodbye || w.ended { return }
+    match message {
+        .Text { text } => push_frame(mut w.leaving, TEXT, std.bytes.of_str(text), mask)
+        .Binary { bytes } => push_frame(mut w.leaving, BINARY, bytes, mask)
+    }
+}
+
+/// Asks the server to end the connection.
+pub fn SocketWire.say_goodbye(mut w: SocketWire, code: u16, mask: [u8; 4]) {
+    if w.said_goodbye || w.ended { return }
+    w.said_goodbye = true
+    let content: Vec<u8> = []
+    content.push_u16_be(code)
+    push_frame(mut w.leaving, CLOSE, content, mask)
+}
+
+/// The connection stopped. `message` says why, when that is known.
+pub fn SocketWire.lost(mut w: SocketWire, message: str) -> SocketEvent {
+    w.ended = true
+    .Ended { end: .Lost { message: message.clone() } }
+}
+
+/// The next message or end among the bytes that arrived. It answers pings and goodbyes itself, masked with `mask`.
+pub fn SocketWire.next(mut w: SocketWire, mask: [u8; 4]) -> Option<SocketEvent> {
+    while !w.ended {
+        let (last, kind, start, end) = match find_frame(w.arrived.view_of()[w.taken..w.arrived.len()], w.parts.len()) {
+            .Incomplete => {
+                w.arrived.drop_front(w.taken)
+                w.taken = 0
+                return .None
+            }
+            .Broken { why } => return .Some(w.fail_with(PROTOCOL_ERROR, .Broken { why: why.clone() }, mask))
+            .TooLarge => return .Some(w.fail_with(MESSAGE_TOO_LARGE, .TooLarge { limit: MAX_SOCKET_MESSAGE }, mask))
+            .Frame { last, kind, start, end } => (last, kind, w.taken + start, w.taken + end)
+        }
+        w.taken = end
+        let content = w.arrived.view_of()[start..end].to_vec()
+        match kind {
+            PING => if w.leaving.len() - w.left < MAX_WAITING_PONGS && !w.said_goodbye { push_frame(mut w.leaving, PONG, content, mask) }
+            PONG => ()
+            CLOSE => return .Some(w.end_with(content, mask))
+            _ => {
+                if (kind == CONTINUED) != w.kind.is_some() {
+                    return .Some(w.fail_with(PROTOCOL_ERROR, .Broken { why: "the parts of a message came in the wrong order" }, mask))
+                }
+                let whole = w.kind ?? kind
+                w.kind = .Some(whole)
+                w.parts.push_bytes(content)
+                if !last { continue }
+                w.kind = .None
+                let bytes = std.mem.replace(mut w.parts, [])
+                if whole == BINARY { return .Some(.Message { message: .Binary { bytes } }) }
+                let text = std.bytes.to_str(bytes) catch {
+                    std.Malformed {} => return .Some(w.fail_with(NOT_TEXT, .Broken { why: "a text message isn't valid UTF-8" }, mask))
+                }
+                return .Some(.Message { message: .Text { text } })
+            }
+        }
+    }
+    .None
+}
+
+/// Ends the connection because of what the server did, and tells it why.
+priv fn SocketWire.fail_with(mut w: SocketWire, code: u16, move end: SocketEnd, mask: [u8; 4]) -> SocketEvent {
+    w.say_goodbye(code, mask)
+    w.ended = true
+    .Ended { end }
+}
+
+/// The server's goodbye: nothing, or a code and a reason.
+priv fn SocketWire.end_with(mut w: SocketWire, content: [u8], mask: [u8; 4]) -> SocketEvent {
+    if content.len() == 0 {
+        w.say_goodbye(1000, mask)
+        w.ended = true
+        return .Ended { end: .Closed { code: .None, reason: "" } }
+    }
+    let code: u16 = if content.len() > 1 { std.bytes.load_u16_be(content, 0) } else { 0 }
+    let allowed = (code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006) || (code >= 3000 && code <= 4999)
+    if !allowed { return w.fail_with(PROTOCOL_ERROR, .Broken { why: "the server closed with a code that isn't allowed" }, mask) }
+    let reason = std.bytes.to_str(content[2..content.len()]) catch {
+        std.Malformed {} => return w.fail_with(NOT_TEXT, .Broken { why: "the reason for closing isn't valid UTF-8" }, mask)
+    }
+    w.say_goodbye(code, mask)
+    w.ended = true
+    .Ended { end: .Closed { code: .Some(code), reason } }
+}
+
+/// The first frame in `bytes`. `before` is the size of the parts that its message already has.
+priv fn find_frame(bytes: [u8], before: u64) -> Found {
+    if bytes.len() < 2 { return .Incomplete }
+    let kind = bytes[0] & 0x0F
+    let last = bytes[0] & 0x80 != 0
+    if bytes[0] & 0x70 != 0 { return .Broken { why: "a frame uses an extension that Vectra didn't ask for" } }
+    if kind > PONG || (kind > BINARY && kind < CLOSE) { return .Broken { why: "a frame has an unknown type" } }
+    if bytes[1] & 0x80 != 0 { return .Broken { why: "the server masked a frame, which only clients may do" } }
+    let short = (bytes[1] & 0x7F).to_u64()
+    if kind >= CLOSE && (!last || short > 125) { return .Broken { why: "a control frame is split or too long" } }
+    let start: u64 = if short < 126 { 2 } else if short == 126 { 4 } else { 10 }
+    if bytes.len() < start { return .Incomplete }
+    let size = if short < 126 { short } else if short == 126 { std.bytes.load_u16_be(bytes, 2).to_u64() } else { std.bytes.load_u64_be(bytes, 2) }
+    if (short == 126 && size < 126) || (short == 127 && size < 65_536) { return .Broken { why: "a frame has a badly written length" } }
+    if kind < CLOSE && size > MAX_SOCKET_MESSAGE - before { return .TooLarge }
+    if bytes.len() - start < size { .Incomplete } else { .Frame { last, kind, start, end: start + size } }
+}
+
+/// Writes a whole message, or a control frame, as one masked frame.
+priv fn push_frame(mut out: Vec<u8>, kind: u8, content: [u8], mask: [u8; 4]) {
+    out.push_byte(0x80 | kind)
+    let size = content.len()
+    if size < 126 {
+        out.push_byte(0x80 | size.to_u8())
+    } else if size < 65_536 {
+        out.push_byte(0x80 | 126)
+        out.push_u16_be(size.to_u16())
+    } else {
+        out.push_byte(0x80 | 127)
+        out.push_u64_be(size)
+    }
+    out.push_bytes(mask)
+    for i in 0..size { out.push_byte(content[i] ^ mask[i % 4]) }
+}

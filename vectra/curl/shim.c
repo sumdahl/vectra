@@ -17,6 +17,8 @@ struct vectra_curl {
     buffer head, body;
     uint64_t max_body;
     int too_large;
+    char *url;    /* As it was given. libcurl's own copy has no password. */
+    char *target; /* The part of the URL that was asked for last. */
     char error[CURL_ERROR_SIZE];
 };
 
@@ -80,10 +82,11 @@ vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const ui
     x->multi = curl_multi_init();
     x->easy = curl_easy_init();
     CURL *e = x->easy;
-    int ok = x->multi && e;
+    x->url = text(url, url_len);
+    int ok = x->multi && e && x->url;
 #define SET(option, value) ok = ok && curl_easy_setopt(e, option, value) == CURLE_OK
     SET(CURLOPT_ERRORBUFFER, x->error);
-    ok = ok && set_text(e, CURLOPT_URL, url, url_len) == CURLE_OK;
+    SET(CURLOPT_URL, x->url);
     SET(CURLOPT_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_FOLLOWLOCATION, 0L);
@@ -127,6 +130,8 @@ void vectra_curl_close(vectra_curl *x) {
     curl_slist_free_all(x->headers);
     free(x->head.data);
     free(x->body.data);
+    free(x->url);
+    free(x->target);
     free(x);
 }
 
@@ -174,9 +179,84 @@ void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len) {
     out[VECTRA_RECEIVED] = received;
 }
 
+int32_t vectra_curl_connect_only(vectra_curl *x) {
+    CURLcode code = curl_easy_setopt(x->easy, CURLOPT_CONNECT_ONLY, 1L);
+    /* HTTP/2 has another way to open a WebSocket. */
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+    /* A proxy must pass the bytes on as they are. */
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_HTTPPROXYTUNNEL, 1L);
+    return (int32_t)code;
+}
+
+int64_t vectra_curl_read(vectra_curl *x, uint8_t *out, size_t out_len) {
+    size_t got = 0;
+    CURLcode code = curl_easy_recv(x->easy, out, out_len, &got);
+    if (code == CURLE_AGAIN) return 0;
+    if (code != CURLE_OK) return -2;
+    return got ? (int64_t)got : -1;
+}
+
+int64_t vectra_curl_write(vectra_curl *x, const uint8_t *data, size_t len) {
+    size_t sent = 0;
+    CURLcode code = curl_easy_send(x->easy, data, len, &sent);
+    return code == CURLE_OK || code == CURLE_AGAIN ? (int64_t)sent : -2;
+}
+
+int32_t vectra_curl_wait(vectra_curl *x, int32_t to_read, int32_t to_write, int32_t wait_ms) {
+    curl_socket_t socket = CURL_SOCKET_BAD;
+    if (curl_easy_getinfo(x->easy, CURLINFO_ACTIVESOCKET, &socket) != CURLE_OK || socket == CURL_SOCKET_BAD) return -2;
+    struct curl_waitfd fd = {socket, (short)((to_read ? CURL_WAIT_POLLIN : 0) | (to_write ? CURL_WAIT_POLLOUT : 0)), 0};
+    return curl_multi_poll(x->multi, &fd, 1, wait_ms, NULL) == CURLM_OK ? 0 : -2;
+}
+
+/* Joins what libcurl found in the URL, as `first`, `between` and `second`. Without `first` the text is empty. */
+static char *joined(char *first, const char *between, char *second) {
+    size_t a = first ? strlen(first) : 0, b = second ? strlen(between) : 0, c = second ? strlen(second) : 0;
+    char *out = calloc(1, a + b + c + 1);
+    if (out && first) {
+        memcpy(out, first, a);
+        if (second) {
+            memcpy(out + a, between, b);
+            memcpy(out + a + b, second, c);
+        }
+    }
+    curl_free(first);
+    curl_free(second);
+    return out;
+}
+
+static char *target_of(vectra_curl *x, int32_t part) {
+    char *first = NULL, *second = NULL;
+    CURLU *parsed = curl_url();
+    if (parsed && curl_url_set(parsed, CURLUPART_URL, x->url, 0) == CURLUE_OK) {
+        if (part == 4) {
+            unsigned int as_sent = 0;
+#ifdef CURLU_PUNYCODE
+            as_sent = CURLU_PUNYCODE;
+#endif
+            curl_url_get(parsed, CURLUPART_HOST, &first, as_sent);
+            curl_url_get(parsed, CURLUPART_PORT, &second, CURLU_NO_DEFAULT_PORT);
+        } else if (part == 5) {
+            curl_url_get(parsed, CURLUPART_PATH, &first, 0);
+            curl_url_get(parsed, CURLUPART_QUERY, &second, 0);
+        } else {
+            curl_url_get(parsed, CURLUPART_USER, &first, CURLU_URLDECODE);
+            curl_url_get(parsed, CURLUPART_PASSWORD, &second, CURLU_URLDECODE);
+        }
+    }
+    curl_url_cleanup(parsed);
+    return joined(first, part == 5 ? "?" : ":", second);
+}
+
 static buffer part_of(vectra_curl *x, int32_t part) {
     if (part == 0) return x->head;
     if (part == 1) return x->body;
+    if (part >= 4) {
+        free(x->target);
+        x->target = target_of(x, part);
+        size_t size = x->target ? strlen(x->target) : 0;
+        return (buffer){x->target, size, size};
+    }
     char *found = x->error;
     if (part == 3 && (curl_easy_getinfo(x->easy, CURLINFO_REDIRECT_URL, &found) != CURLE_OK || !found)) return (buffer){0};
     size_t len = strlen(found);

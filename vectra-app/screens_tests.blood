@@ -285,3 +285,39 @@ test "the screens for variables are drawn" {
         save_screen(move folder, "variables-folder", 1280.0, 800.0)?
     }
 }
+
+priv fn screen_entry(kind: EntryKind, text: str) -> LogEntry {
+    LogEntry { n: 0, kind, at: "14:03:07", size: text.len(), message: text_message(text) }
+}
+
+/// A tab with a connection in this state, and its log.
+priv fn with_socket(move link: Link) -> State {
+    let state = with_url("wss://api.example.com/rooms/42", .Idle)
+    let socket = Session { link }
+    socket.log.add([note_entry("Connected", "14:03:05"), screen_entry(.Sent, "{\"join\": \"room 42\"}")])
+    socket.log.add([screen_entry(.Received, "{\"message\": ${i}, \"text\": \"${"a long line ".repeat(12)}\"}") for i in 0..30u64])
+    socket.log.dropped = 1200
+    let _ = socket.log.pick(3)
+    let (body, json) = socket.log.picked_body()
+    socket.format = .Json
+    socket.composer = vectra_app.code_editor.CodeEditor.new("{\"text\": \"hello {{name}}\"}", true)
+    let at = state.tabs.active
+    state.tabs.list[at].viewer = vectra_app.viewer.Viewer.prepared(move body, if json { "application/json" } else { "text/plain" })
+    state.tabs.list[at].socket = socket
+    state
+}
+
+@tag("screens")
+test "every state of a WebSocket connection is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        save_screen(with_socket(.Open), "socket-open", 1280.0, 800.0)?
+        save_screen(in_light(with_socket(.Open)), "socket-open-light", 1280.0, 800.0)?
+        save_screen(with_socket(.Open), "socket-small", 640.0, 480.0)?
+        save_screen(with_socket(.Ended { how: .ByServer { code: .Some(4001), reason: "bye" } }), "socket-closed", 1280.0, 800.0)?
+        let lost = Problem { title: "The connection was lost", help: "Check your network and the server, then connect again.", detail: "the connection broke" }
+        save_screen(with_socket(.Ended { how: .Failed { problem: lost } }), "socket-lost", 1280.0, 800.0)?
+        let refused = with_url("wss://api.example.com/rooms/42", .Idle)
+        refused.tabs.list[refused.tabs.active].socket.link = .NotOpened { problem: problem_opening(.Refused { status: 403 }) }
+        save_screen(move refused, "socket-refused", 1280.0, 800.0)?
+    }
+}

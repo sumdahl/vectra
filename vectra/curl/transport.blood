@@ -64,13 +64,7 @@ priv fn exchange(request: vectra.Request, ca_pem: str, ms: i64, cancel: std.task
     }
     if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
 
-    let code = RUNNING
-    while code == RUNNING {
-        if cancel.is_cancelled() { fail .Cancelled }
-        code = Sys.step(x, STEP_MS)
-    }
-    let measured = measure(x)
-    if code != 0 { fail error_of(code, measured, request, std.text.from_utf8_lossy(part(x, ERROR))) }
+    let measured = run(x, request, cancel)?
     let head = std.text.from_utf8_lossy(part(x, HEAD))
     let response = vectra.Response {
         status: measured.status.to_u16()
@@ -82,6 +76,18 @@ priv fn exchange(request: vectra.Request, ca_pem: str, ms: i64, cancel: std.task
         received: measured.received.to_u64()
     }
     (response, std.text.from_utf8_lossy(part(x, REDIRECT)))
+}
+
+/// Works on a started exchange until it is done.
+priv fn run(x: Handle, request: vectra.Request, cancel: std.tasks.CancelSource) -> Measured needs { Sys } fails { vectra.SendError } {
+    let code = RUNNING
+    while code == RUNNING {
+        if cancel.is_cancelled() { fail .Cancelled }
+        code = Sys.step(x, STEP_MS)
+    }
+    let measured = measure(x)
+    if code != 0 { fail error_of(code, measured, request, std.text.from_utf8_lossy(part(x, ERROR))) }
+    measured
 }
 
 priv fn start_libcurl() -> i32 needs { Sys } { Sys.init() }

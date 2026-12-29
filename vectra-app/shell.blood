@@ -24,6 +24,8 @@ pub enum Msg {
     Cancel,
     /// Something in the sidebar, the environment menu or a dialog.
     Library(LibraryMsg),
+    /// Something in the log or the message of a WebSocket connection.
+    Socket(SocketMsg),
     /// Saves the active tab.
     Save,
     /// Time to look for finished sends, prepared bodies and disk jobs.
@@ -74,7 +76,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'q' }, cmd, .Quit)
     v.key(.Char { ch: 'b' }, cmd, .ToggleSidebar)
-    v.key(.Enter, cmd, .Send)
+    // With a connection open, there is nothing else to send.
+    v.key(.Enter, cmd, if s.tabs.current().socket.is_alive() { .Socket(.Say) } else { .Send })
     v.key(.Char { ch: 's' }, cmd, .Save)
     v.key(.Char { ch: '.' }, cmd, .Cancel)
     v.key(.Char { ch: 'f' }, cmd, .Viewer(.Find))
@@ -176,11 +179,15 @@ priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
         if !tab.request.verify_tls { ui.kit.badge(mut v, "tls", "TLS not verified", .Warn, look.theme) }
         // Send and Cancel share one place and width, so the button doesn't move under the pointer.
         v.row("action", ui.Box { w: .Fixed(88.0) }) { mut v =>
-            if tab.exchange is .Sending { .. } {
+            if tab.socket.link is .Open || tab.socket.link is .Leaving {
+                let off = tab.socket.link is .Leaving
+                ui.kit.button(mut v, "disconnect", "Disconnect", ui.kit.ButtonStyle { kind: .Secondary, fill: true, disabled: off }, look.theme, .Cancel)
+            } else if tab.exchange is .Sending { .. } || tab.socket.is_alive() {
                 ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Cancel)
             } else {
                 let empty = tab.request.url.value.is_empty()
-                ui.kit.button(mut v, "send", "Send", ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: empty }, look.theme, .Send)
+                let word = if vectra.is_socket_url(std.text.trim(tab.request.url.value)) { "Connect" } else { "Send" }
+                ui.kit.button(mut v, "send", word, ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: empty }, look.theme, .Send)
             }
         }
     }
@@ -189,6 +196,10 @@ priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
 /// `height` is the height of the area.
 priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
     v.col("response", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        if tab.socket.is_shown() {
+            draw_socket(tab, s.look, s.now, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
+            return
+        }
         // A response has its own first line.
         if !(tab.exchange is .Done { .. }) { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
         match tab.exchange {
@@ -280,6 +291,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
         }
         .Editor(m) => if m is .Submit { send(mut s, mut cmds) } else { s.tabs.edit(move m) }
         .Send => if s.library.settings.is_none() { send(mut s, mut cmds) }
+        .Socket(m) => if s.library.settings.is_none() { on_socket(mut s, move m) }
         .Cancel => s.tabs.cancel()
         .Look => {
             s.looking = false
@@ -312,18 +324,19 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
 }
 
 priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
-    let already = s.tabs.current().exchange is .Sending { .. }
+    let already = s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.is_alive()
     let (variables, inherited) = s.library.context(s.tabs.current().node)
     s.tabs.send(variables, inherited)
-    if !already && s.tabs.current().exchange is .Sending { .. } {
+    if !already && (s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
         s.history.add(s.tabs.current().request.method.value, std.text.trim(s.tabs.current().request.url.value))
     }
     look_again(mut s, mut cmds)
 }
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
-    if s.looking || !(s.tabs.is_waiting() || s.library.is_waiting()) { return }
+    let soon = s.tabs.is_waiting() || s.library.is_waiting()
+    if s.looking || !(soon || s.tabs.is_connected()) { return }
     s.now = std.sys.Clock.now()
     s.looking = true
-    cmds.after(LOOK_EVERY, .Look)
+    cmds.after(if soon { LOOK_EVERY } else { SOCKET_LOOK_EVERY }, .Look)
 }

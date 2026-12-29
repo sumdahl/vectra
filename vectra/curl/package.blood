@@ -1,9 +1,9 @@
-/// `vectra.curl`: sends requests with libcurl.
+/// `vectra.curl`: sends requests and opens WebSockets with libcurl.
 Package {
     name: "vectra.curl"
     version: "0.1.0"
-    caps: []
-    test_caps: [.Clock, .Env, .Fs, .Scheduler]
+    caps: [.Clock, .Random]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Scheduler]
     deps: [Dep { name: "vectra", caps: [] }]
     ffi: Ffi {
         symbols: ["vectra_curl_*"]

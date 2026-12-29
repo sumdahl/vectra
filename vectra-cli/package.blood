@@ -6,7 +6,7 @@ Package {
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
     deps: [
         Dep { name: "vectra", caps: [] }
-        Dep { name: "vectra.curl", caps: [], allow_ffi: true }
+        Dep { name: "vectra.curl", caps: [.Clock, .Random], allow_ffi: true }
         Dep { name: "vectra.script", caps: [], allow_ffi: true }
         Dep { name: "vectra.store", caps: [.Fs] }
         Dep { name: "mcp", source: .Blood }

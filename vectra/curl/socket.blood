@@ -1,0 +1,152 @@
+/// `Sockets.Curl`: WebSocket connections over libcurl. libcurl opens the connection, with its TLS and proxy, and moves the bytes.
+/// Its own WebSocket functions aren't used, because the libcurl of Ubuntu 24.04 and macOS is built without them.
+namespace vectra.curl
+
+/// The largest answer to the handshake, in bytes.
+priv const MAX_ANSWER: u64 = 65_536
+
+/// How much to read at once, and in one step, so that one busy server can't keep a step from ending.
+priv const READ_SIZE: u64 = 65_536
+priv const READS_PER_STEP: u64 = 16
+
+// The parts of the opened URL, as `shim.h` numbers them.
+priv const HOST: i32 = 4
+priv const PATH: i32 = 5
+priv const USER: i32 = 6
+
+priv const ENDED: i64 = -1
+
+/// Connects with libcurl. `ca_pem` replaces the system's trusted certificates when it isn't empty.
+pub layer Sockets.Curl(ca_pem: str): vectra.Sockets needs { Sys, std.sys.Clock, std.sys.Random } {
+    let ready: i32 = start_libcurl()
+    defer stop_libcurl(ready)
+
+    fn open(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Socket fails { vectra.SocketError } {
+        if ready != 0 { fail failed(.Other { message: "libcurl couldn't start" }) }
+        let url = vectra.http_url_of(request.url) ?? fail failed(.InvalidUrl { url: request.url.clone() })
+        let plain = vectra.Request { url, headers: vectra.socket_headers(request), timeout: request.timeout, verify_tls: request.verify_tls }
+        let x = connect(plain, ca_pem, cancel) catch {
+            vectra.SendError.InvalidUrl { .. } => fail failed(.InvalidUrl { url: request.url.clone() })
+            e => fail failed(e)
+        }
+        errdefer Sys.close(x)
+        let first = shake_hands(x, plain, cancel)?
+        vectra.Socket.opened(x.raw, first)
+    }
+    fn say(mut socket: vectra.Socket, message: vectra.SocketMessage) { socket.wire.say(message, random_mask()) }
+    fn say_goodbye(mut socket: vectra.Socket, code: u16) { socket.wire.say_goodbye(code, random_mask()) }
+    fn step(mut socket: vectra.Socket, wait_ms: u32, read: bool) -> Vec<vectra.SocketEvent> {
+        let events: Vec<vectra.SocketEvent> = []
+        let x = Handle { raw: socket.handle }
+        let moved = push(x, mut socket.wire)
+        if read && !socket.wire.has_ended() {
+            for _ in 0..READS_PER_STEP {
+                let n = pull(x, mut socket.wire)
+                while move socket.wire.next(random_mask()) is .Some(event) { events.push(move event) }
+                if n < 0 && !socket.wire.has_ended() {
+                    let why = if n == ENDED { "the server closed the connection without saying why" } else { "the connection broke" }
+                    events.push(socket.wire.lost(why))
+                }
+                if n <= 0 || socket.wire.has_ended() { break }
+                moved = true
+            }
+        }
+        // An answer to a ping or a goodbye may wait now.
+        if push(x, mut socket.wire) { moved = true }
+        if !moved && events.is_empty() { let _ = Sys.wait(x, flag(read), flag(socket.wire.waiting().len() > 0), wait_ms.to_i32()) }
+        events
+    }
+    fn close(move socket: vectra.Socket) {
+        Sys.close(Handle { raw: vectra.Socket.closed(move socket) })
+    }
+}
+
+priv fn failed(error: vectra.SendError) -> vectra.SocketError { .Failed { error: error.clone() } }
+
+/// Opens the connection, with TLS for `https`, and sends nothing on it yet.
+priv fn connect(request: vectra.Request, ca_pem: str, cancel: std.tasks.CancelSource) -> Handle needs { Sys } fails { vectra.SendError } {
+    check(request)?
+    let .Some(x) = Sys.open(request.method, request.url, [], ca_pem, milliseconds(request.timeout), 0, flag(request.verify_tls)) else {
+        fail .Other { message: "libcurl couldn't prepare the connection" }
+    }
+    errdefer Sys.close(x)
+    if Sys.connect_only(x) != 0 || Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the connection" } }
+    run(x, request, cancel)?
+    x
+}
+
+priv fn flag(on: bool) -> i32 { if on { 1 } else { 0 } }
+
+priv fn milliseconds(time: std.time.Duration) -> i64 { std.num.max(time.ns / 1_000_000, 1) }
+
+/// Sends the opening request and checks the answer. Returns what the server said after it, which belongs to the connection.
+priv fn shake_hands(x: Handle, request: vectra.Request, cancel: std.tasks.CancelSource) -> Vec<u8> needs { Sys, std.sys.Clock, std.sys.Random } fails { vectra.SocketError } {
+    let ends = std.sys.Clock.now() + std.num.max(request.timeout.ns - measure(x).total * 1000, 0).to_u64()
+    let nonce = std.sys.Random.bytes(16) catch { _ => fail failed(.Other { message: "the system gave no random bytes" }) }
+    let key = std.enc.base64_str(nonce, .Standard)
+    let headers = [h.clone() for h in request.headers]
+    let user = std.text.from_utf8_lossy(part(x, USER))
+    if !user.is_empty() && !has_header(headers, "Authorization") {
+        headers.push(vectra.Header { name: "Authorization", value: "Basic ${std.enc.base64_str(std.bytes.of_str(user), .Standard)}" })
+    }
+    let text = vectra.socket_request(std.text.from_utf8_lossy(part(x, HOST)), std.text.from_utf8_lossy(part(x, PATH)), headers, key)
+    let leaving = std.bytes.of_str(text)
+    let answer: Vec<u8> = []
+    let sent: u64 = 0
+    loop {
+        if cancel.is_cancelled() { fail failed(.Cancelled) }
+        if std.sys.Clock.now() >= ends { fail failed(.TimedOut { phase: .Wait }) }
+        if sent < leaving.len() {
+            let n = Sys.write(x, leaving.view_of()[sent..leaving.len()])
+            if n < 0 { fail failed(.ConnectionFailed { message: "the connection broke during the handshake" }) }
+            sent += n.to_u64()
+        }
+        let buffer = Vec.filled<u8>(READ_SIZE, 0)
+        let n = Sys.read(x, mut buffer)
+        if n < 0 { fail failed(.ConnectionFailed { message: "the server closed the connection during the handshake" }) }
+        answer.push_bytes(buffer.view_of()[0..n.to_u64()])
+        let head_end = end_of_head(answer)
+        if head_end is .Some(end) {
+            vectra.check_socket_answer(std.text.from_utf8_lossy(answer.view_of()[0..end]), headers, key)?
+            return answer.view_of()[end + 4..answer.len()].to_vec()
+        }
+        if answer.len() > MAX_ANSWER { fail .NotWebSocket { why: "its answer is too long" } }
+        if n == 0 { let _ = Sys.wait(x, 1, flag(sent < leaving.len()), STEP_MS) }
+    }
+}
+
+/// Where the empty line after the headers starts.
+priv fn end_of_head(bytes: [u8]) -> Option<u64> {
+    for i in 3..bytes.len() {
+        if bytes[i] == '\n' && bytes[i - 1] == '\r' && bytes[i - 2] == '\n' && bytes[i - 3] == '\r' { return .Some(i - 3) }
+    }
+    .None
+}
+
+/// Sends what waits, as far as the network takes it. Returns whether anything went. `pull` notices a lost connection.
+priv fn push(x: Handle, mut wire: vectra.SocketWire) -> bool needs { Sys } {
+    let moved = false
+    while wire.waiting().len() > 0 {
+        let n = Sys.write(x, wire.waiting())
+        if n <= 0 { break }
+        wire.sent(n.to_u64())
+        moved = true
+    }
+    moved
+}
+
+/// Takes what arrived. Returns what `vectra_curl_read` did.
+priv fn pull(x: Handle, mut wire: vectra.SocketWire) -> i64 needs { Sys } {
+    let buffer = Vec.filled<u8>(READ_SIZE, 0)
+    let n = Sys.read(x, mut buffer)
+    if n > 0 { wire.arrive(buffer.view_of()[0..n.to_u64()]) }
+    n
+}
+
+/// `open` proved that the system has random bytes. If that ever stops, a key that can be guessed is still valid: only browsers,
+/// where a page chooses what is sent, depend on it.
+priv fn random_mask() -> [u8; 4] needs { std.sys.Clock, std.sys.Random } {
+    let now = std.sys.Clock.now()
+    let bytes = std.sys.Random.bytes(4) catch { std.os.Errno { .. } => [((now >> (8 * i)) & 0xFF).to_u8() for i in 0..4] }
+    [bytes[0], bytes[1], bytes[2], bytes[3]]
+}
