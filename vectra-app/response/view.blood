@@ -48,7 +48,7 @@ priv fn part_tabs(r: ResponseView, response: Completed, look: Look, mut v: ui.Vi
     v.row("parts", ui.Box {}) { mut v => ui.kit.tabs(mut v, "tabs", labels, open, .Pill, look.theme, |i| .Show(RESPONSE_PARTS[i])) }
 }
 
-priv fn with_count(name: str, count: u64) -> str { if count == 0 { name.clone() } else { "${name} (${count})" } }
+fn with_count(name: str, count: u64) -> str { if count == 0 { name.clone() } else { "${name} (${count})" } }
 
 priv fn measures_and_actions(tab: Tab, response: Completed, look: Look, mut v: ui.View<ResponseMsg>) {
     let report = tab.response.report

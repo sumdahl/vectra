@@ -1,16 +1,20 @@
 namespace vectra_app
 
 /// Draws `t` with one line for each row. `name` says what a row is, such as "Param", for the empty row and screen readers.
-fn draw_table(t: Table, name: str, look: Look, mut v: ui.View<TableMsg>) {
+/// In a `fixed` table, only values, descriptions and the ticks can change.
+fn draw_table(t: Table, name: str, look: Look, mut v: ui.View<TableMsg>, fixed: bool = false) {
     v.col("rows", ui.Box { gap: 4.0 }) { mut v =>
-        for i in 0..t.rows.len() { draw_row(t.rows[i], name, i + 1 == t.rows.len(), t.secrets, t.reveal, look, mut v) }
+        for i in 0..t.rows.len() {
+            if fixed && i + 1 == t.rows.len() { break }
+            draw_row(t.rows[i], name, i + 1 == t.rows.len(), t.secrets, t.reveal, look, mut v, fixed)
+        }
         if t.secrets && t.rows.find_index({ r => r.secret }).is_some() {
             ui.kit.button(mut v, "reveal", if t.reveal { "Hide secret values" } else { "Show secret values" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
         }
     }
 }
 
-priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, reveal: bool, look: Look, mut v: ui.View<TableMsg>) {
+priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, reveal: bool, look: Look, mut v: ui.View<TableMsg>, fixed: bool) {
     let id = row.id
     let dim = v.style(ui.Style { opacity: if row.enabled { 1.0 } else { 0.45 } })
     v.row_ix(id, ui.Box { gap: 4.0, align: .Center }) { mut v =>
@@ -19,18 +23,23 @@ priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, reveal:
         }
         v.row("fields", ui.Box { gap: 4.0, align: .Center, style: dim }) { mut v =>
             v.row("key", ui.Box {}) { mut v =>
+                if fixed {
+                    let text = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: code_font(look.code_face) })
+                    v.text_box("name", ":${row.key.value}", .Fill, .Hug, text)
+                    return
+                }
                 text_input(mut v, "field", if is_last { "Add ${name.lower()}" } else { "${name} name" }, row.key, look.theme,
                     |move change| .Edit { row: id, column: .Key, change: move change })
-                if !is_last { move_keys(id, mut v) }
+                if !is_last && !fixed { move_keys(id, mut v) }
             }
             v.row("value", ui.Box {}) { mut v =>
                 if row.secret && !reveal && !row.value.value.is_empty() {
                     // Always the same length, so that it says nothing about the secret.
                     v.text_box("hidden", "••••••••", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: body_font() }))
                 } else {
-                    text_input(mut v, "field", "Value", row.value, look.theme,
+                    text_input(mut v, "field", if fixed { "Value of ${row.key.value}" } else { "Value" }, row.value, look.theme,
                         |move change| .Edit { row: id, column: .Value, change: move change })
-                    if !is_last { move_keys(id, mut v) }
+                    if !is_last && !fixed { move_keys(id, mut v) }
                 }
             }
             if secrets {
@@ -44,11 +53,11 @@ priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, reveal:
             v.row("note", ui.Box {}) { mut v =>
                 text_input(mut v, "field", "Description", row.note, look.theme,
                     |move change| .Edit { row: id, column: .Note, change: move change })
-                if !is_last { move_keys(id, mut v) }
+                if !is_last && !fixed { move_keys(id, mut v) }
             }
         }
         v.row("remove", ui.Box { w: .Fixed(28.0) }) { mut v =>
-            if !is_last {
+            if !is_last && !fixed {
                 ui.kit.button(mut v, "button", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Remove { row: id })
             }
         }

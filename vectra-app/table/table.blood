@@ -133,13 +133,13 @@ fn edit_field(mut field: ui.TextField, change: ui.FieldChange) -> bool {
 
 priv fn is_blank(row: TableRow) -> bool { row.key.value.is_empty() && row.value.value.is_empty() && row.note.value.is_empty() }
 
-priv fn index_of_row(t: Table, id: u64) -> Option<u64> {
+fn index_of_row(t: Table, id: u64) -> Option<u64> {
     for i in 0..t.rows.len() { if t.rows[i].id == id { return .Some(i) } }
     .None
 }
 
 /// Like `index_of_row`, but not for the empty row at the end, which can't be switched off, moved or removed.
-priv fn filled_index(t: Table, id: u64) -> Option<u64> {
+fn filled_index(t: Table, id: u64) -> Option<u64> {
     let i = index_of_row(t, id)?
     if i + 1 < t.rows.len() { .Some(i) } else { .None }
 }

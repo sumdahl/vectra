@@ -58,7 +58,15 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
     }
     v.scroll("section", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
         match e.section {
-            .Params => v.scope("params", |move m| .Params(move m)) { mut v => draw_table(e.params, "Param", look, mut v) }
+            .Params => {
+                let in_path = !e.path.filled().is_empty()
+                if in_path {
+                    quiet(look, mut v, "path_title", "Path variables")
+                    v.scope("path", |move m| .Path(move m)) { mut v => draw_table(e.path, "Path variable", look, mut v, true) }
+                    quiet(look, mut v, "params_title", "Query params")
+                }
+                v.scope("params", |move m| .Params(move m)) { mut v => draw_table(e.params, "Param", look, mut v) }
+            }
             .Headers => {
                 v.scope("headers", |move m| .Headers(move m)) { mut v => draw_table(e.headers, "Header", look, mut v) }
                 generated_headers(e, look, mut v)
@@ -74,7 +82,7 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
 /// The name of a section, with how many rows it has, or a dot when it isn't empty.
 fn section_label(e: RequestEditor, section: Section) -> str {
     match section {
-        .Params => counted("Params", e.params)
+        .Params => with_count("Params", e.path.filled().len() + [r.id for r in e.params.filled() if r.enabled].len())
         .Headers => counted("Headers", e.headers)
         .Authorization => if e.auth.kind is .Inherit || e.auth.kind is .NoAuth { "Authorization" } else { "Authorization •" }
         .Body => if e.body.kind is .Empty { "Body" } else { "Body •" }

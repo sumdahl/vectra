@@ -1,4 +1,4 @@
-/// Keeps the URL and the params table the same.
+/// Keeps the URL and its two tables the same: the params, and the values of `:name` parts of the path.
 namespace vectra_app
 
 /// `base` with the params that are switched on. `base` has no query, but may have a `#fragment`.
@@ -49,4 +49,64 @@ fn match_params(mut t: Table, query: [vectra.Row]) {
         t.add(query[at].name, query[at].value)
         at += 1
     }
+}
+
+/// How many path variables that left the URL are remembered.
+priv const MAX_LEFT: u64 = 100
+
+/// The names of the `:name` parts of the path, each once. They have to be whole parts, so a port isn't one.
+fn path_names(url: str) -> Vec<str> {
+    let trimmed = std.text.trim(url)
+    let scheme = trimmed.find("://") ?? 0
+    // A `://` after the first slash is part of the path or the query.
+    let host = if scheme > 0 && (trimmed.find("/") ?? 0) == scheme + 1 { scheme + 3 } else { 0 }
+    let path = std.text.skip_bytes(trimmed, host, { b => b != '/' && b != '?' && b != '#' })
+    let end = std.text.skip_bytes(trimmed, path, { b => b != '?' && b != '#' })
+    let names: Vec<str> = []
+    for part in trimmed[path..end].clone().split("/") {
+        // `{{names}}` are filled first, so a name with one in it isn't known yet.
+        if part.len() < 2 || !part.starts_with(":") || part.contains("{{") { continue }
+        let name = part[1..part.len()].clone()
+        if !names.contains(name) { names.push(name) }
+    }
+    names
+}
+
+/// Gives the path variables in the URL a row each, and removes the other rows. `left` keeps what those had, for when the name comes back.
+/// While a single name is typed, its row goes with it. `typed` is false for a URL that was pasted.
+fn match_path(mut t: Table, mut left: Vec<TableRow>, names: [str], typed: bool) {
+    let new = [n.clone() for n in names if !t.filled().any({ r => r.saved().name == n })]
+    let old = [r.id for r in t.filled() if !names.any({ n => n == r.saved().name })]
+    if typed && new.len() == 1 && old.len() == 1 && index_of_row(t, old[0]) is .Some(i) {
+        if t.rows[i].is_unfilled() && left.any({ r => r.saved().name == new[0] }) {
+            let _ = t.rows.try_remove(i)
+        } else {
+            t.rows[i].key.set(new[0])
+            return
+        }
+    } else {
+        for id in old {
+            if index_of_row(t, id) is .Some(i) && move t.rows.try_remove(i) is .Some(row) {
+                if !row.is_unfilled() { left.push(move row) }
+            }
+        }
+        while left.len() > MAX_LEFT { let _ = left.try_remove(0) }
+    }
+    for name in new {
+        // The latest one counts.
+        let kept: Option<u64> = .None
+        for i in 0..left.len() { if left[i].saved().name == name { kept = .Some(i) } }
+        if kept is .Some(i) && move left.try_remove(i) is .Some(row) {
+            t.rows.push(move row)
+            let last = t.rows.len() - 1
+            t.rows.swap(last - 1, last)
+        } else { t.add(name, "") }
+    }
+}
+
+priv fn TableRow.is_unfilled(row: TableRow) -> bool { row.value.value.is_empty() && row.note.value.is_empty() }
+
+/// The rows to save. One that only the URL made, and that has no value, isn't written, so that opening a request changes nothing.
+fn path_rows(t: Table, from: [vectra.Row]) -> Vec<vectra.Row> {
+    [r.saved() for r in t.filled() if !r.is_unfilled() || from.any({ old => old.name == r.saved().name })]
 }
