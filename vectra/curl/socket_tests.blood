@@ -86,7 +86,7 @@ test "the server gets the URL, headers and credentials, and no others" {
 test "a goodbye, a cut connection and a broken server are told apart" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(""), Sockets.Curl("") } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(""), Sockets.Curl("") } {
             let base = "${ws(at.http)}/vectra/ws"
             assert all_from("$base/close?code=4001&reason=bye")? == [said("almost done"), vectra.SocketEvent.Ended { end: .Closed { code: .Some(4001), reason: "bye" } }]
             let cut = all_from("$base/cut")?

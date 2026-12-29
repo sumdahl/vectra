@@ -9,7 +9,7 @@ Package {
         symbols: ["vectra_curl_*"]
         common: Link {
             c_sources: ["shim.c"]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"]
             libs: ["curl"]
         }
     }

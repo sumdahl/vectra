@@ -62,4 +62,17 @@ with tempfile.TemporaryDirectory() as top:
     assert agent(["--allow-send", "--workspace", top], "Shop/Users/Login", {"nonce": "x"})["without_scripts"] == 1
     ran = agent(["--allow-send", "--workspace", top, "--allow-scripts"], "Shop", {"want": "2"})
     assert ran["failed_tests"] == 1 and not ran["steps"][0]["passed"] and ran["steps"][0]["path"] == "Shop/Users/Me", ran
+
+# With --cookies, a login works for the requests after it. Without it, and in the next run, nothing is kept.
+with tempfile.TemporaryDirectory() as top:
+    shop = Path(top) / "collections/Shop"
+    shop.mkdir(parents=True)
+    (shop / "collection.toml").write_text('name = "Shop"\norder = ["Login.toml", "Me.toml"]\n')
+    (shop / "Login.toml").write_text(request("Login", "GET", "/cookies/set?session=abc"))
+    (shop / "Me.toml").write_text(request("Me", "GET", "/cookies", after="pm.test('logged in', () => pm.expect(pm.response.text()).to.include('abc'))"))
+    for flags, code in [(["--cookies"], 0), ([], 4)]:
+        got, out, err = run("run", top, "Shop", "--allow-scripts", *flags)
+        assert got == code, (flags, out, err)
+    assert run("run", top, "Shop/Me", "--allow-scripts", "--cookies")[0] == 4
+
 print("ok: a collection with scripts, as a shell and as an agent")

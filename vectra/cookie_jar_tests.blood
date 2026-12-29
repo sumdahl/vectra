@@ -1,0 +1,79 @@
+namespace vectra
+
+priv const NOW: i64 = 1_800_000_000
+/// The list has one rule on each line, with a line break before the first one too.
+priv const SUFFIXES: str = "// comment\ncom\nuk\nco.uk\n*.ck\n!www.ck\ngithub.io\n公司.cn\n"
+
+/// What is sent to `to` after `from` set these cookies.
+priv fn sent_after(from: str, headers: [str], to: str) -> str {
+    let jar = CookieJar.new(SUFFIXES.clone())
+    for h in headers { jar.store(from, h, NOW) }
+    jar.header_for(to, NOW)
+}
+
+test "a cookie goes back to its own site only" {
+    let api = "https://api.shop.com/v1/login"
+    for (header, to, expected) in [
+        // Without Domain, only the same host gets it. The port doesn't matter.
+        ("a=1; Path=/", "https://api.shop.com/x", "a=1"), ("a=1; Path=/", "https://API.shop.com:8443", "a=1"), ("a=1; Path=/", "http://api.shop.com/", "a=1")
+        ("a=1; Path=/", "https://shop.com/", ""), ("a=1; Path=/", "https://x.api.shop.com/", "")
+        ("a=1; Path=/; Domain=shop.com", "https://shop.com/", "a=1"), ("a=1; Path=/; Domain=.Shop.COM", "https://www.shop.com/", "a=1")
+        ("a=1; Path=/; Domain=shop.com", "https://evilshop.com/", ""), ("a=1; Path=/; Domain=shop.com", "https://shop.com.evil.com/", "")
+        // It can't be for another site, a part of a name, a name below, or a whole suffix.
+        ("a=1; Path=/; Domain=evil.com", "https://evil.com/", ""), ("a=1; Path=/; Domain=op.com", "https://op.com/", "")
+        ("a=1; Path=/; Domain=x.api.shop.com", "https://x.api.shop.com/", ""), ("a=1; Path=/; Domain=com", "https://api.shop.com/", "")
+        ("a=1; Path=/; Domain=shop.com.", "https://shop.com/", "")
+        // Without Path, it is for the folder of the URL.
+        ("a=1", "https://api.shop.com/v1/users", "a=1"), ("a=1", "https://api.shop.com/v1", "a=1"), ("a=1", "https://api.shop.com/v10", ""), ("a=1", "https://api.shop.com/", "")
+        ("a=1; Path=/v1/", "https://api.shop.com/v1", ""), ("a=1; Path=x", "https://api.shop.com/v1/y?q=/z", "a=1")
+        ("a=1; Path=/; Secure", "http://api.shop.com/", ""), ("a=1; Path=/; Secure", "https://api.shop.com/", "a=1")
+    ] { assert sent_after(api, [header.clone()], to) == expected }
+}
+
+test "a public suffix never gets a cookie for everyone below it" {
+    for (from, domain, other, expected) in [
+        ("https://a.co.uk/", "co.uk", "https://b.co.uk/", ""), ("https://a.co.uk/", "a.co.uk", "https://b.a.co.uk/", "a=1")
+        ("https://x.foo.ck/", "foo.ck", "https://y.foo.ck/", ""), ("https://x.www.ck/", "www.ck", "https://y.www.ck/", "a=1")
+        ("https://github.io/", "github.io", "https://me.github.io/", ""), ("https://github.io/", "github.io", "https://github.io/", "a=1")
+        ("https://a.xn--55qx5d.cn/", "xn--55qx5d.cn", "https://b.xn--55qx5d.cn/", ""), ("http://localhost/", "localhost", "http://localhost:3000/", "a=1")
+        ("http://127.0.0.1/", "0.0.1", "http://127.0.0.1/", ""), ("http://127.0.0.1/", "127.0.0.1", "http://127.0.0.1/", "a=1"), ("http://[::1]/", "", "http://[::1]:81/", "a=1")
+    ] { assert sent_after(from, ["a=1; Domain=${domain}"], other) == expected }
+}
+
+test "a URL that libcurl could read differently gets no cookie" {
+    for to in [
+        "https://shop.com\\@evil.com/", "https://shop.com@evil.com/", "https://evil.com#@shop.com/", "https://shop.com:80@evil.com/", "https://shop%2ecom/", "https://.shop.com/"
+        "https://shop.com./", "https://a..shop.com/", "https://[shop.com]/", "ftp://shop.com/", "https:/shop.com/", "https://shop.com:x/", "", "https://", "https://[::1", "https://shöp.com/"
+    ] { assert sent_after("https://shop.com/", ["a=1; Domain=shop.com"], to) == "" }
+}
+
+test "the prefixes and Secure keep their promises" {
+    let site = "https://shop.com/"
+    assert sent_after(site, ["__Host-a=1; Secure; Path=/", "__Secure-b=2; Secure"], site) == "__Host-a=1; __Secure-b=2"
+    assert sent_after(site, ["__Host-a=1; Path=/", "__Host-b=1; Secure", "__Host-c=1; Secure; Path=/; Domain=shop.com", "__secure-d=1"], site) == ""
+    assert sent_after("http://shop.com/", ["a=1; Secure"], site) == ""
+    let jar = CookieJar.new(SUFFIXES.clone())
+    jar.store("https://a.shop.com/", "id=good; Secure; Domain=shop.com", NOW)
+    jar.store("http://a.shop.com/", "id=bad; Path=/", NOW)
+    jar.store("http://a.shop.com/", "id=; Max-Age=0; Domain=shop.com", NOW)
+    assert jar.header_for("https://a.shop.com/", NOW) == "id=good"
+}
+
+test "cookies are replaced, end in time, and go in the right order" {
+    let site = "https://shop.com/a/b/c"
+    assert sent_after(site, ["x=1; Path=/", "y=2; Path=/a/b", "z=3; Path=/", "x=4; Path=/"], site) == "y=2; x=4; z=3"
+    assert sent_after(site, ["x=1", "x=; Max-Age=0"], site) == "" && sent_after(site, ["x=1", "x=2; Expires=Thu, 01 Jan 1970 00:00:00 GMT"], site) == ""
+    assert sent_after(site, ["x=1; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT", "y=1; Max-Age=-5", "z=1; Max-Age=99999999999999999999999"], site) == "x=1; z=1"
+    let jar = CookieJar.new(SUFFIXES.clone())
+    jar.store(site, "x=1; Max-Age=60", NOW)
+    assert jar.header_for(site, NOW + 59) == "x=1" && jar.header_for(site, NOW + 60) == ""
+    for bad in ["novalue", "=1", " =1", "a=\u{1}", "a=${"x".repeat(5000)}"] { assert sent_after(site, [bad.clone()], site) == "" }
+    for i in 0..3100u64 { jar.store(site, "n${i}=1", NOW + 100) }
+    assert jar.all().len() == 3000 && jar.all()[0].name == "n100"
+}
+
+test "dates are read in every form that servers write" {
+    for text in ["Wed, 21 Oct 2026 07:28:00 GMT", "Wednesday, 21-Oct-26 07:28:00 GMT", "Wed Oct 21 07:28:00 2026", "21 october 2026 7:28:0"] { assert read_date(text) == .Some(1_792_567_680) }
+    assert read_date("Thu, 01 Jan 1970 00:00:00 GMT") == .Some(0) && read_date("29 Feb 2000 00:00:00") == .Some(951_782_400) && read_date("31 Dec 1969 23:59:59") == .Some(-1)
+    for bad in ["", "never", "21 Oct 2026", "21 Oct 2026 24:00:00", "32 Oct 2026 00:00:00", "21 Foo 2026 00:00:00", "0"] { assert read_date(bad) == .None }
+}

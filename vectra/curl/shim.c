@@ -270,3 +270,14 @@ void vectra_curl_copy(vectra_curl *x, int32_t part, uint8_t *out, size_t out_len
     size_t len = b.len < out_len ? b.len : out_len;
     if (len) memcpy(out, b.data, len);
 }
+
+/* It is under the Mozilla Public License 2.0, which its first lines say. */
+static const uint8_t suffixes[] = {
+#embed "public_suffix_list.dat"
+};
+
+size_t vectra_curl_suffixes_len(void) { return sizeof suffixes; }
+
+void vectra_curl_suffixes_copy(uint8_t *out, size_t out_len) {
+    memcpy(out, suffixes, out_len < sizeof suffixes ? out_len : sizeof suffixes);
+}

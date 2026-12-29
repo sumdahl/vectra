@@ -129,10 +129,10 @@ pub fn RunJson.of(r: vectra.RunReport) -> RunJson {
 
 priv fn trust_from(allowed: bool) -> vectra.ScriptTrust { if allowed { .Trusted } else { .NotTrusted } }
 
-priv fn run_and_report(command: vectra.Command, scripts: vectra.ScriptTrust, junit: Option<str>, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } {
+priv fn run_and_report(command: vectra.Command, policy: vectra.SendPolicy, junit: Option<str>, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
-    let outcome = command.run(vectra.SendPolicy { allowed: true, scripts }, cancel) catch { e => return refuse(e.message(), json) }
+    let outcome = command.run(policy, cancel) catch { e => return refuse(e.message(), json) }
     let .Ran { report } = outcome else { return FAILED }
     let code = show_report(report, json)
     if junit is .Some(path) {

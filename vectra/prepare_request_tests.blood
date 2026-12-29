@@ -137,11 +137,11 @@ test "each kind of body is written" {
 }
 
 test "the timeout is used, and settings that a request can't carry yet are reported" {
-    let settings = RequestSettings { timeout: .Some(TimeoutMs(1500)), verify_tls: .Some(false), cookies: .Some(true) }
+    let settings = RequestSettings { timeout: .Some(TimeoutMs(1500)), verify_tls: .Some(false), cookies: .Some(false), http_version: .Some(.Http2) }
     let prepared = SavedRequest { url: "a.test", settings }.prepare(Variables {}, .NoAuth)
     assert prepared.request.timeout == std.time.millis(1500)
-    assert prepared.request.follow_redirects && !prepared.request.verify_tls
-    assert prepared.problems == [.SettingNotUsed { setting: .Cookies }]
+    assert prepared.request.follow_redirects && !prepared.request.verify_tls && !prepared.request.cookies
+    assert prepared.problems == [.SettingNotUsed { setting: .HttpVersion }]
 }
 
 test "a query split from its URL is sent the same" {

@@ -12,7 +12,7 @@ priv fn test_server() -> str needs { std.sys.Env } fails { std.json.Bad } {
 test "a URL typed in the window is sent, and the answer is shown" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 defer { SendWorkers.stop(); worker.join_ok() }
@@ -32,7 +32,7 @@ test "a URL typed in the window is sent, and the answer is shown" {
 test "closing the window during stalled sends takes less than a second" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             let started = scope {
                 let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
                 for _ in 0..WORKERS * 2 { assert Sender.start(vectra.Request { url: "${http}/vectra/stall/headers" }).is_some() }
@@ -53,7 +53,7 @@ test "closing the window during stalled sends takes less than a second" {
 test "each kind of request arrives at the server as it was edited" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -108,7 +108,7 @@ test "time from Send to the result in the window" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
         let runs = std.num.parse_u64(std.sys.Env.var("VECTRA_RUNS") ?? "10")?
-        provide { vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 defer { SendWorkers.stop(); worker.join_ok() }
@@ -136,7 +136,7 @@ test "time from Send to the result in the window" {
 test "an image, cookies and a compressed body from a real server are shown" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -161,7 +161,7 @@ test "an image, cookies and a compressed body from a real server are shown" {
 test "a GraphQL API gives its schema, a query made from it is answered, and errors are counted" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
