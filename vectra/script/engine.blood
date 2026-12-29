@@ -1,0 +1,133 @@
+/// `ScriptEngine.QuickJs`: runs scripts with quickjs-ng. `api.js` is what a script sees.
+namespace vectra.script
+
+// How a script ended, as `shim.h` numbers it.
+priv const STOPPED: i32 = 1
+
+/// What `api.js` gets.
+@derive(std.Json)
+priv struct InputJson { phase: str, name: str, variables: ScopesJson, request: RequestJson, response: Option<ResponseJson> }
+
+@derive(std.Json)
+priv struct NamedJson { name: str, value: str }
+
+@derive(std.Json)
+priv struct ScopesJson {
+    local: Vec<NamedJson>, data: Vec<NamedJson>, environment: Vec<NamedJson>, collection: Vec<NamedJson>, global: Vec<NamedJson>,
+}
+
+@derive(std.Json)
+priv struct RequestJson { method: str, url: str, headers: Vec<NamedJson>, body: str }
+
+@derive(std.Json)
+priv struct ResponseJson { code: u16, status: str, time_ms: i64, size: u64, headers: Vec<NamedJson>, body: str }
+
+/// What `api.js` returns.
+@derive(std.Json)
+priv struct OutputJson {
+    tests: Vec<vectra.ScriptTest>,
+    logs: Vec<vectra.ScriptLog>,
+    changes: Vec<ChangeJson>,
+    request: Option<RequestJson>,
+    error: Option<vectra.ScriptError>,
+}
+
+@derive(std.Json)
+priv struct ChangeJson { scope: str, name: str, value: Option<str> }
+
+pub layer ScriptEngine.QuickJs: vectra.ScriptEngine needs { Sys, std.tasks.Tasks } {
+    fn run(input: vectra.ScriptInput, limits: vectra.ScriptLimits, cancel: std.tasks.CancelSource) -> vectra.ScriptOutcome fails { vectra.ScriptFailure } {
+        if input.trust != .Trusted { fail .NotTrusted }
+        let ms = std.num.max(limits.time.ns / 1_000_000, 1)
+        let given = std.json.encode(input_json(input))
+        let .Some(x) = Sys.open() else { fail .NoResult }
+        defer Sys.close(x)
+        scope {
+            let watching = fork { stop_when_cancelled(x, cancel) }
+            Sys.run(x, input.code, given, ms, limits.memory)
+            watching.cancel()
+        }
+        if cancel.is_cancelled() { fail .Cancelled }
+        let bytes = Vec.filled<u8>(Sys.len(x), 0)
+        Sys.copy(x, mut bytes)
+        let output = std.json.decode<OutputJson>(std.text.from_utf8_lossy(bytes)) catch { _ => fail .NoResult }
+        let outcome = outcome_of(output, input.request)
+        if Sys.status(x) == STOPPED {
+            let line = match outcome.error { .Some(e) => e.line, .None => 0 }
+            outcome.error = .Some(vectra.ScriptError { message: "the script took longer than ${ms} ms and was stopped", line })
+        }
+        outcome
+    }
+}
+
+priv fn stop_when_cancelled(x: Handle, cancel: std.tasks.CancelSource) needs { Sys, std.tasks.Tasks } {
+    while !cancel.is_cancelled() {
+        std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled => return }
+    }
+    Sys.stop(x)
+}
+
+priv fn input_json(input: vectra.ScriptInput) -> InputJson {
+    let v = input.variables
+    InputJson {
+        phase: if input.phase == .PreRequest { "prerequest" } else { "test" }
+        name: input.name.clone()
+        variables: ScopesJson {
+            local: scope_json(v.local, v.secrets), data: scope_json(v.data, v.secrets), environment: scope_json(v.environment, v.secrets),
+            collection: scope_json(v.collection, v.secrets), global: scope_json(v.global, v.secrets),
+        }
+        request: RequestJson {
+            method: input.request.method.clone(), url: input.request.url.clone()
+            headers: headers_json(input.request.headers), body: std.text.from_utf8_lossy(input.request.body)
+        }
+        response: match input.response { .Some(r) => .Some(response_json(r)), .None => .None }
+    }
+}
+
+priv fn scope_json(rows: Vec<vectra.Variable>, secrets: vectra.SecretValues) -> Vec<NamedJson> {
+    [NamedJson { name: r.name.clone(), value: if r.secret && secrets == .KeepName { "{{${r.name}}}" } else { r.value.clone() } }
+        for r in rows if r.enabled]
+}
+
+priv fn headers_json(headers: Vec<vectra.Header>) -> Vec<NamedJson> {
+    [NamedJson { name: h.name.clone(), value: h.value.clone() } for h in headers]
+}
+
+priv fn response_json(r: vectra.Response) -> ResponseJson {
+    let t = r.timings
+    ResponseJson {
+        code: r.status, status: vectra.reason_of(r.status)
+        time_ms: (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+        size: r.body.len(), headers: headers_json(r.headers), body: std.text.from_utf8_lossy(r.body)
+    }
+}
+
+/// What the script did, with the settings of `sent` in the changed request, because a script can't change those.
+priv fn outcome_of(output: OutputJson, sent: vectra.Request) -> vectra.ScriptOutcome {
+    let outcome = vectra.ScriptOutcome { tests: output.tests.clone(), logs: output.logs.clone(), error: output.error.clone() }
+    for c in output.changes {
+        if scope_of(c.scope) is .Some(scope) {
+            outcome.changes.push(vectra.VariableChange { scope, name: c.name.clone(), value: c.value.clone() })
+        }
+    }
+    if output.request is .Some(r) {
+        let changed = sent.clone()
+        // A script sees a body that isn't text with replacement characters, so it is only taken when the script changed it.
+        if r.body != std.text.from_utf8_lossy(sent.body) { changed.body = std.bytes.of_str(r.body) }
+        changed.method = r.method.clone()
+        changed.url = r.url.clone()
+        changed.headers = [vectra.Header { name: h.name.clone(), value: h.value.clone() } for h in r.headers]
+        outcome.request = .Some(changed)
+    }
+    outcome
+}
+
+priv fn scope_of(name: str) -> Option<vectra.Scope> {
+    match name {
+        "local" => .Some(.Local)
+        "environment" => .Some(.Environment)
+        "collection" => .Some(.Collection)
+        "global" => .Some(.Global)
+        _ => .None
+    }
+}

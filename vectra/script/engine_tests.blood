@@ -1,0 +1,213 @@
+namespace vectra.script
+
+priv const QUICK: std.time.Duration = std.time.Duration { ns: 300_000_000 }
+
+/// A response to `GET http://a.test/items?page=2`.
+priv fn input(code: str) -> vectra.ScriptInput {
+    vectra.ScriptInput {
+        phase: .PostResponse, code: code.clone(), trust: .Trusted, name: "Items"
+        variables: vectra.Variables {
+            environment: [vectra.Variable { name: "host", value: "a.test" }, vectra.Variable { name: "off", value: "1", enabled: false }]
+            collection: [vectra.Variable { name: "host", value: "far.test" }, vectra.Variable { name: "page", value: "2" }]
+        }
+        request: vectra.Request { url: "http://a.test/items?page=2" }
+        response: .Some(vectra.Response {
+            status: 200, headers: [vectra.Header { name: "Content-Type", value: "application/json" }]
+            body: std.bytes.of_str("{\"items\":[{\"id\":7,\"tags\":[\"x\",\"y\"]}],\"next\":null}")
+        })
+    }
+}
+
+priv fn before_sending(code: str) -> vectra.ScriptInput {
+    let given = input(code)
+    given.phase = .PreRequest
+    given.response = .None
+    given
+}
+
+/// Runs a script that nobody cancels.
+priv fn run(given: vectra.ScriptInput, limits: vectra.ScriptLimits = vectra.ScriptLimits {}) -> vectra.ScriptOutcome needs { vectra.ScriptEngine } fails { vectra.ScriptFailure } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    vectra.ScriptEngine.run(given, limits, cancel)?
+}
+
+/// Why the tests of a script failed.
+priv fn failures(outcome: vectra.ScriptOutcome) -> Vec<str> { ["${t.name}: ${t.message}" for t in outcome.tests if !t.passed] }
+
+priv fn error_in(outcome: vectra.ScriptOutcome) -> str { match outcome.error { .Some(e) => e.message.clone(), .None => "" } }
+
+test "the usual Postman tests pass" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let outcome = run(input("""
+            pm.test("status", () => pm.response.to.have.status(200));
+            pm.test("status by name", function () { pm.response.to.have.status("OK"); pm.response.to.be.ok; pm.response.to.not.be.error; });
+            pm.test("header", () => { pm.response.to.have.header("content-type"); pm.expect(pm.response.headers.get("CONTENT-TYPE")).to.include("json"); });
+            pm.test("body", () => {
+                const body = pm.response.json();
+                pm.expect(body).to.be.an("object").that.has.all.keys("items", "next");
+                pm.expect(body.items).to.be.an("array").with.lengthOf(1);
+                pm.expect(body.items[0]).to.have.property("id", 7);
+                pm.expect(body.items[0]).to.have.property("id").that.is.above(6);
+                pm.expect(body.items[0].tags).to.include.members(["y"]);
+                pm.expect(body.items[0].tags).to.have.members(["y", "x"]);
+                pm.expect(body.next).to.be.null;
+                pm.expect(body).to.deep.equal({ next: null, items: [{ id: 7, tags: ["x", "y"] }] });
+                pm.expect(body).to.have.nested.property("items[0].tags[1]", "y");
+                pm.response.to.have.jsonBody("items[0].id", 7);
+            });
+            pm.test("numbers", () => { pm.expect(5).to.be.within(1, 5); pm.expect(pm.response.responseTime).to.be.below(200); pm.expect(1.5).to.be.closeTo(1.4, 0.2); });
+            pm.test("others", () => {
+                pm.expect("abc").to.match(/^a/).and.to.have.length.above(2);
+                pm.expect(() => { throw new TypeError("bad") }).to.throw(TypeError, "bad");
+                pm.expect([]).to.be.empty; pm.expect("a").to.be.oneOf(["a", "b"]); pm.expect(undefined).to.not.exist;
+            });
+            pm.test("async", async () => { await null; pm.expect(pm.info.requestName).to.equal("Items"); });
+            pm.test("with a callback", (done) => { Promise.resolve().then(() => done()); });
+            pm.test.skip("later", () => { throw 1; });
+        """))?
+        assert failures(outcome) == Vec.new<str>()
+        assert outcome.tests.len() == 9 && outcome.tests[8].skipped && outcome.error.is_none()
+    } }
+}
+
+test "a check that is wrong or unknown fails its test, and the others still run" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let outcome = run(input("""
+            pm.test("status", () => pm.response.to.have.status(404));
+            pm.test("typo", () => pm.expect(1).to.be.truee);
+            pm.test("not", () => pm.expect([1, 2]).to.not.include(2));
+            pm.test("async", async () => { await null; pm.expect(1, "count").to.equal(2); });
+            pm.test("never", (done) => {});
+            pm.test("last", () => {});
+        """))?
+        assert failures(outcome) == [
+            "status: expected \"the response with status 200\" to have status 404, found 200 OK"
+            "typo: Vectra doesn't know the check \"truee\""
+            "not: expected [1,2] not to include 2"
+            "async: count: expected 1 to equal 2"
+            "never: it didn't finish"
+        ]
+        assert outcome.tests[5].passed
+    } }
+}
+
+test "variables are read from the closest scope, and changes are reported" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let outcome = run(input("""
+            console.log(pm.variables.get("host"), pm.collectionVariables.get("host"), pm.environment.get("off"), pm.variables.replaceIn("{{host}}/{{page}}/{{no}}"));
+            pm.environment.set("token", "first"); pm.environment.set("token", 5);
+            pm.collectionVariables.unset("page");
+            pm.variables.set("once", { a: 1 });
+        """))?
+        assert outcome.logs == [vectra.ScriptLog { level: "log", text: "a.test far.test undefined a.test/2/{{no}}" }]
+        assert outcome.changes == [
+            vectra.VariableChange { scope: .Environment, name: "token", value: .Some("5") }
+            vectra.VariableChange { scope: .Collection, name: "page", value: .None }
+            vectra.VariableChange { scope: .Local, name: "once", value: .Some("{\"a\":1}") }
+        ]
+    } }
+}
+
+test "a secret's value stays away from a script when it must not be shown" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let given = input("console.log(pm.environment.get('key'))")
+        given.variables.environment.push(vectra.Variable { name: "key", value: "s3cret", secret: true })
+        assert run(given)?.logs[0].text == "s3cret"
+        given.variables.secrets = .KeepName
+        assert run(given)?.logs[0].text == "{{key}}"
+    } }
+}
+
+test "a script before sending can change the request, but not its settings" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let given = before_sending("pm.request.method = 'PUT'; pm.request.headers.upsert({ key: 'x-a', value: 2 }); pm.request.url = pm.request.url + '&b=1'")
+        given.request.headers = [vectra.Header { name: "X-A", value: "1" }]
+        given.request.verify_tls = false
+        given.request.body = [0xFF, 0x00]
+        let .Some(changed) = run(given)?.request else { assert false; return }
+        assert changed == vectra.Request {
+            method: "PUT", url: "http://a.test/items?page=2&b=1", headers: [vectra.Header { name: "x-a", value: "2" }]
+            body: [0xFF, 0x00], verify_tls: false,
+        }
+        assert run(before_sending("pm.request.url"))?.request.is_none()
+        // After sending there is nothing to change.
+        assert run(input("pm.request.method = 'PUT'"))?.request.is_none()
+    } }
+}
+
+test "an error names its line, and keeps what came before" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let outcome = run(input("pm.test('first', () => {});\n\nmissing();"))?
+        assert outcome.error == .Some(vectra.ScriptError { message: "ReferenceError: missing is not defined", line: 3 })
+        assert outcome.tests.len() == 1 && outcome.tests[0].passed
+        assert error_in(run(input("let = ;"))?).starts_with("SyntaxError")
+        assert error_in(run(input("Promise.reject(new Error('lost'))"))?) == "Error: lost"
+        assert error_in(run(input("await new Promise(() => {})"))?).contains("never happens")
+        assert error_in(run(input("require('fs')"))?).contains("no modules")
+        assert error_in(run(input("pm.sendRequest('http://a.test')"))?).contains("doesn't support")
+    } }
+}
+
+test "a script that never ends is stopped, and its earlier tests are kept" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, Sys } { provide { ScriptEngine.QuickJs } {
+        let limits = vectra.ScriptLimits { time: QUICK }
+        for code in ["while (true) {}", "/(a+)+$/.test('a'.repeat(40) + 'b')", "const f = () => { Promise.resolve().then(f) }; f()", "for (;;) { try { for (;;) {} } catch {} }"] {
+            let started = std.sys.Clock.now()
+            let outcome = run(input("pm.test('first', () => {}); ${code}"), limits)?
+            assert error_in(outcome).contains("took longer than 300 ms")
+            assert outcome.tests.len() == 1
+            assert std.sys.Clock.now() - started < 3_000_000_000
+        }
+    } }
+}
+
+test "a script can't use too much memory, stack or output" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let limits = vectra.ScriptLimits { memory: 33_554_432 }
+        assert error_in(run(input("const a = []; for (;;) a.push('x'.repeat(1e5) + a.length)"), limits)?).contains("out of memory")
+        assert error_in(run(input("function f() { f() } f()"), limits)?).contains("call stack")
+        let logs = run(input("for (let i = 0; i < 3000; i++) console.log('x'.repeat(20000))"))?.logs
+        assert logs.len() == 1001 && logs[0].text.len() == 10_003 && logs[1000].text.contains("first 1000")
+        let large = input("1")
+        large.response = .Some(vectra.Response { status: 200, body: Vec.filled<u8>(40_000_000, 97) })
+        assert (try run(large, limits)) is .Err(.NoResult)
+    } }
+}
+
+test "a script has no files, network or processes, and leaves nothing for the next one" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let logs = run(input("""
+            console.log(["std", "os", "bjson", "process", "fetch", "XMLHttpRequest", "WebSocket", "scriptArgs", "print", "navigator"].filter((n) => n in globalThis).join());
+            try { await import("fs"); console.log("imported"); } catch { console.log("refused"); }
+            globalThis.left = 1; Array.prototype.left = 1;
+        """))?.logs
+        assert logs[0].text == "" && logs[1].text == "refused"
+        assert run(input("console.log(typeof left, [].left)"))?.logs[0].text == "undefined undefined"
+    } }
+}
+
+test "a script that isn't trusted doesn't run" {
+    provide { std.tasks.PoolTasks, Sys } { provide { ScriptEngine.QuickJs } {
+        let given = input("1")
+        given.trust = .NotTrusted
+        assert (try run(given)) is .Err(.NotTrusted)
+    } }
+}
+
+test "cancelling stops one script at once, and another one goes on" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, Sys } { provide { ScriptEngine.QuickJs } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let started = std.sys.Clock.now()
+        scope {
+            let endless = fork { try vectra.ScriptEngine.run(input("for (;;) {}"), vectra.ScriptLimits { time: std.time.seconds(20) }, cancel) }
+            let other = try run(input("let n = 0; for (let i = 0; i < 1e6; i++) n += i; console.log(n)"))
+            cancel.cancel()
+            let stopped = endless.join_ok()
+            assert stopped is .Err(.Cancelled)
+            assert other is .Ok(o) && o.logs[0].text == "499999500000"
+        }
+        assert std.sys.Clock.now() - started < 5_000_000_000
+    } }
+}
