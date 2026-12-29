@@ -19,6 +19,7 @@ test "time to type while unsaved tabs are kept" {
                 d.state.tabs.list[at].request = RequestEditor.open(vectra.SavedRequest { url: "http://a.test/", body: .Raw { format: .Json, text } })
                 d.state.tabs.edit(.Show(.Body))
                 // The first frame of a window takes about 30 ms. The budget for the launch has it.
+                d.scene.invalidate()
                 let first = d.scene.step_host_with(d.state, mut shell, draw)
                 let _ = shell.present_offscreen(mut d.scene, first, false)
                 for i in 0..240 {
