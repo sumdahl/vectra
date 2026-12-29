@@ -402,8 +402,9 @@ priv fn error_of(code: i32, m: Measured, request: vectra.Request, move detail: s
     match code {
         1 | 3 => .InvalidUrl { url: request.url.clone() }
         6 => .HostNotFound { host: host_of(request.url) }
-        // TLS 1.3 has an alert of its own for this. Older versions only say that the handshake failed.
-        55 | 56 if message.contains("alert certificate required") => unusable(vectra.secret_site(request.url), "the server needs one, and none is set up for this host")
+        // TLS 1.3 has an alert of its own for this, with the number 116. LibreSSL has no words for it. Older versions only say that the handshake
+        // failed.
+        55 | 56 if message.contains("alert certificate required") || message.contains("reason(1116)") => unusable(vectra.secret_site(request.url), "the server needs one, and none is set up for this host")
         7 | 52 | 55 | 56 => .ConnectionFailed { message }
         23 if m.too_large => .BodyTooLarge { limit: request.max_body }
         28 => .TimedOut { phase: phase_of(m, request.url) }
