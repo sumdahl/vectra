@@ -131,7 +131,7 @@ priv fn all_together(plan: LoadPlan, users: u32, ca_pem: str, board: std.sync.Mu
 priv fn be_users(plan: LoadPlan, users: u32, suffixes: str, ca_pem: str, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource)
     needs { vectra.curl.Sys, vectra.ScriptEngine, vectra.oauth.Tokens, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll, std.tasks.Tasks } {
     scope {
-        let all = [fork { be_user(plan, i.to_u64() * plan.ramp_up.to_u64() * 1_000_000_000 / users.to_u64(), suffixes, ca_pem, board, stop) } for i in 0..users]
+        let all = [fork { be_user(plan, users, i.to_u64() * plan.ramp_up.to_u64() * 1_000_000_000 / users.to_u64(), suffixes, ca_pem, board, stop) } for i in 0..users]
         Vec.drain_with(move all) { move user => user.join_ok() }
     }
 }
@@ -150,10 +150,11 @@ priv fn watch(board: std.sync.Mutex<Board>, users: u32, started: Start, ends: u6
 }
 
 /// One user: its own cookies and its own connections, and the same requests again and again.
-priv fn be_user(plan: LoadPlan, wait_ns: u64, suffixes: str, ca_pem: str, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource)
+priv fn be_user(plan: LoadPlan, users: u32, wait_ns: u64, suffixes: str, ca_pem: str, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource)
     needs { vectra.curl.Sys, vectra.ScriptEngine, vectra.oauth.Tokens, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll, std.tasks.Tasks } {
     if stop.token().wait_timeout(wait_ns) { return }
-    provide { vectra.Cookies.InMemory(suffixes), vectra.curl.Transport.Keeping(ca_pem) } { provide { vectra.oauth.Transport.SignedIn } { keep_sending(plan, board, stop) } }
+    let bodies = bodies_of(plan, users)
+    provide { vectra.Cookies.InMemory(suffixes), vectra.curl.Transport.Keeping(ca_pem) } { provide { Transport.Lighter(bodies) } { provide { vectra.oauth.Transport.SignedIn } { keep_sending(plan, board, stop) } } }
 }
 
 priv fn keep_sending(plan: LoadPlan, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource) needs { vectra.Transport, vectra.ScriptEngine, std.sys.Clock, std.tasks.Tasks } {

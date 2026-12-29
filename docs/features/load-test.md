@@ -47,6 +47,8 @@ build/vectra-cli load FOLDER "Shop" --allow-host api.example.com --users 20 --se
   that stops answering can't look fast.
 - A user whose request got no answer waits 100 ms before the next one.
 - Times are counted in a table of a fixed size, so they are up to 0.4 % off, and no body is kept.
+  Only with scripts, which read them, each user keeps the body of its last answer. All users together may keep 512 MB then. So with 100 users, an
+  answer of more than 5 MB counts as "Answer too large".
 
 ## Are the times right?
 
@@ -72,6 +74,7 @@ Compared with `wrk` 4 on a computer with 12 processors, which also ran the serve
 
 - Automated tests: the question, the limits, hosts that weren't confirmed, redirects, kinds of errors, and the numbers of the table.
 - Against the Go test server: 100 users really wait at the same time, Cancel takes less than 200 ms, and a request is sent meanwhile.
+- Memory with large answers: at most 95 MB with 100 users who each got 10 MB again and again.
 - A server that hangs, one that closes kept connections, and the end of the time during the TLS handshake, connecting and the body: over within 30 ms.
 - Memory: 39 MB after 3 seconds and after 15, with 54,000 and 297,000 requests.
 - The window: the slowest of 600 frames took 4 ms during a test at full speed, laid out and drawn without a graphics card.
