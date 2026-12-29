@@ -31,6 +31,9 @@ If the spec turns out wrong, stop and update the issue before the code.
 
 ## Rules
 
+- Write only idiomatic Blood. Read `blood guide style` and `blood guide naming` first. C is allowed only in the thin libcurl
+  and quickjs-ng shims, and Go only in `testserver/`.
+- Build the interface with Blood's native `ui` and `ui.kit`, for Linux, macOS and Windows.
 - The UI thread never waits for the network, disk or a script.
 - The `vectra` package has no window, network or disk access.
 - Never weaken a budget or security rule in `SPEC.md` to make a check pass.

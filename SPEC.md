@@ -35,10 +35,16 @@ Status: approved 2026-12-29. Only throwaway spikes have been built. `DESIGN.md` 
 | Protocols | GraphQL, WebSocket, SSE, gRPC | M5 |
 | Local servers | Mock server from saved examples, basic load test | M6 |
 | Docs | Export a collection as Markdown or HTML | M6 |
+| More protocols | Socket.IO, MQTT, SOAP | M7 |
+| API design | Edit OpenAPI files, check them, and compare them with collections | M7 |
+| Capture | Record requests through a local proxy | M7 |
+| Automation | Scheduled runs on this computer, visual flows, response visualisations | M7 |
 
-**Replaced, not copied:** cloud sync and team workspaces become Git. Hosted monitors become the CLI in cron or CI.
+**The goal is everything Postman can do, without its cloud.** Features that need Postman's servers get a local equivalent: Git
+replaces cloud sync and team workspaces, and scheduled local runs and the CLI in CI replace hosted monitors. When Postman has
+a feature that isn't listed here, add it to a milestone instead of leaving it out.
 
-**Not planned:** accounts, telemetry, an API marketplace, Flows, AI features.
+**Not planned:** accounts, telemetry, a public API marketplace, and AI features, because they need a hosted service.
 
 ## Architecture
 
@@ -103,6 +109,24 @@ or process access, and limits on memory and time.
 Collections are folders of TOML files, so Git diffs stay small. Secret values live in a separate file that Git ignores,
 readable only by the user. An OS keyring can come later: `ui.desktop` has no Linux support for one.
 
+### Decision 4: test against a Go server
+
+Vectra is tested against a real API server that shares no code with it. If both sides used Blood's networking, the same bug
+could hide on both. The server is a small Go program in `testserver/`. It is only for tests and never ships with Vectra.
+
+| Needed for | Source |
+|---|---|
+| Methods, headers, cookies, redirects, forms, uploads, delays, compression, streaming, basic, bearer and digest auth, SSE, WebSocket echo | [`go-httpbin`](https://github.com/mccutchen/go-httpbin), used as a library |
+| TLS 1.2 and 1.3, HTTP/2, expired, untrusted and wrong-host certificates, client certificates | Go's standard library |
+| Stalled, cut-off and malformed responses, bodies of 10 MB and more | Our own handlers |
+| OAuth 1.0, OAuth 2.0, JWT, AWS SigV4 | Added in M3, with established Go libraries |
+| GraphQL and gRPC | Added in M5, with established Go libraries |
+
+- Add an endpoint in the ticket that needs it, not before.
+- It listens only on this computer, on free ports that it prints when ready. It makes its certificates at start, so no
+  private key is in Git.
+- Fast tests of the window and the core still use `Transport.Memory`. Only transport and end-to-end tests need Go.
+
 ## Security rules
 
 - Certificates are verified by default. Turning that off is per request and always visible.
@@ -132,4 +156,5 @@ Each one ends with a usable app and passing budgets.
 - **M3 Connect:** advanced auth, OpenAPI, snippets.
 - **M4 Automate:** scripts, tests, runner, CLI.
 - **M5 Protocols:** GraphQL, WebSocket, SSE, gRPC.
-- **M6 Serve:** mocks, load tests, docs. Then 1.0.
+- **M6 Serve:** mocks, load tests, docs.
+- **M7 Parity:** the remaining Postman features. Then 1.0.
