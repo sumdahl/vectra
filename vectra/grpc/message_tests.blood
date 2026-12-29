@@ -87,3 +87,21 @@ test "broken and deeply nested bytes are errors" {
         let _ = try fresh.add_file(some)
     }
 }
+
+test "a schema in .proto files gives the same bytes, and its problems are explained" {
+    let order = "syntax = \"proto3\"; package shop; import \"shop/item.proto\"; import \"google/protobuf/timestamp.proto\"; message Order { repeated Item items = 1; google.protobuf.Timestamp at = 2; optional int32 rank = 3; } service Orders { rpc Watch (stream Order) returns (stream Order); }"
+    let file = ProtoFile { path: "shop/order.proto", text: order }
+    assert file.imports() == ["shop/item.proto"]
+    let item = ProtoFile { path: "shop/item.proto", text: "syntax = \"proto3\"; package shop; message Item { string item_name = 1; map<string, int64> counts = 2; }" }
+    let s = schema_of([file, item])?
+    let json = "{\"items\":[{\"itemName\":\"pen\",\"counts\":{\"a\":\"2\"}}],\"at\":\"2026-01-31T10:00:00Z\",\"rank\":0}"
+    assert s.to_json("shop.Order", s.from_json("shop.Order", json)?)? == json
+    assert s.method("shop.Orders/Watch") is .Some(m) && m.sends_stream && m.gets_stream
+    assert s.example("shop.Order") == "{\"items\":[{\"itemName\":\"\",\"counts\":{\"key\":\"0\"}}],\"at\":\"2026-01-31T10:00:00Z\",\"rank\":0}"
+    assert (try schema_of([ProtoFile { path: "a.proto", text: "syntax = \"proto3\"; message A { B b = 1; }" }])) is .Err(e) && e.problem.contains("a.proto")
+}
+
+test "every example can be sent" {
+    let s = known_schema()?
+    for m in ["t.All", "google.protobuf.Struct", "google.protobuf.Duration"] { let _ = s.from_json(m, s.example(m))? }
+}

@@ -72,14 +72,17 @@ priv fn exchange(request: vectra.Request, ca_pem: str, ms: i64, cancel: std.task
     for line in header_lines(request) {
         if Sys.add_header(x, line) != 0 { fail .Other { message: "libcurl refused a header" } }
     }
+    if request.plain_http2 && request.url.starts_with("http:") && Sys.plain_http2(x) != 0 { fail .Other { message: "libcurl can't speak HTTP/2" } }
     if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
 
     let measured = run(x, request, cancel)?
     let head = std.text.from_utf8_lossy(part(x, HEAD))
+    let fields = parse_headers(head)
     let response = vectra.Response {
         status: measured.status.to_u16()
         version: version_of(measured.version)
-        headers: parse_headers(head)
+        headers: fields.headers
+        trailers: fields.trailers
         body: part(x, BODY)
         timings: timings_of(measured)
         head_size: last_head_size(head)
@@ -134,23 +137,28 @@ priv fn has_header(headers: Vec<vectra.Header>, name: str) -> bool {
     false
 }
 
-/// The headers of the last response in `head`. Earlier ones are interim, such as `100 Continue`.
-priv fn parse_headers(head: str) -> Vec<vectra.Header> {
+priv struct Fields { headers: Vec<vectra.Header>, trailers: Vec<vectra.Header> }
+
+/// The headers of the last response in `head`, and what came after its body. Earlier ones are interim, such as `100 Continue`.
+priv fn parse_headers(head: str) -> Fields {
     let headers: Vec<vectra.Header> = []
+    let trailers: Vec<vectra.Header> = []
     let ended = false
     for line in head.lines() {
         if line.starts_with("HTTP/") {
             headers.clear()
+            trailers.clear()
             ended = false
         } else if line.trim().is_empty() {
             ended = true
-        } else if !ended {
+        } else {
             let at = line.find(":") ?? line.len()
             let value = if at < line.len() { std.text.trim(line[at + 1..line.len()]) } else { "" }
-            headers.push(vectra.Header { name: line[0..at].clone(), value })
+            let field = vectra.Header { name: line[0..at].clone(), value }
+            if ended { trailers.push(field) } else { headers.push(field) }
         }
     }
-    headers
+    Fields { headers, trailers }
 }
 
 /// The size of the last status line and its headers, with the empty line after them.

@@ -48,6 +48,8 @@ pub struct Schema {
     priv types: u64 = 0,
 }
 
+pub fn Schema.new() -> Schema { Schema {} }
+
 /// Adds one file, as a `FileDescriptorProto`. A file that is already there is passed over.
 pub fn Schema.add_file(mut s: Schema, bytes: [u8]) fails { proto.Error } {
     let name = ""

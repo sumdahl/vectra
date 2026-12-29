@@ -123,7 +123,8 @@ could hide on both. The server is a small Go program in `testserver/`. It is onl
 | TLS 1.2 and 1.3, HTTP/2, expired, untrusted and wrong-host certificates, client certificates | Go's standard library |
 | Stalled, cut-off and malformed responses, bodies of 10 MB and more | Our own handlers |
 | OAuth 1.0, OAuth 2.0, JWT, AWS SigV4 | Added in M3, with established Go libraries |
-| GraphQL and gRPC | Added in M5, with established Go libraries |
+| GraphQL | Added in M5, with an established Go library |
+| gRPC | Added in M5: the test service of `google.golang.org/grpc`, with reflection |
 
 - Add an endpoint in the ticket that needs it, not before.
 - It listens only on this computer, on free ports that it prints when ready. It makes its certificates at start, so no

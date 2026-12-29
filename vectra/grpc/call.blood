@@ -1,0 +1,142 @@
+/// One gRPC call over HTTP/2. All messages go out at once, and the answer comes back when the server ends it.
+namespace vectra.grpc
+
+/// `messages` are protobuf bytes. A method that doesn't take a stream needs exactly one.
+pub struct Call {
+    pub server: Server,
+    /// `package.Service/Method`.
+    pub path: str,
+    pub messages: Vec<Vec<u8>>,
+}
+
+/// Where to call, and how.
+pub struct Server {
+    /// Such as `https://api.example.com`. `http` has no TLS.
+    pub url: str,
+    pub metadata: Vec<vectra.Header> = [],
+    pub timeout: std.time.Duration = std.time.seconds(30),
+    pub verify_tls: bool = true,
+    /// The most bytes that all messages of an answer may have.
+    pub max_answer: u64 = 104_857_600,
+}
+
+/// What the server answered. A `status` other than 0 is a failure that the server explains in `message`.
+@derive(std.Eq)
+pub struct Answer {
+    pub status: u64,
+    pub message: str,
+    pub messages: Vec<Vec<u8>>,
+    pub headers: Vec<vectra.Header>,
+    pub trailers: Vec<vectra.Header>,
+    pub timings: vectra.Timings,
+}
+
+@derive(std.Eq, std.Show)
+pub enum CallError {
+    Send { error: vectra.SendError },
+    /// Something answered, but not with gRPC.
+    NotGrpc { status: u16 },
+    Broken { reason: str },
+    /// Metadata with this name belongs to gRPC itself.
+    Reserved { name: str },
+}
+
+pub fn Call.send(c: Call, cancel: std.tasks.CancelSource) -> Answer needs { vectra.Transport } fails { CallError } {
+    let headers: Vec<vectra.Header> = [
+        header("content-type", "application/grpc")
+        header("te", "trailers")
+        header("grpc-timeout", timeout_text(c.server.timeout))
+        header("user-agent", "vectra")
+    ]
+    for m in c.server.metadata {
+        let name = m.name.lower()
+        if name.starts_with("grpc-") || name == "content-type" || name == "te" { fail .Reserved { name } }
+        if name == "user-agent" { headers[3].value = m.value.clone() } else { headers.push(header(name, m.value)) }
+    }
+    let body: Vec<u8> = []
+    for m in c.messages {
+        body.push(0)
+        for i in 0..4 { body.push(((m.len() >> ((3 - i) * 8)) & 0xFF).to_u8()) }
+        body.append_cloned(m)
+    }
+    let request = vectra.Request {
+        method: "POST", url: "${if c.server.url.ends_with("/") { c.server.url[0..c.server.url.len() - 1] } else { c.server.url[0..c.server.url.len()] }}/${c.path}", headers, body, timeout: c.server.timeout
+        max_body: c.server.max_answer, verify_tls: c.server.verify_tls, cookies: false, plain_http2: true
+    }
+    let response = vectra.Transport.send(request, cancel) catch { error => fail .Send { error } }
+    read_answer(response)?
+}
+
+priv fn read_answer(response: vectra.Response) -> Answer fails { CallError } {
+    // A call that fails at once has its status in the headers.
+    let status = value_of(response.trailers, "grpc-status") ?? value_of(response.headers, "grpc-status") ?? ""
+    if status.is_empty() && (response.status != 200 || !(value_of(response.headers, "content-type") ?? "").starts_with("application/grpc")) {
+        fail .NotGrpc { status: response.status }
+    }
+    let number = (try std.num.parse_u64(status)).ok() ?? fail .Broken { reason: "The answer ended without a status." }
+    Answer {
+        status: number
+        message: percent_decoded(value_of(response.trailers, "grpc-message") ?? value_of(response.headers, "grpc-message") ?? "")
+        messages: read_messages(response.body)?
+        headers: response.headers.clone(), trailers: response.trailers.clone(), timings: response.timings
+    }
+}
+
+/// Each message has a byte that says whether it is compressed, and its length in 4 bytes.
+priv fn read_messages(body: [u8]) -> Vec<Vec<u8>> fails { CallError } {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < body.len {
+        if body.len - at < 5 { fail .Broken { reason: "The answer ended in the middle of a message." } }
+        // It never says that it can read compressed messages, so a server may not send them.
+        if body[at] != 0 { fail .Broken { reason: "The server sent a compressed message, which it wasn't asked for." } }
+        let size: u64 = 0
+        for i in 1..5 { size = (size << 8) | body[at + i].to_u64() }
+        at += 5
+        if size > body.len - at { fail .Broken { reason: "The answer ended in the middle of a message." } }
+        out.push(body[at..at + size].to_vec())
+        at += size
+    }
+    out
+}
+
+priv fn header(name: str, value: str) -> vectra.Header { vectra.Header { name: name.clone(), value: value.clone() } }
+
+priv fn value_of(headers: Vec<vectra.Header>, name: str) -> Option<str> {
+    for h in headers { if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) } }
+    .None
+}
+
+/// gRPC allows 8 digits, so a long time is given in seconds.
+priv fn timeout_text(t: std.time.Duration) -> str {
+    let ms = std.num.max(t.ns / 1_000_000, 1)
+    if ms < 100_000_000 { "${ms}m" } else { "${std.num.min(ms / 1000, 99_999_999)}S" }
+}
+
+/// Anything that isn't a percent sign with two hexadecimal digits stays as it is.
+priv fn percent_decoded(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == '%' && i + 2 < bytes.len() {
+            if (try std.enc.hex_decode_vec(std.text.from_utf8_lossy(bytes[i + 1..i + 3]))).ok() is .Some(one) {
+                out.push(one[0])
+                i += 3
+                continue
+            }
+        }
+        out.push(bytes[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The name of a status, such as `NOT_FOUND`.
+pub fn status_name(status: u64) -> str {
+    let names = [
+        "OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED"
+        "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED"
+    ]
+    if status < names.len() { names[status].clone() } else { "STATUS_${status}" }
+}

@@ -77,9 +77,13 @@ priv fn Schema.put_field(s: Schema, mut w: proto.Writer, f: Field, value: std.js
             let place = "${at}[${std.json.encode(keys[i])}]"
             let inner = proto.Writer.new()
             for part in entry.fields {
+                if part.number != 1 {
+                    s.put_one(mut inner, part, values[i], place, depth, false)?
+                    continue
+                }
                 // The keys of a JSON object are always text.
                 let key: std.json.Value = if part.kind == .Bool && (keys[i] == "true" || keys[i] == "false") { .Bool { value: keys[i] == "true" } } else { .Str { value: keys[i].clone() } }
-                s.put_one(mut inner, part, if part.number == 1 { key } else { values[i].clone() }, place, depth, false)?
+                s.put_one(mut inner, part, key, place, depth, false)?
             }
             put_piece(mut w, f.number, inner.view_of())
         }

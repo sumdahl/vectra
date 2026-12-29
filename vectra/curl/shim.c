@@ -148,6 +148,10 @@ int32_t vectra_curl_add_header(vectra_curl *x, const uint8_t *line, size_t len) 
     return CURLE_OK;
 }
 
+int32_t vectra_curl_plain_http2(vectra_curl *x) {
+    return (int32_t)curl_easy_setopt(x->easy, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+}
+
 int32_t vectra_curl_start(vectra_curl *x) {
     CURLcode code = curl_easy_setopt(x->easy, CURLOPT_HTTPHEADER, x->headers);
     if (code != CURLE_OK) return (int32_t)code;

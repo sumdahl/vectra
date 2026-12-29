@@ -14,6 +14,7 @@ pub shareable extern service Sys {
     priv fn open(method: [u8], url: [u8], body: [u8], ca: [u8], timeout_ms: i64, max_body: u64, verify_tls: i32) -> Option<Handle> = "vectra_curl_open"
     priv fn close(x: Handle) = "vectra_curl_close"
     priv fn add_header(x: Handle, line: [u8]) -> i32 = "vectra_curl_add_header"
+    priv fn plain_http2(x: Handle) -> i32 = "vectra_curl_plain_http2"
     priv fn start(x: Handle) -> i32 = "vectra_curl_start"
     priv fn step(x: Handle, wait_ms: i32) -> i32 = "vectra_curl_step"
     priv fn connect_only(x: Handle) -> i32 = "vectra_curl_connect_only"
