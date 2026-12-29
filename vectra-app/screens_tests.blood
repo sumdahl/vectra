@@ -511,3 +511,70 @@ test "globals, the history and a recovered tab are drawn" {
         save_screen(move off, "history-off", 1000.0, 600.0)?
     }
 }
+
+priv fn shop_methods() -> Vec<vectra.grpc.Method> {
+    [vectra.grpc.Method { service: "shop.v1.${service}", name: name.clone(), input: "shop.v1.${name}Request", output: "shop.v1.Order", sends_stream, gets_stream }
+        for (service, name, sends_stream, gets_stream) in [("Admin", "Refund", false, false), ("Orders", "Get", false, false), ("Orders", "Import", true, false), ("Orders", "Talk", true, true), ("Orders", "Watch", false, true)]]
+}
+
+/// A gRPC tab whose methods are known.
+priv fn with_grpc(method: str) -> State {
+    let state = State {}
+    let body: vectra.Body = .Grpc { method: method.clone(), message: "{\n  \"id\": \"{{order}}\",\n  \"withItems\": true\n}", schema: .Server }
+    state.tabs.open_request(vectra.SavedRequest { method: GRPC, url: "https://grpc.example.com", headers: [vectra.Row { name: "x-shop", value: "42" }], body })
+    state.tabs.list[state.tabs.active].request.body.grpc.take_methods(SchemaId { n: 1 }, shop_methods())
+    state
+}
+
+priv fn with_call_answer(status: u64, said: str, messages: [str]) -> State {
+    let state = with_grpc("shop.v1.Orders/Watch")
+    let i = state.tabs.active
+    state.tabs.list[i].call.link = .Answered
+    state.tabs.list[i].call.answer = .Some(CallSummary { status, message: said.clone(), count: messages.len(), time: std.time.millis(142), metadata_count: 4 })
+    state.tabs.list[i].call.log.add([LogEntry { n: 0, kind: .Received, at: "#${n + 1}", size: 31, message: .Text { text: messages[n].clone() } } for n in 0..messages.len()])
+    if messages.len() > 0 {
+        let _ = state.tabs.list[i].call.log.pick(0)
+        state.tabs.list[i].viewer = vectra_app.viewer.Viewer.prepared(std.bytes.of_str(messages[messages.len() - 1]), "application/json")
+    }
+    state
+}
+
+@tag("screens")
+test "a gRPC request, its methods and its answers are drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let orders = ["{\"id\":\"o-${n}\",\"state\":\"PAID\",\"total\":\"${n * 100}\"}" for n in 1..9u64]
+        for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 1280.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32)] {
+            for name in ["stream", "unary", "failed", "files", "question", "hidden", "new", "calling", "problem"] {
+                let state = match name {
+                    "stream" => with_call_answer(0, "", orders)
+                    "unary" => with_call_answer(0, "", [orders[0].clone()])
+                    "failed" => with_call_answer(5, "There is no order o-9.", [])
+                    _ => with_grpc("shop.v1.Orders/Get")
+                }
+                let i = state.tabs.active
+                match name {
+                    "files" => {
+                        state.tabs.list[i].request.body.grpc = GrpcEditor.open("shop.v1.Orders/Get", "", .Proto { file: "api/shop.proto", root: "" })
+                        let file = vectra.PickedFile { real: "/home/me/shop/api/shop.proto", size: 1234, modified: 7, to: "https://grpc.example.com:443" }
+                        state.tabs.list[i].call.link = .AskingFiles { files: [vectra.AskedFile { path: "api/shop.proto", file, changed: false }], fetching: true }
+                    }
+                    "question" => { let _ = state.tabs.list[i].request.body.grpc.take_example("{}") }
+                    "hidden" => { let _ = state.tabs.list[i].request.body.grpc.apply(.Browse) }
+                    "new" => {
+                        state = State {}
+                        state.tabs.edit(.OpenMethods)
+                    }
+                    "calling" => state.tabs.list[i].call.link = .Calling { started: 0 }
+                    "problem" => {
+                        state.tabs.list[i].request.body.grpc = GrpcEditor.open("", "", .Server)
+                        state.tabs.list[i].request.body.grpc.problem = .Some(reflection_problem(.NotOffered, ""))
+                        state.tabs.list[i].call.link = .Failed { problem: problem_of(.ConnectionFailed { message: "refused" }, "") }
+                    }
+                    _ => ()
+                }
+                state.look.theme = theme
+                save_screen(move state, "grpc-${name}-${end}", w, 800.0)?
+            }
+        }
+    }
+}

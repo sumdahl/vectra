@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "vectra", caps: [] }
         Dep { name: "vectra.curl", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "vectra.grpc", caps: [] }
         Dep { name: "vectra.script", caps: [.Process], allow_ffi: true }
         Dep { name: "vectra.store", caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

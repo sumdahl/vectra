@@ -97,9 +97,26 @@ fn Library.mask(l: Library) -> vectra.SecretMask {
 fn State.remember_sent(mut s: State) needs { Keeper, std.sys.Clock } {
     if !s.history.on { return }
     let request = s.tabs.current().request
-    let entry = Sent { method: request.method.value.clone(), url: kept_url(std.text.trim(request.url.value), s.library.mask()), at: seconds_now() }
+    let url = std.text.trim(request.url.value)
+    let (method, address) = if request.is_grpc() { (GRPC, "${std.text.strip_suffix(url, "/") ?? url}/${with_slash(std.text.trim(request.body.grpc.method.value))}") } else { (request.method.value.clone(), url) }
+    let entry = Sent { method, url: kept_url(address, s.library.mask()), at: seconds_now() }
     s.history.add(entry.method, entry.url, entry.at)
     s.library.give_quietly(.History(.Add { entry }))
+}
+
+/// `shop.v1.Orders.Get` as `shop.v1.Orders/Get`, so that the history can find it again at the end of a URL.
+priv fn with_slash(method: str) -> str {
+    let service = vectra.grpc.service_of(method)
+    if service.is_empty() { method.clone() } else { "${service}/${method[std.text.rskip_bytes(method, method.len(), { b => b != '/' && b != '.' })..]}" }
+}
+
+/// The request to open for an entry. A gRPC call has its method at the end of the URL.
+fn Sent.request(s: Sent) -> vectra.SavedRequest {
+    if s.method != GRPC { return vectra.SavedRequest { method: s.method.clone(), url: s.url.clone() } }
+    let parts = s.url.split("/")
+    if parts.len() < 3 { return vectra.SavedRequest { method: GRPC, url: s.url.clone(), body: .Grpc { method: "", message: "", schema: .Server } } }
+    let method = std.text.join(parts[parts.len() - 2..].to_vec(), "/")
+    vectra.SavedRequest { method: GRPC, url: s.url[..s.url.len() - method.len() - 1].clone(), body: .Grpc { method, message: "", schema: .Server } }
 }
 
 /// Shows what the file has, which includes the sends of other windows.

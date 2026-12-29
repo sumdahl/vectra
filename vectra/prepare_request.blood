@@ -18,6 +18,8 @@ pub enum PrepareProblem {
     NoFile { field: str },
     /// The variables of a GraphQL request aren't a JSON object.
     InvalidGraphQlVariables,
+    /// It isn't an HTTP request. Only `prepare_call` makes it ready.
+    GrpcRequest,
     /// `Request` can't carry this setting yet.
     SettingNotUsed { setting: Setting },
 }
@@ -48,6 +50,13 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     }
     if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
     finish_preparing(saved, move request, inherited, move preparing)
+}
+
+/// A gRPC request, ready to call: its server is the URL, its metadata the headers, and its message the body, as JSON.
+pub fn SavedRequest.prepare_call(saved: SavedRequest, variables: Variables, inherited: Auth) -> PreparedRequest {
+    let prepared = saved.prepare(variables, inherited)
+    prepared.problems.retain({ p => !(p is .GrpcRequest) })
+    prepared
 }
 
 /// What a script before sending sees, and can change: the request with its `{{names}}`, and without its auth.
@@ -199,6 +208,10 @@ priv fn prepare_body(body: Body, mut p: Preparing) -> (str, Vec<u8>, Vec<BodyFil
 priv fn prepare_text_body(body: Body, mut p: Preparing) -> (str, Vec<u8>) {
     match body {
         .Empty | .Form { .. } | .File { .. } => ("", [])
+        .Grpc { message, .. } => {
+            p.problems.push(.GrpcRequest)
+            ("", std.bytes.of_str(p.fill(message)))
+        }
         .Raw { format, text } => {
             if text.is_empty() { return ("", []) }
             (raw_content_type(format), std.bytes.of_str(p.fill(text)))

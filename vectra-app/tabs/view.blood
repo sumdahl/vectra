@@ -63,7 +63,7 @@ priv fn draw_tab(tab: Tab, index: u64, active: bool, theme: ui.tokens.Theme, mut
         }
         v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if tab.edited { "unsaved" } else { "" })
         if active { v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TAB_BAR_HEIGHT - MARK_WIDTH, TAB_WIDTH, MARK_WIDTH), fill: p.base.accent }) }
-        v.text("method", tab.request.method.value, v.style(ui.Style { color: .Some(p.method(tab.request.method.value)), font: label_font() }))
+        v.text("method", if tab.request.is_grpc() { GRPC } else { tab.request.method.value }, v.style(ui.Style { color: .Some(p.method(tab.request.method.value)), font: label_font() }))
         let ink = v.style(ui.Style { color: .Some(if active { p.base.text } else { p.base.muted }), font: body_font() })
         // One line high, so that a long name is cut with an ellipsis instead of wrapping.
         v.text_box("name", name, .Fill, .Fixed { pt: 20.0 }, ink)

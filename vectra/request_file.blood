@@ -72,6 +72,19 @@ priv fn write_body(mut out: str, body: Body) {
             write_field(mut out, "query", query)
             write_optional_field(mut out, "variables", variables)
         }
+        .Grpc { method, message, schema } => {
+            write_field(mut out, "type", "grpc")
+            write_field(mut out, "method", method)
+            write_optional_field(mut out, "message", message)
+            match schema {
+                .Server => ()
+                .Proto { file, root } => {
+                    write_field(mut out, "proto", file)
+                    write_optional_field(mut out, "proto_root", root)
+                }
+                .Descriptors { file } => write_field(mut out, "descriptors", file)
+            }
+        }
     }
 }
 
@@ -115,10 +128,22 @@ priv fn take_body(mut f: Fields) -> Body fails { CollectionError } {
         "form" => .Form { fields: take_form_fields(mut t)? }
         "file" => .File { path: t.take_text("path")? ?? "" }
         "graphql" => .GraphQl { query: t.take_text("query")? ?? "", variables: t.take_text("variables")? ?? "" }
+        "grpc" => .Grpc { method: t.take_text("method")? ?? "", message: t.take_text("message")? ?? "", schema: take_grpc_schema(mut t)? }
         _ => fail t.invalid("body.type")
     }
     t.finish()?
     body
+}
+
+priv fn take_grpc_schema(mut t: Fields) -> GrpcSchema fails { CollectionError } {
+    let root = t.take_text("proto_root")?
+    match (t.take_text("proto")?, t.take_text("descriptors")?) {
+        (.Some(_), .Some(_)) => fail t.invalid("body.descriptors")
+        (.Some(file), .None) => .Proto { file, root: root ?? "" }
+        (.None, _) if root.is_some() => fail t.invalid("body.proto_root")
+        (.None, .Some(file)) => .Descriptors { file }
+        (.None, .None) => .Server
+    }
 }
 
 priv fn take_form_fields(mut f: Fields) -> Vec<FormField> fails { CollectionError } {
