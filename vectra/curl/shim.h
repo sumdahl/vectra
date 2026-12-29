@@ -1,0 +1,35 @@
+#ifndef VECTRA_CURL_SHIM_H
+#define VECTRA_CURL_SHIM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* One exchange. It owns every byte it is given or receives, and is used by one thread at a time. */
+typedef struct vectra_curl vectra_curl;
+
+/* What vectra_curl_result writes, in this order. Times are microseconds since the start. */
+enum { VECTRA_STATUS, VECTRA_VERSION, VECTRA_DNS, VECTRA_CONNECT, VECTRA_TLS, VECTRA_FIRST_BYTE, VECTRA_TOTAL,
+       VECTRA_TOO_LARGE, VECTRA_RESULT_COUNT };
+
+int32_t vectra_curl_init(void);
+void vectra_curl_cleanup(void);
+
+vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len,
+                              const uint8_t *body, size_t body_len, const uint8_t *ca, size_t ca_len,
+                              int64_t timeout_ms, uint64_t max_body);
+void vectra_curl_close(vectra_curl *x);
+
+/* `line` is a header as libcurl takes it. These return a CURLcode. */
+int32_t vectra_curl_add_header(vectra_curl *x, const uint8_t *line, size_t len);
+int32_t vectra_curl_start(vectra_curl *x);
+
+/* Works for up to `wait_ms`. Returns -1 while it is running, then a CURLcode. */
+int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms);
+
+void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len);
+
+/* `part` is 0 for the headers, 1 for the body and 2 for the error message. */
+uint64_t vectra_curl_len(vectra_curl *x, int32_t part);
+void vectra_curl_copy(vectra_curl *x, int32_t part, uint8_t *out, size_t out_len);
+
+#endif

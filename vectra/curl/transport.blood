@@ -1,0 +1,189 @@
+/// `Transport.Curl`: sends requests with libcurl.
+namespace vectra.curl
+
+/// How long to wait for the network before checking whether the send was cancelled.
+priv const STEP_MS: i32 = 50
+
+priv const RUNNING: i32 = -1
+
+// The parts of an exchange, as `shim.h` numbers them.
+priv const HEAD: i32 = 0
+priv const BODY: i32 = 1
+priv const ERROR: i32 = 2
+
+/// What libcurl measured. Times are microseconds since the start, and zero for a phase that wasn't reached.
+@derive(Copy)
+priv struct Measured {
+    status: i64,
+    version: i64,
+    dns: i64,
+    connect: i64,
+    tls: i64,
+    first_byte: i64,
+    total: i64,
+    too_large: bool,
+}
+
+/// Sends with libcurl. `ca_pem` replaces the system's trusted certificates when it isn't empty.
+// ponytail: a new connection for every send. Keep one multi handle per worker when repeated sends to one host matter.
+pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys } {
+    let ready: i32 = start_libcurl()
+    defer stop_libcurl(ready)
+
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
+        if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
+        check(request)?
+        let ms = std.num.max(request.timeout.ns / 1_000_000, 1)
+        let .Some(x) = Sys.open(request.method, request.url, request.body, ca_pem, ms, request.max_body) else {
+            fail .Other { message: "libcurl couldn't prepare the request" }
+        }
+        defer Sys.close(x)
+        for line in header_lines(request) {
+            if Sys.add_header(x, line) != 0 { fail .Other { message: "libcurl refused a header" } }
+        }
+        if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
+
+        let code = RUNNING
+        while code == RUNNING {
+            if cancel.is_cancelled() { fail .Cancelled }
+            code = Sys.step(x, STEP_MS)
+        }
+        let measured = measure(x)
+        if code != 0 { fail error_of(code, measured, request, std.text.from_utf8_lossy(part(x, ERROR))) }
+        vectra.Response {
+            status: measured.status.to_u16()
+            version: version_of(measured.version)
+            headers: parse_headers(std.text.from_utf8_lossy(part(x, HEAD)))
+            body: part(x, BODY)
+            timings: timings_of(measured)
+        }
+    }
+}
+
+priv fn start_libcurl() -> i32 needs { Sys } { Sys.init() }
+
+priv fn stop_libcurl(ready: i32) needs { Sys } { if ready == 0 { Sys.cleanup() } }
+
+/// Refuses what could change the meaning of the request on the wire.
+priv fn check(request: vectra.Request) fails { vectra.SendError } {
+    if request.url.is_empty() || has_control(request.url) { fail .InvalidUrl { url: request.url.clone() } }
+    if request.method.is_empty() || has_control(request.method) || request.method.contains(" ") {
+        fail .Other { message: "the method isn't valid" }
+    }
+    for h in request.headers {
+        if h.name.is_empty() || h.name.contains(":") || has_control(h.name) || has_control(h.value) {
+            fail .Other { message: "the header \"${h.name}\" isn't valid" }
+        }
+    }
+}
+
+priv fn has_control(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if (b < 0x20 && b != '\t') || b == 0x7F { return true } }
+    false
+}
+
+/// The headers as libcurl takes them. `Name;` is its form for an empty value, and `Name:` removes one that it would add.
+priv fn header_lines(request: vectra.Request) -> Vec<str> {
+    let lines = [if h.value.is_empty() { "${h.name};" } else { "${h.name}: ${h.value}" } for h in request.headers]
+    for name in ["Accept", "Content-Type", "Expect"] {
+        if !has_header(request.headers, name) { lines.push("${name}:") }
+    }
+    lines
+}
+
+priv fn has_header(headers: Vec<vectra.Header>, name: str) -> bool {
+    for h in headers { if std.text.eq_ignore_ascii_case(h.name, name) { return true } }
+    false
+}
+
+/// The headers of the last response in `head`. Earlier ones are interim, such as `100 Continue`.
+priv fn parse_headers(head: str) -> Vec<vectra.Header> {
+    let headers: Vec<vectra.Header> = []
+    let ended = false
+    for line in head.lines() {
+        if line.starts_with("HTTP/") {
+            headers.clear()
+            ended = false
+        } else if line.trim().is_empty() {
+            ended = true
+        } else if !ended {
+            let at = line.find(":") ?? line.len()
+            let value = if at < line.len() { std.text.trim(line[at + 1..line.len()]) } else { "" }
+            headers.push(vectra.Header { name: line[0..at].clone(), value })
+        }
+    }
+    headers
+}
+
+priv fn part(x: Handle, which: i32) -> Vec<u8> needs { Sys } {
+    let out = Vec.filled<u8>(Sys.len(x, which), 0)
+    Sys.copy(x, which, mut out)
+    out
+}
+
+priv fn measure(x: Handle) -> Measured needs { Sys } {
+    let out: [i64; 8] = [0; 8]
+    Sys.result(x, mut out)
+    Measured {
+        status: out[0], version: out[1], dns: out[2], connect: out[3], tls: out[4], first_byte: out[5], total: out[6],
+        too_large: out[7] != 0,
+    }
+}
+
+/// libcurl counts every time from the start. This gives the length of each phase.
+priv fn timings_of(m: Measured) -> vectra.Timings {
+    let connected = std.num.max(m.connect, m.dns)
+    let secured = std.num.max(m.tls, connected)
+    vectra.Timings {
+        dns: micros(m.dns)
+        connect: micros(connected - m.dns)
+        tls: micros(secured - connected)
+        wait: micros(m.first_byte - secured)
+        download: micros(m.total - m.first_byte)
+    }
+}
+
+priv fn micros(n: i64) -> std.time.Duration { std.time.Duration { ns: std.num.max(n, 0) * 1000 } }
+
+priv fn version_of(curl: i64) -> vectra.HttpVersion {
+    match curl {
+        1 => .Http1_0
+        3 => .Http2
+        30 => .Http3
+        _ => .Http1_1
+    }
+}
+
+/// Turns a `CURLcode` into the failure the user sees.
+priv fn error_of(code: i32, m: Measured, request: vectra.Request, move detail: str) -> vectra.SendError {
+    let message = if detail.is_empty() { "libcurl error ${code}" } else { move detail }
+    match code {
+        1 | 3 => .InvalidUrl { url: request.url.clone() }
+        6 => .HostNotFound { host: host_of(request.url) }
+        7 | 52 | 55 | 56 => .ConnectionFailed { message }
+        23 if m.too_large => .BodyTooLarge { limit: request.max_body }
+        28 => .TimedOut { phase: phase_of(m, request.url) }
+        35 | 58 | 59 => .TlsFailed { message }
+        60 | 77 | 83 | 90 | 91 => .CertificateRejected { message }
+        _ => .Other { message }
+    }
+}
+
+/// The phase an unfinished exchange was in.
+priv fn phase_of(m: Measured, url: str) -> vectra.Phase {
+    if m.dns == 0 { return .Dns }
+    if m.connect == 0 { return .Connect }
+    if m.tls == 0 && url.starts_with("https:") { return .Tls }
+    if m.first_byte == 0 { return .Wait }
+    .Download
+}
+
+/// The host in `url`, for an error message. libcurl has already accepted the URL.
+priv fn host_of(url: str) -> str {
+    let start = (url.find("://") ?? 0)
+    let rest = if start > 0 { url[start + 3..url.len()].clone() } else { url.clone() }
+    let authority = rest.split("/")[0].split("?")[0].split("#")[0].clone()
+    let parts = authority.split("@")
+    let host = parts[parts.len() - 1].clone()
+    if host.starts_with("[") { host } else { host.split(":")[0].clone() }
+}

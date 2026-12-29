@@ -1,0 +1,197 @@
+/// These need the Go test server. `scripts/check.sh` starts it and puts its addresses in `VECTRA_TESTSERVER`.
+namespace vectra.curl
+
+@derive(std.Json)
+priv struct Addresses {
+    http: str, https: str, tls12: str, tls13: str, expired: str, untrusted: str, wrong_host: str, ca: str,
+}
+
+priv fn addresses() -> Addresses needs { std.sys.Env } fails { std.json.Bad } {
+    std.json.decode<Addresses>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+}
+
+/// Sends one request that nobody cancels.
+priv fn send(request: vectra.Request) -> vectra.Response needs { vectra.Transport } fails { vectra.SendError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    vectra.Transport.send(request, cancel)?
+}
+
+priv fn values(headers: Vec<vectra.Header>, name: str) -> Vec<str> {
+    [h.value.clone() for h in headers if h.name == name]
+}
+
+@tag("network")
+test "status, headers, body and version match what the server sent" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            let twice = send(vectra.Request { url: "${at.http}/vectra/duplicate-headers" })?
+            assert twice.status == 200
+            assert twice.version == .Http1_1
+            assert values(twice.headers, "X-Twice") == ["first", "second"]
+            assert twice.body.is_empty()
+
+            let broken = send(vectra.Request { url: "${at.http}/status/500" })?
+            assert broken.status == 500
+
+            let secure = send(vectra.Request { url: "${at.https}/vectra/json?size=5000" })?
+            assert secure.version == .Http2
+            assert secure.body.len() == 5000
+            assert secure.timings.tls.ns > 0
+        } }
+    }
+}
+
+@tag("network")
+test "the method, headers and body arrive as written, and nothing is added" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            let headers: Vec<vectra.Header> = [
+                vectra.Header { name: "X-Api", value: "one two" },
+                vectra.Header { name: "X-Empty", value: "" },
+            ]
+            let response = send(vectra.Request {
+                method: "PATCH", url: "${at.http}/anything?q=1", headers, body: b"hi \x00 there".to_vec(),
+            })?
+            let echo = std.text.from_utf8_lossy(response.body)
+            assert echo.contains("\"method\": \"PATCH\"")
+            assert echo.contains("one two")
+            assert echo.contains("X-Empty")
+            assert !echo.contains("x-www-form-urlencoded")
+            assert !echo.contains("\"Accept\"")
+
+            let head = send(vectra.Request { method: "HEAD", url: "${at.http}/get" })?
+            assert head.status == 200 && head.body.is_empty()
+        } }
+    }
+}
+
+@tag("network")
+test "each kind of failure is told apart" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            assert (try send(vectra.Request { url: "http://no-such-host.invalid/" })) is .Err(.HostNotFound { .. })
+            assert (try send(vectra.Request { url: "http://127.0.0.1:1/" })) is .Err(.ConnectionFailed { .. })
+            assert (try send(vectra.Request { url: "http://[bad" })) is .Err(.InvalidUrl { .. })
+            assert (try send(vectra.Request { url: "file:///etc/hostname" })) is .Err(.InvalidUrl { .. })
+            assert (try send(vectra.Request { url: "" })) is .Err(.InvalidUrl { .. })
+            assert (try send(vectra.Request { url: at.expired.clone() })) is .Err(.CertificateRejected { .. })
+            assert (try send(vectra.Request { url: at.untrusted.clone() })) is .Err(.CertificateRejected { .. })
+            assert (try send(vectra.Request { url: at.wrong_host.clone() })) is .Err(.CertificateRejected { .. })
+            assert (try send(vectra.Request { url: "${at.http}/vectra/close" })) is .Err(.ConnectionFailed { .. })
+            assert (try send(vectra.Request { url: "${at.http}/vectra/cut" })) is .Err(.Other { .. })
+        } }
+    }
+}
+
+@tag("network")
+test "a timeout names the phase, and a large body is stopped" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            let short = std.time.millis(300)
+            let headers = try send(vectra.Request { url: "${at.http}/vectra/stall/headers", timeout: short })
+            assert headers is .Err(.TimedOut { phase: .Wait })
+            let body = try send(vectra.Request { url: "${at.http}/vectra/stall/body", timeout: short })
+            assert body is .Err(.TimedOut { phase: .Download })
+            let large = try send(vectra.Request { url: "${at.http}/vectra/json?size=1000000", max_body: 1000 })
+            assert large is .Err(.BodyTooLarge { limit: 1000 })
+        } }
+    }
+}
+
+@tag("network")
+test "a redirect is returned, not followed" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            let response = send(vectra.Request { url: "${at.http}/redirect-to?url=file:///etc/hostname" })?
+            assert response.status == 302
+            assert values(response.headers, "Location") == ["file:///etc/hostname"]
+        } }
+    }
+}
+
+@tag("network")
+test "without the test certificate, the test server isn't trusted" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl("") } {
+            assert (try send(vectra.Request { url: at.https.clone() })) is .Err(.CertificateRejected { .. })
+        } }
+    }
+}
+
+@tag("network")
+test "cancelling a stalled send returns within 100 ms" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            let cancel = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move cancel)
+            let request = vectra.Request { url: "${at.http}/vectra/stall/headers" }
+            let (result, waited) = scope {
+                let stalled = fork { vectra.Transport.send(request, cancel)? }
+                let _ = cancel.token().wait_timeout(200_000_000)
+                let started = std.sys.Clock.now()
+                cancel.cancel()
+                let result = stalled.join()
+                (move result, std.sys.Clock.now() - started)
+            }
+            assert result is .Err(.Cancelled)
+            assert waited < 100_000_000
+        } }
+    }
+}
+
+@tag("network")
+test "two sends at the same time don't affect each other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            let (big, small) = scope {
+                let big = fork { send(vectra.Request { url: "${at.https}/vectra/json?size=3000000" })? }
+                let small = fork { send(vectra.Request { url: "${at.http}/status/404" })? }
+                (big.join(), small.join())
+            }
+            assert big is .Ok(b) && b.status == 200 && b.body.len() == 3_000_000
+            assert small is .Ok(s) && s.status == 404
+        } }
+    }
+}
+
+test "only the last response's headers are kept" {
+    let head = "HTTP/1.1 100 Continue\r\nX-Interim: 1\r\n\r\nHTTP/1.1 200 OK\r\nA: b:c\r\nEmpty:\r\n\r\nTrailer: 1\r\n\r\n"
+    let headers = parse_headers(head)
+    assert headers == [vectra.Header { name: "A", value: "b:c" }, vectra.Header { name: "Empty", value: "" }]
+}
+
+test "a header can't smuggle in another one" {
+    let bad = vectra.Request { url: "http://a.test", headers: [vectra.Header { name: "A", value: "b\r\nC: d" }] }
+    assert (try check(bad)) is .Err(.Other { .. })
+    assert (try check(vectra.Request { method: "GET /x", url: "http://a.test" })) is .Err(.Other { .. })
+}
+
+test "the host is found in a URL" {
+    assert host_of("https://me:pw@api.test:8080/x?y@z") == "api.test"
+    assert host_of("http://[::1]:80/") == "[::1]:80"
+    assert host_of("api.test/path") == "api.test"
+}
+
+@tag("network")
+@target(os: "linux")
+test "1,000 sends leave no open files behind" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            let url = "${at.http}/status/204"
+            let _ = send(vectra.Request { url: url.clone() })?
+            let before = std.sys.Fs.list("/proc/self/fd")?.len()
+            for _ in 0..1000 { assert send(vectra.Request { url: url.clone() })?.status == 204 }
+            assert std.sys.Fs.list("/proc/self/fd")?.len() == before
+        } }
+    }
+}

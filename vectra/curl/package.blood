@@ -2,5 +2,15 @@
 Package {
     name: "vectra.curl"
     version: "0.1.0"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Scheduler]
     deps: [Dep { name: "vectra", caps: [] }]
+    ffi: Ffi {
+        symbols: ["vectra_curl_*"]
+        common: Link {
+            c_sources: ["shim.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            libs: ["curl"]
+        }
+    }
 }
