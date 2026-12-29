@@ -1,0 +1,64 @@
+/// The contract for WebSocket connections: how one is opened, what it says, and how it ends.
+namespace vectra
+
+/// The largest message to accept or send, in bytes.
+pub const MAX_SOCKET_MESSAGE: u64 = 16_777_216
+
+@derive(std.Eq)
+pub enum SocketMessage { Text { text: str }, Binary { bytes: Vec<u8> } }
+
+pub fn SocketMessage.len(m: SocketMessage) -> u64 {
+    match m {
+        .Text { text } => text.len()
+        .Binary { bytes } => bytes.len()
+    }
+}
+
+/// Why an open connection ended.
+@derive(std.Eq, std.Show)
+pub enum SocketEnd {
+    /// The server said goodbye, or answered ours. Without a code when it gave none.
+    Closed { code: Option<u16>, reason: str },
+    /// The connection stopped without a goodbye.
+    Lost { message: str },
+    /// The server broke the rules of the protocol.
+    Broken { why: str },
+    TooLarge { limit: u64 },
+}
+
+/// Why a connection didn't open.
+@derive(std.Eq, std.Show)
+pub enum SocketError {
+    Failed { error: SendError },
+    /// The server answered with a normal HTTP status. A redirect counts too: following it could take credentials to another host.
+    Refused { status: u16 },
+    /// It said yes, but not the way a WebSocket server does.
+    NotWebSocket { why: str },
+}
+
+@derive(std.Eq)
+pub enum SocketEvent {
+    Message { message: SocketMessage },
+    /// Nothing comes after it.
+    Ended { end: SocketEnd },
+}
+
+/// An open connection. One thread uses it at a time, and closes it once.
+pub linear struct Socket {
+    /// What the layer that opened it knows it by.
+    pub handle: u64,
+    pub wire: SocketWire,
+}
+
+/// Opens WebSocket connections and moves messages.
+pub shareable service Sockets {
+    /// Connects to a `ws://` or `wss://` URL. Only the URL, headers, time limit and `verify_tls` of `request` count.
+    fn open(request: Request, cancel: std.tasks.CancelSource) -> Socket fails { SocketError };
+    /// Gives a message to the connection. `step` sends it.
+    fn say(mut socket: Socket, message: SocketMessage);
+    /// Asks the server to end the connection. It answers with `.Ended`, unless it is gone.
+    fn say_goodbye(mut socket: Socket, code: u16);
+    /// Sends what waits, and with `read` takes what arrived. Waits up to `wait_ms` when there is nothing to do.
+    fn step(mut socket: Socket, wait_ms: u32, read: bool) -> Vec<SocketEvent>;
+    fn close(move socket: Socket);
+}
