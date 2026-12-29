@@ -48,7 +48,7 @@ pub enum DialogKind {
     /// Asks before the window closes with this many unsaved things.
     Quit { unsaved: u64 },
     /// Says what an import left out.
-    LeftOut { lines: Vec<str> },
+    LeftOut { lines: Vec<str>, offer: Option<SecretOffer> },
     /// Says where an export is, and what isn't in it.
     Exported { path: str, lines: Vec<str> },
     /// Shows the kept cookies.
@@ -66,6 +66,9 @@ pub enum DialogKind {
     /// Asks before a mock server listens to other computers. `secrets` is whether it fills in secret variables.
     ServeOthers { secrets: bool },
 }
+
+/// Imported variables that look like secrets, by name, and where they are.
+pub struct SecretOffer { place: SettingsTarget, names: Vec<str>, screen: Option<NodeId> = .None }
 
 @derive(Copy)
 pub enum ExportWhat { Collection { id: NodeId }, Docs { id: NodeId, format: vectra.DocsFormat }, Environment { index: u64 }, Globals }
@@ -243,7 +246,8 @@ priv fn Library.import_globals(mut l: Library, variables: [vectra.Variable], lef
     let lines = [x.clone() for x in left_out]
     lines.append_cloned(all.add_missing(variables))
     l.save_globals(all.variables)
-    l.tell_left_out(lines)
+    // Not one that the user had before.
+    l.tell_left_out(lines, .Globals, [v.clone() for v in variables if all.variables.contains(v)])
 }
 
 fn Library.delete_environment(mut l: Library, index: u64) needs { Keeper } {
@@ -475,8 +479,11 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
             }
             .CollectionImported { collection, left_out } => {
                 l.loading = false
-                let _ = l.add_collection(move collection)
-                l.tell_left_out(left_out)
+                let id = l.add_collection(move collection)
+                let i = l.collections.len() - 1
+                let variables: Vec<vectra.Variable> = []
+                for f in l.collections[i].root.folders() { if l.folder(f.id) is .Some(folder) { variables.append_cloned(folder.variables) } }
+                l.tell_left_out(left_out, .Folder { id }, variables)
             }
             .CopiedForMock { id, collection } => l.for_mock = .Some(ForMock { id, collection: move collection })
             other => if l.take_result(other) { written = true }
@@ -534,14 +541,20 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
                 l.environments.push(saved.clone())
                 let last = l.environments.len() - 1
                 l.active = .Some(last)
-                if screen is .Some(asked) { adopt_environment(mut l.settings, asked, last) }
+                if screen is .Some(asked) {
+                    adopt_environment(mut l.settings, asked, last)
+                    if l.dialog is .Some(d) && d.kind is .LeftOut { lines, offer: .Some(o) } && o.screen == screen {
+                        l.dialog = .Some(Dialog { kind: .LeftOut { lines: lines.clone(), offer: .Some(SecretOffer { place: .Environment { index: .Some(last) }, ..o.clone() }) } })
+                    }
+                }
             }
         }
         .Exported { path, left_out } => l.dialog = .Some(Dialog { kind: .Exported { path: path.clone(), lines: left_out.clone() } })
         .GlobalsImported { variables, left_out } => l.import_globals(variables, left_out)
         .EnvironmentImported { environment, left_out } => {
-            l.give(.SaveEnvironment { workspace: l.path.clone(), index: .None, screen: .None, saved: vectra.SavedEnvironment { environment: environment.clone() } })
-            l.tell_left_out(left_out)
+            let screen = l.ids.take()
+            l.give(.SaveEnvironment { workspace: l.path.clone(), index: .None, screen: .Some(screen), saved: vectra.SavedEnvironment { environment: environment.clone() } })
+            l.tell_left_out(left_out, .Environment { index: .None }, environment.variables, .Some(screen))
         }
     }
     false
@@ -571,8 +584,59 @@ priv fn adopt_environment(mut settings: Option<Settings>, screen: NodeId, index:
     }
 }
 
-priv fn Library.tell_left_out(mut l: Library, lines: [str]) {
-    if !lines.is_empty() { l.dialog = .Some(Dialog { kind: .LeftOut { lines: [x.clone() for x in lines] } }) }
+/// `variables` are those that were imported to `place`.
+priv fn Library.tell_left_out(mut l: Library, lines: [str], place: SettingsTarget, variables: [vectra.Variable], screen: Option<NodeId> = .None) {
+    let names = [v.name.clone() for v in variables if v.looks_secret()]
+    let offer: Option<SecretOffer> = if names.is_empty() { .None } else { .Some(SecretOffer { place, names, screen }) }
+    if !lines.is_empty() { l.dialog = .Some(Dialog { kind: .LeftOut { lines: [x.clone() for x in lines], offer } }) }
+}
+
+/// Makes the variables secret that the open dialog names, so that the next save takes their values out of the files that Git sees.
+fn Library.make_secret(mut l: Library) needs { Keeper } {
+    let .Some(d) = l.dialog else { return }
+    let .LeftOut { offer: .Some(offer), .. } = d.kind else { return }
+    let o = offer.clone()
+    // The import itself has to be written first.
+    if l.is_waiting() {
+        l.busy()
+        return
+    }
+    let count: u64 = 0
+    match o.place {
+        .Folder { id } => if l.home_of(id) is .Some(i) {
+            for row in l.collections[i].root.folders() {
+                let .Some(f) = l.folder(row.id) else { continue }
+                let made = o.mark(mut f.variables)
+                if made > 0 { l.change(row.id, .Settings { variables: f.variables, auth: f.auth, certificates: f.certificates }) }
+                count += made
+            }
+        }
+        .Globals => {
+            let variables = l.globals.environment.variables.clone()
+            count = o.mark(mut variables)
+            if count > 0 { l.save_globals(variables) }
+        }
+        .Environment { index } => if index is .Some(i) && i < l.environments.len() {
+            let environment = l.environments[i].environment.clone()
+            count = o.mark(mut environment.variables)
+            if count > 0 { l.save_environment(environment, index, .None) }
+        }
+    }
+    l.dialog = .None
+    l.trouble = .Some(if count == 0 { Trouble { title: "Nothing was made secret", reason: "The import isn't in this workspace. It may have failed." } } else {
+        Trouble { title: if count == 1 { "1 variable is secret now" } else { "${count} variables are secret now" }, reason: "Their values are in a private file that Git ignores. If Git already had one, it still has the old value in its history: make a new password or token then." }
+    })
+}
+
+/// Marks what the offer names. Returns how many.
+priv fn SecretOffer.mark(o: SecretOffer, mut variables: Vec<vectra.Variable>) -> u64 {
+    let count: u64 = 0
+    for v in mut variables {
+        if !v.looks_secret() || !o.names.contains(v.name) { continue }
+        v.secret = true
+        count += 1
+    }
+    count
 }
 
 priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, move roots: Vec<Node>, ids: NodeIds, trusted: [Trusted]) needs { Keeper } {

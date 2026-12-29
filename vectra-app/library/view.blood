@@ -143,7 +143,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             .StartLoad { sites, .. } => v.scroll("sites", ui.Box { h: .Fixed { pt: std.num.min(sites.len(), 8).to_f32() * 20.0 + 4.0 } }) { mut v =>
                 v.text_box("text", safe_lines(std.text.join(sites, "\n")), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
             }
-            .LeftOut { lines } | .Exported { lines, .. } => if !lines.is_empty() { v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
+            .LeftOut { lines, .. } | .Exported { lines, .. } => if !lines.is_empty() { v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
                 v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             } }
             .Cookies => draw_cookies(l, look, mut v)
@@ -176,6 +176,10 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
             let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .AbandonFailed || d.kind is .Quit { .. } || d.kind is .ClearHistory { .Danger } else { .Primary }
             ui.kit.button(mut v, "confirm", action, ui.kit.ButtonStyle { kind, disabled: !d.is_ready() }, look.theme, .Confirm)
+            if d.kind is .LeftOut { offer: .Some(offer), .. } {
+                let count = offer.names.len()
+                ui.kit.button(mut v, "secret", if count == 1 { "Make 1 variable secret" } else { "Make ${count} variables secret" }, ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .MakeSecret)
+            }
             if d.kind is .TrustScripts { send, .. } && send { ui.kit.button(mut v, "without", "Send without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
             if d.kind is .TrustRun { .. } { ui.kit.button(mut v, "without", "Run without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
             if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }

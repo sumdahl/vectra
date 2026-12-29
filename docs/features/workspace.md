@@ -55,7 +55,7 @@ Start with an empty folder. Run `cd testserver && go run .` in another terminal.
 
 - Only unsaved tabs are opened again, and only [after a crash](keep-work.md).
 - Nothing shows which value of a variable wins.
-- Making a saved value secret doesn't remove it from Git's history.
+- Making a saved value secret doesn't remove it from Git's history. The screen says so.
 - An environment can't be saved while another save is running. Vectra says so, and keeps the changes.
 - A save that fails after Vectra was told to stop waiting isn't reported.
 - When a save fails after it wrote some of its files, quitting asks until a save succeeds, also when the change was taken back.

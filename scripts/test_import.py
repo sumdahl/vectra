@@ -29,7 +29,8 @@ with tempfile.TemporaryDirectory() as top:
            "request": {"method": "GET", "url": {"raw": "{{base}}/headers"}, "header": [{"key": "X-Token", "value": "{{token}}"}]}}
     (top / "shop.json").write_text(json.dumps({"info": {"name": "Shop \x1b[31m", "schema": SCHEMA}, "item": [{"name": "Users", "item": [get]}]}))
     (top / "env.json").write_text(json.dumps({"name": "Local", "_postman_variable_scope": "environment", "values": [
-        {"key": "base", "value": http, "enabled": True}, {"key": "token", "value": "t0ken", "type": "secret", "enabled": True}]}))
+        {"key": "base", "value": http, "enabled": True}, {"key": "token", "value": "t0ken", "type": "secret", "enabled": True},
+        {"key": "password", "value": "typed-0ne", "enabled": True}]}))
     (top / "old.json").write_text(json.dumps({"info": {"name": "Old", "schema": SCHEMA.replace("v2.1.0", "v2.0.0")}, "item": []}))
     (top / "bad.json").write_text("{ nope")
 
@@ -37,6 +38,7 @@ with tempfile.TemporaryDirectory() as top:
     code, out, err = run("import", work, *[top / f"{n}.json" for n in ("bad", "shop", "old", "missing", "env")])
     assert code == 1 and "Imported the collection Shop" in out and "Imported the environment Local" in out, (out, err)
     assert "isn't valid JSON" in err and "v2.1" in err and "missing.json: it can't be read" in err and "to look at: Users / Get" in err, err
+    assert "the variable password looks like a secret, and was kept" in err and "typed-0ne" not in out + err, err
     assert not [p for p, text in files_in(work).items() if b"s3ssion-1" in text] and "s3ssion-1" not in out + err
     kept = tomllib.loads(next(p for p in work.rglob("Get.toml")).read_text())["examples"]
     assert [(e["name"], e["status"], e["body"]) for e in kept] == [("An example", 201, '{"again": "{{sid}}", "id": 7}')], kept

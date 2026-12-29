@@ -52,8 +52,8 @@ class Page(HTMLParser):
     unknown_decl = handle_pi = handle_comment
 
 
-def run(*args):
-    done = subprocess.run([cli, *map(str, args)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+def run(*args, timeout=60):
+    done = subprocess.run([cli, *map(str, args)], capture_output=True, text=True, encoding="utf-8", timeout=timeout)
     return done.returncode, done.stdout, done.stderr
 
 
@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory() as top:
     (top / "large.json").write_text(json.dumps(collection("Large", "Some text", 5000)))
     large = top / "large"
     large.mkdir()
-    assert run("import", large, top / "large.json")[0] == 0
+    assert run("import", large, top / "large.json", timeout=240)[0] == 0  # Slow on Windows, see #130.
     start = time.monotonic()
     code, out, err = run("export", large, "Large", "--docs", "html")
     took = time.monotonic() - start

@@ -820,6 +820,10 @@ test "the end of an export is drawn" {
             state.look.theme = theme
             state.library.dialog = .Some(Dialog { kind: .Exported { path: "/home/me/Downloads/Shop.postman_collection.json", lines: ["Orders / Watch: a gRPC request", "the value of the secret variable token"] } })
             save_screen(move state, "exported-${name}", 1000.0, 600.0)?
+            let imported = with_body("{}", true)
+            imported.look.theme = theme
+            imported.library.dialog = .Some(Dialog { kind: .LeftOut { lines: ["the variable token looks like a secret, and was kept. Look at it before you share the collection", "Orders / Watch: auth hawk"], offer: .Some(SecretOffer { place: .Globals, names: ["token", "password"] }) } })
+            save_screen(move imported, "imported-${name}", 640.0, 600.0)?
         }
     }
 }

@@ -22,6 +22,25 @@ It passes when every step matches. Step 5 matters most: nobody has tried it with
 
 `import` takes several files. A bad one doesn't stop the others, and the exit code is then 1. `--json` prints the result for each file.
 
+## Variables that look like secrets
+
+Collections and environments often have a `token` or `password` that isn't marked as secret in Postman. Its value then goes into a file that Git sees. So the import names each
+variable (Issue: #129)
+
+- whose name says so, such as `token`, `api_key` or `password`, unless the value is `true`, `false`, an address or the name of another variable
+- whose value is a signed token (JWT), or an address with a login or a token in it.
+
+**Nothing is made secret by itself.** In the window, the list has a button such as "Make 2 variables secret". It takes the values out of the files that Git sees and puts them in
+the private file in `.vectra`. When Git already had one, the old value stays in its history, so make a new password or token then.
+
+In saved [examples](examples.md), the value of such a variable becomes `{{its name}}` at once, like other secrets that Vectra knows.
+
+| Step | What you should see |
+|---|---|
+| 1. In Postman, give a collection a variable `token` of the default type, with a value. Export it, and import it in Vectra's window | "the variable token looks like a secret, and was kept", and a button **Make 1 variable secret** |
+| 2. Press **OK** instead, and look in `collection.toml` | The value is there |
+| 3. Delete the collection, import it again, and press the button | `token` has `secret = true` in the file, `grep -r` finds the value only in `.vectra`, and requests with `{{token}}` still work |
+
 ## Checked
 
 - Automated tests, with small samples written by hand from Postman's schema: folders, params, path variables, headers, bodies,
@@ -32,7 +51,10 @@ It passes when every step matches. Step 5 matters most: nobody has tried it with
 ## Known problems
 
 - What looks like a secret and was typed in full, such as a password in a body, a token in a header or a login, is imported, because the request needs it. It is named, with its place and without its value.
-  Make it a secret variable before you share the collection. Variables with such names that Postman doesn't call secret are not named.
+  Make it a secret variable before you share the collection.
+- Many such values have harmless names, such as `x` with a random text. Those are not named.
+- A value that is in a request too, not only in its variable, stays in that request when the variable becomes secret. The import names the request.
+- `vectra-cli import` only names variables. To make one secret, open the workspace in the window, or export again from Postman with the type "secret".
 - Basic, bearer, API key, digest, [OAuth 2.0](oauth.md), and [AWS, JWT and OAuth 1.0](signing.md) auth are imported. Tokens, the implicit grant and a redirect URI that isn't on this computer are left out and listed. Another kind becomes No Auth and is listed, so that the request never sends the
   folder's credentials instead.
 - [Client certificates](client-certificates.md) are imported for each host, with their password. Patterns such as `https://*.example.com/*` are listed.

@@ -26,6 +26,10 @@ pub fn import_file(text: str, mask: SecretMask = SecretMask {}) -> PostmanImport
             mask.clean_import(mut whole);
             .Collection { found: whole }
         }
-        .Environment { found } => .Environment { found: found.clone() }
+        .Environment { found } => {
+            let im = Importing { notes: found.notes.clone(), unlisted: found.unlisted }
+            for v in found.environment.variables { if v.looks_secret() { im.note_kept("the variable ${short_name(v.name)}", if found.is_globals { "workspace" } else { "environment" }) } };
+            .Environment { found: EnvironmentImport { notes: im.notes, unlisted: im.unlisted, ..found.clone() } }
+        }
     }
 }

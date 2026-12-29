@@ -51,8 +51,10 @@ Not checked: the steps above by hand, the system's clipboard, a screen reader, m
 
 ## Known problems
 
-- With 10 MB of JSON records, a single frame is sometimes over the limit of 16 ms. It happened in 3 of 14 runs on a busy laptop, with
-  18.3, 24.5 and 46.3 ms, in the code from before search too. The middle frame took about 5 to 7 ms. The cause isn't known.
+- With 10 MB of JSON records, the budget test sometimes shows a frame over the limit of 16 ms on a busy laptop (Issue: #53). It isn't the viewer: taking
+  a finished part from the worker takes under 0.2 ms. The test draws without a screen, and there Blood waits in each frame until the graphics processor
+  is done. Beside 24 busy programs, 16 of 2,735 frames were over the limit. In the ten slowest, that wait took 18 to 27 ms. In 350 frames on a quiet laptop, the
+  slowest took 3.3 ms. In a real window, Blood's code doesn't wait there. That wasn't measured.
 - On Linux, scripts that the code font and one other font don't have show as empty boxes: Devanagari, Chinese and emoji, for example.
   Blood uses only one fallback font. All of Vectra has this problem. Copying gives the right text.
 - Pretty is a second text beside the raw one, so a formatted body takes more than twice its size in memory. `DESIGN.md` asks for one.
