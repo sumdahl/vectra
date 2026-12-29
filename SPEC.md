@@ -28,7 +28,7 @@ Status: approved 2026-12-29. Only throwaway spikes have been built. `DESIGN.md` 
 | Response | Status, timing breakdown, size, headers, pretty and raw views, search, save | M1 |
 | Workspace | Tabs, collections, folders, history, unsaved-change recovery | M2 |
 | Variables | Global, collection, environment and local scopes; secrets kept out of Git | M2 |
-| Auth | Basic, bearer, API key (M2); OAuth 1.0, OAuth 2.0 with PKCE, JWT, digest, AWS SigV4, client certificates (M3) | M2, M3 |
+| Auth | Basic, bearer, API key (M2); OAuth 1.0, OAuth 2.0 with PKCE, JWT, digest, AWS SigV4, client certificates (M3). JWT with RS256 and ES256 is still open, because Blood 0.0.26 has no RSA or ECDSA | M2, M3 |
 | Import and export | cURL and Postman v2.1 (M2); OpenAPI 3 (M3); code snippets (M3) | M2, M3 |
 | Scripts and tests | Pre-request and test scripts in JavaScript with the common `pm.*` API | M4 |
 | Runner | Run a folder with CSV or JSON data, plus a CLI for CI with JUnit output | M4 |

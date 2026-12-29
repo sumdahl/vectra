@@ -76,6 +76,7 @@ priv fn call_target(saved: vectra.SavedRequest, variables: vectra.Variables, inh
     let request = prepared.request
     let url = request.url.lower()
     if !url.starts_with("http://") && !url.starts_with("https://") { fail Problem { title: "The server needs http:// or https://", help: "http:// has no TLS, and https:// has. An example is http://localhost:50051." } }
+    if request.login is .Jwt { settings } && settings.place is .Query { fail Problem { title: "A gRPC call can't have the token in its URL", help: "It goes into the metadata: pick Header in the Authorization tab." } }
     if url.contains("?") || url.contains("#") { fail Problem { title: "A gRPC server's address can't have a query", help: "Remove what is after the ?. An API key goes into the metadata: pick Header in the Authorization tab." } }
     let server = vectra.grpc.Server { url: request.url.clone(), metadata: request.headers.clone(), timeout: request.timeout, verify_tls: request.verify_tls, login: request.login.clone() }
     let source = match schema { .Server => "server", .Proto { file, root } => "proto\n${file}\n${root}", .Descriptors { file } => "descriptors\n${file}" }

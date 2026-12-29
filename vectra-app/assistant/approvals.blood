@@ -39,6 +39,9 @@ fn AskedSend.of(r: vectra.Request, secrets: vectra.SecretMask = vectra.SecretMas
     let count = if r.headers.len() == 1 { "1 header" } else { "${r.headers.len()} headers" }
     if r.login is .OAuth { settings } { lines.push("Authorization: a token from ${vectra.site_of(settings.token_url) ?? "an unknown server"}") }
     if r.login is .Digest { .. } { lines.push("Authorization: a digest login") }
+    if r.login is .Aws { keys } { lines.push("Authorization: an AWS signature for ${keys.service_code} in ${keys.region_code}") }
+    if r.login is .Jwt { settings } { lines.push(if settings.place is .Header { "Authorization: a signed JWT" } else { "In the URL: a signed JWT" }) }
+    if r.login is .OAuth1 { .. } { lines.push("Authorization: an OAuth 1.0 signature") }
     AskedSend {
         secrets: [s.name.clone() for s in r.secrets if !s.value.is_empty()], method: r.method.clone(), url: asked_text(r.url, secrets), verify_tls: r.verify_tls
         can_allow_site: site.is_some() && plain && r.verify_tls && !can_delete(r)

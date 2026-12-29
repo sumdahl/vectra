@@ -1,0 +1,171 @@
+/// The fields of the logins that sign: AWS, JWT and OAuth 1.0. They share none with other kinds, so a password never moves here unseen.
+namespace vectra_app
+
+@derive(Copy, Eq, Show)
+pub enum SigningField { AccessKey, SecretKey, SessionToken, RegionCode, ServiceCode, JwtSecret, JwtPayload, JwtHeader, JwtPrefix, JwtParam, ConsumerKey, ConsumerSecret, UserToken, TokenSecret, Realm }
+
+pub enum SigningMsg {
+    Edit { field: SigningField, change: ui.FieldChange },
+    PickAlgorithm(vectra.JwtAlgorithm),
+    PickPlace(vectra.ApiKeyPlace),
+    PickHash(vectra.OAuth1Hash),
+    ToggleBase64,
+}
+
+pub struct SigningEditor {
+    pub access_key: ui.TextField = ui.TextField {},
+    pub secret_key: ui.TextField = ui.TextField {},
+    pub session_token: ui.TextField = ui.TextField {},
+    pub region_code: ui.TextField = ui.TextField {},
+    pub service_code: ui.TextField = ui.TextField {},
+    pub algorithm: vectra.JwtAlgorithm = .Hs256,
+    pub secret: ui.TextField = ui.TextField {},
+    pub secret_is_base64: bool = false,
+    pub payload: ui.TextField = ui.TextField {},
+    pub header: ui.TextField = ui.TextField {},
+    pub place: vectra.ApiKeyPlace = .Header,
+    pub prefix: ui.TextField = ui.TextField {},
+    pub param: ui.TextField = ui.TextField {},
+    pub hash: vectra.OAuth1Hash = .Sha1,
+    pub consumer_key: ui.TextField = ui.TextField {},
+    pub consumer_secret: ui.TextField = ui.TextField {},
+    pub token: ui.TextField = ui.TextField {},
+    pub token_secret: ui.TextField = ui.TextField {},
+    pub realm: ui.TextField = ui.TextField {},
+}
+
+fn SigningField.is_secret(f: SigningField) -> bool { f is .SecretKey || f is .SessionToken || f is .JwtSecret || f is .ConsumerSecret || f is .TokenSecret }
+
+/// The editor starts with what a new login has.
+fn SigningEditor.new() -> SigningEditor {
+    let s = SigningEditor {}
+    s.open_jwt(vectra.JwtSettings {})
+    s
+}
+
+fn SigningEditor.open_aws(mut s: SigningEditor, keys: vectra.AwsKeys) {
+    s.access_key.set(keys.access_key)
+    s.secret_key.set(keys.secret_key)
+    s.session_token.set(keys.session_token)
+    s.region_code.set(keys.region_code)
+    s.service_code.set(keys.service_code)
+}
+
+fn SigningEditor.open_jwt(mut s: SigningEditor, from: vectra.JwtSettings) {
+    s.algorithm = from.algorithm
+    s.secret.set(from.secret)
+    s.secret_is_base64 = from.secret_is_base64
+    s.payload.set(from.payload)
+    s.header.set(from.header)
+    s.place = from.place
+    s.prefix.set(from.prefix)
+    s.param.set(from.param)
+}
+
+fn SigningEditor.open_oauth1(mut s: SigningEditor, from: vectra.OAuth1Settings) {
+    s.hash = from.hash
+    s.consumer_key.set(from.consumer_key)
+    s.consumer_secret.set(from.consumer_secret)
+    s.token.set(from.token)
+    s.token_secret.set(from.token_secret)
+    s.realm.set(from.realm)
+}
+
+/// `from` is what the editor was opened with, as in the next two.
+fn SigningEditor.saved_aws(s: SigningEditor, from: vectra.Auth) -> vectra.Auth {
+    let old = if from is .Aws { keys } { keys.clone() } else { vectra.AwsKeys {} };
+    .Aws { keys: vectra.AwsKeys {
+        access_key: kept_text(s.access_key, old.access_key), secret_key: kept_text(s.secret_key, old.secret_key), session_token: kept_text(s.session_token, old.session_token)
+        region_code: kept_text(s.region_code, old.region_code), service_code: kept_text(s.service_code, old.service_code)
+    } }
+}
+
+fn SigningEditor.saved_jwt(s: SigningEditor, from: vectra.Auth) -> vectra.Auth {
+    let old = if from is .Jwt { settings } { settings.clone() } else { vectra.JwtSettings {} };
+    .Jwt { settings: vectra.JwtSettings {
+        algorithm: s.algorithm, secret_is_base64: s.secret_is_base64, place: s.place
+        secret: kept_text(s.secret, old.secret), payload: kept_text(s.payload, old.payload), header: kept_text(s.header, old.header)
+        prefix: kept_text(s.prefix, old.prefix), param: kept_text(s.param, old.param)
+    } }
+}
+
+fn SigningEditor.saved_oauth1(s: SigningEditor, from: vectra.Auth) -> vectra.Auth {
+    let old = if from is .OAuth1 { settings } { settings.clone() } else { vectra.OAuth1Settings {} };
+    .OAuth1 { settings: vectra.OAuth1Settings {
+        hash: s.hash, consumer_key: kept_text(s.consumer_key, old.consumer_key), consumer_secret: kept_text(s.consumer_secret, old.consumer_secret)
+        token: kept_text(s.token, old.token), token_secret: kept_text(s.token_secret, old.token_secret), realm: kept_text(s.realm, old.realm)
+    } }
+}
+
+/// Returns whether the login changed.
+fn SigningEditor.apply(mut s: SigningEditor, move msg: SigningMsg) -> bool {
+    match move msg {
+        .Edit { field, change } => match field {
+            .AccessKey => edit_field(mut s.access_key, change)
+            .SecretKey => edit_field(mut s.secret_key, change)
+            .SessionToken => edit_field(mut s.session_token, change)
+            .RegionCode => edit_field(mut s.region_code, change)
+            .ServiceCode => edit_field(mut s.service_code, change)
+            .JwtSecret => edit_field(mut s.secret, change)
+            .JwtPayload => edit_field(mut s.payload, change)
+            .JwtHeader => edit_field(mut s.header, change)
+            .JwtPrefix => edit_field(mut s.prefix, change)
+            .JwtParam => edit_field(mut s.param, change)
+            .ConsumerKey => edit_field(mut s.consumer_key, change)
+            .ConsumerSecret => edit_field(mut s.consumer_secret, change)
+            .UserToken => edit_field(mut s.token, change)
+            .TokenSecret => edit_field(mut s.token_secret, change)
+            .Realm => edit_field(mut s.realm, change)
+        }
+        .PickAlgorithm(algorithm) => set_to(mut s.algorithm, algorithm)
+        .PickPlace(place) => set_to(mut s.place, place)
+        .PickHash(hash) => set_to(mut s.hash, hash)
+        .ToggleBase64 => {
+            s.secret_is_base64 = !s.secret_is_base64
+            true
+        }
+    }
+}
+
+fn draw_aws(s: SigningEditor, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {
+    signing_line("Access key", s.access_key, .AccessKey, reveal, look, mut v)
+    signing_line("Secret key", s.secret_key, .SecretKey, reveal, look, mut v)
+    signing_line("Session token", s.session_token, .SessionToken, reveal, look, mut v)
+    signing_line("Region", s.region_code, .RegionCode, reveal, look, mut v)
+    signing_line("Service", s.service_code, .ServiceCode, reveal, look, mut v)
+    quiet(look, mut v, "help", "Each request is signed right before it is sent, with Signature Version 4. The secret key is never sent. Only temporary keys have a session token. The region is one like eu-central-1, and the service one like s3 or execute-api. In a collection, a secret key or session token that you type here goes to a private file.")
+}
+
+fn draw_jwt(s: SigningEditor, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {
+    labelled("Algorithm", look, mut v) { mut v =>
+        let names = [a.name() for a in vectra.JWT_ALGORITHMS]
+        let at = vectra.JWT_ALGORITHMS.find_index({ a => a == s.algorithm }) ?? 0
+        ui.kit.segments(mut v, "algorithm", names, at, 300.0, look.theme, |i| .Signing(.PickAlgorithm(vectra.JWT_ALGORITHMS[i])))
+    }
+    signing_line("Secret", s.secret, .JwtSecret, reveal, look, mut v)
+    v.row("base64", ui.Box { max_w: 640.0 }) { mut v => ui.kit.switch(mut v, "base64", "The secret is written in base64", s.secret_is_base64, .Signing(.ToggleBase64), look.theme) }
+    signing_line("Payload", s.payload, .JwtPayload, reveal, look, mut v)
+    signing_line("Header fields", s.header, .JwtHeader, reveal, look, mut v)
+    labelled("Send token in", look, mut v) { mut v =>
+        ui.kit.segments(mut v, "place", ["Header", "Query param"], if s.place is .Header { 0 } else { 1 }, 240.0, look.theme, |i| .Signing(.PickPlace(if i == 0 { .Header } else { .Query })))
+    }
+    if s.place is .Header { signing_line("Prefix", s.prefix, .JwtPrefix, reveal, look, mut v) } else { signing_line("Param name", s.param, .JwtParam, reveal, look, mut v) }
+    let place = if s.place is .Header { "It goes into an Authorization header, after the prefix." } else { "It is added to the URL. Servers often keep URLs in their logs, so a header is safer." }
+    quiet(look, mut v, "help", "A new token is signed for each request. The payload is a JSON object, such as {\"sub\": \"ann\"}, and anyone who gets the token can read it. ${place} In a collection, a secret that you type here goes to a private file.")
+}
+
+fn draw_oauth1(s: SigningEditor, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {
+    labelled("Signature method", look, mut v) { mut v =>
+        ui.kit.segments(mut v, "hash", ["HMAC-SHA1", "HMAC-SHA256"], if s.hash is .Sha1 { 0 } else { 1 }, 300.0, look.theme, |i| .Signing(.PickHash(if i == 0 { .Sha1 } else { .Sha256 })))
+    }
+    signing_line("Consumer key", s.consumer_key, .ConsumerKey, reveal, look, mut v)
+    signing_line("Consumer secret", s.consumer_secret, .ConsumerSecret, reveal, look, mut v)
+    signing_line("Token", s.token, .UserToken, reveal, look, mut v)
+    signing_line("Token secret", s.token_secret, .TokenSecret, reveal, look, mut v)
+    signing_line("Realm", s.realm, .Realm, reveal, look, mut v)
+    quiet(look, mut v, "help", "Each request is signed right before it is sent, and the signature goes into an Authorization header. The secrets are never sent. Leave the token empty if you don't have one yet. In a collection, a secret that you type here goes to a private file.")
+}
+
+priv fn signing_line(label: str, text: ui.TextField, field: SigningField, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {
+    secret_line(label, text, field.is_secret(), reveal, look, mut v, |move change| .Signing(.Edit { field, change: move change }))
+}

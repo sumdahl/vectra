@@ -16,8 +16,11 @@ priv fn any_rows(mut random: std.rand.Rng) -> Vec<Row> {
 
 priv fn any_auth(mut random: std.rand.Rng) -> Auth {
     let (a, b) = (any_text(mut random), any_text(mut random))
-    match random.below(7) {
+    match random.below(10) {
         0 => .Inherit
+        7 => .Aws { keys: AwsKeys { access_key: a, secret_key: "{{secret}}", session_token: "{{secret}}", region_code: "r${b}", service_code: "s3" } }
+        8 => .Jwt { settings: JwtSettings { algorithm: JWT_ALGORITHMS[random.below(3)], secret: "{{secret}}", secret_is_base64: random.below(2) == 0, header: a, payload: "{${b}", place: if random.below(2) == 0 { .Query } else { .Header }, prefix: any_text(mut random), param: "p${b}" } }
+        9 => .OAuth1 { settings: OAuth1Settings { hash: if random.below(2) == 0 { .Sha1 } else { .Sha256 }, consumer_key: a, consumer_secret: "{{secret}}", token: b, token_secret: "{{secret}}", realm: any_text(mut random) } }
         1 => .NoAuth
         2 => .Basic { username: a, password: b }
         3 => .Bearer { token: a }

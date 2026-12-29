@@ -51,6 +51,10 @@ pub enum Login {
     Digest { username: str, password: str },
     /// `Transport.SignedIn` of `vectra.oauth` replaces it by a token.
     OAuth { settings: OAuthSettings },
+    /// Whoever sends signs the request with these.
+    Aws { keys: AwsKeys },
+    Jwt { settings: JwtSettings },
+    OAuth1 { settings: OAuth1Settings },
 }
 
 @derive(Copy, std.Eq, std.Show)

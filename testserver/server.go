@@ -120,6 +120,7 @@ func newHandler() http.Handler {
 	addGraphQL(mux)
 	addOAuth(mux)
 	addEvents(mux)
+	addSigning(mux)
 	mux.Handle("/", httpbin.New(
 		httpbin.WithMaxBodySize(maxJSONSize),
 		httpbin.WithMaxDuration(time.Minute),

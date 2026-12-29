@@ -78,6 +78,9 @@ pub enum Auth {
     /// The server asks for proof of the password, and never gets the password itself.
     Digest { username: str, password: str },
     OAuth2 { settings: OAuthSettings },
+    Aws { keys: AwsKeys },
+    Jwt { settings: JwtSettings },
+    OAuth1 { settings: OAuth1Settings },
 }
 
 /// How to get a token from an authorization server (RFC 6749).

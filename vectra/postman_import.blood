@@ -127,9 +127,9 @@ priv fn parse_export(text: str) -> std.json.Value fails { PostmanError } {
 }
 
 /// Where the import is, and what it has left out.
-priv struct Importing { place: Vec<str> = [], notes: Vec<ImportNote> = [], unlisted: u64 = 0 }
+struct Importing { place: Vec<str> = [], notes: Vec<ImportNote> = [], unlisted: u64 = 0 }
 
-priv fn Importing.note(mut im: Importing, item: str) {
+fn Importing.note(mut im: Importing, item: str) {
     if im.notes.len() == MAX_NOTES {
         im.unlisted += 1
     } else {
@@ -284,6 +284,7 @@ priv fn import_auth(object: std.json.Value, mut im: Importing) -> Auth {
             .Digest { username, password: auth_value(auth, kind, "password", mut im) }
         }
         "oauth2" => import_oauth(auth, mut im)
+        "awsv4" | "jwt" | "oauth1" => import_signing(auth, kind, mut im)
         _ => {
             im.note("auth ${short_name(kind)}")
             // Inheriting here would send the folder's credentials, which the request never asked for.

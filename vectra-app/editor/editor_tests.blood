@@ -236,7 +236,10 @@ test "opening and saving never changes a request" {
         let saved = vectra.SavedRequest { body: body.clone(), ..base.clone() }
         assert RequestEditor.open(saved).saved() == saved
     }
-    let auths: Vec<vectra.Auth> = [.Basic { username: odd.clone(), password: odd.clone() }, .Bearer { token: odd.clone() }, .ApiKey { name: odd.clone(), value: odd.clone(), place: .Query }]
+    let auths: Vec<vectra.Auth> = [.Basic { username: odd.clone(), password: odd.clone() }, .Bearer { token: odd.clone() }, .ApiKey { name: odd.clone(), value: odd.clone(), place: .Query }
+        .Aws { keys: vectra.AwsKeys { access_key: odd.clone(), secret_key: odd.clone(), session_token: odd.clone(), region_code: odd.clone(), service_code: odd.clone() } }
+        .Jwt { settings: vectra.JwtSettings { algorithm: .Hs512, secret: odd.clone(), secret_is_base64: true, header: odd.clone(), payload: "{\n\t\"a\": 1\n}", place: .Query, prefix: "", param: odd.clone() } }
+        .OAuth1 { settings: vectra.OAuth1Settings { hash: .Sha256, consumer_key: odd.clone(), consumer_secret: odd.clone(), token: odd.clone(), token_secret: odd.clone(), realm: odd.clone() } }]
     for auth in auths {
         let saved = vectra.SavedRequest { auth: auth.clone(), ..base.clone() }
         assert RequestEditor.open(saved).saved() == saved
@@ -351,4 +354,19 @@ test "path variables of a saved request stay as they are until the URL changes" 
     let row = e.path.filled()[0].id
     assert !e.apply(.Path(.Remove { row })) && !e.apply(.Path(.Edit { row, column: .Key, change: typed_over(ui.TextField {}, "x") }))
     assert e.apply(.Path(.Toggle { row })) && !e.saved().path_variables[0].enabled
+}
+
+test "the fields of the signing logins are typed, and only their secrets show themselves" {
+    let e = RequestEditor.new()
+    assert e.apply(.PickAuth(.Aws)) && e.apply(.Signing(.Edit { field: .RegionCode, change: typed_over(e.auth.signing.region_code, "eu-central-1") }))
+    assert !e.auth.reveal
+    assert e.apply(.Signing(.Edit { field: .SecretKey, change: typed_over(e.auth.signing.secret_key, "s3cret") }))
+    assert e.auth.reveal && e.saved().auth == .Aws { keys: vectra.AwsKeys { secret_key: "s3cret", region_code: "eu-central-1" } }
+    assert e.apply(.PickAuth(.Jwt)) && !e.auth.reveal
+    assert e.saved().auth == .Jwt { settings: vectra.JwtSettings {} }
+    assert e.apply(.Signing(.PickAlgorithm(.Hs384))) && !e.apply(.Signing(.PickAlgorithm(.Hs384))) && e.apply(.Signing(.PickPlace(.Query))) && e.apply(.Signing(.ToggleBase64))
+    assert e.saved().auth == .Jwt { settings: vectra.JwtSettings { algorithm: .Hs384, place: .Query, secret_is_base64: true } }
+    assert e.apply(.PickAuth(.OAuth1)) && e.apply(.Signing(.PickHash(.Sha256)))
+    assert e.apply(.Signing(.Edit { field: .TokenSecret, change: typed_over(e.auth.signing.token_secret, "ts") }))
+    assert e.auth.reveal && e.saved().auth == .OAuth1 { settings: vectra.OAuth1Settings { hash: .Sha256, token_secret: "ts" } }
 }
