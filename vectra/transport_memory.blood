@@ -1,0 +1,50 @@
+/// `Transport.Memory`: prepared responses for tests, without a network.
+namespace vectra
+
+/// Prepares what `Transport.Memory` answers, and shows what was sent.
+pub shareable service TransportControl {
+    /// Adds a response. Each send takes the next prepared answer.
+    fn respond(response: Response);
+    /// Adds a failure.
+    fn fail_with(error: SendError);
+    /// Makes every later send take this long, unless it is cancelled first.
+    fn delay(time: std.time.Duration);
+    /// Every request sent so far, oldest first.
+    fn sent() -> Vec<Request>;
+}
+
+priv struct MemoryState {
+    answers: Vec<Result<Response, SendError>> = [],
+    sent: Vec<Request> = [],
+    delay: std.time.Duration = std.time.millis(0),
+}
+
+/// Answers sends with what `TransportControl` prepared. Without a prepared answer, a send fails with `.Other`.
+pub layer Transport.Memory: Transport, TransportControl needs { std.tasks.Tasks } {
+    let state: std.sync.Shared<std.sync.Mutex<MemoryState>> = std.sync.Shared.new_mutex<MemoryState>(MemoryState {})
+
+    fn send(request: Request, cancel: std.tasks.CancelSource) -> Response fails { SendError } {
+        let delay = std.sync.Shared.with_mutex(state, |mut s: MemoryState| {
+            s.sent.push(request.clone())
+            s.delay
+        })
+        if cancel.token().wait_timeout(delay.ns.to_u64()) { fail .Cancelled }
+        let answer = std.sync.Shared.with_mutex(state, |mut s: MemoryState| {
+            s.answers.remove(0) ?? .Err(.Other { message: "no answer was prepared for this send" })
+        })
+        match move answer {
+            .Ok(response) => response
+            .Err(error) => fail error
+        }
+    }
+    fn respond(response: Response) {
+        std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.answers.push(.Ok(response.clone())))
+    }
+    fn fail_with(error: SendError) {
+        std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.answers.push(.Err(error.clone())))
+    }
+    fn delay(time: std.time.Duration) {
+        std.sync.Shared.with_mutex(state, |mut s: MemoryState| { s.delay = time })
+    }
+    fn sent() -> Vec<Request> { std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.sent.clone()) }
+}
