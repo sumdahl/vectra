@@ -36,7 +36,7 @@ pub struct AuthEditor {
 pub struct BodyEditor {
     pub kind: BodyKind = .Empty,
     pub format: vectra.RawFormat = .Json,
-    pub text: ui.TextField = ui.TextField {},
+    pub text: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
     pub fields: Table = Table.new(),
     pub form: Table = Table.new(),
 }
@@ -44,6 +44,8 @@ pub struct BodyEditor {
 pub struct RequestEditor {
     /// What the editor was opened with. It keeps the parts that can't be edited here yet.
     priv from: vectra.SavedRequest = vectra.SavedRequest {},
+    /// The URL field right after opening.
+    priv from_url: str = "",
     pub method: ui.TextField,
     /// Whether the method is typed instead of picked.
     pub custom_method: bool = false,
@@ -74,7 +76,7 @@ pub enum EditorMsg {
     Reveal,
     PickBody(BodyKind),
     PickFormat(vectra.RawFormat),
-    BodyText(ui.FieldChange),
+    BodyText(vectra_app.code_editor.Msg),
     BodyFields(TableMsg),
     BodyForm(TableMsg),
     Timeout(ui.FieldChange),
@@ -93,6 +95,7 @@ pub fn RequestEditor.open(saved: vectra.SavedRequest) -> RequestEditor {
     for row in query { add_row(mut e.params, row) }
     for row in saved.params { add_row(mut e.params, row) }
     e.url.set(url_with_params(base, e.params))
+    e.from_url = e.url.value.clone()
     for row in saved.headers { add_row(mut e.headers, row) }
     open_auth(mut e.auth, saved.auth)
     open_body(mut e.body, saved.body)
@@ -132,7 +135,7 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
         .Raw { format, text } => {
             b.kind = .Raw
             b.format = format
-            b.text.set(text)
+            b.text = vectra_app.code_editor.CodeEditor.new(text, format is .Json)
         }
         .UrlEncoded { fields } => {
             b.kind = .UrlEncoded
@@ -153,45 +156,80 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
     }
 }
 
+/// Becomes the request of a cURL command. The name, description and scripts stay.
+fn RequestEditor.take_curl(mut e: RequestEditor, import: vectra.CurlImport) {
+    e = RequestEditor.open(vectra.SavedRequest {
+        name: e.from.name.clone(), description: e.from.description.clone(), scripts: e.from.scripts.clone()
+        ..vectra.SavedRequest.of(import.request)
+    })
+}
+
 pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
     let saved = e.from.clone()
-    let (base, _) = vectra.split_url_query(std.text.trim(e.url.value))
-    saved.method = std.text.trim(e.method.value)
-    saved.url = base
-    saved.params = rows_of(e.params)
+    if e.method.value != ui.field_single_line(e.from.method) { saved.method = std.text.trim(e.method.value) }
+    save_url(e, mut saved)
     saved.headers = rows_of(e.headers)
-    saved.auth = saved_auth(e.auth)
+    saved.auth = saved_auth(e.auth, e.from.auth)
     if !(e.body.kind is .Kept) { saved.body = saved_body(e.body) }
     saved.settings.timeout = e.timeout_ms()
-    saved.settings.follow_redirects = if e.follow_redirects { .None } else { .Some(false) }
-    saved.settings.verify_tls = if e.verify_tls { .None } else { .Some(false) }
+    saved.settings.follow_redirects = kept_switch(e.follow_redirects, e.from.settings.follow_redirects)
+    saved.settings.verify_tls = kept_switch(e.verify_tls, e.from.settings.verify_tls)
     saved
 }
 
-priv fn rows_of(t: Table) -> Vec<vectra.Row> {
-    [vectra.Row { name: r.key.value.clone(), value: r.value.value.clone(), description: r.note.value.clone(), enabled: r.enabled }
-        for r in t.filled()]
+/// A switch that is on by default. A saved `true` stays `true`.
+priv fn kept_switch(on: bool, from: Option<bool>) -> Option<bool> {
+    if (from ?? true) == on { from } else { .Some(on) }
 }
 
-priv fn saved_auth(a: AuthEditor) -> vectra.Auth {
+/// Splits what the URL field shows into the URL and the params, unless neither was edited.
+priv fn save_url(e: RequestEditor, mut saved: vectra.SavedRequest) {
+    let rows = rows_of(e.params)
+    let (_, opened) = vectra.split_url_query(e.from.url)
+    for row in e.from.params { opened.push(row.clone()) }
+    if e.url.value == e.from_url && rows == opened { return }
+    let url = std.text.trim(e.url.value)
+    let described = e.params.filled().find_index({ r => is_in_url(r) && !r.note.value.is_empty() }).is_some()
+    if has_empty_param(url) && !described {
+        // Only the URL can hold such a query. The rows it doesn't show stay rows.
+        saved.url = url
+        saved.params = [r.saved() for r in e.params.filled() if !is_in_url(r)]
+        return
+    }
+    let (base, _) = vectra.split_url_query(url)
+    saved.url = base
+    saved.params = move rows
+}
+
+priv fn rows_of(t: Table) -> Vec<vectra.Row> {
+    [r.saved() for r in t.filled()]
+}
+
+/// `from` is the auth that the editor was opened with.
+priv fn saved_auth(a: AuthEditor, from: vectra.Auth) -> vectra.Auth {
     match a.kind {
         .Inherit => .Inherit
         .NoAuth => .NoAuth
-        .Basic => .Basic { username: a.username.value.clone(), password: a.password.value.clone() }
-        .Bearer => .Bearer { token: a.token.value.clone() }
-        .ApiKey => .ApiKey { name: a.key_name.value.clone(), value: a.key_value.value.clone(), place: a.place }
+        .Basic => {
+            let (name, password) = if from is .Basic { username, password } { (username.clone(), password.clone()) } else { ("", "") }
+            .Basic { username: kept_text(a.username, name), password: kept_text(a.password, password) }
+        }
+        .Bearer => .Bearer { token: kept_text(a.token, if from is .Bearer { token } { token.clone() } else { "" }) }
+        .ApiKey => {
+            let (name, value) = if from is .ApiKey { name, value, .. } { (name.clone(), value.clone()) } else { ("", "") }
+            .ApiKey { name: kept_text(a.key_name, name), value: kept_text(a.key_value, value), place: a.place }
+        }
     }
 }
 
 priv fn saved_body(b: BodyEditor) -> vectra.Body {
     match b.kind {
         .Empty | .Kept => .Empty
-        .Raw => .Raw { format: b.format, text: b.text.value.clone() }
+        .Raw => .Raw { format: b.format, text: b.text.text() }
         .UrlEncoded => .UrlEncoded { fields: rows_of(b.fields) }
         .Form => .Form { fields: [vectra.FormField {
-            name: r.key.value.clone(), value: .Text { text: r.value.value.clone() }
-            description: r.note.value.clone(), enabled: r.enabled
-        } for r in b.form.filled()] }
+            name: r.name.clone(), value: .Text { text: r.value.clone() }, description: r.description.clone(), enabled: r.enabled
+        } for r in rows_of(b.form)] }
     }
 }
 
@@ -259,8 +297,11 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
             false
         }
         .PickBody(kind) => set_to(mut e.body.kind, kind)
-        .PickFormat(format) => set_to(mut e.body.format, format)
-        .BodyText(change) => edit_field(mut e.body.text, change)
+        .PickFormat(format) => {
+            e.body.text.set_json(format is .Json)
+            set_to(mut e.body.format, format)
+        }
+        .BodyText(m) => vectra_app.code_editor.update(mut e.body.text, move m)
         .BodyFields(m) => e.body.fields.apply(move m)
         .BodyForm(m) => e.body.form.apply(move m)
         .Timeout(change) => edit_field(mut e.timeout, change)

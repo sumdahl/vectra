@@ -34,7 +34,7 @@ mkdir -p build && blood build vectra_app.main --release -o build/vectra
 
 `vectra-cli` sends requests from a shell, and is an MCP server for AI agents. See [Command line and AI agents](docs/features/cli.md).
 
-`./scripts/budgets.py` measures launch, memory, idle processor use, sending and a 10 MB response against the limits in `SPEC.md`, in under a
+`./scripts/budgets.py` measures launch, memory, idle processor use, sending, typing and a 10 MB response against the limits in `SPEC.md`, in about a
 minute. It needs a Hyprland desktop for now. `./scripts/screens.sh` draws every screen into picture files.
 
 The network tests also need [Go](https://go.dev), because they run against the server in [`testserver`](testserver/README.md).

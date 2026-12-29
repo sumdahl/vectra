@@ -1,0 +1,277 @@
+namespace vectra_app.code_editor
+
+/// The editor without a screen: the real `draw` and `update`. The field beside it is there to be reached with Tab.
+struct Bench { state: Edited, scene: ui.Scene<Heard>, shell: ui.Window }
+
+struct Edited { editor: CodeEditor, changes: u64 = 0, sends: u64 = 0 }
+
+enum Heard { Edit(Msg), Press, Send }
+
+priv const WIDTH: f32 = 800.0
+priv const HEIGHT: f32 = 600.0
+
+fn show(s: Edited, mut v: ui.View<Heard>) {
+    v.key(.Enter, ui.Mods { cmd: true }, .Send)
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        ui.kit.button(mut v, "before", "Before", ui.kit.ButtonStyle {}, .Dark, .Press)
+        let width = v.width()
+        v.scope("body", |move m: Msg| -> Heard { .Edit(move m) }) { mut v => draw(s.editor, vectra_app.Look {}, width, mut v) }
+        ui.kit.button(mut v, "after", "After", ui.kit.ButtonStyle {}, .Dark, .Press)
+    }
+}
+
+fn hear(mut s: Edited, move msg: Heard, move cmds: ui.Cmds<Heard>) -> ui.Cmds<Heard> {
+    match move msg {
+        .Edit(m) => if update(mut s.editor, move m) { s.changes += 1 }
+        .Press => {}
+        .Send => s.sends += 1
+    }
+    move cmds
+}
+
+fn area() -> ui.Id { ui.key("root").child("body").child("code").child("text") }
+
+fn bench(text: str, json: bool = false) -> Bench {
+    let b = Bench { state: Edited { editor: CodeEditor.new(text, json) }, scene: ui.Scene.open<Heard>(256, WIDTH, HEIGHT), shell: ui.Window.headless(.Dark) }
+    b.scene.prefer(.Instant)
+    frame(mut b)
+    give(mut b, .Focus { id: area() })
+    b
+}
+
+fn frame(mut b: Bench) { let _ = b.scene.step_with(b.state, mut b.shell, ui.OutlineText {}, show) }
+
+fn give(mut b: Bench, input: ui.Input) {
+    b.scene.input_with(mut b.state, input, show, hear)
+    frame(mut b)
+}
+
+fn press(mut b: Bench, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { give(mut b, .Key { key, mods }) }
+
+/// Types `text` as the system reports it: a space is a key.
+fn type_text(mut b: Bench, text: str) {
+    for c in text.chars() {
+        if c == ' ' { press(mut b, .Space) } else {
+            let letter = ""
+            letter.push_char(c)
+            give(mut b, .Commit { text: letter })
+        }
+    }
+}
+
+priv fn cmd() -> ui.Mods { ui.Mods { cmd: true } }
+
+priv fn shift() -> ui.Mods { ui.Mods { shift: true } }
+
+priv fn text_of(b: Bench) -> str { b.state.editor.text() }
+
+priv fn selected(b: Bench) -> str { b.state.editor.to_copy() }
+
+test "typing, Enter, Tab, Backspace and Delete change the text, and each change is told" {
+    let b = bench("")
+    type_text(mut b, "héllo wörld")
+    press(mut b, .Backspace)
+    assert text_of(b) == "héllo wörl" && b.state.changes == 12
+    press(mut b, .Home)
+    press(mut b, .Delete)
+    press(mut b, .Tab)
+    press(mut b, .Enter)
+    assert text_of(b) == "  \n  éllo wörl"
+    let before = b.state.changes
+    press(mut b, .Left, cmd())
+    press(mut b, .Home, cmd())
+    press(mut b, .Backspace)
+    assert b.state.changes == before
+}
+
+test "Enter keeps the indentation of the line above" {
+    let b = bench("{\n    \"a\": 1")
+    press(mut b, .End, cmd())
+    press(mut b, .Enter)
+    type_text(mut b, "x")
+    assert text_of(b) == "{\n    \"a\": 1\n    x"
+    // At the start of a line there is nothing to repeat.
+    press(mut b, .Home)
+    press(mut b, .Enter)
+    assert text_of(b) == "{\n    \"a\": 1\n\n    x"
+}
+
+test "arrows, Home, End and pages move, with Shift they select, and with Ctrl or Option they go by word" {
+    let b = bench("one two\nthree")
+    press(mut b, .Right, ui.Mods { opt: true })
+    assert b.state.editor.pane.cursor == 3
+    press(mut b, .Right, ui.Mods { opt: true, shift: true })
+    assert selected(b) == " two"
+    press(mut b, .End, cmd())
+    press(mut b, .Left, ui.Mods { opt: true, shift: true })
+    assert selected(b) == "three"
+    press(mut b, .PageUp)
+    assert b.state.editor.pane.cursor == 0
+    press(mut b, .PageDown, shift())
+    assert selected(b) == "one two\n"
+    press(mut b, .Char { ch: 'a' }, cmd())
+    type_text(mut b, "x")
+    assert text_of(b) == "x"
+    if !std.os.macos() {
+        press(mut b, .Left, cmd())
+        assert b.state.editor.pane.cursor == 0
+    }
+}
+
+test "text is selected with the mouse and replaced by typing" {
+    let b = bench("one two")
+    let .Some(at) = b.scene.rect_of(area()) else { assert false; return }
+    // Twice at the end of the line is the last word.
+    for _ in 0..2 {
+        give(mut b, .Down { x: at.x + 300.0, y: at.y + 10.0 })
+        give(mut b, .Up { x: at.x + 300.0, y: at.y + 10.0 })
+    }
+    assert selected(b) == "two"
+    type_text(mut b, "x")
+    assert text_of(b) == "one x"
+}
+
+test "Tab moves the selected lines in, and Shift+Tab moves them out" {
+    let b = bench("a\n b\nc")
+    press(mut b, .Down, shift())
+    press(mut b, .End, shift())
+    press(mut b, .Tab)
+    assert text_of(b) == "  a\n   b\nc"
+    press(mut b, .Tab, shift())
+    press(mut b, .Tab, shift())
+    assert text_of(b) == "a\nb\nc"
+    let before = b.state.changes
+    press(mut b, .Tab, shift())
+    assert b.state.changes == before
+}
+
+test "undo goes back word by word and redo forward again, until something else is typed" {
+    let b = bench("")
+    type_text(mut b, "one two")
+    press(mut b, .Char { ch: 'z' }, cmd())
+    assert text_of(b) == "one"
+    press(mut b, .Char { ch: 'z' }, cmd())
+    assert text_of(b) == ""
+    press(mut b, .Char { ch: 'z' }, cmd())
+    press(mut b, .Char { ch: 'y' }, cmd())
+    assert text_of(b) == "one"
+    press(mut b, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert text_of(b) == "one two"
+    press(mut b, .Char { ch: 'z' }, cmd())
+    type_text(mut b, "x")
+    press(mut b, .Char { ch: 'y' }, cmd())
+    assert text_of(b) == "onex"
+}
+
+/// Goes back or forward as far as possible.
+priv fn step_all(mut e: CodeEditor, back: bool) { while e.step(back) {} }
+
+test "undoing every random change gives the first text, and redoing them the last one" (seed: u64) {
+    let e = CodeEditor.new("{\"नेपाल\": [1, 2]}\r\n", true)
+    let first = e.text()
+    let random = seed * 2 + 1
+    for _ in 0..200u64 {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let n = random >> 33
+        e.pane.anchor = e.doc.text.floor_char_boundary(n % (e.doc.text.len() + 1))
+        e.pane.cursor = e.doc.text.floor_char_boundary((n >> 8) % (e.doc.text.len() + 1))
+        match n % 5 {
+            0 => e.insert(["a", "é", "漢", "\n", "\t"][n / 5 % 5], true)
+            1 => e.insert("two\nlines", false)
+            2 => e.erase(true, ui.Mods {})
+            3 => e.indent(n / 5 % 2 == 0)
+            _ => e.erase(false, ui.Mods { opt: true })
+        }
+    }
+    let last = e.text()
+    step_all(mut e, true)
+    assert e.text() == first
+    step_all(mut e, false)
+    assert e.text() == last
+}
+
+test "a cut removes the text only when the system took it, and a paste replaces the selection" {
+    let b = bench("one two")
+    press(mut b, .Right, ui.Mods { opt: true, shift: true })
+    press(mut b, .Char { ch: 'x' }, cmd())
+    assert b.state.editor.needs_clipboard() && text_of(b) == "one two"
+    assert !b.state.editor.copied(false)
+    assert text_of(b) == "one two" && b.state.editor.clipboard_failed
+    press(mut b, .Char { ch: 'x' }, cmd())
+    assert b.state.editor.copied(true) && text_of(b) == " two"
+    press(mut b, .Char { ch: 'v' }, cmd())
+    assert b.state.editor.paste(.Some("1\r\n2")) && text_of(b) == "1\r\n2 two"
+    assert !b.state.editor.paste(.None) && !b.state.editor.needs_clipboard()
+    press(mut b, .Char { ch: 'z' }, cmd())
+    assert text_of(b) == " two"
+}
+
+test "a mistake in JSON is shown while typing, and never keeps Ctrl+Enter from sending" {
+    let b = bench("{\"a\": 1", true)
+    press(mut b, .Enter, cmd())
+    assert b.state.sends == 1 && text_of(b) == "{\"a\": 1"
+    let .Some(error) = b.state.editor.error else { assert false; return }
+    assert words_for(error) == "Not valid JSON. Line 1, column 8: expected `,` or `}`, but the text ends"
+    press(mut b, .End)
+    type_text(mut b, "}")
+    assert b.state.editor.error.is_none()
+    b.state.editor.set_json(false)
+    type_text(mut b, "x")
+    assert b.state.editor.error.is_none()
+    b.state.editor.set_json(true)
+    assert b.state.editor.error.is_some()
+    b.state.editor.set_text("  ")
+    assert b.state.editor.error.is_none()
+}
+
+test "Format changes only white space, keeps the caret at its letter, and can be undone" {
+    let text = "{\"b\":1.50,\"b\":-0,\"c\":[\"é \\u0041\"]}"
+    let b = bench(text, true)
+    let at = text.find("1.50") ?? 0
+    b.state.editor.pane.cursor = at
+    b.state.editor.pane.anchor = at
+    press(mut b, .Char { ch: 'F' }, ui.Mods { shift: true, opt: true })
+    assert text_of(b) == "{\n  \"b\": 1.50,\n  \"b\": -0,\n  \"c\": [\n    \"é \\u0041\"\n  ]\n}"
+    type_text(mut b, "9")
+    assert text_of(b).contains(": 91.50")
+    press(mut b, .Char { ch: 'z' }, cmd())
+    press(mut b, .Char { ch: 'z' }, cmd())
+    assert text_of(b) == text
+    type_text(mut b, "{")
+    let broken = text_of(b)
+    assert !update(mut b.state.editor, .Format) && text_of(b) == broken
+}
+
+test "Escape and then Tab leaves the editor, in both directions" {
+    let b = bench("text")
+    press(mut b, .Escape)
+    press(mut b, .Tab)
+    assert !b.state.editor.pane.focused && text_of(b) == "text"
+    give(mut b, .Focus { id: area() })
+    press(mut b, .Escape)
+    press(mut b, .Tab, shift())
+    assert !b.state.editor.pane.focused && text_of(b) == "text"
+    // Any other key after Escape stays in the editor, and Tab writes again.
+    give(mut b, .Focus { id: area() })
+    press(mut b, .Escape)
+    press(mut b, .Right)
+    press(mut b, .Tab)
+    assert b.state.editor.pane.focused && text_of(b) == "t  ext"
+}
+
+test "what an input method composes is shown at the caret, and only its result is kept" {
+    let b = bench("ab")
+    give(mut b, .Preedit { text: "ne" })
+    assert b.state.editor.composing == "ne" && text_of(b) == "ab"
+    give(mut b, .Commit { text: "ने", composed: true })
+    assert b.state.editor.composing == "" && text_of(b) == "नेab"
+}
+
+test "the caret stays visible while typing at the end of a long text" {
+    let b = bench("line\n".repeat(500))
+    press(mut b, .End, cmd())
+    for _ in 0..5 { press(mut b, .Enter) }
+    let e = b.state.editor
+    let last = e.doc.line_of(e.pane.cursor)
+    assert last == 505 && last - e.doc.line_of(e.pane.top) < e.pane.rows()
+}

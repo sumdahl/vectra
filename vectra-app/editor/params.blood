@@ -3,10 +3,20 @@ namespace vectra_app
 
 /// `base` with the params that are switched on. `base` has no query, but may have a `#fragment`.
 fn url_with_params(base: str, params: Table) -> str {
-    let query = std.text.join([param_text(r.key.value, r.value.value) for r in params.filled() if r.enabled], "&")
+    let query = std.text.join([param_text(r.key.value, r.value.value) for r in params.filled() if is_in_url(r)], "&")
     if query.is_empty() { return base.clone() }
     let end = base.find("#") ?? base.len()
     "${base[0..end]}?${query}${base[end..base.len()]}"
+}
+
+/// Whether the URL shows the row. One with only a description has nothing to show.
+priv fn is_in_url(row: TableRow) -> bool { row.enabled && !(row.key.value.is_empty() && row.value.value.is_empty()) }
+
+/// Whether `url` has a query that rows can't hold, such as `?a&&b` or a lone `?`.
+fn has_empty_param(url: str) -> bool {
+    let whole = url[0..url.find("#") ?? url.len()]
+    let start = whole.find("?") ?? return false
+    whole[start + 1..whole.len()].clone().split("&").find_index({ pair => pair.is_empty() }).is_some()
 }
 
 /// A row as it is written in a URL. Only what would end the row early is encoded, so the URL stays readable.
@@ -16,13 +26,13 @@ priv fn param_text(name: str, value: str) -> str {
     "${key}=${value.replace("&", "%26").replace("#", "%23")}"
 }
 
-/// Makes the rows that are switched on equal to `query`. Rows that didn't change keep their description, and rows that
-/// are switched off stay where they are.
+/// Makes the rows that are in the URL equal to `query`. Rows that didn't change keep their description, and the other
+/// rows stay where they are.
 fn match_params(mut t: Table, query: [vectra.Row]) {
     let at: u64 = 0
     let gone: Vec<u64> = []
     for i in 0..t.rows.len() - 1 {
-        if !t.rows[i].enabled { continue }
+        if !is_in_url(t.rows[i]) { continue }
         if at < query.len() {
             let row = query[at]
             if param_text(t.rows[i].key.value, t.rows[i].value.value) != param_text(row.name, row.value) {

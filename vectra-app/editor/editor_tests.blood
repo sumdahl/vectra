@@ -9,6 +9,17 @@ priv fn typed_over(field: ui.TextField, text: str) -> ui.FieldChange {
 
 priv fn type_url(mut e: RequestEditor, url: str) { assert e.apply(.Url(typed_over(e.url, url))) }
 
+/// What pasting `text` over the whole field does. The field gives the text on one line.
+priv fn pasted_over(field: ui.TextField, text: str) -> ui.FieldChange {
+    ui.FieldChange { operation: .Paste, selection: ui.doc.Selection { anchor: 0, caret: field.value.len() }, text: ui.field_single_line(text) }
+}
+
+/// Pastes into the URL field while `text` is on the clipboard.
+priv fn paste_url(mut t: Tabs, text: str) {
+    t.edit(.Url(pasted_over(t.current().request.url, text)))
+    let _ = t.serve_clipboard_with({ => .Some(text.clone()) }, { _ => true })
+}
+
 priv fn params(e: RequestEditor) -> Vec<str> {
     ["${if r.enabled { "" } else { "off " }}${r.key.value}=${r.value.value}" for r in e.params.filled()]
 }
@@ -83,13 +94,57 @@ test "a timeout that isn't a number above zero isn't used" {
     }
 }
 
-test "a cURL command in the URL field becomes its request" {
+test "a pasted cURL command becomes its request, with the line breaks of its body" {
     let t = Tabs.new()
-    let change = typed_over(t.current().request.url, "curl -X PUT 'http://a.test/x?q=1' -H 'Content-Type: application/json' -d '{\"a\":1}'")
-    t.edit(.Url(move change))
+    paste_url(mut t, "curl -X PUT \\\n  'http://a.test/x?q=1' \\\n  -H 'Content-Type: application/json' -m 1.5 \\\n  -d '{\n\t\"a\": 1\n}'\n")
     let saved = t.current().request.saved()
     assert saved.method == "PUT" && saved.url == "http://a.test/x" && saved.params == [param("q", "1")]
-    assert saved.body == .Raw { format: .Json, text: "{\"a\":1}" }
+    assert saved.body == .Raw { format: .Json, text: "{\n\t\"a\": 1\n}" }
+    assert saved.settings.timeout == vectra.TimeoutMs.check(1500)
+    assert t.current().edited
+}
+
+test "a cURL command is read from the field when the clipboard has something else by then" {
+    let t = Tabs.new()
+    t.edit(.Url(pasted_over(t.current().request.url, "curl http://a.test/")))
+    assert t.serve_clipboard_with({ => .Some("curl http://other.test/") }, { _ => true })
+    assert t.current().request.url.value == "http://a.test/"
+    assert !t.serve_clipboard_with({ => .Some("curl http://a.test/") }, { _ => true })
+}
+
+test "a cURL command that is still being typed stays as it is" {
+    let t = Tabs.new()
+    for text in ["curl", "curl ", "curl h", "curl http://a.test/"] {
+        t.edit(.Url(typed_over(t.current().request.url, text)))
+        assert t.current().request.url.value == text
+    }
+}
+
+test "pasting cURL into a saved request keeps its name, description and scripts" {
+    let t = Tabs.new()
+    let scripts = vectra.Scripts { pre_request: "x()", post_response: "y()\n" }
+    t.open_request(vectra.SavedRequest { name: "Mine", description: "a\nb", url: "http://a.test/", scripts: scripts.clone() })
+    paste_url(mut t, "curl http://b.test/")
+    // Without `-L`, cURL doesn't follow redirects.
+    let settings = vectra.RequestSettings { follow_redirects: .Some(false) }
+    assert t.current().request.saved() == vectra.SavedRequest { name: "Mine", description: "a\nb", url: "http://b.test/", scripts, settings }
+}
+
+test "a cURL command that needs a file isn't sent, and the window says why" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        for option in ["-d @secret.json", "-F f=@b.png", "-T up.bin", "-H @headers.txt", "-b jar.txt", "--data-urlencode a@b.txt"] {
+            let t = Tabs.new()
+            let command = "curl http://a.test/x -d a=1 ${option}"
+            paste_url(mut t, command)
+            for _ in 0..2 {
+                assert t.current().exchange is .Failed { problem } && problem.title == "The cURL command needs a file" && problem.detail.contains(option.split(" ")[0])
+                t.send()
+            }
+            assert t.current().request.url.value == command
+        }
+        assert vectra.TransportControl.sent().is_empty()
+    }
 }
 
 test "a variable without a value stops the send, and is named" {
@@ -100,5 +155,123 @@ test "a variable without a value stops the send, and is named" {
         assert t.current().exchange is .Failed { problem } && problem.title == "The variable host has no value"
         assert vectra.TransportControl.sent().is_empty()
         SendWorkers.stop()
+    }
+}
+
+/// Presses Ctrl and a letter in the raw body, as the window does.
+priv fn press_in_body(mut t: Tabs, letter: u32) {
+    let event = ui.InputEvent { kind: .Key { key: .Char { ch: letter }, repeat: false }, x: 0.0, y: 0.0, time_ns: 0, mods: ui.Mods { cmd: true }, rect: ui.Rect.new(0.0, 0.0, 400.0, 200.0) }
+    t.edit(.BodyText(.Input { event, grid: vectra_app.viewer.Grid { cols: 80, cell: 8.0, gutter: 40.0 } }))
+}
+
+test "a raw body is kept byte for byte" {
+    for text in ["", "\n", "{\"n\": 1.50,\r\n\t\"b\":[ ]}\r\n", "not json {{x}}", "é 你好 👩‍👩‍👧 \u{feff}\u{200b}", "a\0b\rc\u{2028}d  \n\n"] {
+        for format in FORMATS {
+            let saved = vectra.SavedRequest { body: .Raw { format, text: text.clone() } }
+            assert RequestEditor.open(saved).saved() == saved
+        }
+    }
+}
+
+test "changing the format of a raw body changes only its colours" {
+    let e = RequestEditor.open(vectra.SavedRequest { body: .Raw { format: .Text, text: "{\"a\":1}" } })
+    assert !e.body.text.doc.coloured
+    assert e.apply(.PickFormat(.Json)) && !e.apply(.PickFormat(.Json))
+    assert e.body.text.doc.coloured
+    assert e.apply(.BodyText(.Format))
+    assert e.saved().body == .Raw { format: .Json, text: "{\n  \"a\": 1\n}" }
+    assert e.apply(.PickFormat(.Xml))
+    assert !e.body.text.doc.coloured && !e.apply(.BodyText(.Format))
+}
+
+test "a cut or a paste marks the tab as edited, and a copy doesn't" {
+    let clipboard = ""
+    let t = Tabs.new()
+    t.open_request(vectra.SavedRequest { body: .Raw { format: .Text, text: "one" } })
+    press_in_body(mut t, 'a')
+    press_in_body(mut t, 'c')
+    assert t.serve_clipboard_with({ => .None }, { text => { clipboard = text.clone(); true } })
+    assert clipboard == "one" && !t.current().edited
+    press_in_body(mut t, 'x')
+    assert t.serve_clipboard_with({ => .None }, { _ => false })
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "one" } && !t.current().edited
+    press_in_body(mut t, 'x')
+    assert t.serve_clipboard_with({ => .None }, { _ => true })
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "" } && t.current().edited
+    t.open_request(vectra.SavedRequest { body: .Raw { format: .Text, text: "two" } })
+    press_in_body(mut t, 'v')
+    t.step(false)
+    // The paste belongs to the tab it was pressed in, also when another tab is shown now.
+    assert t.serve_clipboard_with({ => .Some("new ") }, { _ => true })
+    t.step(true)
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "new two" } && t.current().edited
+    assert !t.serve_clipboard_with({ => .None }, { _ => true })
+}
+
+test "opening and saving never changes a request" {
+    let odd = "a\r\n\tb\u{2028}c\0 "
+    let row = vectra.Row { name: "n${odd}", value: "v${odd}", description: "d${odd}" }
+    let base = vectra.SavedRequest {
+        name: odd.clone(), description: odd.clone(), method: " get ", url: " http://a.test/:id\n", params: [row.clone(), vectra.Row {}, vectra.Row { enabled: false, ..row.clone() }]
+        path_variables: [row.clone()], headers: [row.clone()], scripts: vectra.Scripts { pre_request: odd.clone(), post_response: odd.clone() }
+        settings: vectra.RequestSettings { follow_redirects: .Some(true), verify_tls: .Some(true), http_version: .Some(.Http2) }
+    }
+    let bodies: Vec<vectra.Body> = [
+        .UrlEncoded { fields: [row.clone(), vectra.Row {}] }, .Raw { format: .Text, text: odd.clone() }, .File { path: odd.clone() }
+        .GraphQl { query: "{\n\ta\n}", variables: "{\n}" }, .Form { fields: [
+            vectra.FormField { name: odd.clone(), value: .Text { text: odd.clone() }, description: odd.clone() }, vectra.FormField { enabled: false }] }
+        .Form { fields: [vectra.FormField { name: "f", value: .File { path: "/f" } }] }
+    ]
+    for body in bodies {
+        let saved = vectra.SavedRequest { body: body.clone(), ..base.clone() }
+        assert RequestEditor.open(saved).saved() == saved
+    }
+    let auths: Vec<vectra.Auth> = [.Basic { username: odd.clone(), password: odd.clone() }, .Bearer { token: odd.clone() }, .ApiKey { name: odd.clone(), value: odd.clone(), place: .Query }]
+    for auth in auths {
+        let saved = vectra.SavedRequest { auth: auth.clone(), ..base.clone() }
+        assert RequestEditor.open(saved).saved() == saved
+    }
+    for url in ["http://a.test/?flag", "http://a.test/?a=&b=1", "http://a.test/?a&&b", "http://a.test/?", "http://a.test/?=x", "http://a.test/?a=%zz+b#f?g", "http://a.test/#?&"] {
+        let saved = vectra.SavedRequest { url: url.clone(), ..base.clone() }
+        assert RequestEditor.open(saved).saved() == saved
+    }
+}
+
+test "editing one field keeps the line breaks of the others" {
+    let first = param("a", "1\n2")
+    let e = RequestEditor.open(vectra.SavedRequest {
+        url: "http://a.test/", params: [first.clone(), param("b", "3")], headers: [param("X", "1")], body: .UrlEncoded { fields: [param("k", "a\nb"), param("l", "c\nd")] }
+    })
+    let field = e.body.fields.rows[1]
+    assert e.apply(.BodyFields(.Edit { row: field.id, column: .Value, change: typed_over(field.value, "new") }))
+    assert e.saved().body == .UrlEncoded { fields: [param("k", "a\nb"), param("l", "new")] }
+    type_url(mut e, "http://a.test/new?a=1 2&b=4")
+    assert e.saved().params == [first, param("b", "4")]
+}
+
+test "switches save only what the user changed" {
+    let e = RequestEditor.open(vectra.SavedRequest { settings: vectra.RequestSettings { follow_redirects: .Some(true) } })
+    assert e.apply(.ToggleRedirects) && e.apply(.ToggleVerify)
+    assert e.saved().settings == vectra.RequestSettings { follow_redirects: .Some(false), verify_tls: .Some(false) }
+    assert e.apply(.ToggleRedirects) && e.apply(.ToggleVerify)
+    assert e.saved().settings == vectra.RequestSettings { follow_redirects: .Some(true) }
+}
+
+test "a param with only a description stays in its place" {
+    let todo = vectra.Row { description: "todo" }
+    let about = vectra.Row { name: "a", value: "1", description: "about a" }
+    let e = RequestEditor.open(vectra.SavedRequest { url: "http://a.test/", params: [todo.clone(), about.clone()] })
+    assert e.url.value == "http://a.test/?a=1"
+    type_url(mut e, "http://a.test/new?a=1")
+    assert e.saved().params == [todo, about]
+}
+
+test "a query with empty parts is sent as it is typed" {
+    for url in ["http://a.test/?a&&b", "http://a.test/?", "http://a.test/?&a=1#f", "http://a.test/?a=1&"] {
+        let e = RequestEditor.new()
+        type_url(mut e, url)
+        let saved = e.saved()
+        assert saved.prepare(vectra.Variables {}, .NoAuth).request.url == url
+        assert RequestEditor.open(saved).saved() == saved
     }
 }

@@ -922,7 +922,8 @@ test "a tab with a body and no address asks" {
                 let d = open_driver()
                 open_demo(mut d)?
                 tell(mut d, .Editor(.PickBody(.Raw)))
-                tell(mut d, .Editor(.BodyText(typed_over(d.state.tabs.current().request.body.text, "a long body"))))
+                d.state.tabs.list[0].request.body.text.set_text("a long body")
+                d.state.tabs.list[0].edited = true
                 tell(mut d, .Tabs(.CloseActive))
                 assert d.state.library.dialog.is_some()
             }

@@ -17,6 +17,8 @@ pub struct Tab {
     pub exchange: Exchange = .Idle,
     /// The body of the latest response.
     pub viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    /// A cURL command as the URL field shows it, on one line, until `serve_clipboard` reads it with its line breaks.
+    priv pasted_curl: Option<str> = .None,
 }
 
 /// Whether closing the tab would lose something.
@@ -109,15 +111,12 @@ pub fn Tabs.rename_node(mut t: Tabs, node: NodeId, name: str) {
 
 pub fn Tabs.edit(mut t: Tabs, move msg: EditorMsg) { edit_tab(mut t.list[t.active], move msg) }
 
-/// Applies an edit. A cURL command in the URL field becomes the request that it describes.
+/// Applies an edit. A cURL command that is pasted into the URL field becomes the request that it describes.
 priv fn edit_tab(mut tab: Tab, move msg: EditorMsg) {
+    let pasted = if msg is .Url(change) { change.operation is .Paste } else { false }
     if !tab.request.apply(move msg) { return }
     tab.edited = true
-    let text = std.text.trim(tab.request.url.value)
-    if text.starts_with("curl ") && (try vectra.parse_curl(text)) is .Ok(import)
-        && (try import.request.body.to_str()).is_ok() {
-        tab.request = RequestEditor.open(vectra.SavedRequest.of(import.request))
-    }
+    if pasted { take_curl(mut tab, tab.request.url.value.clone()) }
 }
 
 /// Sends the active tab's request, unless it is empty or already being sent.
@@ -127,6 +126,10 @@ pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {},
 
 priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth) needs { Sender, std.sys.Clock } {
     if std.text.trim(tab.request.url.value).is_empty() || tab.exchange is .Sending { .. } { return }
+    if curl_problem(tab.request.url.value) is .Some(problem) {
+        tab.exchange = .Failed { problem }
+        return
+    }
     let prepared = tab.request.saved().prepare(variables, inherited)
     if problem_before_sending(prepared) is .Some(problem) {
         tab.exchange = .Failed { problem }

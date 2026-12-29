@@ -6,20 +6,12 @@ namespace vectra_app.viewer
 @derive(Copy, Eq, Show)
 pub enum Mode { Pretty, Raw }
 
-/// What a pressed mouse button is moving.
-@derive(Copy, Eq)
-priv enum Drag { Nothing, Text, Bar }
-
 pub enum Msg {
     Show(Mode),
     /// Copies the selection, or everything when nothing is selected.
     Copy,
     Input { event: ui.InputEvent, grid: Grid },
 }
-
-/// How the text was laid out when it was drawn. Input is judged by what was on the screen.
-@derive(Copy)
-struct Grid { cols: u64, cell: f32, gutter: f32 }
 
 /// The state of one viewer. Other packages reach it only through the functions here.
 pub struct Viewer {
@@ -32,24 +24,10 @@ pub struct Viewer {
     damaged: bool = false,
     error: Option<vectra.FormatError> = .None,
     mode: Mode = .Pretty,
-    /// A byte on the first visible row, so that the place survives a change of width.
-    top: u64 = 0,
-    /// How far the first row is scrolled out, in points.
-    shift: f32 = 0.0,
-    cursor: u64 = 0,
-    /// The other end of the selection.
-    anchor: u64 = 0,
-    drag: Drag = .Nothing,
-    focused: bool = false,
-    /// The height of the text area, known from the first input on. Until then the window's height is used.
-    height: f32 = 0.0,
+    pane: Pane = Pane {},
     copied: Option<str> = .None,
     copy_failed: bool = false,
 }
-
-/// The width of the scroll bar.
-priv const BAR: f32 = 10.0
-priv const MIN_THUMB: f32 = 24.0
 
 /// Replaces what is shown with `body`. Work on the one before it stops.
 pub fn Viewer.open(mut v: Viewer, move body: Vec<u8>, json: bool) needs { Preparer } {
@@ -97,7 +75,7 @@ pub fn Viewer.accept(mut v: Viewer, move prepared: Prepared) {
             match move result {
                 .Ok(document) => {
                     v.pretty = .Some(move document)
-                    if v.mode is .Pretty { v.to_start() }
+                    if v.mode is .Pretty { v.pane = v.pane.at_start() }
                 }
                 // Text that only looked like JSON has no mistake to report.
                 .Err(error) => if v.json || error is .TooLarge { v.error = .Some(move error) }
@@ -117,182 +95,29 @@ fn Viewer.document(v: Viewer) -> view Document from { v } {
     v.raw
 }
 
-fn Viewer.selection(v: Viewer) -> (u64, u64) { (std.num.min(v.cursor, v.anchor), std.num.max(v.cursor, v.anchor)) }
-
-priv fn Viewer.to_start(mut v: Viewer) {
-    v.top = 0
-    v.shift = 0.0
-    v.cursor = 0
-    v.anchor = 0
-}
-
 pub fn update(mut v: Viewer, move msg: Msg) {
     match move msg {
-        .Show(mode) => if v.mode != mode { v.mode = mode; v.to_start() }
+        .Show(mode) => if v.mode != mode { v.mode = mode; v.pane = v.pane.at_start() }
         .Copy => v.take_copy()
-        .Input { event, grid } => v.input(event, grid)
+        .Input { event, grid } => {
+            if event.kind is .Down { .. } { v.copy_failed = false }
+            if is_copy(event) { v.take_copy() } else {
+                // Taken out for a moment, because the document is read from the same value.
+                let pane = v.pane
+                pane.input(v.document(), event, grid)
+                v.pane = pane
+            }
+        }
     }
 }
 
 priv fn Viewer.take_copy(mut v: Viewer) {
-    let (from, to) = v.selection()
+    let (from, to) = v.pane.selection()
     let text = v.document().text
     v.copied = .Some(if from == to { text.clone() } else { text[from..to].clone() })
 }
 
-/// Whether the viewer uses this input. Anything else is left for the window, such as Tab.
-fn Viewer.wants(v: Viewer, event: ui.InputEvent) -> bool {
-    match event.kind {
-        .Down { button, .. } => button is .Left
-        .Move => !(v.drag is .Nothing)
-        .Up { .. } | .Cancel | .Wheel { .. } | .Focus | .Blur => true
-        .Key { key, .. } => match key {
-            .Up | .Down | .Left | .Right | .PageUp | .PageDown | .Home | .End => true
-            .Char { ch } => event.mods.cmd && (ch == 'a' || ch == 'c')
-            _ => false
-        }
-        _ => false
-    }
-}
-
-priv fn Viewer.input(mut v: Viewer, event: ui.InputEvent, grid: Grid) {
-    v.height = event.rect.h
-    match event.kind {
-        .Down { clicks, .. } => {
-            v.copy_failed = false
-            if event.x >= event.rect.w - BAR {
-                v.drag = .Bar
-                v.drag_bar(event.y, grid)
-            } else {
-                v.drag = .Text
-                v.press(event, clicks, grid)
-            }
-        }
-        .Move => match v.drag {
-            .Bar => v.drag_bar(event.y, grid)
-            .Text => { v.cursor = v.place(event.x, event.y, grid); v.reveal(grid) }
-            .Nothing => {}
-        }
-        .Up { .. } | .Cancel => v.drag = .Nothing
-        .Wheel { dy, .. } => v.scroll_by(dy, grid)
-        .Focus => v.focused = true
-        .Blur => v.focused = false
-        .Key { key, .. } => v.key(key, event.mods, grid)
-        _ => {}
-    }
-}
-
-/// One click places the cursor, two select a word, and three select the line. Shift moves the end of the selection.
-priv fn Viewer.press(mut v: Viewer, event: ui.InputEvent, clicks: u32, grid: Grid) {
-    let at = v.place(event.x, event.y, grid)
-    let doc = v.document()
-    let (from, to) = match clicks {
-        0 | 1 => (if event.mods.shift { v.anchor } else { at }, at)
-        2 => doc.word_at(at)
-        _ => { let line = doc.line_of(at); (doc.line_start(line), doc.line_end(line)) }
-    }
-    v.anchor = from
-    v.cursor = to
-}
-
-priv fn Viewer.key(mut v: Viewer, key: ui.KeyIn, mods: ui.Mods, grid: Grid) {
-    if key is .Char { ch } {
-        if ch == 'c' { v.take_copy() } else { v.anchor = 0; v.cursor = v.document().text.len() }
-        return
-    }
-    let doc = v.document()
-    let row = doc.row_of(v.cursor, grid.cols)
-    let page = std.num.max(v.rows(), 2) - 1
-    let to = match key {
-        .Left => doc.previous(v.cursor)
-        .Right => doc.next(v.cursor)
-        .Up => v.beside(row, doc.up(row, 1, grid.cols), grid)
-        .Down => v.beside(row, doc.down(row, 1, grid.cols), grid)
-        .PageUp => v.beside(row, doc.up(row, page, grid.cols), grid)
-        .PageDown => v.beside(row, doc.down(row, page, grid.cols), grid)
-        .Home => if mods.cmd { 0 } else { doc.line_start(row.line) }
-        .End => if mods.cmd { doc.text.len() } else { doc.line_end(row.line) }
-        _ => v.cursor
-    }
-    v.cursor = to
-    if !mods.shift { v.anchor = to }
-    v.reveal(grid)
-}
-
-/// The place in `to` that is above or below the cursor in `row`.
-priv fn Viewer.beside(v: Viewer, row: Row, to: Row, grid: Grid) -> u64 {
-    let doc = v.document()
-    let (from, _) = doc.row_bytes(row, grid.cols)
-    doc.at_col(to, doc.count_cells(from, std.num.max(v.cursor, from)).to_f32(), grid.cols)
-}
-
-/// How many whole rows fit.
-fn Viewer.rows(v: Viewer) -> u64 { std.num.max(std.f32.floor(v.height / vectra_app.CODE_LINE).to_u64(), 1) }
-
-/// The byte under a point of the text area.
-priv fn Viewer.place(v: Viewer, x: f32, y: f32, grid: Grid) -> u64 {
-    let doc = v.document()
-    let top = doc.row_of(v.top, grid.cols)
-    let down = std.f32.floor((y + v.shift) / vectra_app.CODE_LINE)
-    let row = if down < 0.0 { doc.up(top, (-down).to_u64(), grid.cols) } else { doc.down(top, down.to_u64(), grid.cols) }
-    doc.at_col(row, (x - grid.gutter) / grid.cell, grid.cols)
-}
-
-/// The first row when the end of the text is at the bottom.
-priv fn Viewer.last_top(v: Viewer, grid: Grid) -> Row {
-    let doc = v.document()
-    doc.up(doc.last_row(grid.cols), v.rows() - 1, grid.cols)
-}
-
-priv fn Viewer.scroll_to(mut v: Viewer, row: Row, shift: f32, grid: Grid) {
-    let last = v.last_top(grid)
-    let at_end = !row.is_before(last)
-    let (top, _) = v.document().row_bytes(if at_end { last } else { row }, grid.cols)
-    v.top = top
-    v.shift = if at_end { 0.0 } else { shift }
-}
-
-priv fn Viewer.scroll_by(mut v: Viewer, points: f32, grid: Grid) {
-    let doc = v.document()
-    let top = doc.row_of(v.top, grid.cols)
-    let to = v.shift + points
-    let rows = std.f32.floor(to / vectra_app.CODE_LINE)
-    let shift = to - rows * vectra_app.CODE_LINE
-    if rows < 0.0 {
-        let up = (-rows).to_u64()
-        let row = doc.up(top, up, grid.cols)
-        // Above the first row there is nothing to scroll into.
-        v.scroll_to(row, if doc.down(row, up, grid.cols) == top { shift } else { 0.0 }, grid)
-    } else {
-        v.scroll_to(doc.down(top, rows.to_u64(), grid.cols), shift, grid)
-    }
-}
-
-/// Scrolls just far enough to show the cursor.
-priv fn Viewer.reveal(mut v: Viewer, grid: Grid) {
-    let doc = v.document()
-    let row = doc.row_of(v.cursor, grid.cols)
-    let top = doc.row_of(v.top, grid.cols)
-    if row.is_before(top) || row == top { v.scroll_to(row, 0.0, grid); return }
-    let lowest = doc.up(row, v.rows() - 1, grid.cols)
-    if top.is_before(lowest) { v.scroll_to(lowest, 0.0, grid) }
-}
-
-/// Where the scroll bar's thumb is and how tall. `.None` means that everything fits.
-fn Viewer.thumb(v: Viewer, height: f32, grid: Grid) -> Option<(f32, f32)> {
-    let doc = v.document()
-    let rows = std.num.max(std.f32.floor(height / vectra_app.CODE_LINE).to_u64(), 1)
-    let (last, _) = doc.row_bytes(doc.up(doc.last_row(grid.cols), rows - 1, grid.cols), grid.cols)
-    if last == 0 { return .None }
-    let size = std.num.max(height * (doc.text.len() - last).to_f32() / doc.text.len().to_f32(), MIN_THUMB)
-    .Some(((height - size) * std.num.min(v.top.to_f32() / last.to_f32(), 1.0), size))
-}
-
-/// Puts the middle of the thumb at `y`.
-priv fn Viewer.drag_bar(mut v: Viewer, y: f32, grid: Grid) {
-    let .Some((_, size)) = v.thumb(v.height, grid) else { return }
-    let part = ui.clamp01((y - size / 2.0) / std.num.max(v.height - size, 1.0))
-    let (last, _) = v.document().row_bytes(v.last_top(grid), grid.cols)
-    let row = v.document().row_of((last.to_f64() * part.to_f64()).to_u64(), grid.cols)
-    v.scroll_to(row, 0.0, grid)
+/// Whether this input is Ctrl+C, or Cmd+C on macOS.
+fn is_copy(event: ui.InputEvent) -> bool {
+    event.kind is .Key { key, .. } && key == ui.KeyIn.Char { ch: 'c' } && event.mods == ui.Mods { cmd: true }
 }

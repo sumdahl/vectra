@@ -8,6 +8,8 @@ priv const RAIL_WIDTH: f32 = 96.0
 priv const SIDEBAR_MIN: f32 = 200.0
 priv const SIDEBAR_MAX: f32 = 480.0
 priv const REQUEST_MIN: f32 = 96.0
+/// The height that the request area leaves for the response.
+priv const RESPONSE_MIN: f32 = 120.0
 /// How thick a divider is.
 priv const DIVIDER: f32 = 5.0
 /// How far an arrow key moves a divider.
@@ -54,7 +56,7 @@ pub struct State {
     pub home: str = "",
     pub sidebar: bool = true,
     pub sidebar_width: f32 = 260.0,
-    pub request_height: f32 = 260.0,
+    pub request_height: f32 = 320.0,
     /// The time now, updated while a send is running.
     pub now: u64 = 0,
     /// Whether a `Look` is on its way, so that there is never more than one.
@@ -82,22 +84,24 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
             v.col("workspace", ui.Box { h: .Fill }) { mut v =>
                 if s.library.settings is .Some(settings) {
-                if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
-                v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, mut v) }
-                return
-            }
-            v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+                    if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                    v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, mut v) }
+                    return
+                }
+                v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
                     v.scope("tabs", |move m| .Tabs(move m)) { mut v => draw_tabs(s.tabs, workspace - ENVIRONMENT_WIDTH, s.look.theme, mut v) }
                     v.scope("library", |move m| .Library(move m)) { mut v => draw_environment(s.library, s.look, mut v) }
                 }
                 if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
                 let tab = s.tabs.current()
+                let tallest = v.height() - TAB_BAR_HEIGHT - DIVIDER - RESPONSE_MIN
+                let request_height = std.f32.min(s.request_height, tallest)
                 v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
-                    v.col("request_area", ui.Box { h: .Fixed { pt: s.request_height } }) { mut v =>
+                    v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
                         request_line(tab, s.look, mut v)
-                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, mut v) }
+                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v) }
                     }
-                    divider(mut v, "request_edge", false, s.request_height, s.look.theme, |e, at| .RequestHeight(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }))
+                    divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
                     response_area(tab, s, mut v)
                 }
             }
