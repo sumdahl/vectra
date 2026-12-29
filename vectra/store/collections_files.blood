@@ -263,6 +263,9 @@ priv fn save_files(
         let now = held_now(root, paths[i])?
         let expected: Option<[u8; 32]> = match known { .Some(k) => .Some(on_disk.files[k].held), .None => .None }
         // An earlier try that failed half way can have written it already.
+        if now != expected && now != .Some(new) && known is .None && i < out.bodies.len() {
+            fail problem(paths[i], .Refused { message: "Another file has the name that this example needs. If no request uses it, a crash left it: delete it and save again" })
+        }
         if now != expected && now != .Some(new) { fail problem(paths[i], .ChangedOutside) }
         changed.push(i)
     }

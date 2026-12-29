@@ -163,3 +163,19 @@ test "an example's body isn't read or written through a symbolic link" {
         assert std.sys.Fs.read_text("$top/private")? == "private"
     }
 }
+
+test "a body file that a crash left behind is named with what to do about it" {
+    provide { std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
+        std.sys.Fs.make_dir_all("/work")?
+        let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Shop" } }
+        vectra.Collections.save_collection("/work", mut saved)?
+        std.sys.Fs.write("/work/collections/Shop/Get - a.example.bin", b"left".to_vec())?
+        saved.collection.items = [.Request(vectra.SavedRequest { name: "Get", examples: [vectra.Example { name: "a", body: .Binary { bytes: [0xff] } }] })]
+        let error = (try vectra.Collections.save_collection("/work", mut saved)).err()
+        assert error is .Some(e) && e.path == "collections/Shop/Get - a.example.bin" && e.reason is .Refused { message } && message.contains("delete it")
+        assert std.sys.Fs.read("/work/collections/Shop/Get - a.example.bin")? == b"left".to_vec()
+        std.sys.Fs.remove("/work/collections/Shop/Get - a.example.bin")?
+        vectra.Collections.save_collection("/work", mut saved)?
+        assert vectra.Collections.load("/work")?.collections[0].collection == saved.collection
+    }
+}
