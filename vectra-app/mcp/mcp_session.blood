@@ -1,0 +1,201 @@
+/// A tab's MCP work. It is a call like one of gRPC, so `CallSession` has its state and its messages. This has what only MCP needs.
+namespace vectra_app
+
+/// What a server answered.
+pub struct McpShown {
+    /// What it was, such as `7 tools, 3 prompts`. Empty for the answer of a call.
+    pub title: str = "",
+    pub failed: bool = false,
+    pub blocks: Vec<vectra.mcp.Block> = [],
+    /// The blocks as rows, the first at the top, when there is more than one.
+    pub parts: SocketLog = SocketLog {},
+    /// What the user should know about it.
+    pub notes: Vec<str> = [],
+    pub time: std.time.Duration,
+}
+
+/// The server of an MCP request, or why it can't be reached.
+priv fn mcp_target(saved: vectra.SavedRequest, variables: vectra.Variables, inherited: vectra.Auth, mask: vectra.SecretMask) -> (McpTarget, str) fails { Problem } {
+    if curl_problem(saved.url) is .Some(problem) { fail problem.clone() }
+    let prepared = saved.prepare_call(variables, inherited)
+    if problem_before_sending(prepared) is .Some(problem) { fail problem.clone() }
+    let request = prepared.request
+    let url = request.url.lower()
+    if !url.starts_with("http://") && !url.starts_with("https://") { fail Problem { title: "The server needs http:// or https://", help: "An example is http://localhost:8000/mcp." } }
+    let arguments = (try request.body.to_str()).ok() ?? "";
+    (McpTarget { request: vectra.Request { method: "POST", body: [], ..request }, written: std.text.trim(saved.url), mask: mask.clone() }, arguments)
+}
+
+/// Starts what the user asked of a tab with an MCP request: to connect and list, or a call.
+fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, allowed: [vectra.AllowedSecret], mask: vectra.SecretMask, now: u64) {
+    let sure = std.mem.replace(mut tab.call.sure, false)
+    tab.call.forget_wishes()
+    tab.exchange = .Idle
+    tab.response = ResponseView {}
+    tab.socket.hide()
+    let saved = tab.request.saved()
+    let .Mcp { kind, name: typed, .. } = saved.body else { return }
+    // To connect, it doesn't matter what is missing in the call.
+    let name = if listing { vectra.FilledText { text: "" } } else { variables.fill(std.text.trim(typed)) }
+    if listing { saved.body = .Mcp { kind, name: "", arguments: "" } }
+    if name.problems.len() > 0 {
+        tab.call.link = .Failed { problem: variable_problem(name.problems[0]) }
+        return
+    }
+    if !listing && name.text.is_empty() {
+        tab.call.link = .Failed { problem: Problem { title: "No ${kind_word(kind)} is picked", help: "Press Connect and pick one from the list, or type its name." } }
+        return
+    }
+    match try mcp_target(saved, variables, inherited, mask) {
+        .Err(problem) => tab.call.link = .Failed { problem }
+        .Ok((target, arguments)) => {
+            target.request.certificates.files = files.clone()
+            tab.call.listing = listing
+            let asked = secrets_of_call(saved, variables, inherited, allowed, name)
+            if !asked.is_empty() {
+                tab.call.link = .AskingSecrets { secrets: asked, fetching: listing }
+                return
+            }
+            // `Transport` asks again, also for a redirect, so it has to know both.
+            let sent = target.clone()
+            sent.request.secrets.append_cloned(name.secrets)
+            sent.request.allowed = allowed.to_vec()
+            // Also one that was typed and isn't saved yet.
+            sent.mask.add(sent.request.secrets)
+            let m = tab.request.body.mcp
+            let link = if m.knows(target.key()) && m.server is .Some(s) { Option<vectra.mcp.Link>.Some(s.link.clone()) } else { Option<vectra.mcp.Link>.None }
+            let call = McpCall { kind, name: name.text.clone(), arguments, offer: m.offer_for(target.key(), name.text) }
+            tab.call.mcp_to = .Some(sent.clone())
+            tab.call.order = .Some(.Mcp(if listing { .List { target: sent } } else { .Call { target: sent, link, call, sure } }))
+            tab.call.link = .Calling { started: now }
+        }
+    }
+}
+
+/// Connects the active tab to its server, and asks what there is.
+fn Tabs.connect_mcp(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, mask: vectra.SecretMask, allowed: Vec<vectra.AllowedSecret>, now: u64) {
+    if t.current().request.is_mcp() && t.current().can_send() { ask_mcp(mut t.list[t.active], true, variables, inherited, files, allowed, mask, now) }
+}
+
+/// Takes what a worker told. The work is over, except after `Linked`.
+fn take_mcp_news(mut tab: Tab, move news: McpNews) needs { vectra_app.viewer.Preparer } {
+    match move news {
+        .Linked { link } => if tab.call.mcp_to is .Some(to) { tab.request.body.mcp.take_link(to, link) }
+        .Listed { link, offers, time } => {
+            let title = "${counted_word(offers, .Tool)}, ${counted_word(offers, .Prompt)}, ${counted_word(offers, .Resource)}"
+            if tab.call.mcp_to is .Some(to) { tab.request.body.mcp.take_link(to, link) }
+            tab.request.body.mcp.take_offers(move offers)
+            tab.show_mcp(McpShown { title, time })
+        }
+        .Unfit { reasons } => tab.call.link = .Unfit { reasons }
+        .Answered { answer, time } => {
+            let shown = McpShown { failed: answer.failed, blocks: answer.blocks.clone(), time }
+            if answer.left_out > 0 { shown.notes.push("${answer.left_out} more parts aren't shown") }
+            if !answer.misfits.is_empty() { shown.notes.push("The structured result doesn't fit the tool's own schema: ${std.text.join(answer.misfits, "; ")}") }
+            if shown.blocks.len() > 1 {
+                for i in 0..shown.blocks.len() {
+                    // The list has the newest at the top, so the first goes in last.
+                    let b = shown.blocks[shown.blocks.len() - 1 - i]
+                    let start = std.text.from_utf8_lossy(b.body.view_of()[0..std.num.min(b.body.len(), 1_000)])
+                    let text = if b.kind.starts_with("text/") || b.kind == "application/json" { start } else { "${b.kind}, ${size_text(b.body.len())}" }
+                    shown.parts.add([LogEntry { n: 0, kind: .Note, at: "", size: b.body.len(), message: .Text { text }, event: .Some(EventName { kind: b.label.clone(), id: "" }) }])
+                }
+                let _ = shown.parts.pick(0)
+            }
+            tab.show_mcp(move shown)
+        }
+        .Left => ()
+    }
+}
+
+priv fn counted_word(offers: vectra.mcp.Offers, kind: vectra.McpKind) -> str {
+    let n = offers.all.count({ o => o.kind == kind })
+    "${n} ${kind_word(kind)}${if n == 1 { "" } else { "s" }}"
+}
+
+priv fn Tab.show_mcp(mut tab: Tab, move shown: McpShown) needs { vectra_app.viewer.Preparer } {
+    begin_log(mut tab)
+    tab.call.link = .Answered
+    tab.call.part = if shown.blocks.is_empty() { .Messages } else { .Answer }
+    tab.call.mcp = .Some(move shown)
+    tab.open_shown()
+}
+
+/// Puts what is picked into the viewer: a part of the answer, or a message.
+fn Tab.open_shown(mut tab: Tab) needs { vectra_app.viewer.Preparer } {
+    if tab.call.part is .Answer && tab.call.mcp is .Some(m) {
+        let row = m.parts.picked_row() ?? 0
+        if row < m.blocks.len() { tab.viewer.open(m.blocks[row].body.clone(), m.blocks[row].kind) }
+        return
+    }
+    if tab.call.log.picked.is_some() { open_picked(mut tab) }
+}
+
+/// Draws an answer that has parts, and the messages that led to it.
+fn draw_mcp_answer(tab: Tab, m: McpShown, look: Look, width: f32, mut v: ui.View<Msg>) {
+    let c = tab.call
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    v.row("summary", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        if m.title.is_empty() {
+            v.scope("parts", |move m| .Call(move m)) { mut v =>
+                v.row("parts", ui.Box {}) { mut v =>
+                    ui.kit.tabs(mut v, "tabs", [with_count("Answer", m.blocks.len()), with_count("Messages", c.log.len() + c.log.dropped)], if c.part is .Answer { 0 } else { 1 }, .Pill, look.theme, |i| .Show(if i == 0 { .Answer } else { .Messages }))
+                }
+            }
+            ui.kit.badge(mut v, "status", if m.failed { "The tool failed" } else { "Done" }, if m.failed { .Danger } else { .Ok }, look.theme)
+        } else {
+            ui.kit.badge(mut v, "status", "Connected", .Ok, look.theme)
+            v.text("title", m.title, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+        }
+        v.describe_live_polite()
+        v.text("time", time_text(m.time), quiet)
+    }
+    for i in 0..m.notes.len() { v.col_ix(i, ui.Box {}) { mut v => v.text_box("note", one_line(m.notes[i]), .Fill, .Hug, v.style(ui.Style { color: .Some(p.warning), font: small_font() })) } }
+    if !(c.part is .Answer) {
+        draw_messages(tab, look, width, mut v)
+        return
+    }
+    if m.blocks.is_empty() {
+        v.text("nothing", "The answer is empty", v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+        return
+    }
+    if m.blocks.len() == 1 {
+        v.text_box("label", one_line("${m.blocks[0].label}  ${m.blocks[0].kind}"), .Fill, .Hug, quiet)
+        v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(tab.viewer, look, width, mut v) }
+        return
+    }
+    let half = std.f32.floor((width - SPACING_3) / 2.0)
+    v.row("blocks", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_log(m.parts, look, mut v, |move event| .Call(.Part { event: move event }), "Parts of the answer. Use the arrow keys to pick one.") }
+        v.col("picked", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v =>
+            v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(tab.viewer, look, half, mut v) }
+        }
+    }
+}
+
+/// Asks whether to send arguments that don't fit. The reasons have names from the user and the server, and no values.
+fn draw_unfit(reasons: [str], look: Look, mut v: ui.View<Msg>) {
+    v.scroll("unfit", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+        ui.kit.callout(mut v, "why", .Warn, "This doesn't fit what the server says it takes", "Nothing was sent. You can send it anyway, to see what the server does.", look.theme)
+        let ink = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: code_font(look.code_face) })
+        for i in 0..reasons.len() { v.col_ix(i, ui.Box {}) { mut v => v.text_box("reason", reasons[i], .Fill, .Hug, ink) } }
+        v.row("actions", ui.Box {}) { mut v => ui.kit.button(mut v, "anyway", "Send anyway", ui.kit.ButtonStyle { kind: .Primary }, look.theme, .SendAnyway) }
+    }
+}
+
+/// The part after the URL in the history, such as `#tool=greet`. A URL is written there without its own `#`.
+fn McpEditor.history_part(m: McpEditor, mask: vectra.SecretMask) -> str {
+    let name = std.text.trim(m.name.value)
+    "#${kind_word(m.kind)}=${if m.kind == .Resource { kept_url(name, mask) } else { mask.hide(name) }}"
+}
+
+/// The request of an entry in the history.
+fn mcp_from_history(url: str) -> vectra.SavedRequest {
+    let hash = url.find("#") ?? url.len()
+    let body: vectra.Body = .Mcp { kind: .Tool, name: "", arguments: "" }
+    for kind in MCP_KINDS {
+        if (try std.text.strip_prefix(url[hash..url.len()], "#${kind_word(kind)}=")).ok() is .Some(name) { body = .Mcp { kind, name: name.clone(), arguments: "" } }
+    }
+    vectra.SavedRequest { method: MCP, url: url[0..hash].clone(), body }
+}

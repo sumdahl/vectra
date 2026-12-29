@@ -58,6 +58,7 @@ pub fn CommandError.message(e: CommandError) -> str {
     match e {
         .BadInput { message } | .NotAllowed { message } => message.clone()
         .Incomplete { problem: .GrpcRequest } => GRPC_REFUSED.clone()
+        .Incomplete { problem: .McpRequest } => "this is an MCP request, which only Vectra's window can send"
         .Incomplete { problem } => "the request isn't complete: ${problem}"
         .NoResponse { error } => send_error_text(error)
     }

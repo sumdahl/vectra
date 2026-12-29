@@ -87,6 +87,23 @@ test "a damaged, huge or old history file is no problem" {
     }
 }
 
+test "a history that can't be read is kept beside the new one, and isn't replaced when it can't be moved" {
+    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/config/vectra")?
+        std.sys.Fs.write(HISTORY, b"{\"sent\": half")?
+        assert run_history(.Read).trouble is .Some(t) && t.reason.contains("${HISTORY}.damaged")
+        assert kept_urls(run_history(sent_now("a"))) == ["a"]
+        assert std.sys.Fs.read_text("${HISTORY}.damaged")? == "{\"sent\": half"
+        assert run_history(.Clear).trouble.is_none() && !std.sys.Fs.exists("${HISTORY}.damaged")?
+
+        // Nothing can take the name of a folder with a file in it.
+        std.sys.Fs.make_dir_all("${HISTORY}.damaged")?
+        std.sys.Fs.write("${HISTORY}.damaged/x", b"x")?
+        std.sys.Fs.write(HISTORY, b"half")?
+        for job in [HistoryJob.Read, sent_now("b")] { assert run_history(job).trouble.is_some() && std.sys.Fs.read_text(HISTORY)? == "half" }
+    }
+}
+
 test "the history has how each request went, and one entry can be removed" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/config/vectra")?

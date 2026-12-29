@@ -716,6 +716,75 @@ test "a gRPC request, its methods and its answers are drawn in both themes" {
     }
 }
 
+/// An MCP tab that knows a server, reached through prepared answers.
+priv fn with_mcp(name: str, arguments: str, kind: vectra.McpKind = .Tool) -> State needs { vectra.Transport, vectra.TransportControl } fails { vectra.mcp.CallError } {
+    let state = State {}
+    state.tabs.open_request(vectra.SavedRequest { method: MCP, url: "https://shop.example.com/mcp", body: .Mcp { kind, name: name.clone(), arguments: arguments.clone() } })
+    let tools = ["{\"name\":\"${n}\",\"description\":\"Works with the orders of the shop.\",\"inputSchema\":{\"type\":\"object\"}}" for n in ["cancel_order", "find_orders", "get_picture", "refund_order_and_tell_the_customer_about_it"]]
+    let answers = [
+        r#"{"supportedVersions":["2026-07-28"],"instructions":"Ask for an order before you change it.","capabilities":{"tools":{},"resources":{}},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"shop","version":"2.1"}}}"#
+        "{\"tools\":[${std.text.join(tools, ",")}]}", r#"{"resources":[{"uri":"shop://help","name":"Help"}]}"#, r#"{"resourceTemplates":[{"uriTemplate":"shop://orders/{id}","name":"One order"}]}"#
+    ]
+    for i in 0..answers.len() {
+        vectra.TransportControl.respond(vectra.Response { status: 200, headers: [vectra.Header { name: "Content-Type", value: "application/json" }], body: std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":${i + 1},\"result\":${answers[i]}}") })
+    }
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let target = McpTarget { request: vectra.Request { url: "https://shop.example.com/mcp" }, written: "", mask: vectra.SecretMask.of(vectra.Workspace {}) }
+    let client = vectra.mcp.Client.connect(target.request, 1, cancel, { _ => vectra.Watching.More })?
+    let offers = client.list(cancel, { _ => vectra.Watching.More })?
+    state.tabs.list[state.tabs.active].request.body.mcp.take_link(target, client.link)
+    state.tabs.list[state.tabs.active].request.body.mcp.take_offers(move offers)
+    state
+}
+
+@tag("screens")
+test "an MCP request, what its server offers and its answers are drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, vectra.Transport.Memory } { provide { vectra_app.viewer.Preparer.Threads } {
+        for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 1280.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32)] {
+            for name in ["listed", "parts", "failed", "messages", "calling", "unfit", "resource", "question", "new"] {
+                let state = if name == "new" { State {} } else if name == "resource" { with_mcp("shop://orders/{id}", "", .Resource)? } else { with_mcp("find_orders", "{\n  \"state\": \"PAID\"\n}")? }
+                let i = state.tabs.active
+                let text = vectra.mcp.Block { label: "Text", kind: "text/plain", body: std.bytes.of_str("There are 2 paid orders.") }
+                let data = vectra.mcp.Block { label: "Structured", kind: "application/json", body: std.bytes.of_str("{\"orders\":[{\"id\":\"o-1\"},{\"id\":\"o-2\"}]}") }
+                let log: Vec<LogEntry> = []
+                for (sent, what, id) in [(true, "tools/call", "30000"), (false, "notifications/progress", ""), (false, "sampling/createMessage", "7"), (true, "error", "7"), (false, "result", "30000")] {
+                    let e = screen_entry(if sent { .Sent } else { .Received }, "{\"jsonrpc\": \"2.0\", \"method\": \"${what}\"}")
+                    e.event = .Some(EventName { kind: what.clone(), id: id.clone() })
+                    log.push(e)
+                }
+                match name {
+                    "listed" => {
+                        let m = state.tabs.list[i].request.body.mcp
+                        let .Some(server) = m.server.clone() else { return }
+                        let .Some(offers) = m.offers.clone() else { return }
+                        take_mcp_news(mut state.tabs.list[i], .Listed { link: server.link, offers, time: std.time.millis(84) })
+                    }
+                    "parts" | "messages" => take_mcp_news(mut state.tabs.list[i], .Answered { answer: vectra.mcp.Answer { blocks: [data.clone(), text.clone()], misfits: ["orders[0].total is missing"] }, time: std.time.millis(142) })
+                    "failed" => take_mcp_news(mut state.tabs.list[i], .Answered { answer: vectra.mcp.Answer { failed: true, blocks: [text.clone()] }, time: std.time.millis(142) })
+                    "calling" => {
+                        state.tabs.list[i].call.link = .Calling { started: 0 }
+                        state.tabs.list[i].call.current = true
+                    }
+                    "unfit" => state.tabs.list[i].call.link = .Unfit { reasons: ["state has to be a list", "page isn't known"] }
+                    "question" => { let _ = state.tabs.list[i].request.body.mcp.take_example("{}") }
+                    "new" => state.tabs.edit(.OpenMethods)
+                    _ => ()
+                }
+                state.tabs.list[i].call.log.add(move log)
+                if name == "messages" {
+                    state.tabs.list[i].call.part = .Messages
+                    let _ = state.tabs.list[i].call.log.pick(0)
+                }
+                let shown = if name == "messages" { state.tabs.list[i].call.log.picked_body().0 } else if name == "failed" { text.body.clone() } else { data.body.clone() }
+                state.tabs.list[i].viewer = vectra_app.viewer.Viewer.prepared(move shown, if name == "failed" { "text/plain" } else { "application/json" })
+                state.look.theme = theme
+                save_screen(move state, "mcp-${name}-${end}", w, 800.0)?
+            }
+        }
+    } }
+}
+
 @tag("screens")
 test "the end of an export is drawn" {
     provide { std.sys.Host, ui.WindowHost } {

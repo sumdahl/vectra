@@ -1,0 +1,371 @@
+/// A client of the Model Context Protocol over Streamable HTTP. JSON-RPC and the versions come from Blood's own packages, which have the
+/// protocol only for a server.
+///
+/// It speaks 2026-07-28, where each request stands alone, and 2025-11-25 and 2025-06-18, which have a session. Everything that a server says is
+/// untrusted: what it may ask is refused, and sizes and counts have limits.
+namespace vectra.mcp
+
+/// The largest message to accept, in bytes, as large as an event may be.
+pub const MAX_MESSAGE: u64 = 16_777_216
+
+/// How often a server may ask something during one request.
+priv const MAX_QUESTIONS: u64 = 100
+priv const MAX_SESSION_ID: u64 = 4_096
+/// How long the notice about a cancelled request, and the end of a session, may take.
+priv const LAST_WORDS_MS: i64 = 2_000
+
+priv const UNSUPPORTED_VERSION: i32 = -32022
+/// What only a server without sessions answers: a header that doesn't fit, a client that can't do enough, and an unknown version.
+priv const MODERN_ERRORS: [i32; 3] = [-32020, -32021, -32022]
+
+/// Headers that belong to the protocol.
+priv const OWN_HEADERS: [str; 7] = ["accept", "content-type", "content-length", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"]
+
+/// What is known about a server after connecting.
+@derive(std.Eq)
+pub struct Link {
+    pub version: mcp.Version,
+    /// Empty when there is none.
+    priv session: str = "",
+    /// How the server calls itself, with its version.
+    pub name: str = "",
+    pub instructions: str = "",
+    pub tools: bool = false,
+    pub prompts: bool = false,
+    pub resources: bool = false,
+    priv logs: bool = false,
+    /// Whether the server took part in choosing `version`.
+    priv agreed: bool = false,
+}
+
+pub fn Link.has_session(l: Link) -> bool { !l.session.is_empty() }
+
+@derive(std.Eq, std.Show)
+pub enum CallError {
+    Send { error: vectra.SendError },
+    /// Something answered, but not with MCP.
+    NotMcp { status: u16 },
+    /// The server refused the request.
+    Refused { code: i32, message: str },
+    Broken { reason: str },
+    /// The server knows only these versions of the protocol.
+    Versions { theirs: Vec<str> },
+    /// The server wants something from the user or a model first, such as `elicitation/create`.
+    NeedsInput { asks: Vec<str> },
+    /// A header with this name belongs to MCP itself.
+    Reserved { name: str },
+    /// The server doesn't know the session any more.
+    SessionOver,
+    /// It can't be sent like this.
+    BadArguments { reason: str },
+}
+
+/// What happens while a client works.
+pub enum News {
+    /// A message, as it went over the network. `what` is its method, `result` or `error`.
+    Moved { sent: bool, text: str, what: str, id: str },
+    Note { text: str },
+    /// Nothing new. It comes many times a second.
+    Quiet,
+}
+
+/// Works for one server. `base` has its address, the user's headers and the login.
+@derive(std.Eq)
+pub struct Client { priv base: vectra.Request, pub link: Link, priv next: i64 }
+
+/// Whether something can be sent with `base`.
+pub fn check_headers(base: vectra.Request) fails { CallError } {
+    for h in base.headers {
+        let name = h.name.lower()
+        if name.starts_with("mcp-param-") || OWN_HEADERS.any({ o => o == name }) { fail .Reserved { name: h.name.clone() } }
+    }
+}
+
+/// Goes on with a server that is known. No id from `first_id` on may have been used in its session.
+pub fn Client.resume(base: vectra.Request, link: Link, first_id: i64) -> Client { Client { base: base.clone(), link: link.clone(), next: first_id } }
+
+/// Finds out which version the server speaks, and what it has.
+pub fn Client.connect(base: vectra.Request, first_id: i64, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> Client needs { vectra.Transport } fails { CallError } {
+    check_headers(base)?
+    let c = Client.resume(base, Link { version: mcp.Version.latest() }, first_id)
+    match try c.ask("server/discover", "", "", [], cancel, tell) {
+        .Ok(result) => {
+            let value = object_of(result)?
+            let theirs = texts_at(value, "supportedVersions")
+            if theirs.contains(mcp.Version.latest().to_str()) {
+                c.link = link_of(mcp.Version.latest(), "", value, value.get_view("_meta"), "io.modelcontextprotocol/serverInfo")
+                return c
+            }
+            c.shake_hands(common_version(theirs)?, cancel, tell)?
+        }
+        .Err(.Unsupported { theirs }) => c.shake_hands(common_version(theirs)?, cancel, tell)?
+        .Err(e) => {
+            if !e.is_from_older() { fail e.plain() }
+            c.shake_hands(mcp.Version.latest_handshake(), cancel, tell)?
+        }
+    }
+    c
+}
+
+/// Whether only a server without the newest version answers like this. Such a server answers in many ways to what it doesn't know, so the
+/// specification says to take any refusal that isn't one of its own.
+priv fn AskError.is_from_older(e: AskError) -> bool {
+    match e {
+        .Call { error: .Refused { code, .. } } => !MODERN_ERRORS.any({ m => m == code })
+        // These are about the login, or come too early to say anything.
+        .Call { error: .NotMcp { status } } => status >= 400 && status < 500 && ![401u16, 403, 407, 429].any({ s => s == status })
+        _ => false
+    }
+}
+
+/// The newest version with a session that both know.
+priv fn common_version(theirs: Vec<str>) -> mcp.Version fails { CallError } {
+    let best: Option<mcp.Version> = .None
+    for text in theirs {
+        if mcp.Version.parse(text) is .Some(v) && v.era() is .Handshake && (if best is .Some(b) { v > b } else { true }) { best = .Some(v) }
+    }
+    best ?? fail .Versions { theirs: theirs.clone() }
+}
+
+/// Opens a session, as the versions before 2026-07-28 do.
+priv fn Client.shake_hands(mut c: Client, version: mcp.Version, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) needs { vectra.Transport } fails { CallError } {
+    // The version is agreed on here, so no header says it yet.
+    c.link = Link { version }
+    let hello = "\"protocolVersion\":${std.json.encode(version.to_str())},\"capabilities\":{},\"clientInfo\":${client_info()}"
+    let id = c.new_id()
+    let reply = c.exchange(jsonrpc.Id.int(id), "initialize", "{${hello}}", [], cancel, tell) catch { e => fail e.plain() }
+    let value = object_of(reply.result)?
+    let theirs = text_at(value, "protocolVersion")
+    let agreed = mcp.Version.parse(theirs) ?? fail .Versions { theirs: [theirs] }
+    if !(agreed.era() is .Handshake) { fail .Versions { theirs: [theirs] } }
+    let session = ""
+    for h in reply.headers { if std.text.eq_ignore_ascii_case(h.name, "Mcp-Session-Id") { session = h.value.clone() } }
+    if session.len() > MAX_SESSION_ID || std.bytes.of_str(session).any({ b => b < 0x21 || b > 0x7E }) { fail .Broken { reason: "The server gave a session id that can't be sent back." } }
+    c.link = link_of(agreed, session, value, value.get_view("serverInfo"), "")
+    c.notify("notifications/initialized", "{}", cancel, tell)?
+}
+
+/// `info` has the server's name, at `key` when that isn't empty.
+priv fn link_of(version: mcp.Version, session: str, value: std.json.Value, info: Option<view std.json.Value>, key: str) -> Link {
+    let name = ""
+    if info is .Some(i) {
+        let own = if key.is_empty() { Option<view std.json.Value>.Some(i) } else { i.get_view(key) }
+        if own is .Some(o) { name = std.text.trim("${text_at(o, "name")} ${text_at(o, "version")}") }
+    }
+    let can = value.get_view("capabilities")
+    Link {
+        version, session: session.clone(), name, instructions: text_at(value, "instructions")
+        tools: has(can, "tools"), prompts: has(can, "prompts"), resources: has(can, "resources"), logs: has(can, "logging"), agreed: true
+    }
+}
+
+priv fn has(can: Option<view std.json.Value>, key: str) -> bool { if can is .Some(c) { c.get_view(key) is .Some(.Object { .. }) } else { false } }
+
+priv fn client_info() -> str { "{\"name\":\"Vectra\",\"version\":${std.json.encode(vectra.VERSION)}}" }
+
+priv fn Client.new_id(mut c: Client) -> i64 {
+    c.next += 1
+    c.next - 1
+}
+
+/// Why a question has no result. Only connecting can do something about `Unsupported`.
+enum AskError { Call { error: CallError }, Unsupported { theirs: Vec<str> } }
+
+/// What came back for a request.
+priv struct Reply { result: str, headers: Vec<vectra.Header> }
+
+/// Asks the server, and gives the JSON of the result. `members` are the params without their braces, and `name` is what `Mcp-Name` says.
+fn Client.ask(mut c: Client, method: str, members: str, name: str, more: Vec<vectra.Header>, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> str needs { vectra.Transport } fails { AskError } {
+    let id = c.new_id()
+    let modern = c.link.version.era() is .Modern
+    let meta: Vec<str> = []
+    if method == "tools/call" { meta.push("\"progressToken\":${id}") }
+    let headers = more.clone()
+    if modern {
+        meta.push("\"io.modelcontextprotocol/protocolVersion\":${std.json.encode(c.link.version.to_str())}")
+        meta.push("\"io.modelcontextprotocol/clientCapabilities\":{}")
+        meta.push("\"io.modelcontextprotocol/clientInfo\":${client_info()}")
+        if method == "tools/call" && c.link.logs { meta.push("\"io.modelcontextprotocol/logLevel\":\"info\"") }
+        headers.push(vectra.Header { name: "Mcp-Method", value: method.clone() })
+        if !name.is_empty() { headers.push(vectra.Header { name: "Mcp-Name", value: header_text(name) }) }
+    }
+    let parts: Vec<str> = if members.is_empty() { [] } else { [members.clone()] }
+    if !meta.is_empty() { parts.push("\"_meta\":{${std.text.join(meta, ",")}}") }
+    let reply = c.exchange(jsonrpc.Id.int(id), method, "{${std.text.join(parts, ",")}}", headers, cancel, tell) catch { e => {
+        // Without a stream of its own, an older server has to be told. The newer ones see that the connection closes.
+        if e is .Call { error: .Send { error: .Cancelled | .TimedOut { .. } } } && !modern { c.say_cancelled(id, tell) }
+        fail e
+    } }
+    if modern { check_complete(reply.result) catch { error => fail .Call { error } } }
+    reply.result
+}
+
+/// A result can say that it isn't one yet.
+priv fn check_complete(result: str) fails { CallError } {
+    let value = object_of(result)?
+    let kind = text_at(value, "resultType")
+    if kind.is_empty() || kind == "complete" { return }
+    if kind != "input_required" { fail .Broken { reason: "The server gave a result of an unknown type." } }
+    let asks: Vec<str> = []
+    if value.get_view("inputRequests") is .Some(.Object { values, .. }) { for i in 0..std.num.min(values.len(), 20) { asks.push(text_at(values[i], "method")) } }
+    fail .NeedsInput { asks }
+}
+
+/// What a request heard so far.
+priv struct Hearing { id: jsonrpc.Id, answer: Option<jsonrpc.Response> = .None, broken: Option<str> = .None, questions: u64 = 0 }
+
+/// Sends one request in a POST of its own, and waits for its answer. Everything else that arrives is told.
+priv fn Client.exchange(c: Client, id: jsonrpc.Id, method: str, params: str, more: Vec<vectra.Header>, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> Reply needs { vectra.Transport } fails { AskError } {
+    let text = jsonrpc.encode_request(jsonrpc.Request { id: id.clone(), method: method.clone(), params: .Some(params.clone()) }) catch { e => fail .Call { error: .BadArguments { reason: e.message } } }
+    let _ = tell(.Moved { sent: true, text: text.clone(), what: method.clone(), id: id_text(id) })
+    let h = Hearing { id: id.clone() }
+    let limit = vectra.StreamLimit { events: .None, time: .Some(c.base.timeout), keep: 0 }
+    let result = try vectra.follow_events(c.request(text, more), limit, cancel) { news =>
+        match news {
+            .Began { .. } => .More
+            .Quiet => tell(.Quiet)
+            .Arrived { event } => c.hear(mut h, event.data, cancel, tell)
+        }
+    }
+    let followed = match move result { .Ok(f) => move f, .Err(error) => fail .Call { error: .Send { error } } }
+    let vectra.Followed { response, end, .. } = move followed
+    if response.status == 404 && c.link.has_session() { fail .Call { error: .SessionOver } }
+    if end.is_none() && !response.body.is_empty() && is_json(response.headers) {
+        let body = std.text.from_utf8_lossy(response.body)
+        let _ = c.hear(mut h, body, cancel, tell)
+    }
+    if h.answer is .Some(answer) {
+        match answer.outcome {
+            .Result { raw } if response.status < 400 => return Reply { result: raw.clone(), headers: response.headers.clone() }
+            .Error { error } => {
+                if error.code == UNSUPPORTED_VERSION && error.data is .Some(data) && (try std.json.Value.parse(data)).ok() is .Some(value) { fail .Unsupported { theirs: texts_at(value, "supported") } }
+                fail .Call { error: .Refused { code: error.code, message: error.message.clone() } }
+            }
+            _ => ()
+        }
+    }
+    let why: CallError = if response.status >= 400 { .NotMcp { status: response.status } }
+        else if h.broken is .Some(reason) { .Broken { reason: reason.clone() } }
+        else if end is .Some(.AtTime) { .Send { error: .TimedOut { phase: .Download } } }
+        else if end is .Some(.Failed { error }) { .Send { error: error.clone() } }
+        else if end.is_none() { .NotMcp { status: response.status } }
+        else { .Broken { reason: "The server ended its messages without an answer." } }
+    fail .Call { error: why }
+}
+
+/// Takes one message of the server. A question gets its answer at once.
+priv fn Client.hear(c: Client, mut h: Hearing, text: str, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> vectra.Watching needs { vectra.Transport } {
+    let message = match try jsonrpc.parse_message_bytes_with(std.bytes.of_str(text), jsonrpc.Options { max_payload_bytes: MAX_MESSAGE }) {
+        .Ok(m) => m
+        .Err(e) => {
+            let _ = tell(.Moved { sent: false, text: text.clone(), what: "?", id: "" })
+            h.broken = .Some("The server sent something that isn't a JSON-RPC message: ${e.message}")
+            return .Stop
+        }
+    }
+    let (what, id) = match message {
+        .Request { request } => (request.method.clone(), id_text(request.id))
+        .Notification { notification } => (notification.method.clone(), "")
+        .Response { response } => (if response.is_ok() { "result" } else { "error" }, id_text(response.id))
+    }
+    let wanted = tell(.Moved { sent: false, text: text.clone(), what, id })
+    match message {
+        .Response { response } => {
+            // An error can have no id when the server couldn't read the request.
+            if response.id != h.id && !(response.id.is_null() && response.is_err()) { return wanted }
+            h.answer = .Some(response.clone())
+            // What a server still says after its answer doesn't matter, and some never close the stream.
+            .Stop
+        }
+        .Notification { .. } => wanted
+        .Request { request } => {
+            h.questions += 1
+            if h.questions > MAX_QUESTIONS {
+                h.broken = .Some("The server asked more than ${MAX_QUESTIONS} questions during one request.")
+                return .Stop
+            }
+            c.answer(request, cancel, tell)
+            wanted
+        }
+    }
+}
+
+/// Refuses what a server asks, because Vectra says that it can do none of it. Only a `ping` gets a yes.
+priv fn Client.answer(c: Client, request: jsonrpc.Request, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) needs { vectra.Transport } {
+    if c.link.version.era() is .Modern {
+        let _ = tell(.Note { text: "A server can't ask like this in ${c.link.version.to_str()}. It gets no answer." })
+        return
+    }
+    let is_ping = request.method == "ping"
+    let answer = if is_ping { jsonrpc.Response { id: request.id.clone(), outcome: .Result { raw: "{}" } } }
+        else { jsonrpc.Response.err(request.id.clone(), jsonrpc.RpcError.new(jsonrpc.ERR_METHOD_NOT_FOUND, "Vectra doesn't support this")) }
+    let sent = if (try jsonrpc.encode_response(answer)).ok() is .Some(text) { (try c.post(text, if is_ping { "result" } else { "error" }, id_text(request.id), cancel, tell)).is_ok() } else { false }
+    if !sent { let _ = tell(.Note { text: "The answer couldn't be sent." }) }
+}
+
+priv fn Client.notify(c: Client, method: str, params: str, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) needs { vectra.Transport } fails { CallError } {
+    let text = jsonrpc.encode_notification(jsonrpc.Notification { method: method.clone(), params: .Some(params.clone()) }) catch { e => fail .Broken { reason: e.message } }
+    c.post(text, method, "", cancel, tell)?
+}
+
+/// Sends a message that has no answer.
+priv fn Client.post(c: Client, text: str, what: str, id: str, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) needs { vectra.Transport } fails { CallError } {
+    let _ = tell(.Moved { sent: true, text: text.clone(), what: what.clone(), id: id.clone() })
+    let response = vectra.Transport.send(c.request(text, []), cancel) catch { error => fail .Send { error } }
+    if response.status >= 400 { fail .NotMcp { status: response.status } }
+}
+
+/// The user's own cancel is over already, so this has one of its own.
+priv fn Client.say_cancelled(c: Client, id: i64, tell: |News| -> vectra.Watching) needs { vectra.Transport } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let quick = c.clone()
+    quick.base.timeout = std.time.millis(LAST_WORDS_MS)
+    if (try quick.notify("notifications/cancelled", "{\"requestId\":${id}}", cancel, tell)).is_err() { let _ = tell(.Note { text: "The server couldn't be told about the cancel." }) }
+}
+
+/// Ends the session, if there is one. A server may refuse that, and then forgets it by itself.
+pub fn Client.leave(c: Client, cancel: std.tasks.CancelSource) needs { vectra.Transport } {
+    if !c.link.has_session() { return }
+    let request = c.request("", [])
+    request.method = "DELETE"
+    request.timeout = std.time.millis(LAST_WORDS_MS)
+    let _ = (try vectra.Transport.send(request, cancel)).ok()
+}
+
+priv fn Client.request(c: Client, text: str, more: Vec<vectra.Header>) -> vectra.Request {
+    let r = c.base.clone()
+    r.method = "POST"
+    r.body = std.bytes.of_str(text)
+    r.max_body = MAX_MESSAGE
+    r.headers.push(vectra.Header { name: "Content-Type", value: "application/json" })
+    r.headers.push(vectra.Header { name: "Accept", value: "application/json, text/event-stream" })
+    if c.link.version.era() is .Modern || c.link.agreed { r.headers.push(vectra.Header { name: "MCP-Protocol-Version", value: c.link.version.to_str() }) }
+    if c.link.has_session() { r.headers.push(vectra.Header { name: "Mcp-Session-Id", value: c.link.session.clone() }) }
+    r.headers.append_cloned(more)
+    // Another host has no business with these.
+    r.credentials.push("Mcp-Session-Id")
+    for h in more { r.credentials.push(h.name.clone()) }
+    r
+}
+
+priv fn id_text(id: jsonrpc.Id) -> str { match id { .Int { value } => "${value}", .Str { value } => value.clone(), .Null => "" } }
+
+priv fn is_json(headers: [vectra.Header]) -> bool {
+    headers.any({ h => std.text.eq_ignore_ascii_case(h.name, "Content-Type") && std.text.eq_ignore_ascii_case(std.text.trim(h.value.split(";")[0]), "application/json") })
+}
+
+/// A result is always an object.
+priv fn object_of(text: str) -> std.json.Value fails { CallError } {
+    let value = std.json.Value.parse(text) catch { _ => fail .Broken { reason: "The server's result can't be read." } }
+    if !(value is .Object { .. }) { fail .Broken { reason: "The server's result isn't an object." } }
+    value
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(.Str { value }) { value.clone() } else { "" } }
+
+priv fn texts_at(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(all) { for i in 0..std.num.min(all.len(), 50) { if all.at_view(i) is .Some(.Str { value }) { out.push(value.clone()) } } }
+    out
+}

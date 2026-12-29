@@ -60,6 +60,9 @@ Every other address has all [`go-httpbin`](https://github.com/mccutchen/go-httpb
 | `/vectra/signed/aws` | Checks an AWS signature with the AWS SDK for Go. The access key is `AKIDVECTRA`, the secret key `aws/s3cret+key`, and the session token `session/t0ken+=` if there is one. Any region and service. Also a WebSocket, as the next two |
 | `/vectra/signed/jwt` | Checks a JWT with HS256, HS384 or HS512 and the secret `jwt s3cret ü`, after `Bearer` or in `?token=`. gRPC's `UnaryCall` needs one too when it gets the metadata `needs: jwt` |
 | `/vectra/signed/oauth1` | Checks an OAuth 1.0 signature. The consumer is `vectra app` with `c&s%ret`, and the token `t0ken/1` with `t&s ü`, or none |
+| `/vectra/mcp` | An MCP server of the official Go SDK, for every version. It has 7 tools, 3 prompts, 3 resources and a template, with 2 on each page. `/vectra/mcp/legacy` only knows the versions with a session, and `/vectra/mcp/modern` only `2026-07-28` |
+| `/vectra/mcp/running?name=x` | How many calls of the tool `slow` with this name are running |
+| `/vectra/mcp/asks` | An MCP server whose tool `ask` asks its client for a completion, and answers with what the client said |
 | `/vectra/seen/{name}` | Asks for a digest login each time. With `?to=URL` it redirects those that log in. `/vectra/seen/{name}/all` tells every `Authorization` and body it got |
 
 Run the tests with `go test ./...`.

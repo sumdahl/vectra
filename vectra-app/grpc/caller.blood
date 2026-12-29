@@ -1,4 +1,4 @@
-/// Calls gRPC servers and reads their schemas on threads of its own, so that the window never waits for the network, a file or a conversion.
+/// Calls gRPC and MCP servers and reads what they offer on threads of its own, so that the window never waits for the network, a file or a conversion.
 namespace vectra_app
 
 /// How many calls can go on at once. More wait in the queue.
@@ -36,6 +36,7 @@ pub enum CallWork {
     Example { schema: SchemaId, method: str },
     /// Without `loaded`, the schema of the method's service is read first.
     Call { target: CallTarget, loaded: Option<SchemaId>, method: str, message: str },
+    Mcp(McpWork),
 }
 
 pub struct CallAnswer {
@@ -47,7 +48,7 @@ pub struct CallAnswer {
     pub time: std.time.Duration,
 }
 
-/// What a piece of work told. A call can have many of the first three, and then one of the others, which end it.
+/// What a piece of work told. A call can have many of the first three, and then one of the others, which end it. Only `.Mcp(.Linked)` ends nothing.
 pub enum CallNews {
     /// The user can send more messages, until `finish`.
     Open,
@@ -58,6 +59,7 @@ pub enum CallNews {
     Loaded { schema: SchemaId, methods: Vec<vectra.grpc.Method> },
     Example { text: str },
     Answered { answer: CallAnswer },
+    Mcp(McpNews),
     AskingFiles { files: Vec<vectra.AskedFile> },
     Failed { problem: Problem },
 }
@@ -101,7 +103,7 @@ priv struct Wishes { n: u64, messages: Vec<str> = [], finish: bool = false }
 priv struct Talk { n: u64, zone: i64, open: bool = false, received: u64 = 0, waiting: Vec<Vec<u8>> = [] }
 
 /// Why a piece of work didn't get to its end.
-priv enum CallTrouble { Files { files: Vec<vectra.AskedFile> }, Problem { problem: Problem } }
+enum CallTrouble { Files { files: Vec<vectra.AskedFile> }, Problem { problem: Problem } }
 
 pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.Fs, std.sys.Clock } {
     let jobs: std.sync.Channel<CallJob> = std.sync.Channel.new<CallJob>(CALL_QUEUE)
@@ -180,6 +182,7 @@ priv fn do_call_work(job: CallJob, schemas: std.sync.Mutex<KeptSchemas>, news: s
     let cancel = job.cancel
     if cancel.is_cancelled() { fail trouble("Cancelled", "") }
     match job.work {
+        .Mcp(work) => do_mcp_work(job.n, work, cancel, news, backlog)?
         .Load { target } => {
             let schema = load_schema(target, "", cancel)?
             let methods = schema.methods.clone()

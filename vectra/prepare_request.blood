@@ -20,6 +20,8 @@ pub enum PrepareProblem {
     InvalidGraphQlVariables,
     /// It isn't an HTTP request. Only `prepare_call` makes it ready.
     GrpcRequest,
+    /// The same for an MCP request.
+    McpRequest,
     /// `Request` can't carry this setting yet.
     SettingNotUsed { setting: Setting },
 }
@@ -52,10 +54,10 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     finish_preparing(saved, move request, inherited, move preparing)
 }
 
-/// A gRPC request, ready to call: its server is the URL, its metadata the headers, and its message the body, as JSON.
+/// A gRPC or MCP request, ready to call: its server is the URL, its metadata the headers, and its message or arguments the body, as JSON.
 pub fn SavedRequest.prepare_call(saved: SavedRequest, variables: Variables, inherited: Auth) -> PreparedRequest {
     let prepared = saved.prepare(variables, inherited)
-    prepared.problems.retain({ p => !(p is .GrpcRequest) })
+    prepared.problems.retain({ p => !(p is .GrpcRequest || p is .McpRequest) })
     prepared
 }
 
@@ -277,6 +279,10 @@ priv fn prepare_text_body(body: Body, mut p: Preparing) -> (str, Vec<u8>) {
         .Grpc { message, .. } => {
             p.problems.push(.GrpcRequest)
             ("", std.bytes.of_str(p.fill(message)))
+        }
+        .Mcp { arguments, .. } => {
+            p.problems.push(.McpRequest)
+            ("", std.bytes.of_str(p.fill(arguments)))
         }
         .Raw { format, text } => {
             if text.is_empty() { return ("", []) }

@@ -6,7 +6,7 @@ priv const METHOD_WIDTH: f32 = 120.0
 /// The method and the URL. The caller puts Send beside it.
 fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
     let p = Palette.of(look.theme)
-    let label = if e.is_grpc() { "gRPC" } else if e.custom_method { "Custom" } else { e.method.value.clone() }
+    let label = if e.is_grpc() { "gRPC" } else if e.is_mcp() { MCP } else if e.custom_method { "Custom" } else { e.method.value.clone() }
     // A fixed height, so that the open menu lies over the page instead of pushing it down.
     v.col("method_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH }, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1 }) { mut v =>
         let button = v.style(ui.Style {
@@ -21,6 +21,7 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
             let options: Vec<str> = [m.clone() for m in METHODS]
             options.push("Custom...")
             options.push("gRPC")
+            options.push(MCP.clone())
             ui.kit.menu(mut v, "menu", options, look.theme, |i| .PickMethod { index: i })
         }
     }
@@ -31,7 +32,7 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
         }
     }
     v.row("url_box", ui.Box {}) { mut v =>
-        text_input(mut v, "url", if e.is_grpc() { "https:// and the server, or http:// without TLS" } else { "Enter a URL or paste a cURL command" }, e.url, look.theme, |move change| .Url(move change))
+        text_input(mut v, "url", if e.is_grpc() { "https:// and the server, or http:// without TLS" } else if e.is_mcp() { "Address of the server, such as https://example.com/mcp" } else { "Enter a URL or paste a cURL command" }, e.url, look.theme, |move change| .Url(move change))
         v.on_key(.Enter, ui.Mods {}, .Submit)
     }
 }
@@ -57,6 +58,12 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
     if e.section is .Body && e.is_grpc() {
         v.col("grpc", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
             v.scope("grpc", |move m| .Grpc(move m)) { mut v => draw_grpc(e.body.grpc, look, width - 2.0 * SPACING_3, mut v) }
+        }
+        return
+    }
+    if e.section is .Body && e.is_mcp() {
+        v.col("mcp", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+            v.scope("mcp", |move m| .Mcp(move m)) { mut v => draw_mcp(e.body.mcp, look, width - 2.0 * SPACING_3, mut v) }
         }
         return
     }
@@ -98,7 +105,7 @@ fn section_label(e: RequestEditor, section: Section) -> str {
         .Params => with_count("Params", e.path.filled().len() + [r.id for r in e.params.filled() if r.enabled].len())
         .Headers => counted(if e.is_grpc() { "Metadata" } else { "Headers" }, e.headers)
         .Authorization => if e.auth.kind is .Inherit || e.auth.kind is .NoAuth { "Authorization" } else { "Authorization •" }
-        .Body => if e.is_grpc() { "Message" } else if e.body.kind is .Empty { "Body" } else { "Body •" }
+        .Body => if e.is_grpc() { "Message" } else if e.is_mcp() { "Call" } else if e.body.kind is .Empty { "Body" } else { "Body •" }
         .Scripts => if is_unwritten(e.scripts.pre_request) && is_unwritten(e.scripts.post_response) { "Scripts" } else { "Scripts •" }
         .Settings => if e.verify_tls && e.follow_redirects && e.cookies && e.timeout.value.is_empty() { "Settings" } else { "Settings •" }
     }
@@ -113,6 +120,10 @@ priv fn counted(name: str, t: Table) -> str {
 priv fn generated_headers(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
     if e.is_grpc() {
         quiet(look, mut v, "generated", "Sent with the question for the methods too. The value of a name that ends in -bin has to be base64. The authorization is added when it is sent.")
+        return
+    }
+    if e.is_mcp() {
+        quiet(look, mut v, "generated", "Sent with every message to the server. MCP adds headers of its own, and the authorization is added when it is sent.")
         return
     }
     let lines: Vec<str> = []
@@ -280,7 +291,7 @@ priv fn draw_body(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
             quiet(look, mut v, "paths", PATH_HELP)
         }
         .UrlEncoded => v.scope("fields", |move m| .BodyFields(move m)) { mut v => draw_table(b.fields, "Field", look, mut v) }
-        .Raw | .GraphQl | .Grpc => {}
+        .Raw | .GraphQl | .Grpc | .Mcp => {}
     }
 }
 

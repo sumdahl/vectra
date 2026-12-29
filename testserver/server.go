@@ -132,6 +132,7 @@ func newHandler() http.Handler {
 	addOAuth(mux)
 	addEvents(mux)
 	addSigning(mux)
+	addMCP(mux)
 	addClients(mux)
 	mux.Handle("/", httpbin.New(
 		httpbin.WithMaxBodySize(maxJSONSize),

@@ -1,0 +1,33 @@
+/// A saved MCP request: its file, and that nothing sends it as an ordinary request.
+namespace vectra
+
+priv fn greet_request() -> SavedRequest {
+    SavedRequest {
+        name: "Greet", method: "MCP", url: "{{host}}/mcp", auth: .Bearer { token: "{{token}}" }
+        body: .Mcp { kind: .Tool, name: "greet", arguments: "{\"name\": \"{{who}}\"}" }
+    }
+}
+
+test "an MCP request is a readable file, and reads back the same" {
+    let text = write_request(greet_request())
+    assert text.contains("[body]\ntype = \"mcp\"\ntool = \"greet\"\narguments = ") && read_request("a.toml", text)? == greet_request()
+    let bodies: Vec<Body> = [.Mcp { kind: .Tool, name: "", arguments: "" }, .Mcp { kind: .Prompt, name: "review", arguments: "{}" }, .Mcp { kind: .Resource, name: "note:///a", arguments: "" }]
+    for body in bodies {
+        let saved = SavedRequest { name: "a", url: "b", body: body.clone() }
+        assert read_request("a.toml", write_request(saved))? == saved
+    }
+    let head = "url = \"a\"\n[body]\ntype = \"mcp\"\n"
+    assert (try read_request("a.toml", head)) == .Err(.InvalidField { path: "a.toml", field: "body" })
+    assert (try read_request("a.toml", "${head}tool = \"a\"\nprompt = \"b\"")) == .Err(.InvalidField { path: "a.toml", field: "body" })
+    // Nothing in a file can start a program.
+    assert (try read_request("a.toml", "${head}tool = \"a\"\ncommand = \"b\"")) == .Err(.UnknownField { path: "a.toml", field: "command" })
+}
+
+test "only prepare_call gives an MCP request without a problem, and it is never exported as another request" {
+    let variables = Variables { environment: [Variable { name: "host", value: "http://a.test" }, Variable { name: "token", value: "t", secret: true }, Variable { name: "who", value: "Ann", secret: true }] }
+    assert greet_request().prepare(variables, .NoAuth).problems == [.McpRequest]
+    let ready = greet_request().prepare_call(variables, .NoAuth)
+    assert ready.problems.is_empty() && ready.request.body == std.bytes.of_str("{\"name\": \"Ann\"}") && ready.request.url == "http://a.test/mcp"
+    assert ready.request.headers == [Header { name: "Authorization", value: "Bearer t" }] && ready.request.secrets.len() == 2
+    assert (try greet_request().prepare(variables, .NoAuth).to_code(.Curl)) is .Err(_)
+}

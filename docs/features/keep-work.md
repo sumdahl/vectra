@@ -48,7 +48,8 @@ From the URL it leaves out:
 Each send has a number, so that a result is never written on another one with the same URL. The same request sent twice in a row is listed once, with the result of the last one.
 A send whose tab was closed before the answer has no result. Neither do entries from before this version.
 
-It has the last 1,000 sends of the last 30 days, and no URL above 8 KB. All windows share it.
+It has the last 1,000 sends of the last 30 days, and no URL above 8 KB. All windows share it. A file that can't be read becomes `history.json.damaged`, and a new one starts.
+When it can't be moved, nothing is written. **Clear** removes both.
 
 **What it can miss:** a secret in the path, such as a webhook address, or in a param with a harmless name, when it isn't a secret variable.
 Make it a secret variable, or turn history off. Turning it off keeps what is there. **Clear** removes that.
@@ -87,7 +88,6 @@ Not checked: the steps above by hand, a loss of power, a real export of globals 
 - On Windows, the files have the rights of their folder.
 - More than 16 windows at once: the others can't keep their tabs, and say so.
 - The limits of the history can't be changed. DESIGN.md asks for that.
-- A history file that is damaged or can't be read starts empty, and the next send replaces it.
 - WebSocket connections are in the history as `GET`.
 - Nothing shows which value of a variable wins.
 

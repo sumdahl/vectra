@@ -72,6 +72,12 @@ priv fn write_body(mut out: str, body: Body) {
             write_field(mut out, "query", query)
             write_optional_field(mut out, "variables", variables)
         }
+        .Mcp { kind, name, arguments } => {
+            write_field(mut out, "type", "mcp")
+            // Which of the three it is has to be there, also without a name.
+            write_field(mut out, match kind { .Tool => "tool", .Prompt => "prompt", .Resource => "resource" }, name)
+            if !arguments.is_empty() && kind != .Resource { write_field(mut out, "arguments", arguments) }
+        }
         .Grpc { method, message, schema } => {
             write_field(mut out, "type", "grpc")
             write_field(mut out, "method", method)
@@ -128,11 +134,21 @@ priv fn take_body(mut f: Fields) -> Body fails { CollectionError } {
         "form" => .Form { fields: take_form_fields(mut t)? }
         "file" => .File { path: t.take_text("path")? ?? "" }
         "graphql" => .GraphQl { query: t.take_text("query")? ?? "", variables: t.take_text("variables")? ?? "" }
+        "mcp" => take_mcp(mut t)?
         "grpc" => .Grpc { method: t.take_text("method")? ?? "", message: t.take_text("message")? ?? "", schema: take_grpc_schema(mut t)? }
         _ => fail t.invalid("body.type")
     }
     t.finish()?
     body
+}
+
+priv fn take_mcp(mut t: Fields) -> Body fails { CollectionError } {
+    match (t.take_text("tool")?, t.take_text("prompt")?, t.take_text("resource")?) {
+        (.Some(name), .None, .None) => .Mcp { kind: .Tool, name, arguments: t.take_text("arguments")? ?? "" }
+        (.None, .Some(name), .None) => .Mcp { kind: .Prompt, name, arguments: t.take_text("arguments")? ?? "" }
+        (.None, .None, .Some(name)) => .Mcp { kind: .Resource, name, arguments: "" }
+        _ => fail t.invalid("body")
+    }
 }
 
 priv fn take_grpc_schema(mut t: Fields) -> GrpcSchema fails { CollectionError } {

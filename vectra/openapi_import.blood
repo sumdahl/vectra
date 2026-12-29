@@ -19,7 +19,7 @@ priv const EXAMPLE_LEVELS: u64 = 12
 priv const METHODS: [str; 9] = ["get", "post", "put", "patch", "delete", "head", "options", "trace", "query"]
 
 /// What the import still may do, and what it left out.
-priv struct Work { left: u64 = OPENAPI_WORK, place: str = "", notes: Vec<ImportNote> = [], unlisted: u64 = 0, variables: Vec<Variable> = [] }
+struct Work { left: u64 = OPENAPI_WORK, place: str = "", notes: Vec<ImportNote> = [], unlisted: u64 = 0, variables: Vec<Variable> = [] }
 
 /// Whether there is work left for this.
 fn Work.spend(mut w: Work, cost: u64) -> bool {
@@ -416,7 +416,7 @@ priv fn example_of(root: std.json.Value, schema: std.json.Value, inside: Vec<str
             "uuid" => "\"3fa85f64-5717-4562-b3fc-2c963f66afa6\""
             "email" => "\"user@example.com\""
             "uri" | "url" => "\"https://example.com\""
-            _ => "\"string\""
+            _ => if number_at(s, "maxLength") is .Some(most) && most >= 0.0 && most < 6.0 { std.json.encode("string"[0..most.to_u64()]) } else { "\"string\"" }
         }
         "integer" | "number" => if s.get_view("minimum") is .Some(least) && least is .Number { kept_example(least, mut w) ?? "0" } else { "0" }
         "boolean" => "true"

@@ -203,6 +203,7 @@ pub fn ScriptedRequest.send_watched(item: ScriptedRequest, changes: [VariableCha
 priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) needs { Transport, ScriptEngine } fails { CommandError } {
     // Before any script runs, because one could send something of its own.
     if item.saved.body is .Grpc { .. } { fail .Incomplete { problem: .GrpcRequest } }
+    if item.saved.body is .Mcp { .. } { fail .Incomplete { problem: .McpRequest } }
     let scripts = [s.clone() for s in item.around.scripts]
     scripts.push(item.saved.scripts.clone())
     if policy.scripts != .Trusted && scripts.any({ s => !s.is_empty() }) {

@@ -171,6 +171,7 @@ fn problem_with(problem: vectra.PrepareProblem) -> Option<Problem> {
         })
         .InvalidGraphQlVariables => .Some(Problem { title: "The GraphQL variables aren't a JSON object", help: "Below the variables in the Body tab it says where the mistake is. An example is {\"id\": 1}." })
         .GrpcRequest => .Some(Problem { title: "This is a gRPC request", help: "Open it in a tab to call it." })
+        .McpRequest => .Some(Problem { title: "This is an MCP request", help: "Open it in a tab to call it." })
         .SettingNotUsed { .. } => .None
     }
 }

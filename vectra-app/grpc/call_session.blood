@@ -1,4 +1,4 @@
-/// A tab's gRPC call: how it goes, and the answer. The workers do it, and `Tabs.serve_calls` is the only one that talks to them.
+/// A tab's gRPC call, or its MCP work, which `mcp_session.blood` adds to: how it goes, and the answer. The workers do it, and `Tabs.serve_calls` is the only one that talks to them.
 namespace vectra_app
 
 pub enum CallLink {
@@ -10,12 +10,14 @@ pub enum CallLink {
     AskingFiles { files: Vec<vectra.AskedFile>, fetching: bool },
     /// The same for secrets and the hosts that would get them.
     AskingSecrets { secrets: Vec<vectra.AskedSecret>, fetching: bool },
+    /// The arguments for an MCP tool don't fit, for these reasons. The user can send them anyway.
+    Unfit { reasons: Vec<str> },
     Failed { problem: Problem },
     Cancelled { after: std.time.Duration },
 }
 
 @derive(Copy, Eq, Show)
-pub enum CallPart { Messages, Metadata }
+pub enum CallPart { Messages, Metadata, Answer }
 
 /// What the server said, besides its messages.
 pub struct CallSummary { pub status: u64, pub message: str, pub count: u64, pub time: std.time.Duration, pub metadata_count: u64 }
@@ -23,6 +25,8 @@ pub struct CallSummary { pub status: u64, pub message: str, pub count: u64, pub 
 pub enum CallMsg {
     Log { event: ui.InputEvent },
     Show(CallPart),
+    /// The same as `Log`, for the parts of an MCP answer.
+    Part { event: ui.InputEvent },
     /// Sends the message in the request's editor, in a call that is open.
     Say,
     /// Tells the server that no message follows.
@@ -49,11 +53,18 @@ pub struct CallSession {
     pub asked: Vec<vectra.AskedSecret> = [],
     pub part: CallPart = .Messages,
     pub metadata: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    /// The latest answer of an MCP server, in the place of `answer`.
+    pub mcp: Option<McpShown> = .None,
+    /// Where the MCP work goes, and whether to send what doesn't fit.
+    mcp_to: Option<McpTarget> = .None,
+    sure: bool = false,
+    /// Whether that work only connects and lists.
+    listing: bool = false,
     /// The server that the call goes to.
     priv to: str = "",
     /// Whether no worker is free for the call yet.
     priv waits: bool = false,
-    priv order: Option<CallWork> = .None,
+    order: Option<CallWork> = .None,
     priv id: Option<CallId> = .None,
     /// What to send in the open call, and whether to finish, until `Tabs.serve_calls`.
     priv to_say: Vec<str> = [],
@@ -93,14 +104,19 @@ priv fn secrets_of_call(saved: vectra.SavedRequest, variables: vectra.Variables,
     secrets_to_ask(request)
 }
 
+/// Makes the session ready for the next call. The answer stays until that brings something.
+fn CallSession.forget_wishes(mut c: CallSession) {
+    c.current = false
+    c.speaking = .Closed
+    c.problem = .None
+    c.asked = []
+    c.to_say = []
+    c.to_finish = false
+}
+
 /// Starts the call of a tab.
 priv fn call_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, allowed: [vectra.AllowedSecret], mask: vectra.SecretMask, now: u64) {
-    tab.call.current = false
-    tab.call.speaking = .Closed
-    tab.call.problem = .None
-    tab.call.asked = []
-    tab.call.to_say = []
-    tab.call.to_finish = false
+    tab.call.forget_wishes()
     tab.exchange = .Idle
     tab.response = ResponseView {}
     tab.socket.hide()
@@ -172,7 +188,7 @@ fn Tabs.cancel_call(mut t: Tabs, now: u64) {
 
 /// The work of a tab that is closed.
 fn Tab.unfinished_calls(tab: Tab) -> Vec<CallId> {
-    [id for one in [tab.call.id, tab.request.body.grpc.fetching, tab.request.body.grpc.asking_example] if one is .Some(id)]
+    [id for one in [tab.call.id, tab.request.body.grpc.fetching, tab.request.body.grpc.asking_example, tab.request.body.mcp.asking_example] if one is .Some(id)]
 }
 
 /// Gives the workers what the tabs asked for, and takes what they did. Returns whether there is something new to draw.
@@ -181,6 +197,8 @@ fn Tabs.serve_calls(mut t: Tabs) -> bool needs { Caller, vectra_app.viewer.Prepa
     t.ended_calls.clear()
     let changed = false
     for tab in mut t.list { if start_calls(mut tab) { changed = true } }
+    // Nobody waits for these.
+    for work in std.mem.replace(mut t.last_calls, []) { let _ = Caller.start(work) }
     let loaded = false
     // Messages of one call that follow each other go into its log together, which is much quicker.
     let moved: Vec<LogEntry> = []
@@ -233,6 +251,7 @@ priv fn begin_log(mut tab: Tab) needs { vectra_app.viewer.Preparer } {
     if tab.call.current { return }
     tab.call.current = true
     tab.call.answer = .None
+    tab.call.mcp = .None
     tab.call.log = SocketLog {}
     tab.call.received = 0
     tab.call.part = .Messages
@@ -264,6 +283,11 @@ priv fn start_calls(mut tab: Tab) -> bool needs { Caller } {
         }
         if work is .Load { .. } { tab.request.body.grpc.fetching = id } else { tab.request.body.grpc.asking_example = id }
     }
+    for work in std.mem.replace(mut tab.request.body.mcp.orders, []) {
+        // Without an example, the user writes the arguments.
+        let id = Caller.start(.Mcp(work.clone()))
+        if work is .Example { .. } { tab.request.body.mcp.asking_example = id }
+    }
     failed
 }
 
@@ -278,19 +302,29 @@ priv fn take_call_news(mut tab: Tab, id: CallId, move news: CallNews) needs { ve
             tab.call.problem = .Some(problem.clone())
             return
         }
+        if news is .Mcp(told) {
+            if !(told is .Linked { .. }) { tab.call.id = .None }
+            take_mcp_news(mut tab, told.clone())
+            return
+        }
         tab.call.id = .None
         tab.call.speaking = .Closed
         match move news {
             .Answered { answer } => show_answer(mut tab, move answer)
-            .AskingFiles { files } => tab.call.link = .AskingFiles { files, fetching: false }
+            .AskingFiles { files } => tab.call.link = .AskingFiles { files, fetching: tab.request.is_mcp() && tab.call.listing }
             .Failed { problem } => tab.call.link = .Failed { problem }
-            .Loaded { .. } | .Example { .. } | .Open | .Moved { .. } | .NotSaid { .. } => ()
+            .Loaded { .. } | .Example { .. } | .Mcp(_) | .Open | .Moved { .. } | .NotSaid { .. } => ()
         }
         return
     }
     if tab.request.body.grpc.asking_example == .Some(id) {
         tab.request.body.grpc.asking_example = .None
         if move news is .Example { text } && tab.request.body.grpc.take_example(text) { tab.touch() }
+        return
+    }
+    if tab.request.body.mcp.asking_example == .Some(id) {
+        tab.request.body.mcp.asking_example = .None
+        if move news is .Example { text } && tab.request.body.mcp.take_example(text) { tab.touch() }
         return
     }
     tab.request.body.grpc.fetching = .None
@@ -301,7 +335,7 @@ priv fn take_call_news(mut tab: Tab, id: CallId, move news: CallNews) needs { ve
             // A call that goes on asks for the same files by itself.
             if !tab.call.is_alive() { tab.call.link = .AskingFiles { files, fetching: true } }
         }
-        .Answered { .. } | .Example { .. } | .Open | .Moved { .. } | .NotSaid { .. } => ()
+        .Answered { .. } | .Example { .. } | .Mcp(_) | .Open | .Moved { .. } | .NotSaid { .. } => ()
     }
 }
 
@@ -342,7 +376,18 @@ fn Tab.speak(mut tab: Tab, finish: bool, variables: vectra.Variables, allowed: [
 fn apply_call(mut tab: Tab, move msg: CallMsg, variables: vectra.Variables, allowed: [vectra.AllowedSecret]) needs { vectra_app.viewer.Preparer } {
     match move msg {
         .Log { event } => if tab.call.log.input(event) { open_picked(mut tab) }
-        .Show(part) => tab.call.part = part
+        .Show(part) => {
+            tab.call.part = part
+            // One viewer has both the parts of an MCP answer and the messages.
+            if tab.call.mcp.is_some() { tab.open_shown() }
+        }
+        .Part { event } => if tab.call.mcp is .Some(m) {
+            let shown = m.clone()
+            if shown.parts.input(event) {
+                tab.call.mcp = .Some(shown)
+                tab.open_shown()
+            } else { tab.call.mcp = .Some(shown) }
+        }
         .Say => tab.speak(false, variables, allowed)
         .Finish => tab.speak(true, variables, allowed)
     }
@@ -360,12 +405,12 @@ fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
             let time = "${if c.waits { "Waiting" } else { "Calling" }}... ${time_text(std.time.Duration { ns: now.saturating_sub(started).to_i64() })}"
             if !c.current {
                 note(look, mut v, time, if c.waits { "${CALLERS} calls are going on. This one starts when one of them ends." } else { "" })
-                if c.answer.is_some() {
+                if c.answer.is_some() || c.mcp.is_some() {
                     v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v => draw_answer(tab, look, width, mut v) }
                 }
                 return
             }
-            v.scope("speaking", |move m| .Call(move m)) { mut v => draw_speaking(c, time, look, mut v) }
+            v.scope("speaking", |move m| .Call(move m)) { mut v => draw_speaking(c, if tab.request.is_mcp() { counted_messages(c.log.len() + c.log.dropped) } else { count_text(c.received) }, time, look, mut v) }
             if c.is_asking() {
                 draw_asked_secrets(c.asked, "Allow and send", look, mut v)
                 return
@@ -375,6 +420,7 @@ fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
         .Answered => draw_answer(tab, look, width, mut v)
         .AskingFiles { files, fetching } => draw_asked_files(files, look, mut v, .Some(if fetching { "Allow and read" } else { "Allow and call" }))
         .AskingSecrets { secrets, fetching } => draw_asked_secrets(secrets, if fetching { "Allow and fetch" } else { "Allow and call" }, look, mut v)
+        .Unfit { reasons } => draw_unfit(reasons, look, mut v)
         .Failed { problem } => {
             ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme)
             if c.current && c.log.len() > 0 { draw_messages(tab, look, width, mut v) }
@@ -388,11 +434,11 @@ fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
 }
 
 /// The state of a call that goes on, and what the user can do in it.
-priv fn draw_speaking(c: CallSession, time: str, look: Look, mut v: ui.View<CallMsg>) {
+priv fn draw_speaking(c: CallSession, count: str, time: str, look: Look, mut v: ui.View<CallMsg>) {
     let quiet = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
     v.row("state", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
         v.text("time", time, quiet)
-        v.text_box("count", if c.speaking is .Finished { "Finished sending. ${count_text(c.received)}" } else { count_text(c.received) }, .Fill, .Hug, quiet)
+        v.text_box("count", if c.speaking is .Finished { "Finished sending. ${count}" } else { count }, .Fill, .Hug, quiet)
         if c.speaking is .Open {
             v.row("say", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => ui.kit.button(mut v, "button", "Send message", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, fill: true }, look.theme, .Say) }
             v.row("finish", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => ui.kit.button(mut v, "button", "Finish sending", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, fill: true }, look.theme, .Finish) }
@@ -401,10 +447,16 @@ priv fn draw_speaking(c: CallSession, time: str, look: Look, mut v: ui.View<Call
     if c.problem is .Some(p) { ui.kit.callout(mut v, "problem", .Danger, p.title, problem_text(p), look.theme) }
 }
 
+priv fn counted_messages(n: u64) -> str { if n == 1 { "1 message" } else { "${n} messages" } }
+
 priv fn count_text(n: u64) -> str { if n == 1 { "1 answer" } else { "${n} answers" } }
 
 priv fn draw_answer(tab: Tab, look: Look, width: f32, mut v: ui.View<Msg>) {
     let c = tab.call
+    if c.mcp is .Some(m) {
+        draw_mcp_answer(tab, m, look, width, mut v)
+        return
+    }
     let .Some(answer) = c.answer else { return }
     let p = Palette.of(look.theme)
     let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })

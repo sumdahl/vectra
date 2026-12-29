@@ -1,0 +1,29 @@
+namespace vectra
+
+priv fn misfits_of(schema: str, value: str) -> Vec<str> fails { std.json.Bad } { schema_misfits(std.json.Value.parse(schema)?, std.json.Value.parse(value)?) }
+
+const ORDER_SCHEMA: str = r##"{"type":"object","properties":{"id":{"type":"integer","minimum":1},"to":{"type":"string","maxLength":3},"size":{"enum":["s","l"]},"tags":{"type":"array","items":{"type":"string"},"maxItems":2},"at":{"$ref":"#/$defs/place"}},"required":["id","to"],"additionalProperties":false,"$defs":{"place":{"type":["object","null"],"properties":{"next":{"$ref":"#/$defs/place"},"x":{"type":"number"}},"required":["x"]}}}"##
+
+test "what doesn't fit a schema is told with its place, and never with its value" {
+    assert misfits_of(ORDER_SCHEMA, r#"{"id":1,"to":"äöü","size":"l","tags":["a"],"at":{"x":1.5,"next":null}}"#)?.is_empty()
+    assert misfits_of(ORDER_SCHEMA, r#"{"id":0,"to":"s3cret","size":"m","tags":["a",2,"c"],"at":{"x":"s3cret","next":{}},"more":1}"#)? == [
+        "id is too small", "to is too long", "size has to be one of the 2 allowed values", "tags has too many items", "tags[1] has to be a text"
+        "at.x has to be a number", "at.next.x is missing", "more isn't known"
+    ]
+    assert misfits_of(ORDER_SCHEMA, "[]")? == ["The whole has to be an object"] && misfits_of(ORDER_SCHEMA, r#"{"id":1.5}"#)? == ["to is missing", "id has to be a whole number"]
+    assert misfits_of(r#"{"anyOf":[{"type":"string"},{"const":1}]}"#, "1.0")?.is_empty() && misfits_of(r#"{"anyOf":[{"type":"string"},{"const":1}]}"#, "2")?.len() == 1
+    assert misfits_of("false", "1")?.len() == 1 && misfits_of("true", "1")?.is_empty() && misfits_of(r#"{"$ref":"https://a.test/s.json"}"#, "1")?.is_empty()
+}
+
+test "the example of a schema fits it" {
+    for schema in [ORDER_SCHEMA, r#"{"type":"object"}"#, r#"{"type":"object","properties":{"a":{"type":"array","items":{"type":"object","properties":{"b":{"type":"boolean"}}}},"c":{"default":7}}}"#] {
+        assert misfits_of(schema, schema_example(std.json.Value.parse(schema)?))?.is_empty()
+    }
+    assert schema_example(std.json.Value.parse(r#"{"type":"object","properties":{"a":{"type":"string"}}}"#)?) == "{\n  \"a\": \"string\"\n}"
+}
+
+test "a schema that points to itself or has very many forms ends soon" {
+    let _ = misfits_of(r##"{"$ref":"#"}"##, "1")?
+    let _ = misfits_of(r##"{"allOf":[{"$ref":"#"},{"$ref":"#"},{"$ref":"#"}]}"##, "1")?
+    let _ = misfits_of(r##"{"anyOf":[{"items":{"$ref":"#"},"type":"array"},{"allOf":[{"$ref":"#"},{"$ref":"#"}]}]}"##, "[[[[1]]]]")?
+}

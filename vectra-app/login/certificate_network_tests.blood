@@ -49,3 +49,35 @@ test "a token server and a gRPC server that need a certificate get it" {
         } }
     }
 }
+
+@tag("network")
+test "an MCP server that needs a certificate gets it after a question, for connecting and for calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let at = std.json.decode<MutualServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                defer { CallWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                let use = mutual_use(at, dir.path(), [at.mutual.clone()])?
+                let variables = vectra.Variables { certificates: use.list.clone() }
+                let nothing_picked: vectra.FileUse = .Picked { folder: dir.path().clone(), home: "", files: [] }
+                let mask = vectra.SecretMask.of(vectra.Workspace {})
+                let saved = mcp_request("${at.mutual}/vectra/mcp/legacy", "greet", "{\"name\": \"Ann\"}")
+                saved.settings.verify_tls = .Some(false)
+                d.state.tabs.open_request(saved)
+                d.state.tabs.connect_mcp(variables, .NoAuth, nothing_picked, mask, [], 0)
+                settle_calls(mut d)
+                assert d.state.tabs.current().call.link is .AskingFiles { files, fetching: true } && files.len() == 1
+                d.state.tabs.send(variables, .NoAuth, .Nothing, nothing_picked, .Some(mask.clone()))
+                settle_calls(mut d)
+                assert d.state.tabs.current().call.link is .AskingFiles { fetching: false, .. }
+                d.state.tabs.send(variables, .NoAuth, .Nothing, use.files, .Some(mask))
+                settle_calls(mut d)
+                assert mcp_blocks(d) == ["Hello, Ann"]
+            }
+        } }
+    }
+}

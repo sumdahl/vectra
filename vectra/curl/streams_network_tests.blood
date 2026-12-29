@@ -153,9 +153,8 @@ test "a body is said part by part while answers arrive, over HTTP/2" {
         provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             // Many times, because libcurl 8.5 sometimes kept the first part to itself over TLS.
             for n in 0..40u64 {
-                let base = if n % 4 == 0 { at.grpc.clone() } else { at.grpcs.clone() }
                 let request = vectra.Request {
-                    method: "POST", url: "${base}/grpc.testing.TestService/FullDuplexCall", plain_http2: true, more_body: true
+                    method: "POST", url: "${if n % 4 == 0 { at.grpc } else { at.grpcs }}/grpc.testing.TestService/FullDuplexCall", plain_http2: true, more_body: true
                     headers: [vectra.Header { name: "content-type", value: "application/grpc" }, vectra.Header { name: "te", value: "trailers" }]
                 }
                 let cancel = std.tasks.CancelSource.new()

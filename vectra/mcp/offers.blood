@@ -1,0 +1,114 @@
+/// What a server offers: its tools, prompts and resources.
+namespace vectra.mcp
+
+priv const MAX_PAGES: u64 = 100
+priv const MAX_OFFERS: u64 = 5_000
+/// The most bytes that all pages may have together.
+priv const MAX_LISTED: u64 = 33_554_432
+priv const MAX_LEFT_OUT: u64 = 50
+
+@derive(std.Eq)
+pub struct Offer {
+    pub kind: vectra.McpKind,
+    /// For a resource, its address.
+    pub name: str,
+    pub title: str = "",
+    pub about: str = "",
+    /// The JSON Schema of its arguments, or empty when it has none.
+    pub schema: str = "",
+    /// The JSON Schema of a tool's structured result, if it has one.
+    pub result_schema: str = "",
+    /// Whether `name` has places like `{id}` to fill in.
+    pub template: bool = false,
+}
+
+/// `left_out` says which tools can't be used, and why. `cut` is whether there are more than Vectra reads.
+@derive(std.Eq)
+pub struct Offers { pub all: Vec<Offer> = [], pub left_out: Vec<str> = [], pub cut: bool = false, priv bytes: u64 = 0 }
+
+/// Asks for everything that the server says it has.
+pub fn Client.list(mut c: Client, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> Offers needs { vectra.Transport } fails { CallError } {
+    let out = Offers {}
+    if c.link.tools { c.list_pages("tools/list", "tools", .Tool, mut out, cancel, tell)? }
+    if c.link.prompts { c.list_pages("prompts/list", "prompts", .Prompt, mut out, cancel, tell)? }
+    if c.link.resources {
+        c.list_pages("resources/list", "resources", .Resource, mut out, cancel, tell)?
+        // Many servers with resources don't know templates.
+        match try c.list_pages("resources/templates/list", "resourceTemplates", .Resource, mut out, cancel, tell) {
+            .Ok(_) | .Err(.Refused { .. }) => ()
+            .Err(e) => fail e.clone()
+        }
+    }
+    out
+}
+
+/// Looks for the tool or prompt `name`, and what to know about it before a call.
+pub fn Client.find(mut c: Client, kind: vectra.McpKind, name: str, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> Option<Offer> needs { vectra.Transport } fails { CallError } {
+    let found = Offers {}
+    match kind {
+        .Tool => c.list_pages("tools/list", "tools", kind, mut found, cancel, tell)?
+        .Prompt => c.list_pages("prompts/list", "prompts", kind, mut found, cancel, tell)?
+        .Resource => return .None
+    }
+    found.all.find({ o => o.name == name })
+}
+
+priv fn Client.list_pages(mut c: Client, method: str, key: str, kind: vectra.McpKind, mut out: Offers, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) needs { vectra.Transport } fails { CallError } {
+    let cursor: Option<str> = .None
+    for _ in 0..MAX_PAGES {
+        let result = c.ask(method, if cursor is .Some(at) { "\"cursor\":${std.json.encode(at)}" } else { "" }, "", [], cancel, tell) catch { e => fail e.plain() }
+        let page = object_of(result)?
+        out.bytes += result.len()
+        let .Some(all) = page.get_view(key) else { fail .Broken { reason: "The server's list has no ${key}." } }
+        for i in 0..all.len() {
+            if out.all.len() == MAX_OFFERS { out.cut = true; return }
+            if all.at_view(i) is .Some(item) { out.take(kind, item) }
+        }
+        // Only a missing cursor is the end. An empty one isn't.
+        let .Some(.Str { value }) = page.get_view("nextCursor") else { return }
+        if out.bytes > MAX_LISTED { out.cut = true; return }
+        cursor = .Some(value.clone())
+    }
+    out.cut = true
+}
+
+fn AskError.plain(e: AskError) -> CallError { match e { .Call { error } => error.clone(), .Unsupported { theirs } => .Versions { theirs: theirs.clone() } } }
+
+priv fn Offers.take(mut o: Offers, kind: vectra.McpKind, item: std.json.Value) {
+    let template = text_at(item, "uriTemplate")
+    let name = if kind != .Resource { text_at(item, "name") } else if template.is_empty() { text_at(item, "uri") } else { template.clone() }
+    if name.is_empty() { return }
+    let title = text_at(item, "title")
+    if title.is_empty() && kind == .Resource { title = text_at(item, "name") }
+    let offer = Offer { kind, name, title, about: text_at(item, "description"), template: !template.is_empty() }
+    match kind {
+        .Tool => {
+            if item.get_view("inputSchema") is .Some(s) {
+                if (try param_headers(s)).err() is .Some(BadHeader { why }) {
+                    if o.left_out.len() < MAX_LEFT_OUT { o.left_out.push("${offer.name}: ${why}") }
+                    return
+                }
+                offer.schema = s.encode()
+            }
+            if item.get_view("outputSchema") is .Some(s) { offer.result_schema = s.encode() }
+        }
+        .Prompt => offer.schema = prompt_schema(item)
+        .Resource => ()
+    }
+    o.all.push(offer)
+}
+
+/// A prompt lists its arguments, which are all texts. As a schema, they are like those of a tool.
+priv fn prompt_schema(item: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    let needed: Vec<str> = []
+    if item.get_view("arguments") is .Some(all) {
+        for i in 0..std.num.min(all.len(), 200) {
+            let .Some(one) = all.at_view(i) else { break }
+            let name = std.json.encode(text_at(one, "name"))
+            parts.push("${name}:{\"type\":\"string\"}")
+            if one.get_view("required") is .Some(.Bool { value: true }) { needed.push(name) }
+        }
+    }
+    "{\"type\":\"object\",\"properties\":{${std.text.join(parts, ",")}},\"required\":[${std.text.join(needed, ",")}],\"additionalProperties\":false}"
+}

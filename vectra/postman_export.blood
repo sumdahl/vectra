@@ -70,7 +70,7 @@ priv fn export_folder(folder: Folder, mut ex: Exporting) -> Vec<(str, str)> {
             }
             .Request { request } => {
                 ex.place.push(request.name.clone())
-                if request.body is .Grpc { .. } { ex.note("a gRPC request") } else if is_socket_url(request.url) { ex.note("a WebSocket request") } else { items.push(export_request(request, mut ex)) }
+                if request.body is .Grpc { .. } { ex.note("a gRPC request") } else if request.body is .Mcp { .. } { ex.note("an MCP request") } else if is_socket_url(request.url) { ex.note("a WebSocket request") } else { items.push(export_request(request, mut ex)) }
             }
         }
         ex.place.truncate(ex.place.len() - 1)
@@ -167,7 +167,7 @@ priv fn export_url(r: SavedRequest) -> str {
 
 priv fn export_body(body: Body) -> str {
     match body {
-        .Empty | .Grpc { .. } => ""
+        .Empty | .Grpc { .. } | .Mcp { .. } => ""
         .Raw { format, text } => object([text_field("mode", "raw"), text_field("raw", text), ("options", object([("raw", object([text_field("language", raw_format_name(format))]))]))])
         .UrlEncoded { fields } => object([text_field("mode", "urlencoded"), ("urlencoded", list([row_json(f) for f in fields]))])
         .Form { fields } => object([text_field("mode", "formdata"), ("formdata", list([export_field(f) for f in fields]))])
