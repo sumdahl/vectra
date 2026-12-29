@@ -496,6 +496,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.s
             }
         }
     }
+    s.learn_secrets()
     s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_grpc() { .Some(s.library.mask()) } else { .None })
     if !already && (s.tabs.current().call.is_alive() || s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
         s.remember_sent()

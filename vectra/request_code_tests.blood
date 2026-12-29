@@ -41,3 +41,40 @@ test "a gRPC call is refused, instead of written as something else" {
     let saved = SavedRequest { method: "GRPC", url: "https://a.test", body: .Grpc { method: "a.B/C", message: "{}", schema: .Server } }
     for language in CODE_LANGUAGES { assert (try saved.prepare(Variables {}, .NoAuth).to_code(language)).is_err() }
 }
+
+test "code never goes to another host than Vectra does" {
+    for url in ["http://good.test\\@evil.test/x", "http://good.test\\.evil.test/", "http://a.te\tst/"] {
+        for language in [CodeLanguage.JavaScript, .Python, .Go, .Http] { assert (try code_of(Request { url: url.clone() }, language)).is_err() }
+    }
+    // After the host, `fetch` would read it as a slash.
+    assert code_of(Request { url: "http://a.test/x\\y?z=\\" }, .JavaScript)?.text.contains("\"http://a.test/x%5Cy?z=\\\\\"")
+    for language in [CodeLanguage.JavaScript, .Python, .Go] { assert code_of(Request { url: "a.test:81/x?u=http://b.test" }, language)?.text.contains("\"http://a.test:81/x?u=http://b.test\"") }
+}
+
+test "code sends the user, dots and spaces of a request as Vectra does" {
+    let r = Request { url: "https://me%40x:p@a.test/a/../b/./%2E%2e/c?d=/../" }
+    let js = code_of(r, .JavaScript)?.text
+    assert js.contains("\"https://a.test/") && js.contains("[\"Authorization\", \"Basic ${std.enc.base64_str(b"me@x:p", .Standard)}\"]")
+    for language in [CodeLanguage.Python, .Go] { assert code_of(r, language)?.text.contains("\"https://me%40x:p@a.test/c?d=/../\"") }
+    for (path, sent) in [("/a//../b/..", "/a/"), ("/..", "/"), ("/.", "/"), ("/...", "/..."), ("", "")] {
+        assert code_of(Request { url: "https://a.test${path}" }, .Go)?.text.contains("\"https://a.test${sent}\"")
+    }
+    // requests would replace the header.
+    let own = Request { url: "https://me:p@a.test/", headers: [Header { name: "authorization", value: " Bearer x " }] }
+    assert code_of(own, .Python)?.text.contains("\"https://a.test/\"") && code_of(own, .Python)?.text.contains("\"Bearer x\"")
+    assert code_of(own, .JavaScript)?.text.contains("\"https://a.test/\"") && !code_of(own, .JavaScript)?.text.contains("Basic")
+}
+
+test "code says which methods, headers and bodies another program changes" {
+    for (method, word) in [("get", "capital"), ("TRACE", "TRACE"), ("connect", "connect")] { assert code_of(Request { method: method.clone(), url: "http://a.test" }, .JavaScript)?.notes.any({ n => n.contains(word) }) }
+    assert code_of(Request { method: "patch", url: "http://a.test" }, .JavaScript)?.notes.is_empty()
+    for name in ["Expect", "Connection", "Transfer-Encoding", "Sec-Fetch-Mode", "Proxy-Authorization", "Date"] {
+        assert code_of(Request { url: "http://a.test", headers: [Header { name: name.clone(), value: "x" }] }, .JavaScript)?.notes.any({ n => n.contains(name) })
+    }
+    assert code_of(Request { url: "http://a.test", headers: [Header { name: "transfer-encoding", value: "x" }] }, .Go)?.notes.any({ n => n.contains("transfer-encoding") })
+    assert code_of(Request { method: "CONNECT", url: "http://a.test" }, .Go)?.notes.any({ n => n.contains("CONNECT") })
+    for language in CODE_LANGUAGES {
+        let code = code_of(Request { method: "HEAD", url: "http://a.test", body: b"b0dy".to_vec() }, language)?
+        assert !code.text.contains("b0dy") && code.notes.any({ n => n.contains("HEAD") })
+    }
+}

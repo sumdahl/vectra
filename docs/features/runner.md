@@ -25,11 +25,12 @@ It passes when every step matches.
 - It uses the saved requests, the picked environment, and what scripts set since the start of Vectra. What scripts set during a run ends with it.
 - One run goes on at a time, on its own thread. Closing the window ends it.
 - Scripts run only when you trust the collection. A request with a file is sent only if you allowed that file for that host: send it once by itself first.
+- **Cancel** also ends a run that still reads its data file. After a very large file, the next run can need a moment before it starts.
 - Response bodies aren't kept. The list has at most 10,000 lines and 32 MB of text, and the totals count everything.
 
 ## Checked
 
-- Automated tests: the questions, options that are wrong, data files, both kinds of cancel, a request with a file, and the limits.
+- Automated tests: the questions, options that are wrong, data files, cancel while waiting, sending and reading a large file, a request with a file, and the limits.
 - A network test sends 1,000 requests to the Go test server, and cancels a request that waits.
 - Pictures in both themes, also in a small window.
 - **Not checked:** the steps by hand, a screen reader, macOS and Windows by hand, and drawing times during a run.
@@ -37,6 +38,7 @@ It passes when every step matches.
 ## Known problems
 
 - Changes in a tab that aren't saved don't count.
+- A data file with millions of rows needs much more memory than its size: about 2.6 GB for 4.9 million rows with `vectra-cli run`.
 - Requests can't be left out or put in another order, and a run isn't kept after Vectra closes. For a report file, use `vectra-cli run --junit`.
 - `DESIGN.md` also asks for a preview of the data file, for what each request sent and received, and for an export. They aren't there yet.
 - The list doesn't follow the newest line. The totals above it do.

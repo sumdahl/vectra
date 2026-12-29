@@ -124,8 +124,10 @@ pub layer Runner.Thread: Runner, RunWork needs { vectra.Transport, vectra.Script
 /// Runs everything, and returns the last news.
 priv fn run_plan(n: u64, plan: RunPlan, news: std.sync.Channel<(u64, RunNews)>, cancel: std.tasks.CancelSource) -> RunNews needs { vectra.Transport, vectra.ScriptEngine, std.sys.Fs, std.tasks.Tasks } {
     let options = plan.options.clone()
-    if !plan.data.is_empty() { options.data = read_data(plan.data) catch { vectra.DataError { message } => return .Ended { left: 0, cancelled: false, problem: message } } }
-    let run = vectra.Run.new(plan.collection.name, plan.collection.requests_in(plan.at, plan.variables), plan.changes, options)
+    if !plan.data.is_empty() { options.data = read_data(plan.data, cancel) catch {
+        vectra.DataError { message } => return .Ended { left: 0, cancelled: cancel.is_cancelled(), problem: if cancel.is_cancelled() { "" } else { message } }
+    } }
+    let run = vectra.Run.new(plan.collection.name, plan.collection.requests_in(plan.at, plan.variables), plan.changes, move options)
     let _ = news.send((n, .Started { total: run.total() }))
     loop {
         match try run.next(plan.policy, cancel) {
@@ -136,11 +138,11 @@ priv fn run_plan(n: u64, plan: RunPlan, news: std.sync.Channel<(u64, RunNews)>, 
     }
 }
 
-priv fn read_data(path: str) -> Vec<Vec<vectra.Variable>> needs { std.sys.Fs } fails { vectra.DataError } {
+priv fn read_data(path: str, cancel: std.tasks.CancelSource) -> Vec<Vec<vectra.Variable>> needs { std.sys.Fs } fails { vectra.DataError } {
     let real = std.sys.Fs.resolve(path) catch { e => fail vectra.DataError { message: "${path} can't be read: ${e}" } }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(real, MAX_RUN_DATA) catch { e => fail vectra.DataError { message: "${path} can't be read, or is larger than 64 MB: ${e}" } }
     let text = bytes.into_str() catch { _ => fail vectra.DataError { message: "${path} isn't text" } }
-    vectra.read_run_data(text)?
+    vectra.read_run_data_until(text, { => cancel.is_cancelled() })?
 }
 
 /// Every path starts with the name of the collection, so that is left out.

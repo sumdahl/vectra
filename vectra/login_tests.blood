@@ -55,6 +55,6 @@ test "code and cURL have a place for a token instead of the client secret" {
 
 test "a token is hidden once the mask knows it" {
     let mask = SecretMask.of(Workspace {})
-    mask.add("token", "ey.abc")
+    mask.add([SecretValue { name: "token", value: "ey.abc" }])
     assert mask.hide("Bearer ey.abc ${std.enc.base64_str(b"ey.abc", .Standard)}") == "Bearer {{token}} {{token}}"
 }

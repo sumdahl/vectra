@@ -107,3 +107,22 @@ test "a follow-up question goes into the same conversation" {
         }
     }
 }
+
+test "the provider gets no cookies of the user, and can't leave any" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        for format in [Format.Anthropic, .OpenAi] {
+            let c = begin(format)?
+            let _ = (try turn_from(mut c, 200, "{}")).is_ok()
+        }
+        assert vectra.TransportControl.sent().len() == 2
+        for r in vectra.TransportControl.sent() { assert !r.cookies }
+    }
+}
+
+test "a provider that repeats the key in an error doesn't put it on the screen" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let c = begin(.OpenAi)?
+        let e = (try turn_from(mut c, 401, "{\"error\":{\"message\":\"Wrong key k3y given\"}}")).err() ?? AssistantError.CutOff
+        assert e.message().contains("Wrong key") && !e.message().contains("k3y")
+    }
+}

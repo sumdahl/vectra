@@ -9,6 +9,10 @@ requests = [
     {"method": "POST", "url": f"{http}/anything?q=a%20b&r=%22%27", "body": body, "headers": [("Content-Type", "application/json"), ("X-Quote", "\"it's\" \\ `x` ${y}"), ("X-Word", "naïve")]},
     {"method": "PUT", "url": f"{http}/anything", "body": "no type", "headers": []},
     {"method": "GET", "url": f"{http}/anything", "body": "", "headers": [("Accept", "text/plain")]},
+    # Programs don't agree on a URL without a scheme, on dots, on a user in the URL, and on spaces around a value.
+    {"method": "POST", "url": f"{http.removeprefix('http://')}/x/.././y/%2e%2e/anything?q=/../", "body": '"b"', "headers": [("X-Space", " a ")]},
+    {"method": "PATCH", "url": f"{http.replace('://', '://me%40x:p@')}/anything", "body": '"b"', "headers": []},
+    {"method": "PUT", "url": f"{http.replace('://', '://me:p@')}/anything", "body": '"b"', "headers": [("Authorization", "Bearer x")]},
 ]
 have_requests = subprocess.run([sys.executable, "-c", "import requests"], capture_output=True).returncode == 0
 programs = {"curl": ("run.sh", ["sh"]), "javascript": ("run.mjs", ["node"]), "python": ("run.py", [sys.executable]), "go": ("run.go", ["go", "run"])}
@@ -24,7 +28,7 @@ def request_file(r):
 def arrived(text, names):
     seen = json.loads(text)
     headers = {k.lower(): v for k, v in seen["headers"].items()}
-    return seen["method"], seen["url"], seen.get("data"), {n.lower(): headers.get(n.lower()) for n in [*names, "Content-Type"]}
+    return seen["method"], seen["url"], seen.get("data"), {n.lower(): headers.get(n.lower()) for n in [*names, "Content-Type", "Authorization"]}
 
 
 with tempfile.TemporaryDirectory() as top:

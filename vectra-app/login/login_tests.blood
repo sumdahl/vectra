@@ -112,7 +112,11 @@ test "a token that a server repeats doesn't go to an AI provider" {
             let d = open_driver()
             send_to(mut d, "https://api.test")
             settle_response(mut d)
-            assert d.state.attachment().contains("you sent {{token}}") && d.state.attachment().contains("Bearer {{token}}") && !d.state.attachment().contains("t0ken")
+            d.state.learn_secrets()
+            let mask = vectra.SecretMask.of(vectra.Workspace {})
+            mask.add(d.state.assistant.known_secrets())
+            let shown = mask.hide(d.state.attachment())
+            assert shown.contains("you sent {{token}}") && shown.contains("Bearer {{token}}") && !shown.contains("t0ken")
         }
     }
 }

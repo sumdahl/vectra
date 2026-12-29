@@ -238,7 +238,8 @@ test "an upload that stands still can be cancelled, and a timeout says that it w
                     let result = sending.join()
                     (move result, std.sys.Clock.now() - started)
                 }
-                assert result is .Err(.Cancelled) && waited < 100_000_000
+                assert result is .Err(.Cancelled)
+                assert waited < 100_000_000
             }
         } }
     }

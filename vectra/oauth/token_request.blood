@@ -115,8 +115,7 @@ priv fn shown_words(text: str) -> str {
 /// Takes the secrets that were sent out of a server's words.
 priv fn hide_sent(text: str, s: vectra.OAuthSettings, others: [str]) -> str {
     let mask = vectra.SecretMask.of(vectra.Workspace {})
-    mask.add("client_secret", s.client_secret)
-    mask.add("password", s.password)
-    for o in others { mask.add("token", o) }
+    mask.add([vectra.SecretValue { name: "client_secret", value: s.client_secret.clone() }, vectra.SecretValue { name: "password", value: s.password.clone() }])
+    mask.add([vectra.SecretValue { name: "token", value: o.clone() } for o in others])
     mask.hide(text)
 }

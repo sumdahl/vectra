@@ -2,11 +2,17 @@
 /// It can only point into itself, and how much work it can cause is limited.
 namespace vectra
 
-/// How much an import may do. Reading a value costs 1, and looking up a name costs more in a large description.
+/// How much an import may do. Reading a value costs 1, and looking up a name costs more in a large description. Each 2 bytes of text cost 1,
+/// because every operation can point to the same long text.
 priv const OPENAPI_WORK: u64 = 30_000_000
 
 /// How much one example body may do, so that a type with very many parts gives a short example.
 priv const EXAMPLE_WORK: u64 = 20_000
+
+/// The longest example that gets lines and spaces.
+priv const MAX_PRETTY: u64 = 100_000
+
+priv const MAX_SERVER_URL: u64 = 10_000
 
 priv const EXAMPLE_LEVELS: u64 = 12
 
@@ -19,6 +25,12 @@ priv struct Work { left: u64 = OPENAPI_WORK, place: str = "", notes: Vec<ImportN
 fn Work.spend(mut w: Work, cost: u64) -> bool {
     w.left = w.left.saturating_sub(cost)
     w.left > 0
+}
+
+/// A text that goes into the collection, or nothing when there is no work left for it.
+fn Work.text(mut w: Work, object: std.json.Value, key: str) -> str {
+    let text = text_at(object, key)
+    if w.spend(text.len() / 2) { text } else { "" }
 }
 
 fn Work.note(mut w: Work, item: str) {
@@ -59,7 +71,7 @@ fn import_openapi(root: std.json.Value) -> CollectionImport fails { ImportError 
             let .Some(item) = follow(root, values[i], mut w) else { continue }
             for method in METHODS {
                 let .Some(operation) = item.get_view(method) else { continue }
-                if !w.spend(100 + folders.len()) { break }
+                if !w.spend(100 + folders.len() + operation.len()) { break }
                 w.place = "${method.upper()} ${short_name(keys[i])}"
                 let request = read_operation(root, keys[i], method, item, operation, mut w)
                 let tag = if operation.get_view("tags") is .Some(t) && t.at_view(0) is .Some(first) { first.as_str() ?? "" } else { "" }
@@ -92,6 +104,8 @@ priv fn is_set(object: std.json.Value, key: str) -> bool { if object.get_view(ke
 
 /// What `value` stands for: itself, or what its `$ref` points to in the same description.
 priv fn follow(root: std.json.Value, value: std.json.Value, mut w: Work, hops: u64 = 0) -> Option<view std.json.Value> from { root, value } {
+    // Whoever asked looks for many names in it.
+    if !w.spend(1 + value.len() / 4) { return .None }
     let target = text_at(value, "$$ref")
     if target.is_empty() { return .Some(value) }
     if hops > 20 { return .None }
@@ -102,7 +116,7 @@ priv fn follow(root: std.json.Value, value: std.json.Value, mut w: Work, hops: u
     let path = target[2..target.len()].clone()
     let names: Vec<str> = [decoded_name(p) for p in path.split("/")]
     let .Some(found) = value_at_path(root, names, 0, mut w) else {
-        w.note("${short_name(target)}, which isn't in the file")
+        if w.left > 0 { w.note("${short_name(target)}, which isn't in the file") }
         return .None
     }
     follow(root, found, mut w, hops + 1)
@@ -110,9 +124,9 @@ priv fn follow(root: std.json.Value, value: std.json.Value, mut w: Work, hops: u
 
 /// The value at `names[from..]` inside `now`.
 priv fn value_at_path(now: std.json.Value, names: Vec<str>, from: u64, mut w: Work) -> Option<view std.json.Value> from { now } {
-    if from == names.len() { return .Some(now) }
     // Names are compared one after the other.
     if !w.spend(1 + now.len() / 16) { return .None }
+    if from == names.len() { return .Some(now) }
     let .Some(next) = now.get_view(names[from]) else { return .None }
     value_at_path(next, names, from + 1, mut w)
 }
@@ -132,7 +146,14 @@ priv fn server_url(root: std.json.Value, mut w: Work) -> str {
     if servers.len() > 1 { w.note("${servers.len() - 1} other servers. Change the variable baseUrl to use one") }
     let url = text_at(server, "url")
     if server.get_view("variables") is .Some(all) && all is .Object { keys, values } {
-        for i in 0..std.num.min(keys.len(), 100) { url = url.replace("{${keys[i]}}", text_at(values[i], "default")) }
+        for i in 0..std.num.min(keys.len(), 100) {
+            // A value can hold the names of other variables, and those can grow without end.
+            let given = text_at(values[i], "default")
+            if given.len() > MAX_SERVER_URL { continue }
+            let next = url.replace("{${keys[i]}}", given)
+            if next.len() > MAX_SERVER_URL { break }
+            url = next
+        }
     }
     if url.ends_with("/") { url = url[0..url.len() - 1].clone() }
     if !url.contains("://") {
@@ -166,7 +187,7 @@ priv fn auth_of(root: std.json.Value, name: str, mut w: Work) -> Auth {
     }
     if kind == "apiKey" && text_at(scheme, "in") != "cookie" {
         w.variable("apiKey", "", true)
-        return .ApiKey { name: text_at(scheme, "name"), value: "{{apiKey}}", place: if text_at(scheme, "in") == "query" { .Query } else { .Header } }
+        return .ApiKey { name: w.text(scheme, "name"), value: "{{apiKey}}", place: if text_at(scheme, "in") == "query" { .Query } else { .Header } }
     }
     if (kind == "http" && http == "bearer") || kind == "oauth2" || kind == "openIdConnect" {
         if kind != "http" && !w.variables.any({ v => v.name == "token" }) { w.note("how to get a token with ${kind}. Put one in the variable token") }
@@ -178,9 +199,9 @@ priv fn auth_of(root: std.json.Value, name: str, mut w: Work) -> Auth {
 }
 
 priv fn read_operation(root: std.json.Value, path: str, method: str, item: std.json.Value, operation: std.json.Value, mut w: Work) -> SavedRequest {
-    let request = SavedRequest { method: method.upper(), description: text_at(operation, "description") }
-    request.name = text_at(operation, "summary")
-    if request.name.is_empty() { request.name = text_at(operation, "operationId") }
+    let request = SavedRequest { method: method.upper(), description: w.text(operation, "description") }
+    request.name = w.text(operation, "summary")
+    if request.name.is_empty() { request.name = w.text(operation, "operationId") }
     if request.name.is_empty() { request.name = "${request.method} ${path}" }
     // Some summaries are as long as a description.
     if request.name.len() > 200 { request.name = short_name(request.name) }
@@ -192,11 +213,11 @@ priv fn read_operation(root: std.json.Value, path: str, method: str, item: std.j
     for owner in [parameters_of(operation), parameters_of(item)] {
         for i in 0..owner.len() {
             let .Some(p) = follow(root, owner[i], mut w) else { continue }
-            let name = text_at(p, "name")
+            let name = w.text(p, "name")
             let place = text_at(p, "in")
             if name.is_empty() || seen.contains("${place} ${name}") || !w.spend(seen.len() + 1) { continue }
             seen.push("${place} ${name}")
-            let row = Row { name: name.clone(), value: parameter_value(root, p, mut w), description: text_at(p, "description"), enabled: is_set(p, "required") }
+            let row = Row { name: name.clone(), value: parameter_value(root, p, mut w), description: w.text(p, "description"), enabled: is_set(p, "required") }
             match place {
                 "path" => in_path.insert(name, Row { enabled: true, ..row })
                 "query" => request.params.push(row)
@@ -223,11 +244,13 @@ priv fn parameters_of(object: std.json.Value) -> Vec<std.json.Value> {
 priv fn path_text(path: str, rows: std.BTreeMap<str, Row>, mut request: SavedRequest, mut w: Work) -> str {
     let out: Vec<str> = []
     for part in path.split("/") {
+        if !w.spend(1 + request.path_variables.len() / 16) { break }
         if part.starts_with("{") && part.ends_with("}") && !part[0..part.len() - 1].contains("}") {
             let name = part[1..part.len() - 1].clone()
             out.push(":${name}")
             if !request.path_variables.any({ r => r.name == name }) { request.path_variables.push(rows.get_cloned(name) ?? Row { name: name.clone() }) }
         } else if part.contains("{") {
+            if !w.spend(rows.len() + w.variables.len() / 4) { break }
             for (name, row) in rows.entries_cloned() { if part.contains("{${name}}") { w.variable(name, row.value, false) } }
             out.push(part.replace("{", "{{").replace("}", "}}").clone())
         } else { out.push(part.clone()) }
@@ -239,6 +262,7 @@ priv fn path_text(path: str, rows: std.BTreeMap<str, Row>, mut request: SavedReq
 priv fn parameter_value(root: std.json.Value, p: std.json.Value, mut w: Work) -> str {
     let text = if own_example(root, p, mut w) is .Some(given) { given } else {
         let schema = p.get_view("schema") ?? return ""
+        if !w.spend(1 + schema.len() / 4) { return "" }
         if !is_set(p, "required") && !has_example(schema) { return "" }
         let left = EXAMPLE_WORK
         example_of(root, schema, [], mut left, mut w)
@@ -264,8 +288,9 @@ priv fn own_example(root: std.json.Value, object: std.json.Value, mut w: Work) -
 
 /// The JSON of an example. Many places can point to one large example, so its size counts.
 priv fn kept_example(e: std.json.Value, mut w: Work) -> Option<str> {
+    if w.left == 0 { return .None }
     let text = std.json.encode(e)
-    if w.spend(text.len() / 16) { .Some(text) } else { .None }
+    if w.spend(text.len() / 2) { .Some(text) } else { .None }
 }
 
 priv fn has_example(schema: std.json.Value) -> bool { ["example", "examples", "default", "const"].any({ key => schema.get_view(key).is_some() }) }
@@ -286,6 +311,7 @@ priv fn read_body(root: std.json.Value, content: std.json.Value, mut request: Sa
     }
     if keys.len() > 1 { w.note("${keys.len() - 1} other types of its body") }
     let kind = plain_type(keys[at])
+    if !w.spend(keys[at].len() / 2 + values[at].len() / 4) { return }
     let media = values[at].clone()
     if kind == "application/x-www-form-urlencoded" || kind == "multipart/form-data" {
         let fields = form_fields(root, media, mut w)
@@ -300,7 +326,9 @@ priv fn read_body(root: std.json.Value, content: std.json.Value, mut request: Sa
         example_of(root, schema, [], mut left, mut w)
     } else { "" }
     if is_json {
-        if (try std.json.Value.parse(text)).ok() is .Some(value) { text = std.json.encode_pretty(value) }
+        if !w.spend(text.len() / 2) { text = "" }
+        // The spaces of deep lists can be a hundred times as long as what is in them.
+        if text.len() < MAX_PRETTY && (try std.json.Value.parse(text)).ok() is .Some(value) { text = std.json.encode_pretty(value) }
         request.body = .Raw { format: .Json, text }
     } else {
         if (try std.json.Value.parse(text)).ok() is .Some(.Str { value }) { text = value.clone() }
@@ -316,7 +344,7 @@ priv fn plain_type(kind: str) -> str { std.text.trim(kind.split(";")[0]).lower()
 
 /// Whether the list `required` has the name.
 priv fn needs_name(list: std.json.Value, name: str) -> bool {
-    for i in 0..std.num.min(list.len(), 1_000) { if list.at_view(i) is .Some(v) && v.as_str() == .Some(name.clone()) { return true } }
+    for i in 0..std.num.min(list.len(), 1_000) { if list.at_view(i) is .Some(.Str { value }) && value == name { return true } }
     false
 }
 
@@ -330,13 +358,13 @@ priv fn form_fields(root: std.json.Value, media: std.json.Value, mut w: Work) ->
     let .Object { keys, values } = all else { return out }
     for i in 0..keys.len() {
         let .Some(field) = follow(root, values[i], mut w) else { continue }
-        if !w.spend(10) { break }
+        if !w.spend(10 + keys[i].len() / 2) { break }
         let is_file = text_at(field, "format") == "binary" || field.get_view("contentMediaType").is_some()
         let is_needed = if needed is .Some(list) { needs_name(list, keys[i]) } else { false }
         let left = EXAMPLE_WORK
         let value = if is_file || !(is_needed || has_example(field)) { "" } else { example_of(root, field, [], mut left, mut w) }
         if (try std.json.Value.parse(value)).ok() is .Some(.Str { value: plain }) { value = plain.clone() }
-        out.push((Row { name: keys[i].clone(), value, description: text_at(field, "description"), enabled: is_needed }, is_file))
+        out.push((Row { name: keys[i].clone(), value, description: w.text(field, "description"), enabled: is_needed }, is_file))
     }
     out
 }
@@ -390,7 +418,7 @@ priv fn example_of(root: std.json.Value, schema: std.json.Value, inside: Vec<str
             "uri" | "url" => "\"https://example.com\""
             _ => "\"string\""
         }
-        "integer" | "number" => if s.get_view("minimum") is .Some(least) && least is .Number { std.json.encode(least) } else { "0" }
+        "integer" | "number" => if s.get_view("minimum") is .Some(least) && least is .Number { kept_example(least, mut w) ?? "0" } else { "0" }
         "boolean" => "true"
         _ => "null"
     }
@@ -426,7 +454,7 @@ priv fn properties_of(root: std.json.Value, s: std.json.Value, inside: Vec<str>,
     }
     if s.get_view("properties") is .Some(all) && all is .Object { keys, values } {
         for i in 0..keys.len() {
-            if left == 0 || !w.spend(1 + out.len() / 16) { break }
+            if left == 0 || !w.spend(1 + out.len() / 16 + keys[i].len() / 2) { break }
             if is_set(values[i], "readOnly") { continue }
             let value = example_of(root, values[i], inside, mut left, mut w)
             // A part that would contain itself is left out.

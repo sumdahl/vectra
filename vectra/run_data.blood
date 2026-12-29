@@ -4,22 +4,28 @@ namespace vectra
 /// The most values in one file, over all rows.
 priv const MAX_DATA_VALUES: u64 = 5_000_000
 
+/// How many rows are read between two looks at whether to stop.
+priv const LOOK_ROWS: u64 = 1_000
+
 /// Why a data file can't be used.
 @derive(std.Eq, std.Show)
 pub struct DataError { pub message: str }
 
 /// The rows of a CSV file with names in its first line, or of a JSON list of objects. Every value becomes text, as JSON when it is a list
 /// or an object. An empty line in a CSV file isn't a row.
-pub fn read_run_data(text: str) -> Vec<Vec<Variable>> fails { DataError } {
+pub fn read_run_data(text: str) -> Vec<Vec<Variable>> fails { DataError } { read_run_data_until(text, { => false })? }
+
+/// The same, and it fails soon after `stop` says so.
+pub fn read_run_data_until(text: str, stop: || -> bool) -> Vec<Vec<Variable>> fails { DataError } {
     // Excel starts its files with this mark.
     let plain = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() }
     let start = std.text.trim(plain)
-    let rows = if start.starts_with("[") || start.starts_with("{") { json_rows(plain)? } else { csv_rows(plain)? }
+    let rows = if start.starts_with("[") || start.starts_with("{") { json_rows(plain, stop)? } else { csv_rows(plain, stop)? }
     if rows.is_empty() { fail DataError { message: "the data file has no rows" } }
     rows
 }
 
-priv fn json_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
+priv fn json_rows(text: str, stop: || -> bool) -> Vec<Vec<Variable>> fails { DataError } {
     if std.text.trim(text).starts_with("{") { fail DataError { message: "a data file in JSON has to be one list of objects, in square brackets" } }
     let root = std.json.Value.parse(text) catch { e => fail DataError { message: "the data file isn't valid JSON: ${e.format()}" } }
     let .List { items } = root else { return [] }
@@ -27,6 +33,7 @@ priv fn json_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
     let count: u64 = 0
     for i in 0..items.len() {
         let .Object { keys, values } = items[i] else { fail DataError { message: "row ${i + 1} of the data file isn't an object" } }
+        if i % LOOK_ROWS == 0 && stop() { fail stopped() }
         count += keys.len()
         if count > MAX_DATA_VALUES { fail too_much_data() }
         let seen = std.BTreeSet.new<str>()
@@ -36,7 +43,7 @@ priv fn json_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
     rows
 }
 
-priv fn csv_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
+priv fn csv_rows(text: str, stop: || -> bool) -> Vec<Vec<Variable>> fails { DataError } {
     let bytes = std.bytes.of_str(text)
     let options = csv.Options { strict_quotes: true }
     let cursor = csv.Cursor.new(0, 1)
@@ -63,10 +70,13 @@ priv fn csv_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
         if fields.len() != names.len() { fail DataError { message: "line ${at} of the data file has ${fields.len()} values, and the first line has ${names.len()} names" } }
         count += fields.len()
         if count > MAX_DATA_VALUES { fail too_much_data() }
+        if rows.len() % LOOK_ROWS == 0 && stop() { fail stopped() }
         rows.push([Variable { name: names[i].clone(), value: fields[i].clone() } for i in 0..fields.len()])
     }
     rows
 }
+
+priv fn stopped() -> DataError { DataError { message: "reading the data file was cancelled" } }
 
 priv fn too_much_data() -> DataError { DataError { message: "the data file has more than ${MAX_DATA_VALUES} values" } }
 
