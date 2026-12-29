@@ -23,6 +23,8 @@ type addresses struct {
 	WrongHost string `json:"wrong_host"`
 	GRPC      string `json:"grpc"`
 	GRPCS     string `json:"grpcs"`
+	// Streams answers gRPC calls in broken and endless ways, with HTTP/2 and without TLS.
+	Streams string `json:"streams"`
 	// CA is the PEM certificate to trust. Every address except Untrusted chains to it.
 	CA string `json:"ca"`
 }
@@ -53,13 +55,19 @@ func start() (*server, error) {
 		{&s.addresses.Untrusted, serverTLS(certs.untrusted, tls.VersionTLS12, tls.VersionTLS13)},
 		{&s.addresses.WrongHost, serverTLS(certs.wrongHost, tls.VersionTLS12, tls.VersionTLS13)},
 	} {
-		if *l.address, err = s.listen(handler, l.tls); err != nil {
+		if *l.address, err = s.listen(handler, l.tls, nil); err != nil {
 			s.close()
 			return nil, err
 		}
 	}
 	if s.addresses.GRPC, err = s.listenGRPC(nil); err == nil {
 		s.addresses.GRPCS, err = s.listenGRPC(serverTLS(certs.valid, tls.VersionTLS12, tls.VersionTLS13))
+	}
+	if err == nil {
+		// The other servers without TLS only speak HTTP/1.1.
+		protocols := new(http.Protocols)
+		protocols.SetUnencryptedHTTP2(true)
+		s.addresses.Streams, err = s.listen(newStreamsHandler(), nil, protocols)
 	}
 	if err != nil {
 		s.close()
@@ -68,8 +76,8 @@ func start() (*server, error) {
 	return s, nil
 }
 
-// listen serves handler on a free port of this computer only.
-func (s *server) listen(handler http.Handler, config *tls.Config) (string, error) {
+// listen serves handler on a free port of this computer only. Without protocols, it speaks the usual ones.
+func (s *server) listen(handler http.Handler, config *tls.Config, protocols *http.Protocols) (string, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", err
@@ -77,6 +85,7 @@ func (s *server) listen(handler http.Handler, config *tls.Config) (string, error
 	srv := &http.Server{
 		Handler:           handler,
 		TLSConfig:         config,
+		Protocols:         protocols,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Refused handshakes are expected here and would only be noise.
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -110,6 +119,7 @@ func newHandler() http.Handler {
 	addSockets(mux)
 	addGraphQL(mux)
 	addOAuth(mux)
+	addEvents(mux)
 	mux.Handle("/", httpbin.New(
 		httpbin.WithMaxBodySize(maxJSONSize),
 		httpbin.WithMaxDuration(time.Minute),

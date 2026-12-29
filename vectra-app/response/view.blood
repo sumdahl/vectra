@@ -24,6 +24,10 @@ fn show_response(tab: Tab, response: Completed, look: Look, width: f32, height: 
             v.col("save", ui.Box { gap: SPACING_1 }) { mut v => save_form(tab.response, look, mut v) }
         }
     }
+    if tab.events.shown && tab.response.part is .Body {
+        draw_events(tab, look, width, mut v)
+        return
+    }
     v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v =>
         match tab.response.part {
             .Body => if response.size == 0 { nothing("The response has no body", look, mut v) }
@@ -55,6 +59,8 @@ priv fn measures_and_actions(tab: Tab, response: Completed, look: Look, mut v: u
     if !report.badge.is_empty() { ui.kit.badge(mut v, "scripts", report.badge, if report.failed { .Danger } else { .Warn }, look.theme) }
     explained("time", time_text(response.time), time_details(response.timings), .Time, tab.response.detail, look, mut v)
     explained("size", size_text(response.size), size_details(response), .Size, tab.response.detail, look, mut v)
+    // The viewer has only one event of a stream.
+    if tab.events.shown { return }
     let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: !tab.viewer.is_ready() }
     ui.kit.button(mut v, "copy", "Copy response", style, look.theme, .CopyAll)
     ui.kit.button(mut v, "save", "Save to file", style, look.theme, .OpenSave)

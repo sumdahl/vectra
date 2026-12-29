@@ -11,6 +11,11 @@ typedef struct {
     size_t len, cap;
 } buffer;
 
+/* How much of a body that is read in pieces can wait here. libcurl stops reading above it. */
+#define WAITING_MAX (1u << 20)
+
+enum { WHOLE, UNDECIDED, IN_PIECES };
+
 struct vectra_curl {
     CURLM *multi;
     CURL *easy;
@@ -21,6 +26,9 @@ struct vectra_curl {
     buffer piece;                       /* The part of the body that starts at `piece_at`. */
     uint64_t piece_at, asked_to, total; /* libcurl has asked for everything before `asked_to`. */
     int starved;
+    int reading, began, held;     /* `held`: libcurl was told to stop reading. */
+    int more_body, said_last;     /* With `more_body`, `piece` has what wasn't sent, from `piece_at` on. */
+    long status;                  /* Of the head that arrives now. */
     char *url;    /* As it was given. libcurl's own copy has no password. */
     char *target; /* The part of the URL that was asked for last. */
     char error[CURL_ERROR_SIZE];
@@ -45,13 +53,26 @@ static int append(buffer *b, const char *data, size_t len) {
 
 static size_t on_header(char *data, size_t size, size_t count, void *user) {
     vectra_curl *x = user;
-    return append(&x->head, data, size * count) ? size * count : 0;
+    size_t len = size * count;
+    if (len > 12 && !memcmp(data, "HTTP/", 5)) {
+        const char *space = memchr(data, ' ', len);
+        x->status = 0;
+        for (size_t i = space ? (size_t)(space - data) + 1 : len; i < len && data[i] >= '0' && data[i] <= '9' && x->status < 1000; i++)
+            x->status = x->status * 10 + (data[i] - '0');
+    }
+    /* An interim answer, such as 100, has its own head before the real one. */
+    if (len && (data[0] == '\r' || data[0] == '\n') && x->status >= 200) x->began = 1;
+    return append(&x->head, data, len) ? len : 0;
 }
 
 static size_t on_body(char *data, size_t size, size_t count, void *user) {
     vectra_curl *x = user;
     size_t len = size * count;
-    if (len > x->max_body - x->body.len) {
+    if (x->reading != WHOLE && x->body.len >= WAITING_MAX) {
+        x->held = 1;
+        return CURL_WRITEFUNC_PAUSE;
+    }
+    if (x->reading != IN_PIECES && len > x->max_body - x->body.len) {
         x->too_large = 1;
         return CURL_WRITEFUNC_ERROR;
     }
@@ -60,6 +81,18 @@ static size_t on_body(char *data, size_t size, size_t count, void *user) {
 
 static size_t on_piece(char *out, size_t size, size_t count, void *user) {
     vectra_curl *x = user;
+    if (x->more_body) {
+        size_t rest = x->piece.len - (size_t)x->piece_at, space = size * count;
+        if (!rest && x->said_last) return 0;
+        if (!rest) {
+            x->starved = 1;
+            return CURL_READFUNC_PAUSE;
+        }
+        if (rest > space) rest = space;
+        memcpy(out, x->piece.data + x->piece_at, rest);
+        x->piece_at += rest;
+        return rest;
+    }
     if (x->asked_to >= x->total) return 0;
     if (x->asked_to < x->piece_at || x->asked_to - x->piece_at >= x->piece.len) {
         x->starved = 1;
@@ -75,6 +108,8 @@ static size_t on_piece(char *out, size_t size, size_t count, void *user) {
 
 static int on_seek(void *user, curl_off_t to, int origin) {
     vectra_curl *x = user;
+    /* What was sent of such a body is gone. */
+    if (x->more_body) return CURL_SEEKFUNC_FAIL;
     if (origin != SEEK_SET || to < 0 || (uint64_t)to > x->total) return CURL_SEEKFUNC_FAIL;
     x->asked_to = (uint64_t)to;
     return CURL_SEEKFUNC_OK;
@@ -207,10 +242,58 @@ int32_t vectra_curl_give(vectra_curl *x, uint64_t at, const uint8_t *data, size_
     return (int32_t)curl_easy_pause(x->easy, CURLPAUSE_CONT);
 }
 
+int32_t vectra_curl_live(vectra_curl *x) {
+    x->reading = UNDECIDED;
+    /* The caller has its own time limit, because it can change when the answer begins. */
+    CURLcode code = curl_easy_setopt(x->easy, CURLOPT_TIMEOUT_MS, 0L);
+    /* A proxy's answer to CONNECT isn't the server's. */
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
+    return (int32_t)code;
+}
+
+int32_t vectra_curl_began(vectra_curl *x) { return x->began; }
+
+static int32_t go_on_reading(vectra_curl *x) {
+    if (!x->held) return CURLE_OK;
+    x->held = 0;
+    return (int32_t)curl_easy_pause(x->easy, CURLPAUSE_CONT);
+}
+
+int32_t vectra_curl_read_as(vectra_curl *x, int32_t in_pieces) {
+    x->reading = in_pieces ? IN_PIECES : WHOLE;
+    return in_pieces ? CURLE_OK : go_on_reading(x);
+}
+
+int32_t vectra_curl_taken(vectra_curl *x) {
+    x->body.len = 0;
+    return go_on_reading(x);
+}
+
+int32_t vectra_curl_more_body(vectra_curl *x) {
+    int32_t code = vectra_curl_in_pieces(x, 0);
+    x->more_body = 1;
+    return code ? code : (int32_t)curl_easy_setopt(x->easy, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)-1);
+}
+
+int32_t vectra_curl_say(vectra_curl *x, const uint8_t *data, size_t len, int32_t last) {
+    if (x->piece_at) {
+        x->piece.len -= (size_t)x->piece_at;
+        memmove(x->piece.data, x->piece.data + x->piece_at, x->piece.len);
+        x->piece_at = 0;
+    }
+    if (!append(&x->piece, (const char *)data, len)) return CURLE_OUT_OF_MEMORY;
+    x->said_last = last;
+    if (!x->starved) return CURLE_OK;
+    x->starved = 0;
+    return (int32_t)curl_easy_pause(x->easy, CURLPAUSE_CONT);
+}
+
+void vectra_curl_idle(vectra_curl *x, int32_t ms) { curl_multi_poll(x->multi, NULL, 0, ms, NULL); }
+
 int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
     int running = 0, left = 0;
     if (curl_multi_perform(x->multi, &running) != CURLM_OK) return CURLE_FAILED_INIT;
-    if (running && x->starved) return -1;
+    if (running && x->starved && !x->more_body) return -1;
     if (running) return curl_multi_poll(x->multi, NULL, 0, wait_ms, NULL) == CURLM_OK ? -1 : CURLE_FAILED_INIT;
     CURLMsg *message = curl_multi_info_read(x->multi, &left);
     return message && message->msg == CURLMSG_DONE ? (int32_t)message->data.result : CURLE_FAILED_INIT;

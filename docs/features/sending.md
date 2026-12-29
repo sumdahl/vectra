@@ -29,7 +29,7 @@ Automated tests on Linux, most against the Go test server:
 - Unknown host, refused connection, bad URL, `file:` URL, each kind of bad certificate, a closed connection and a cut-off body.
 - A timeout names its phase. A body over the limit stops the download. A redirect is followed only when the request asks for it.
 - Cancelling a stalled send takes less than 100 ms. Stopping 16 stalled sends takes less than a second.
-- During a DNS lookup that takes 6 seconds, the time limit, cancelling, and closing the window with 8 sends each work within a
+- During a DNS lookup that takes 6 seconds, the time limit, cancelling, and closing the window with stalled sends each work within a
   second. This test only runs on Linux, and fails without the fix. By hand, a memory checker found no error in the C code when
   lookups ended after their sends, with libcurl 8.23 and 8.5.
 - A `Host` header isn't sent on to another host after a redirect. A header value of only spaces is sent as an empty one.
@@ -46,7 +46,7 @@ Not checked: the steps above by hand, proxies, HTTP/3, IPv6 servers, very slow n
 - "Couldn't find the host" and libcurl's own messages show the host with its variables filled in, so a secret variable used there is shown.
 - Every send opens a new connection, so repeated requests to one host aren't as fast as they could be.
 - A URL without `http://` or `https://` is sent as `http://`, which is libcurl's choice.
-- Eight requests run at once. Others wait their turn, and their time limit starts when they are sent.
+- 16 requests run at once, of which 8 can be [event streams](events.md). Others wait their turn, and their time limit starts when they are sent.
 - A DNS lookup can't be stopped. After a cancelled send, its thread stays in the background until the system gives up.
 - `Transport.Memory` ignores `timeout` and `max_body`. Prepare `.TimedOut` or `.BodyTooLarge` with `fail_with` instead.
 

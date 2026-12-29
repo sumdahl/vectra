@@ -3,7 +3,7 @@ namespace vectra.curl
 
 @derive(std.Json)
 priv struct Addresses {
-    http: str, https: str, tls12: str, tls13: str, expired: str, untrusted: str, wrong_host: str, ca: str,
+    http: str, https: str, tls12: str, tls13: str, expired: str, untrusted: str, wrong_host: str, ca: str, grpc: str, grpcs: str,
 }
 
 priv fn addresses() -> Addresses needs { std.sys.Env } fails { std.json.Bad } {

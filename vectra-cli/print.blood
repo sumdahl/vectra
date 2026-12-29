@@ -31,9 +31,14 @@ priv fn show(command: vectra.Command, policy: vectra.SendPolicy, json: bool, fai
                 print_notes(notes)
                 std.sys.Stdio.write_out(response.body) ?? ()
             }
+            if response.broke_off.is_some() { return FAILED }
             if fail_on_status && response.status >= 400 { BAD_STATUS } else { SENT }
         }
     }
+}
+
+priv fn stream_limit(count: Option<u32>, seconds: Option<u32>) -> vectra.StreamLimit {
+    vectra.StreamLimit { events: .Some(std.num.max(count ?? 1_000, 1).to_u64()), time: .Some(std.time.seconds(std.num.max(seconds ?? 30, 1).to_i64())) }
 }
 
 priv fn trust_from(allowed: bool) -> vectra.ScriptTrust { if allowed { .Trusted } else { .NotTrusted } }

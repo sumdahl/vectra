@@ -36,6 +36,20 @@ int32_t vectra_curl_in_pieces(vectra_curl *x, uint64_t total);
 int64_t vectra_curl_wants(vectra_curl *x);
 int32_t vectra_curl_give(vectra_curl *x, uint64_t at, const uint8_t *data, size_t len);
 
+/* For a response that is looked at while it arrives. Call `live` before `start`. It turns the time limit off, except for connecting. Until
+ * `read_as` says whether the body is read in pieces, and after it says so, libcurl stops reading when about 1 MB waits. `began` is 1 when the
+ * head has arrived. After copying the body, `taken` empties it. */
+int32_t vectra_curl_live(vectra_curl *x);
+int32_t vectra_curl_began(vectra_curl *x);
+int32_t vectra_curl_read_as(vectra_curl *x, int32_t in_pieces);
+int32_t vectra_curl_taken(vectra_curl *x);
+/* Waits, after the end. */
+void vectra_curl_idle(vectra_curl *x, int32_t ms);
+
+/* Sends a body whose size isn't known: what `say` brings, until its `last`. Call it before `start`. */
+int32_t vectra_curl_more_body(vectra_curl *x);
+int32_t vectra_curl_say(vectra_curl *x, const uint8_t *data, size_t len, int32_t last);
+
 /* Works for up to `wait_ms`. Returns -1 while it is running, then a CURLcode. */
 int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms);
 

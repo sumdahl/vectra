@@ -42,16 +42,19 @@ pub struct CallAnswer {
     pub status: u64,
     /// What the server says about it.
     pub message: str,
-    /// Oldest first. Without the oldest `left_out` ones, when there are more than the log takes.
-    pub messages: Vec<LogEntry>,
-    pub left_out: u64,
     pub headers: Vec<vectra.Header>,
     pub trailers: Vec<vectra.Header>,
     pub time: std.time.Duration,
 }
 
-/// How a piece of work ended.
+/// What a piece of work told. A call can have many of the first three, and then one of the others, which end it.
 pub enum CallNews {
+    /// The user can send more messages, until `finish`.
+    Open,
+    /// Messages that the server sent, or that were sent to it, oldest first.
+    Moved { entries: Vec<LogEntry> },
+    /// A message couldn't be sent. The call goes on.
+    NotSaid { problem: Problem },
     Loaded { schema: SchemaId, methods: Vec<vectra.grpc.Method> },
     Example { text: str },
     Answered { answer: CallAnswer },
@@ -63,9 +66,13 @@ pub enum CallNews {
 pub shareable service Caller {
     /// `.None` means that too many are already waiting.
     fn start(work: CallWork) -> Option<CallId>;
+    /// Sends more messages in a call that is open. `message` is JSON, with every variable filled in.
+    fn say(id: CallId, message: str);
+    /// Tells the server that no message follows.
+    fn finish(id: CallId);
     /// Stops it soon. Its news still comes.
     fn cancel(id: CallId);
-    /// What ended since the last time. Each piece of work ends once.
+    /// What happened since the last time, oldest first. Each piece of work ends once.
     fn take_news() -> Vec<(CallId, CallNews)>;
     /// Forgets every schema that was in the news, except these.
     fn keep_schemas(ids: Vec<SchemaId>);
@@ -85,10 +92,16 @@ priv struct KeptSchema { n: u64, told: bool = false, wanted: bool = true, schema
 
 priv struct KeptSchemas { last: u64, all: Vec<KeptSchema> }
 
+/// What the window wants in a call that goes on.
+priv struct Wishes { n: u64, messages: Vec<str> = [], finish: bool = false }
+
+/// What a call needs to talk with the window.
+priv struct Talk { n: u64, zone: i64, open: bool = false, received: u64 = 0, waiting: Vec<Vec<u8>> = [] }
+
 /// Why a piece of work didn't get to its end.
 priv enum CallTrouble { Files { files: Vec<vectra.AskedFile> }, Problem { problem: Problem } }
 
-pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.Fs } {
+pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.Fs, std.sys.Clock } {
     let jobs: std.sync.Channel<CallJob> = std.sync.Channel.new<CallJob>(CALL_QUEUE)
     defer drop_call_jobs(move jobs)
     // It has no limit, so that a worker never waits here when the window is closing.
@@ -96,6 +109,10 @@ pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.
     defer drop_call_news(move news)
     let running: std.sync.Mutex<Running> = new_running()
     defer drop_running(move running)
+    let backlog: std.sync.Mutex<Backlog> = new_backlog()
+    defer drop_backlog(move backlog)
+    let wishes: std.sync.Mutex<Vec<Wishes>> = std.sync.Mutex.new<Vec<Wishes>>([])
+    defer drop_wishes(move wishes)
     let schemas: std.sync.Mutex<KeptSchemas> = new_schemas()
     defer drop_schemas(move schemas)
 
@@ -116,8 +133,11 @@ pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.
             }
         }
     }
+    fn say(id: CallId, message: str) { wishes.with { mut all => for w in mut all { if w.n == id.n { w.messages.push(message.clone()) } } } }
+    fn finish(id: CallId) { wishes.with { mut all => for w in mut all { if w.n == id.n { w.finish = true } } } }
     fn cancel(id: CallId) { running.with { mut r => for send in r.sends { if send.n == id.n { send.cancel.cancel() } } } }
     fn take_news() -> Vec<(CallId, CallNews)> {
+        empty_backlog(backlog)
         let out: Vec<(CallId, CallNews)> = []
         while move news.try_recv().ok() is .Some(one) {
             if one.1 is .Loaded { schema, .. } { schemas.with { mut s => for k in mut s.all { if k.n == schema.n { k.told = true } } } }
@@ -131,12 +151,13 @@ pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.
         loop {
             let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
             free_schemas(schemas)
-            let done: CallNews = match move try do_call_work(job.work, schemas, job.cancel) {
+            let done: CallNews = match move try do_call_work(job, schemas, news, backlog, wishes) {
                 .Ok(news) => move news
                 .Err(.Files { files }) => .AskingFiles { files }
                 .Err(.Problem { problem }) => .Failed { problem }
             }
             let n = job.n
+            wishes.with { mut all => all.retain({ w => w.n != n }) }
             close_call_job(move job)
             forget(running, n)
             let _ = news.send((CallId { n }, move done))
@@ -148,9 +169,13 @@ pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.
     }
 }
 
-priv fn do_call_work(work: CallWork, schemas: std.sync.Mutex<KeptSchemas>, cancel: std.tasks.CancelSource) -> CallNews needs { vectra.Transport, std.sys.Fs } fails { CallTrouble } {
+priv fn drop_wishes(move wishes: std.sync.Mutex<Vec<Wishes>>) { let _ = std.sync.Mutex.into_inner(move wishes) }
+
+priv fn do_call_work(job: CallJob, schemas: std.sync.Mutex<KeptSchemas>, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>, wishes: std.sync.Mutex<Vec<Wishes>>) -> CallNews
+    needs { vectra.Transport, std.sys.Fs, std.sys.Clock } fails { CallTrouble } {
+    let cancel = job.cancel
     if cancel.is_cancelled() { fail trouble("Cancelled", "") }
-    match work {
+    match job.work {
         .Load { target } => {
             let schema = load_schema(target, "", cancel)?
             let methods = schema.methods.clone()
@@ -173,11 +198,11 @@ priv fn do_call_work(work: CallWork, schemas: std.sync.Mutex<KeptSchemas>, cance
         }
         .Call { target, loaded, method, message } => {
             if loaded is .Some(id) {
-                let called = with_kept(schemas, id) { s => try call_with(target, s, method, message, cancel) }
+                let called = with_kept(schemas, id) { s => try call_with(target, s, method, message, job, news, backlog, wishes) }
                 if move called is .Some(result) { return .Answered { answer: (move result)? } }
             }
             let schema = load_schema(target, vectra.grpc.service_of(method), cancel)?;
-            .Answered { answer: call_with(target, schema, method, message, cancel)? }
+            .Answered { answer: call_with(target, schema, method, message, job, news, backlog, wishes)? }
         }
     }
 }
@@ -193,30 +218,81 @@ priv fn with_kept<R>(schemas: std.sync.Mutex<KeptSchemas>, id: SchemaId, use_it:
     .Some(result)
 }
 
-priv fn call_with(target: CallTarget, schema: vectra.grpc.Schema, method: str, message: str, cancel: std.tasks.CancelSource) -> CallAnswer needs { vectra.Transport } fails { CallTrouble } {
+/// Calls, and tells the window each message when it moves.
+priv fn call_with(
+    target: CallTarget, schema: vectra.grpc.Schema, method: str, message: str, job: CallJob, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>, wishes: std.sync.Mutex<Vec<Wishes>>,
+) -> CallAnswer needs { vectra.Transport, std.sys.Clock } fails { CallTrouble } {
     let .Some(m) = schema.method(method) else { fail trouble("There is no method ${one_line(target.mask.hide(method))}", "Fetch the methods, and pick one from the list.") }
-    let messages = schema.messages_from_json(m, message) catch { e => fail trouble("The message doesn't fit ${one_line(m.input)}", "Nothing was sent.", target.mask.hide(e.message())) }
-    if cancel.is_cancelled() { fail trouble("Cancelled", "") }
-    let answer = vectra.grpc.Call { server: target.server.clone(), path: "${m.service}/${m.name}", messages }.send(cancel) catch { e => fail .Problem { problem: call_problem(e, target.written) } }
-    // From the newest on, because the log drops the oldest when there are too many.
-    let entries: Vec<LogEntry> = []
-    let left = answer.messages.len()
-    let size: u64 = 0
-    while left > 0 && entries.len() < MAX_LOG_COUNT && size < MAX_LOG_BYTES {
-        if cancel.is_cancelled() { fail trouble("Cancelled", "") }
-        let bytes = answer.messages[left - 1]
-        // What can't be shown as its type is shown as it came.
-        let shown: vectra.SocketMessage = match try schema.to_json(m.output, bytes) { .Ok(text) => .Text { text }, .Err(_) => .Binary { bytes: bytes.clone() } }
-        size += shown.len()
-        entries.push(LogEntry { n: 0, kind: .Received, at: "#${left}", size: bytes.len(), message: shown })
-        left -= 1
+    let messages = schema.messages_from_json(m, message) catch { e => fail .Problem { problem: unfit(m, e, target.mask) } }
+    if job.cancel.is_cancelled() { fail trouble("Cancelled", "") }
+    let talk = Talk { n: job.n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, open: m.sends_stream }
+    if talk.open {
+        wishes.with { mut all => all.push(Wishes { n: job.n }) }
+        let _ = news.send((CallId { n: job.n }, .Open))
+        talk.tell_sent(messages, schema, m, target.mask, news, backlog)
     }
-    entries.reverse()
+    let result = try vectra.grpc.Call { server: target.server.clone(), path: "${m.service}/${m.name}", messages }.follow(m.sends_stream, job.cancel) { heard =>
+        if heard is .Message { bytes } {
+            talk.received += 1
+            // What can't be shown as its type is shown as it came.
+            let shown: vectra.SocketMessage = match try schema.to_json(m.output, bytes) { .Ok(text) => .Text { text }, .Err(_) => .Binary { bytes: bytes.clone() } }
+            return if talk.tell_moved(.Received, shown, bytes.len(), news, backlog) { .Go } else { .Wait }
+        }
+        talk.next_wish(schema, m, target.mask, news, backlog, wishes)
+    }
+    let answer = match result {
+        .Ok(.Some(a)) => a.clone()
+        .Ok(.None) => fail trouble("Cancelled", "")
+        .Err(.Send { error }) if talk.received > 0 => fail .Problem { problem: broken_off(error, target.written) }
+        .Err(e) => fail .Problem { problem: call_problem(e, target.written) }
+    }
     let t = answer.timings
     CallAnswer {
-        status: answer.status, message: answer.message.clone(), messages: entries, left_out: left, headers: answer.headers.clone(), trailers: answer.trailers.clone()
+        status: answer.status, message: answer.message.clone(), headers: answer.headers.clone(), trailers: answer.trailers.clone()
         time: std.time.Duration { ns: t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns }
     }
+}
+
+/// Returns whether there is room for more.
+priv fn Talk.tell_moved(t: Talk, kind: EntryKind, shown: vectra.SocketMessage, size: u64, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> bool needs { std.sys.Clock } {
+    let entry = LogEntry { n: 0, kind, at: time_of_day(t.zone), size, message: shown.clone() }
+    let _ = news.send((CallId { n: t.n }, .Moved { entries: [entry] }))
+    add_to_backlog(backlog, shown.len())
+}
+
+/// The log shows what was sent with the names of secrets, not their values.
+priv fn Talk.tell_sent(t: Talk, messages: Vec<Vec<u8>>, schema: vectra.grpc.Schema, m: vectra.grpc.Method, mask: vectra.SecretMask, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) needs { std.sys.Clock } {
+    for bytes in messages {
+        let shown: vectra.SocketMessage = match try schema.to_json(m.input, bytes) { .Ok(text) => .Text { text: mask.hide(text) }, .Err(_) => .Text { text: "" } }
+        let _ = t.tell_moved(.Sent, shown, bytes.len(), news, backlog)
+    }
+}
+
+/// What the user wants now: one more message, the end, or nothing.
+priv fn Talk.next_wish(mut t: Talk, schema: vectra.grpc.Schema, m: vectra.grpc.Method, mask: vectra.SecretMask, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>, wishes: std.sync.Mutex<Vec<Wishes>>) -> vectra.grpc.CallReply needs { std.sys.Clock } {
+    if t.open {
+        let wanted = Wishes { n: t.n }
+        wishes.with { mut all => for w in mut all { if w.n == t.n { wanted = std.mem.replace(mut w, Wishes { n: t.n, finish: w.finish }) } } }
+        for text in wanted.messages {
+            match try schema.messages_from_json(m, text) {
+                .Ok(messages) => {
+                    t.tell_sent(messages, schema, m, mask, news, backlog)
+                    t.waiting.append_cloned(messages)
+                }
+                .Err(e) => { let _ = news.send((CallId { n: t.n }, .NotSaid { problem: unfit(m, e, mask) })) }
+            }
+        }
+        if (try t.waiting.remove(0)) is .Ok(next) { return .Say { message: next.clone() } }
+        if wanted.finish {
+            t.open = false
+            return .Finish
+        }
+    }
+    if has_room(backlog) { .Go } else { .Wait }
+}
+
+priv fn unfit(m: vectra.grpc.Method, e: vectra.grpc.InputError, mask: vectra.SecretMask) -> Problem {
+    Problem { title: "The message doesn't fit ${one_line(m.input)}", help: "Nothing was sent.", detail: mask.hide(e.message()) }
 }
 
 /// The schema of the service `only`, or of everything when it is empty. A file always has everything.

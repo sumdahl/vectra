@@ -1,0 +1,93 @@
+/// The whole path of an event stream, from the window to the Go test server.
+namespace vectra_app
+
+@derive(std.Json)
+priv struct EventServers { http: str, https: str }
+
+@tag("network")
+test "events of a real server arrive one by one, and a cut or broken stream keeps what arrived" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let servers = std.json.decode<EventServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                // The next event comes only after a minute.
+                send_to(mut d, "${servers.http}/vectra/events?count=2&every=60000")
+                look_for(mut d, { tab => tab.events.log.len() == 1 })
+                assert d.state.tabs.current().exchange is .Streaming { .. } && d.state.tabs.current().events.log.row(0) is .Some(e) && e.event is .Some(name) && name.label() == "tick · 1"
+                let since = std.sys.Clock.now()
+                tell(mut d, .Cancel)
+                assert d.state.tabs.current().events.log.len() == 1
+                // The only worker is free again.
+                send_to(mut d, "${servers.http}/vectra/events?count=3&bytes=1&end=crlf")
+                look_for(mut d, { tab => tab.exchange is .Done { .. } })
+                assert std.sys.Clock.now() - since < 200_000_000
+                assert texts(d.state.tabs.current().events.log) == ["{\"n\": ${n}, \"pad\": \"\"}" for n in 1..4] && d.state.tabs.current().events.end is .Some(.ByServer)
+                // Closing the tab closes the connection.
+                let _ = d.state.tabs.open()
+                send_to(mut d, "${servers.http}/vectra/events?count=0&every=50&name=closed-tab")
+                look_for(mut d, { tab => tab.events.log.len() > 0 })
+                let id = d.state.tabs.current().id
+                d.state.tabs.close(id)
+                assert d.state.tabs.current().id != id
+                let gone = false
+                for _ in 0..100 {
+                    send_to(mut d, "${servers.http}/vectra/events/open?name=closed-tab")
+                    look_for(mut d, { tab => tab.exchange is .Done { .. } && tab.viewer.is_ready() })
+                    gone = d.state.tabs.current().viewer.body_text().trim() == "0"
+                    if gone { break }
+                    pause_for(20)
+                }
+                assert gone
+                for (path, count) in [("cut", 2u64), ("broken", 1u64)] {
+                    send_to(mut d, "${servers.http}/vectra/events/${path}")
+                    look_for(mut d, { tab => tab.exchange is .Done { .. } })
+                    assert d.state.tabs.current().events.log.len() == count && d.state.tabs.current().events.end is .Some(.Failed { .. })
+                }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "an event stream without end doesn't stop the window or fill the memory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let servers = std.json.decode<EventServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                defer { SendWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                // Many small events, and then large ones.
+                for size in [0u64, 100_000] {
+                    send_to(mut d, "${servers.http}/vectra/events?count=0&size=${size}")
+                    let slowest: u64 = 0
+                    while d.state.tabs.current().events.log.dropped < 500 {
+                        let since = std.sys.Clock.now()
+                        tell(mut d, .Look)
+                        draw_now(mut d)
+                        slowest = std.num.max(slowest, std.sys.Clock.now() - since)
+                    }
+                    assert slowest < 100_000_000
+                    assert d.state.tabs.current().events.log.bytes <= MAX_LOG_BYTES && d.state.tabs.current().events.log.len() <= MAX_LOG_COUNT
+                    tell(mut d, .Cancel)
+                    assert d.state.tabs.current().exchange is .Done { .. }
+                }
+                // While the window doesn't look, almost nothing piles up.
+                send_to(mut d, "${servers.http}/vectra/events?count=0&size=1000")
+                pause_for(500)
+                let waiting: u64 = 0
+                for (_, news) in Sender.take_streamed() { if news is .Arrived { entries, .. } { waiting += entries.len() } }
+                assert waiting > 100 && waiting < 5_000
+                let since = std.sys.Clock.now()
+                tell(mut d, .Cancel)
+                send_to(mut d, "${servers.http}/get")
+                look_for(mut d, { tab => tab.exchange is .Done { .. } })
+                assert !d.state.tabs.current().events.shown && std.sys.Clock.now() - since < 200_000_000
+            }
+        } }
+    }
+}

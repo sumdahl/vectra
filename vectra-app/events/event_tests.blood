@@ -1,0 +1,134 @@
+namespace vectra_app
+
+priv fn event_head(tokens: Vec<str> = []) -> vectra.Response { vectra.Response { status: 200, headers: [vectra.Header { name: "Content-Type", value: "text/event-stream" }], tokens: tokens.clone() } }
+
+priv fn stream_text(events: [str]) -> Vec<Vec<u8>> { [std.bytes.of_str("event: tick\nid: 7\ndata: ${e}\n\n") for e in events] }
+
+/// Looks until `ready` says so, and fails after 10 seconds.
+fn look_for(mut d: Driver, ready: |Tab| -> bool) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    for _ in 0..2_000 {
+        tell(mut d, .Look)
+        if ready(d.state.tabs.current()) { return }
+        pause_for(5)
+    }
+    assert false
+}
+
+fn draw_now(mut d: Driver) {
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+}
+
+test "events are shown while they arrive, with their type, id, time and data, and stay after Cancel" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        scope {
+            let worker = fork { SendWorkers.work() }
+            let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+            defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+            let d = open_driver()
+            vectra.TransportControl.respond_in_pieces(event_head(), stream_text(["{\"a\": 1}", "two"]), .Open)
+            send_to(mut d, "http://a.test/events")
+            look_for(mut d, { tab => tab.events.log.len() == 2 })
+            let tab = d.state.tabs.current()
+            assert tab.exchange is .Streaming { .. } && !tab.can_send() && texts(tab.events.log) == ["{\"a\": 1}", "two"]
+            assert tab.events.log.row(1) is .Some(e) && e.event is .Some(name) && name.label() == "tick · 7" && e.at.len() == 8 && e.size == 8
+            // The keyboard picks an event, and the viewer shows all of it.
+            draw_now(mut d)
+            let rows = response_id(d.state.tabs.current()).child("messages").child("list").child("rows")
+            assert d.scene.rect_of(rows).is_some()
+            give(mut d, .Focus { id: rows })
+            press(mut d, .Down, ui.Mods {})
+            press(mut d, .Down, ui.Mods {})
+            look_for(mut d, { tab => tab.viewer.is_ready() })
+            assert d.state.tabs.current().events.log.picked_event() is .Some((name, _)) && name.kind == "tick" && d.state.tabs.current().viewer.body_text().contains("\"a\"")
+
+            tell(mut d, .Cancel)
+            assert d.state.tabs.current().exchange is .Done { response } && response.status == 200 && d.state.tabs.current().events.end is .Some(.ByUser)
+            assert texts(d.state.tabs.current().events.log).len() == 2 && d.state.tabs.current().can_send()
+
+            // The next response is a normal one, and nothing of the stream is left.
+            vectra.TransportControl.respond(vectra.Response { status: 201, body: std.bytes.of_str("plain") })
+            send_to(mut d, "http://a.test/plain")
+            look_for(mut d, { tab => tab.exchange is .Done { .. } && tab.viewer.is_ready() })
+            assert !d.state.tabs.current().events.shown && d.state.tabs.current().viewer.body_text() == "plain" && d.state.tabs.current().exchange is .Done { response } && response.status == 201
+        }
+    } }
+}
+
+test "what arrived stays after an error, and it says how the stream ended" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            for end in [vectra.PreparedEnd.Done, .Fails { error: .ConnectionFailed { message: "gone" } }] {
+                vectra.TransportControl.respond_in_pieces(event_head(), stream_text(["one", "two"]), end)
+                send_to(mut d, "http://a.test/events")
+                look_for(mut d, { tab => tab.exchange is .Done { .. } })
+                let tab = d.state.tabs.current()
+                assert texts(tab.events.log) == ["one", "two"] && tab.exchange is .Done { response } && response.size == 58
+                assert if end is .Done { tab.events.end is .Some(.ByServer) } else { tab.events.end is .Some(.Failed { problem }) && problem.title == "The answer broke off" }
+            }
+            // An empty stream is one too.
+            vectra.TransportControl.respond_in_pieces(event_head(), [], .Done)
+            send_to(mut d, "http://a.test/events")
+            look_for(mut d, { tab => tab.exchange is .Done { .. } })
+            draw_now(mut d)
+            assert d.state.tabs.current().events.shown && d.state.tabs.current().events.log.len() == 0
+        }
+    } }
+}
+
+test "streams leave workers free for other requests, and one too many says so" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        scope {
+            let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
+            defer { SendWorkers.stop(); Vec.drain_with(move workers) { move w => w.join_ok() } }
+            let d = open_driver()
+            for i in 0..EVENT_STREAMS + 1 {
+                if i > 0 { let _ = d.state.tabs.open() }
+                vectra.TransportControl.respond_in_pieces(event_head(), stream_text(["one"]), .Open)
+                send_to(mut d, "http://a.test/events")
+                look_for(mut d, { tab => !(tab.exchange is .Sending { .. }) })
+            }
+            assert d.state.tabs.current().exchange is .Failed { problem } && problem.detail.contains("${EVENT_STREAMS} event streams")
+            vectra.TransportControl.respond(vectra.Response { status: 200 })
+            send_to(mut d, "http://a.test/plain")
+            look_for(mut d, { tab => tab.exchange is .Done { .. } })
+            // Still full. A closed tab gives its place to another stream.
+            vectra.TransportControl.respond_in_pieces(event_head(), stream_text(["one"]), .Open)
+            send_to(mut d, "http://a.test/events")
+            look_for(mut d, { tab => tab.exchange is .Failed { .. } })
+            tell(mut d, .Tabs(.Step { forward: false }))
+            let id = d.state.tabs.current().id
+            d.state.tabs.close(id)
+            pause_for(100)
+            vectra.TransportControl.respond_in_pieces(event_head(), stream_text(["one"]), .Open)
+            let _ = d.state.tabs.open()
+            send_to(mut d, "http://a.test/events")
+            look_for(mut d, { tab => tab.events.log.len() == 1 })
+        }
+    } }
+}
+
+test "the newest events go to the assistant as a server sends them, and their token is known while the stream goes on" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            vectra.TransportControl.respond_in_pieces(event_head(["t0ken-value"]), stream_text(["{\"d\": \"t0ken\"}", "{\"d\": \"-value\"}", "end"]), .Open)
+            send_to(mut d, "http://a.test/events")
+            look_for(mut d, { tab => tab.events.log.len() == 3 })
+            assert d.state.attachable() is .Some(label) && label.ends_with("status 200, the newest events")
+            let given = d.state.attachment()
+            assert given.text.contains("Status: 200") && given.events.contains("event: tick\nid: 7\ndata: {\"d\": \"t0ken\"}\n\n")
+            d.state.learn_secrets()
+            let box = vectra.agent.Toolbox.new(vectra.SendPolicy {}, .None)
+            box.learn(d.state.assistant.known_secrets())
+            let shown = box.hide_events(given.events)
+            assert !shown.contains("t0ken\"") && !shown.contains("-value") && shown.ends_with("data: end\n\n")
+            assert d.state.tabs.current().events.newest(5) == "event: tick\nid: 7\ndata: end\n\n"
+        }
+    } }
+}
