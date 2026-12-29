@@ -51,6 +51,37 @@ pub struct EnvironmentImport {
     pub unlisted: u64 = 0,
 }
 
+/// What a file from Postman turned out to be.
+@derive(std.Eq)
+pub enum PostmanImport { Collection { found: CollectionImport }, Environment { found: EnvironmentImport } }
+
+/// Reads a collection or an environment, whichever it is.
+pub fn import_postman(text: str) -> PostmanImport fails { PostmanError } {
+    match try import_postman_collection(text) {
+        .Ok(found) => .Collection { found: found.clone() }
+        .Err(.NotACollection) => .Environment { found: import_postman_environment(text)? }
+        .Err(e) => fail e
+    }
+}
+
+/// Why it can't be imported, and what to do about it.
+pub fn PostmanError.message(e: PostmanError) -> str {
+    match e {
+        .TooLarge { limit } => "it is larger than ${limit / 1_048_576} MB"
+        .InvalidJson { line, column } => "it isn't valid JSON, at line ${line}, column ${column}"
+        .NotACollection | .NotAnEnvironment => "it isn't a Postman collection or environment"
+        .NotVersion2_1 => "it is a collection in an older format. Export it from Postman as Collection v2.1"
+        .TooDeep => "its folders are nested too deeply"
+    }
+}
+
+/// What an import left out, one line for each thing.
+pub fn left_out(notes: [ImportNote], unlisted: u64) -> Vec<str> {
+    let lines: Vec<str> = ["${std.text.join(n.place, " / ")}: ${n.item}" for n in notes]
+    if unlisted > 0 { lines.push("and ${unlisted} more") }
+    lines
+}
+
 /// Reads a collection. Every script in it is marked as not trusted.
 pub fn import_postman_collection(text: str) -> CollectionImport fails { PostmanError } {
     let root = parse_export(text)?
