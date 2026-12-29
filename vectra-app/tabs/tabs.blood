@@ -10,13 +10,13 @@ pub struct Tab {
     pub request: RequestEditor = RequestEditor.new(),
     /// The saved request that this tab shows. `.None` for one that was never saved.
     pub node: Option<NodeId> = .None,
-    /// The saved request before a save that hasn't succeeded yet.
-    pub before: Option<vectra.SavedRequest> = .None,
     /// Whether there are changes that haven't been saved.
     pub edited: bool = false,
     pub exchange: Exchange = .Idle,
     /// The body of the latest response.
     pub viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    /// The WebSocket connection. While it is shown, `viewer` has the picked message.
+    pub socket: Session = Session {},
     /// A cURL command as the URL field shows it, on one line, until `serve_clipboard` reads it with its line breaks.
     priv pasted_curl: Option<str> = .None,
 }
@@ -42,6 +42,8 @@ pub struct Tabs {
     priv next: u64,
     /// The viewers of closed tabs, until `stop_closed`.
     priv closed: Vec<vectra_app.viewer.Viewer> = [],
+    /// The connections of closed tabs, until `serve_sockets`.
+    priv closed_sockets: Vec<SocketId> = [],
 }
 
 pub fn Tabs.new() -> Tabs { Tabs { list: [Tab { id: TabId { n: 0 } }], active: 0, next: 1 } }
@@ -79,6 +81,7 @@ pub fn Tabs.close(mut t: Tabs, id: TabId) needs { Sender } {
     let .Some(i) = index_of_tab(t, id) else { return }
     if t.list[i].exchange is .Sending { id: send, .. } { Sender.cancel(send) }
     if move t.list.try_remove(i) is .Some(tab) {
+        if tab.socket.id is .Some(socket) { t.closed_sockets.push(socket) }
         let Tab { viewer, .. } = move tab
         t.closed.push(move viewer)
     }
@@ -125,7 +128,7 @@ pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {},
 }
 
 priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth) needs { Sender, std.sys.Clock } {
-    if std.text.trim(tab.request.url.value).is_empty() || tab.exchange is .Sending { .. } { return }
+    if std.text.trim(tab.request.url.value).is_empty() || tab.exchange is .Sending { .. } || tab.socket.is_alive() { return }
     if curl_problem(tab.request.url.value) is .Some(problem) {
         tab.exchange = .Failed { problem }
         return
@@ -135,17 +138,24 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
         tab.exchange = .Failed { problem }
         return
     }
-    let before = std.mem.replace(mut tab.exchange, .Idle)
+    if vectra.is_socket_url(prepared.request.url) {
+        tab.exchange = .Idle
+        tab.socket.connect(prepared.request, std.text.trim(tab.request.url.value), std.sys.Clock.now())
+        return
+    }
+    tab.socket.hide()
+    let previous = Exchange.into_completed(std.mem.replace(mut tab.exchange, .Idle))
     tab.exchange = match Sender.start(prepared.request) {
-        .Some(id) => .Sending { id, started: std.sys.Clock.now(), previous: Exchange.into_completed(move before) }
+        .Some(id) => .Sending { id, started: std.sys.Clock.now(), url: std.text.trim(tab.request.url.value), previous: move previous }
         .None => .Failed { problem: Problem {
             title: "Too many requests are waiting", help: "Cancel one, or wait for it to finish.",
         } }
     }
 }
 
-/// Shows the cancelled state at once. The worker's own result arrives later and finds no tab.
+/// Disconnects, or shows the cancelled state at once. The worker's own result arrives later and finds no tab.
 pub fn Tabs.cancel(mut t: Tabs) needs { Sender, std.sys.Clock } {
+    t.list[t.active].socket.disconnect()
     if t.list[t.active].exchange is .Sending { id, started, .. } {
         Sender.cancel(id)
         let after = std.time.Duration { ns: std.sys.Clock.now().saturating_sub(started).to_i64() }
@@ -181,7 +191,8 @@ priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendErr
             tab.viewer.open(move body, json)
         }
         .Err(error) => {
-            tab.exchange = .Failed { problem: problem_of(error) }
+            let url = if tab.exchange is .Sending { url, .. } { url.clone() } else { "" }
+            tab.exchange = .Failed { problem: problem_of(error, url) }
             tab.viewer.close()
             tab.viewer = vectra_app.viewer.Viewer {}
         }
@@ -193,6 +204,9 @@ pub fn Tabs.is_waiting(t: Tabs) -> bool {
     for tab in t.list { if tab.viewer.is_waiting() { return true } }
     t.is_sending()
 }
+
+/// Whether a tab has a connection, which may have news at any time.
+pub fn Tabs.is_connected(t: Tabs) -> bool { t.list.find_index({ tab => tab.socket.is_alive() }).is_some() }
 
 pub fn Tabs.is_sending(t: Tabs) -> bool {
     for tab in t.list { if tab.exchange is .Sending { .. } { return true } }

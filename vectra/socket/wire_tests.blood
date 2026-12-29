@@ -1,0 +1,122 @@
+namespace vectra
+
+priv const MASK: [u8; 4] = [1, 2, 3, 4]
+
+/// A frame as a server writes it.
+priv fn from_server(first: u8, content: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [first]
+    if content.len() < 126 { out.push_byte(content.len().to_u8()) } else if content.len() < 65_536 {
+        out.push_byte(126)
+        out.push_u16_be(content.len().to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(content.len())
+    }
+    out.push_bytes(content)
+    out
+}
+
+priv fn events(mut w: SocketWire) -> Vec<SocketEvent> {
+    let out: Vec<SocketEvent> = []
+    while move w.next(MASK) is .Some(e) { out.push(move e) }
+    out
+}
+
+priv fn text_event(text: str) -> SocketEvent { .Message { message: .Text { text: text.clone() } } }
+
+/// How a connection ends after these bytes.
+priv fn end_after(bytes: [u8]) -> Option<SocketEnd> {
+    let w = SocketWire {}
+    w.arrive(bytes)
+    for e in events(mut w) { if e is .Ended { end } { return .Some(end.clone()) } }
+    .None
+}
+
+test "messages are read whole, however the bytes are cut" {
+    let bytes = from_server(0x81, b"hello")
+    bytes.push_bytes(from_server(0x82, b"\x00\xff"))
+    for cut in 0..bytes.len() + 1 {
+        let w = SocketWire {}
+        w.arrive(bytes.view_of()[0..cut])
+        let found = events(mut w)
+        w.arrive(bytes.view_of()[cut..bytes.len()])
+        for e in events(mut w) { found.push(e.clone()) }
+        assert found == [text_event("hello"), SocketEvent.Message { message: .Binary { bytes: [0, 0xFF] } }]
+    }
+}
+
+test "a message in parts is joined, also with a ping in between" {
+    let w = SocketWire {}
+    // The parts cut the two bytes of `é`.
+    w.arrive(from_server(0x01, b"caf\xc3"))
+    w.arrive(from_server(0x89, b"beat"))
+    w.arrive(from_server(0x80, b"\xa9"))
+    assert events(mut w) == [text_event("café")]
+    assert w.waiting()[0] == 0x8A && w.waiting()[1] == 0x84
+    assert w.waiting().len() == 10
+}
+
+test "what is sent is masked, and every length is written the short way" {
+    for (size, head) in [(125u64, 6u64), (126, 8), (65_535, 8), (65_536, 14)] {
+        let w = SocketWire {}
+        w.say(.Text { text: std.text.repeat("a", size) }, MASK)
+        assert w.waiting().len() == size + head
+        assert w.waiting()[head] == 'a' ^ 1 && w.waiting()[head + 1] == 'a' ^ 2
+        w.sent(head)
+        assert w.waiting().len() == size
+        w.sent(size)
+        assert w.waiting().len() == 0
+    }
+}
+
+test "a goodbye is answered once, and keeps its code and reason" {
+    let w = SocketWire {}
+    w.arrive(from_server(0x88, b"\x0f\xa1bye"))
+    assert events(mut w) == [SocketEvent.Ended { end: .Closed { code: .Some(4001), reason: "bye" } }]
+    assert w.waiting().len() == 8 && w.has_ended()
+    w.say_goodbye(1000, MASK)
+    w.say(.Text { text: "late" }, MASK)
+    assert w.waiting().len() == 8
+    assert end_after(from_server(0x88, b"")) == .Some(.Closed { code: .None, reason: "" })
+}
+
+test "messages that arrive after our goodbye are still read" {
+    let w = SocketWire {}
+    w.say_goodbye(1000, MASK)
+    w.arrive(from_server(0x81, b"last"))
+    w.arrive(from_server(0x88, b"\x03\xe8"))
+    assert events(mut w) == [text_event("last"), SocketEvent.Ended { end: .Closed { code: .Some(1000), reason: "" } }]
+}
+
+test "a server that breaks the rules is told apart" {
+    let broken: Vec<Vec<u8>> = [
+        from_server(0xC1, b"x"), from_server(0x83, b"x"), from_server(0x8B, b"x"), from_server(0x09, b"x"), from_server(0x80, b"x")
+        [0x81, 0x80, 1, 2, 3, 4], [0x81, 126, 0, 5], [0x81, 127, 0, 0, 0, 0, 0, 0, 0, 5], from_server(0x81, b"\xff")
+        from_server(0x88, b"\x03"), from_server(0x88, b"\x03\xed"), from_server(0x88, b"\x03\xe8\xff"), from_server(0x89, Vec.filled<u8>(126, 0))
+    ]
+    for bytes in broken { assert end_after(bytes) is .Some(.Broken { .. }) }
+    let twice = from_server(0x01, b"a")
+    twice.push_bytes(from_server(0x81, b"b"))
+    assert end_after(twice) is .Some(.Broken { .. })
+}
+
+test "a message above the limit is refused before it arrives, also in parts" {
+    let head: Vec<u8> = [0x82, 127]
+    head.push_u64_be(MAX_SOCKET_MESSAGE + 1)
+    assert end_after(head) == .Some(.TooLarge { limit: MAX_SOCKET_MESSAGE })
+    let huge: Vec<u8> = [0x82, 127, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+    assert end_after(huge) is .Some(.TooLarge { .. })
+    let parts = from_server(0x02, b"x")
+    parts.push_byte(0x80)
+    parts.push_byte(127)
+    parts.push_u64_be(MAX_SOCKET_MESSAGE)
+    assert end_after(parts) is .Some(.TooLarge { .. })
+}
+
+test "pings can't fill the memory when the server doesn't read" {
+    let w = SocketWire {}
+    let ping = from_server(0x89, Vec.filled<u8>(125, 0))
+    for _ in 0..2000 { w.arrive(ping) }
+    assert events(mut w).is_empty()
+    assert w.waiting().len() < MAX_WAITING_PONGS + 200
+}

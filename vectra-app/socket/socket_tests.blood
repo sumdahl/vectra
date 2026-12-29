@@ -1,0 +1,284 @@
+/// The connector and the window against prepared servers. `socket_network_tests.blood` has the real ones.
+namespace vectra_app
+
+/// What `Sockets.Scripted` does, and what was sent to it.
+priv shareable service SocketControl {
+    /// The next connection says these, one in each step.
+    fn plan(events: Vec<vectra.SocketEvent>);
+    fn refuse(error: vectra.SocketError);
+    fn dialled() -> Vec<vectra.Request>;
+    fn heard() -> Vec<vectra.SocketMessage>;
+    fn open_now() -> u64;
+    fn goodbyes() -> Vec<u16>;
+}
+
+priv struct Scripted {
+    events: Vec<vectra.SocketEvent> = [],
+    refusal: Option<vectra.SocketError> = .None,
+    dialled: Vec<vectra.Request> = [],
+    heard: Vec<vectra.SocketMessage> = [],
+    open: u64 = 0,
+    goodbyes: Vec<u16> = [],
+}
+
+layer Sockets.Scripted: vectra.Sockets, SocketControl needs { std.tasks.Tasks } {
+    let state: std.sync.Shared<std.sync.Mutex<Scripted>> = std.sync.Shared.new_mutex<Scripted>(Scripted {})
+
+    fn open(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Socket fails { vectra.SocketError } {
+        let refusal = std.sync.Shared.with_mutex(state, |mut s: Scripted| {
+            s.dialled.push(request.clone())
+            if s.refusal.is_none() { s.open += 1 }
+            s.refusal.clone()
+        })
+        if refusal is .Some(e) { fail e.clone() }
+        vectra.Socket.opened(1, b"")
+    }
+    fn say(mut socket: vectra.Socket, message: vectra.SocketMessage) { std.sync.Shared.with_mutex(state, |mut s: Scripted| s.heard.push(message.clone())) }
+    fn say_goodbye(mut socket: vectra.Socket, code: u16) { std.sync.Shared.with_mutex(state, |mut s: Scripted| s.goodbyes.push(code)) }
+    fn step(mut socket: vectra.Socket, wait_ms: u32, read: bool) -> Vec<vectra.SocketEvent> {
+        let events = std.sync.Shared.with_mutex(state, |mut s: Scripted| {
+            if s.goodbyes.len() > 0 { return [vectra.SocketEvent.Ended { end: .Closed { code: .Some(1000), reason: "" } }] }
+            if read && !s.events.is_empty() { return [s.events.remove(0) ?? return []] }
+            let none: Vec<vectra.SocketEvent> = []
+            none
+        })
+        if events.is_empty() { pause_for(1) }
+        events
+    }
+    fn close(move socket: vectra.Socket) {
+        let _ = vectra.Socket.closed(move socket)
+        std.sync.Shared.with_mutex(state, |mut s: Scripted| { s.open -= 1 })
+    }
+    fn plan(events: Vec<vectra.SocketEvent>) { std.sync.Shared.with_mutex(state, |mut s: Scripted| { s.events = events.clone() }) }
+    fn refuse(error: vectra.SocketError) { std.sync.Shared.with_mutex(state, |mut s: Scripted| { s.refusal = .Some(error.clone()) }) }
+    fn dialled() -> Vec<vectra.Request> { std.sync.Shared.with_mutex(state, |mut s: Scripted| s.dialled.clone()) }
+    fn heard() -> Vec<vectra.SocketMessage> { std.sync.Shared.with_mutex(state, |mut s: Scripted| s.heard.clone()) }
+    fn open_now() -> u64 { std.sync.Shared.with_mutex(state, |mut s: Scripted| s.open) }
+    fn goodbyes() -> Vec<u16> { std.sync.Shared.with_mutex(state, |mut s: Scripted| s.goodbyes.clone()) }
+}
+
+fn pause_for(ms: u64) needs { std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    let _ = never.token().wait_timeout(ms * 1_000_000)
+    std.tasks.CancelSource.close(move never)
+}
+
+/// Serves and draws, as the window does, until `ready` or for 10 seconds.
+fn serve_until(mut d: Driver, ready: |Session| -> bool) needs { Sender, Connector, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    for _ in 0..10_000 {
+        let _ = d.state.tabs.serve_sockets()
+        tell(mut d, .Look)
+        if ready(d.state.tabs.current().socket) {
+            d.scene.invalidate()
+            let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+            return
+        }
+        pause_for(1)
+    }
+    assert false
+}
+
+fn compose(mut d: Driver, text: str) { d.state.tabs.list[d.state.tabs.active].socket.composer.set_text(text) }
+
+fn text_message(text: str) -> vectra.SocketMessage { .Text { text: text.clone() } }
+
+priv fn received(text: str) -> vectra.SocketEvent { .Message { message: text_message(text) } }
+
+fn texts(l: SocketLog) -> Vec<str> { [preview(e.message) for e in l.entries] }
+
+test "a ws URL connects, and messages go both ways into the log" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sockets.Scripted, Keeper.Idle } {
+        provide { Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SocketWorkers.work() }
+                defer { SocketWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                SocketControl.plan([received("{\"hi\":1}")])
+                d.state.tabs.edit(.PickAuth(.Bearer))
+                d.state.tabs.edit(.Auth { field: .Token, change: typed_over(d.state.tabs.current().request.auth.token, "t") })
+                send_to(mut d, "ws://a.test/chat")
+                assert d.state.tabs.current().socket.link is .Connecting { .. } && d.state.history.all().len() == 1
+                serve_until(mut d, { s => s.log.len() == 2 })
+                assert SocketControl.dialled()[0].headers == [vectra.Header { name: "Authorization", value: "Bearer t" }]
+                compose(mut d, "hello")
+                press(mut d, .Enter, ui.Mods { cmd: true })
+                serve_until(mut d, { s => s.log.len() == 3 })
+                assert SocketControl.heard() == [text_message("hello")]
+                assert texts(d.state.tabs.current().socket.log) == ["Connected", "{\"hi\":1}", "hello"]
+                // Pressing Send again doesn't open a second one.
+                tell(mut d, .Send)
+                tell(mut d, .Cancel)
+                serve_until(mut d, { s => s.link is .Ended { .. } })
+                assert d.state.tabs.current().socket.link is .Ended { how: .ByUser }
+                assert SocketControl.dialled().len() == 1 && SocketControl.goodbyes() == [1000]
+                assert !d.state.tabs.is_connected() && SocketControl.open_now() == 0
+            }
+        }
+    }
+}
+
+test "a close by the server, a lost connection and a refusal look different" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sockets.Scripted, Keeper.Idle } {
+        provide { Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SocketWorkers.work() }
+                defer { SocketWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                SocketControl.plan([vectra.SocketEvent.Ended { end: .Closed { code: .Some(4001), reason: "bye" } }])
+                send_to(mut d, "ws://a.test/")
+                serve_until(mut d, { s => !s.is_alive() })
+                assert d.state.tabs.current().socket.link is .Ended { how: .ByServer { code: .Some(4001), reason } } && reason == "bye"
+                SocketControl.plan([vectra.SocketEvent.Ended { end: .Lost { message: "gone" } }])
+                tell(mut d, .Send)
+                serve_until(mut d, { s => !s.is_alive() })
+                assert d.state.tabs.current().socket.link is .Ended { how: .Failed { problem } } && problem.title == "The connection was lost"
+                SocketControl.refuse(.Refused { status: 403 })
+                tell(mut d, .Send)
+                serve_until(mut d, { s => !s.is_alive() })
+                assert d.state.tabs.current().socket.link is .NotOpened { problem } && problem.title.contains("403 Forbidden")
+                // The URL in the error can hold a secret value, so the one that was typed is shown.
+                SocketControl.refuse(.Failed { error: .InvalidUrl { url: "ws://a.test:s3cret/" } })
+                tell(mut d, .Send)
+                serve_until(mut d, { s => !s.is_alive() })
+                assert d.state.tabs.current().socket.link is .NotOpened { problem } && problem.detail == "ws://a.test/"
+            }
+        }
+    }
+}
+
+test "closing the tab or stopping closes the connection" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sockets.Scripted, Keeper.Idle } {
+        provide { Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let workers = [fork { SocketWorkers.work() } for _ in 0..2]
+                let d = open_driver()
+                send_to(mut d, "ws://a.test/")
+                serve_until(mut d, { s => s.link is .Open })
+                let id = d.state.tabs.current().id
+                d.state.tabs.close(id)
+                for _ in 0..5000 {
+                    let _ = d.state.tabs.serve_sockets()
+                    if SocketControl.open_now() == 0 { break }
+                    pause_for(1)
+                }
+                assert SocketControl.open_now() == 0 && SocketControl.goodbyes() == [GOING_AWAY]
+                send_to(mut d, "ws://a.test/")
+                let _ = d.state.tabs.serve_sockets()
+                SocketWorkers.stop()
+                Vec.drain_with(move workers) { move worker => worker.join_ok() }
+                assert SocketControl.open_now() == 0
+            }
+        }
+    }
+}
+
+test "a connection waits when the window doesn't take the news" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sockets.Scripted } {
+        provide { Connector.Threads } {
+            scope {
+                let worker = fork { SocketWorkers.work() }
+                defer { SocketWorkers.stop(); worker.join_ok() }
+                SocketControl.plan([received("m") for _ in 0..3 * NEWS_COUNT])
+                let .Some(id) = Connector.connect(vectra.Request { url: "ws://a.test/" }) else {
+                    assert false
+                    return
+                }
+                pause_for(300)
+                let first = Connector.take_news(id).len()
+                assert first <= NEWS_COUNT + 1
+                let total = first
+                for _ in 0..5000 {
+                    total += Connector.take_news(id).len()
+                    if total == 3 * NEWS_COUNT + 1 { break }
+                    pause_for(1)
+                }
+                assert total == 3 * NEWS_COUNT + 1
+            }
+        }
+    }
+}
+
+test "only a limited number of connections can be open" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sockets.Scripted } {
+        provide { Connector.Threads } {
+            let first = Connector.connect(vectra.Request { url: "ws://a.test/" })
+            for _ in 1..SOCKETS { assert Connector.connect(vectra.Request { url: "ws://a.test/" }).is_some() }
+            assert Connector.connect(vectra.Request { url: "ws://a.test/" }).is_none()
+            // One that is given up while it waits for a thread makes room once a thread has seen it.
+            if first is .Some(id) { Connector.abandon(id) }
+            scope {
+                let worker = fork { SocketWorkers.work() }
+                defer { SocketWorkers.stop(); worker.join_ok() }
+                let again: Option<SocketId> = .None
+                for _ in 0..5000 {
+                    again = Connector.connect(vectra.Request { url: "ws://a.test/" })
+                    if again.is_some() { break }
+                    pause_for(1)
+                }
+                assert again.is_some()
+            }
+        }
+    }
+}
+
+test "text can be pasted into the message, and typing it doesn't change the request" {
+    let t = Tabs.new()
+    let grid = vectra_app.viewer.Grid { cols: 80, cell: 8.0, gutter: 20.0 }
+    let event = ui.InputEvent { kind: .Key { key: .Char { ch: 'v' }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 400.0, 100.0), mods: ui.Mods { cmd: true }, time_ns: 0 }
+    let _ = vectra_app.code_editor.update(mut t.list[0].socket.composer, .Input { event, grid })
+    assert t.serve_clipboard_with({ => .Some("pasted") }, { _ => true })
+    assert t.current().socket.composer.text() == "pasted" && !t.current().edited
+}
+
+test "hex and base64 become bytes, and mistakes send nothing" {
+    let bytes: vectra.SocketMessage = .Binary { bytes: [0, 0xFF, 0x10] }
+    assert message_of("00 ff\n10", .Hex) == .Some(bytes.clone()) && message_of("AP8Q", .Base64) == .Some(bytes)
+    for wrong in ["0", "0g", "00 f"] { assert message_of(wrong, .Hex).is_none() }
+    assert message_of("AP8*", .Base64).is_none()
+    let s = Session { link: .Open, format: .Hex }
+    s.composer.set_text("zz")
+    s.say(vectra.Variables {})
+    assert s.problem.is_some() && s.orders.is_empty()
+}
+
+test "a message fills its variables, and the log never has a secret value" {
+    let s = Session { link: .Open }
+    let variables = vectra.Variables { environment: [vectra.Variable { name: "token", value: "hunter2", secret: true }, vectra.Variable { name: "who", value: "ann" }] }
+    s.composer.set_text("{{who}} {{token}}")
+    s.say(variables)
+    s.composer.set_text("{{who}}")
+    s.say(variables)
+    assert s.orders[0] is .Say { message } && message.message == text_message("ann hunter2") && message.shown == text_message("{{who}} {{token}}")
+    assert s.orders[1] is .Say { message } && message.shown == text_message("ann")
+    s.composer.set_text("{{nobody}}")
+    s.say(variables)
+    assert s.orders.len() == 2 && s.problem.is_some()
+}
+
+priv fn received_entry(text: str) -> LogEntry { LogEntry { n: 0, kind: .Received, at: "", size: text.len(), message: text_message(text) } }
+
+test "the log keeps a limited number of messages and bytes, and says how many it dropped" {
+    let l = SocketLog {}
+    l.add([received_entry("${i}") for i in 0..MAX_LOG_COUNT + 5])
+    assert l.len() == MAX_LOG_COUNT && l.dropped == 5
+    assert l.row(0) is .Some(e) && preview(e.message) == "${MAX_LOG_COUNT + 4}"
+    let large = std.text.repeat("x", MAX_LOG_BYTES / 2)
+    l.add([received_entry(large), received_entry(large), received_entry("last")])
+    assert l.len() == 2 && l.bytes <= MAX_LOG_BYTES
+}
+
+test "new messages don't move what the user reads" {
+    let l = SocketLog { rows: 10 }
+    l.add([received_entry("${i}") for i in 0..100u64])
+    assert l.pick(50) && !l.pick(50)
+    let read = l.row(l.top)
+    l.add([received_entry("new") for _ in 0..7u64])
+    assert l.row(l.top) is .Some(now) && read is .Some(before) && now.n == before.n
+    assert l.picked_row() == .Some(57)
+    assert preview(text_message("a\nb\u{202e}c")) == "a b\u{fffd}c"
+}
+
+test "a time of day has two digits everywhere, also west of UTC" {
+    assert clock_text(3 * 3600 + 4 * 60 + 5) == "03:04:05"
+    assert clock_text(-3600) == "23:00:00"
+}
