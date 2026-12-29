@@ -2,6 +2,9 @@
 /// It works on text and paths. Reading and writing the disk belongs to the caller.
 namespace vectra
 
+/// How much of the bodies in a folder can be there again, in bytes. Otherwise a small file that names one of them often would fill the memory.
+priv const MAX_REPEATED: u64 = 16_777_216
+
 /// One text file. `path` is relative to the collection's folder and uses `/`.
 @derive(std.Eq)
 pub struct CollectionFile { pub path: str, pub text: str }
@@ -304,13 +307,26 @@ priv fn read_folder(
         }
     }
     let folder = read.folder.clone()
+    let used = std.BTreeSet.new<str>()
+    let (repeated, too_much): (u64, bool) = (0, false)
     for name in in_order(tree.children.get_cloned(path) ?? [], read.order) {
         let child = join_path(path, name)
         if tree.children.contains(child) {
             folder.items.push(.Folder(read_folder(files, tree, child, mut secrets, mut problems)))
         } else if child != own {
             let i = tree.files.get_cloned(child) ?? continue
-            match try read_request_file(child, files.files[i].text, { name => .Some(files.bodies[tree.bodies.get_cloned(join_path(path, name))?].bytes.clone()) }) {
+            let read = try read_request_file(child, files.files[i].text, { name =>
+                let at = tree.bodies.get_cloned(join_path(path, name))?
+                if !used.insert(name.clone()) { repeated += files.bodies[at].bytes.len() }
+                if repeated > MAX_REPEATED { too_much = true }
+                if too_much { .None } else { .Some(files.bodies[at].bytes.clone()) }
+            })
+            if too_much {
+                too_much = false
+                problems.push(FileProblem { path: child.clone(), error: .InvalidField { path: child, field: "examples.body_file" } })
+                continue
+            }
+            match read {
                 .Ok(request) => {
                     let whole = request.clone()
                     whole.auth = with_secrets(request.auth, child, mut secrets)

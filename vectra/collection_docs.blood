@@ -11,9 +11,9 @@ pub enum DocsFormat { Html, Markdown }
 pub fn DocsFormat.ending(f: DocsFormat) -> str { match f { .Html => ".html", .Markdown => ".md" } }
 
 /// The documentation of a collection. No secret value is in it: of a login only its kind and what isn't private, and `mask` hides values that
-/// were typed somewhere else too. `left_out` says which values of requests were taken out.
+/// were typed somewhere else too. What only looks like a secret is left out as well. `left_out` says what was taken out, and what may be left.
 pub fn export_docs(collection: Folder, format: DocsFormat, mask: SecretMask) -> PostmanExport {
-    let d = Docs { format, mask: mask.clone(), page: std.bytes.Bytes.new(), logins: [(.NoAuth, "")] }
+    let d = Docs { format, mask: mask.with_collection(collection, true), page: std.bytes.Bytes.new(), logins: [(.NoAuth, "")] }
     let name = title_of(collection.name)
     if format is .Html {
         let policy = "default-src 'none'; style-src 'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(STYLE)), .Standard)}'; base-uri 'none'; form-action 'none'"
@@ -57,7 +57,7 @@ priv fn visible(text: str) -> str {
     if !std.bytes.of_str(text).any({ b => b >= 0x80 || b == 0x7F || (b < 0x20 && b != '\n' && b != '\t') }) { return text.clone() }
     let out = ""
     for c in text.replace("\r\n", "\n").replace("\r", "\n").chars() {
-        let hidden = (c < 0x20 && c != '\n' && c != '\t') || (c >= 0x7F && c < 0xA0) || c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF
+        let hidden = (c < 0x20 && c != '\n' && c != '\t') || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x061C || c == 0x200B || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF || (c >= 0xE0000 && c <= 0xE007F)
         std.text.push_scalar(mut out, if hidden { 0xFFFD } else { c })
     }
     out
@@ -141,7 +141,8 @@ priv fn Docs.description(mut d: Docs, text: str) {
         d.page.push_str("</p>\n")
         return
     }
-    let lines = std.text.trim(text.replace("\r\n", "\n").replace("\r", "\n")).split("\n")
+    // Before it is cut into lines, because a secret can have several.
+    let lines = std.text.trim(d.mask.hide(text).replace("\r\n", "\n").replace("\r", "\n")).split("\n")
     for i in 0..lines.len() {
         d.text(lines[i])
         // A backslash at the end keeps the line break inside of a paragraph.
@@ -154,7 +155,7 @@ priv fn Docs.description(mut d: Docs, text: str) {
 /// One line with a name for what it says.
 priv fn Docs.line(mut d: Docs, label: str, text: str) {
     d.page.push_str(if d.format is .Html { "<p><strong>${label}:</strong> " } else { "**${label}:** " })
-    d.text(one_line_of(text))
+    d.text(one_line_of(d.mask.hide(text)))
     d.page.push_str(if d.format is .Html { "</p>\n" } else { "\n\n" })
 }
 
@@ -201,7 +202,7 @@ priv fn Docs.table(mut d: Docs, label: str, columns: [str], rows: Vec<Vec<str>>)
         d.page.push_str("|")
         for cell in row {
             d.page.push_str(" ")
-            d.text(one_line_of(cell))
+            d.text(one_line_of(d.mask.hide(cell)))
             d.page.push_str(" |")
         }
         d.page.push_str("\n")
@@ -244,7 +245,7 @@ priv fn Docs.items(mut d: Docs, items: Vec<Item>, level: u64) {
             .Request { request } => {
                 d.notes.place.push(request.name.clone())
                 d.heading(title_of(request.name), level, id, .Some(kind_of(request)))
-                d.request(request)
+                d.request(request, level)
             }
         }
         d.notes.place.truncate(d.notes.place.len() - 1)
@@ -268,14 +269,9 @@ priv fn kind_of(r: SavedRequest) -> str {
     }
 }
 
-priv fn Docs.request(mut d: Docs, r: SavedRequest) {
+priv fn Docs.request(mut d: Docs, r: SavedRequest, level: u64) {
     d.description(r.description)
-    d.code("Address", d.shown_url(r.url))
-    match r.body {
-        .Grpc { method, .. } => d.line("Method", method)
-        .Mcp { kind, name, .. } => d.line(match kind { .Tool => "Tool", .Prompt => "Prompt", .Resource => "Resource" }, name)
-        _ => ()
-    }
+    d.address(r)
     let auth = r.auth.clone()
     let owner = ""
     if auth is .Inherit {
@@ -284,12 +280,31 @@ priv fn Docs.request(mut d: Docs, r: SavedRequest) {
         owner = from.clone()
     }
     d.line("Login", "${login_words(auth)}${if owner.is_empty() { "" } else { ", from ${owner}" }}")
-    let columns = ["Name", "Value", "Description"]
-    d.table("Path", columns, rows_of(r.path_variables))
-    d.table("Params", columns, rows_of(r.params))
-    let headers = [d.shown_header(h) for h in r.headers]
-    d.table(if r.body is .Grpc { .. } { "Metadata" } else { "Headers" }, columns, rows_of(headers))
+    d.parts(r)
+    if r.examples.is_empty() { return }
+    let usual = d.mask.clean(Example { request: ExampleRequest.of(r) }, true).example.request.clone()
+    for e in r.examples { d.example(e, usual, level + 1) }
+}
+
+/// Where a request goes.
+priv fn Docs.address(mut d: Docs, r: SavedRequest) {
+    let url = without_typed(r.url, HIDDEN)
+    if url != r.url { d.notes.note("a login or a token in the address") }
+    d.code("Address", url)
     match r.body {
+        .Grpc { method, .. } => d.line("Method", method)
+        .Mcp { kind, name, .. } => d.line(match kind { .Tool => "Tool", .Prompt => "Prompt", .Resource => "Resource" }, name)
+        _ => ()
+    }
+}
+
+/// What goes with a request: params, headers and the body.
+priv fn Docs.parts(mut d: Docs, r: SavedRequest) {
+    let columns = ["Name", "Value", "Description"]
+    d.table("Path", columns, rows_of(d.shown_rows("path value", r.path_variables)))
+    d.table("Params", columns, rows_of(d.shown_rows("param", r.params)))
+    d.table(if r.body is .Grpc { .. } { "Metadata" } else { "Headers" }, columns, rows_of(d.shown_rows("header", r.headers)))
+    match d.shown_body(r.body) {
         .Empty => ()
         .Raw { format, text } => d.code("Body, ${raw_format_words(format)}", text)
         .UrlEncoded { fields } => d.table("Body, a form", columns, rows_of(fields))
@@ -302,6 +317,29 @@ priv fn Docs.request(mut d: Docs, r: SavedRequest) {
         .Grpc { message, .. } => if !std.text.trim(message).is_empty() { d.code("Message", message) }
         .Mcp { arguments, .. } => if !std.text.trim(arguments).is_empty() { d.code("Arguments", arguments) }
     }
+}
+
+/// An answer that was saved with a request, cleaned once more. What was sent is only there when it isn't `usual`, which the request has.
+priv fn Docs.example(mut d: Docs, e: Example, usual: ExampleRequest, level: u64) {
+    d.notes.place.push(e.name.clone())
+    let c = d.mask.clean(e, true)
+    d.note_clean(c)
+    let x = c.example
+    d.heading("Example: ${title_of(x.name)}", level, "", .None)
+    if x.request != usual && x.request != (ExampleRequest {}) {
+        let r = x.request.saved()
+        d.line("Sent with", r.method)
+        d.address(r)
+        d.parts(r)
+    }
+    d.line("Answer", std.text.trim("${x.status.number()} ${reason_of(x.status.number())}"))
+    d.table("Headers of the answer", ["Name", "Value"], [[h.name.clone(), h.value.clone()] for h in x.headers])
+    match x.body {
+        .Text { text } => if !text.is_empty() { d.code("Body of the answer", text) }
+        .Binary { bytes } => d.line("Body of the answer", "${bytes.len()} bytes that aren't text")
+        .Unread { .. } => d.line("Body of the answer", "its file couldn't be read")
+    }
+    d.notes.place.truncate(d.notes.place.len() - 1)
 }
 
 priv fn raw_format_words(f: RawFormat) -> str { match f { .Json => "JSON", .Text => "text", .JavaScript => "JavaScript", .Xml => "XML", .Html => "HTML" } }
@@ -336,30 +374,27 @@ priv fn login_words(auth: Auth) -> str {
     }
 }
 
-/// A header that logs in is only shown when its value is a variable, such as `Bearer {{token}}`.
-priv fn Docs.shown_header(mut d: Docs, h: Row) -> Row {
-    let name = std.text.trim(h.name).lower()
-    if name != "authorization" && name != "proxy-authorization" && name != "cookie" { return h.clone() }
-    let value = std.text.trim(h.value)
-    let (scheme, rest) = split_once(value, " ") ?? ("", value.clone())
-    let typed: Vec<SecretValue> = []
-    let _ = keep_apart(std.text.trim(rest), "", "", mut typed)
-    if typed.is_empty() && next_reference(scheme, 0).is_none() { return h.clone() }
-    d.notes.note("the value of the header ${h.name}")
-    Row { value: HIDDEN, ..h.clone() }
+/// Rows without the values that let somebody in, unless they are a variable, such as `Bearer {{token}}`. `what` says what they are.
+priv fn Docs.shown_rows(mut d: Docs, what: str, rows: Vec<Row>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for r in rows {
+        let hide = is_typed(r.name, r.value)
+        if hide { d.notes.note("the value of the ${what} ${r.name}") }
+        out.push(if hide { Row { value: HIDDEN, ..r.clone() } } else { r.clone() })
+    }
+    out
 }
 
-/// The address without a password that was typed before its host.
-priv fn Docs.shown_url(mut d: Docs, url: str) -> str {
-    let from = match try url.find("://") { .Ok(at) => at + 3, .Err(_) => 0 }
-    let end = std.text.skip_bytes(url, from, { b => b != '/' && b != '?' && b != '#' && b != '\\' })
-    let at = (try std.text.rfind(url[from..end], "@")).ok() ?? return url.clone()
-    let colon = url[from..from + at].find(":") ?? return url.clone()
-    let typed: Vec<SecretValue> = []
-    let _ = keep_apart(url[from + colon + 1..from + at].clone(), "", "", mut typed)
-    if typed.is_empty() { return url.clone() }
-    d.notes.note("the password in the address")
-    "${url[..from + colon + 1]}${HIDDEN}${url[from + at..]}"
+/// The body without JSON fields that look like secrets.
+priv fn Docs.shown_body(mut d: Docs, body: Body) -> Body {
+    let c = d.mask.clean(Example { request: ExampleRequest { body: body.clone() } }, true)
+    d.note_clean(c)
+    c.example.request.body.clone()
+}
+
+priv fn Docs.note_clean(mut d: Docs, c: CleanExample) {
+    for line in c.removed { d.notes.note(line) }
+    for name in c.doubtful { d.notes.note("the value of ${name} is in the file, and looks like a secret") }
 }
 
 priv const HIDDEN: str = "[left out]"

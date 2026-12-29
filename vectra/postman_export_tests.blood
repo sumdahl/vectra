@@ -85,7 +85,7 @@ test "importing an export gives the same collection, for random ones" {
         let back = import_postman_collection(made.text)?
         // A variable without a name, or a row with only an id, reads as nothing else.
         assert back.collection == collection
-        assert back.notes.is_empty()
+        assert back.notes.all({ n => n.item.contains("looks like a secret, and was kept") })
     }
 }
 

@@ -130,7 +130,7 @@ test "each kind of auth is imported, and one that isn't supported never falls ba
     let oauth = notes_of(r#"[{"name":"R","request":{"auth":{"type":"oauth2","oauth2":[{"key":"accessToken","value":"s3cret"},{"key":"addTokenTo","value":"queryParams"},{"key":"redirect_uri","value":"https://oauth.pstmn.io/v1/callback"}]}}}]"#)?
     assert oauth == ["R: auth oauth2 accessToken", "R: auth oauth2 token in the URL. It goes into a header", "R: auth oauth2 redirect_uri, which isn't on this computer"]
     let others = notes_of(r#"[{"request":{"auth":{"type":"bearer","basic":[],"bearer":[{"key":"token","value":"t"},{"key":"new","value":"s3cret"},5]}}}]"#)?
-    assert others == [": auth field basic", ": auth bearer new", ": auth bearer 3, which isn't an object"]
+    assert others == [": auth field basic", ": auth bearer new", ": auth bearer 3, which isn't an object", ": the token of the authorization looks like a secret, and was kept. Look at it before you share the collection"]
 }
 
 test "whatever isn't imported is listed by name and place, without its value" {
@@ -292,4 +292,27 @@ test "a broken or too large example is listed, and the others are imported" {
     ]
     let (many, more) = examples_of("[${std.text.join(["{}" for _ in 0..103], ",")}]")?
     assert many.len() == 100 && more == ["R: 3 of its 103 examples"]
+}
+
+priv fn request_with(name: str, fields: str) -> str { "{\"name\":\"${name}\",\"request\":{\"url\":\"https://a.test\",${fields}}}" }
+
+test "a password that is typed into a request is named, and kept" {
+    let row = "{\"key\":\"api_key\",\"value\":\"typed-s3cret\"}"
+    let json = std.json.encode("{\"user\":\"sam\",\"password\":\"typed-s3cret\",\"token\":\"{{token}}\"}")
+    let items = std.text.join([
+        request_with("Body", "\"body\":{\"mode\":\"raw\",\"raw\":${json}}"), request_with("GraphQL", "\"body\":{\"mode\":\"graphql\",\"graphql\":{\"query\":\"{ me }\",\"variables\":${json}}}")
+        request_with("Form", "\"body\":{\"mode\":\"urlencoded\",\"urlencoded\":[${row}]}"), request_with("Header", "\"header\":[${row},{\"key\":\"Authorization\",\"value\":\"Bearer typed-s3cret\"}]")
+        request_with("Login", "\"auth\":{\"type\":\"bearer\",\"bearer\":[{\"key\":\"token\",\"value\":\"typed-s3cret\"}]}")
+        "{\"name\":\"Address\",\"request\":\"https://u:typed-s3cret@a.test/?api_key=typed-s3cret\"}"
+        // Names of variables, and what isn't secret.
+        request_with("Fine", "\"header\":[{\"key\":\"Authorization\",\"value\":\"Bearer {{token}}\"},{\"key\":\"Accept\",\"value\":\"a\"}],\"auth\":{\"type\":\"bearer\",\"bearer\":[{\"key\":\"token\",\"value\":\"{{token}}\"}]}")
+    ], ",")
+    let .Collection { found } = import_file("{\"info\":{\"name\":\"C\",\"schema\":\"${SCHEMA}\"},\"item\":[${items}]}")? else { assert false; return }
+    let lines = left_out(found.notes, found.unlisted)
+    assert lines == ["${place}: ${what} looks like a secret, and was kept. Look at it before you share the collection" for (place, what) in [
+        ("Body", "the value of password"), ("GraphQL", "the value of password"), ("Form", "the value of the field api_key"), ("Header", "the value of the header api_key"), ("Header", "the value of the header Authorization")
+        ("Login", "the token of the authorization"), ("Address", "the value of the param api_key"), ("Address", "a login or a token in the address")
+    ]]
+    // Nothing is changed.
+    assert found.collection.items[0] is .Request { request: r } && r.body is .Raw { text, .. } && text.contains("typed-s3cret")
 }

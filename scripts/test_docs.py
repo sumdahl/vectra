@@ -61,6 +61,9 @@ def collection(name, text, requests=1):
     row = {"key": text, "value": text, "description": text}
     request = {"name": text, "request": {"method": "POST", "description": text, "header": [row], "url": {"raw": "https://a.test/" + text, "protocol": "https", "host": ["a", "test"], "path": [text], "query": [row]},
                                          "body": {"mode": "raw", "raw": text}, "auth": {"type": "apikey", "apikey": [{"key": "key", "value": text}, {"key": "value", "value": "typed-s3cret"}]}}}
+    # An answer comes from a server, which can be as hostile. What was sent differs, so it is shown too.
+    request["response"] = [{"name": text, "code": 201, "header": [{"key": text, "value": text}, {"key": "Set-Cookie", "value": "sid=typed-s3cret"}], "body": json.dumps({"access_token": "typed-s3cret", "text": text}),
+                            "originalRequest": {"method": text, "url": "https://a.test/sent", "header": [row], "body": {"mode": "raw", "raw": text}}}]
     query = {"name": text, "request": {"method": "POST", "url": {"raw": "https://a.test"}, "body": {"mode": "graphql", "graphql": {"query": text, "variables": "x" + text}}}}
     form = {"name": text, "request": {"method": "POST", "url": {"raw": "https://a.test"}, "body": {"mode": "formdata", "formdata": [{**row, "type": "text", "contentType": text}]}}}
     folder = {"name": text, "description": text, "item": [query, form]}
@@ -108,7 +111,8 @@ with tempfile.TemporaryDirectory() as top:
         plain = plain or page.tags
         assert page.tags == plain, text
         shown = re.sub("[\x00\u202e]", "\ufffd", text)
-        assert sum(shown in t for t in page.texts) >= 15, (text, page.texts)
+        assert sum(shown in t for t in page.texts) >= 20, (text, page.texts)
+        assert "201 Created" in out and "a.test/sent" in out, text
         code, out, err = run("export", work, f"C{i}", "--docs", "markdown")
         assert code == 0 and out.startswith(f"# C{i}\n") and "s3cret" not in out + err, (text, err)
 

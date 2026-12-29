@@ -121,11 +121,71 @@ test "no secret value is in the documentation" {
         let made = export_docs(shop, format, mask)
         assert !made.text.contains("s3cret") && !std.text.join(made.left_out, "").contains("s3cret")
         assert made.text.contains("Bearer {{token}}") && made.text.contains("a.test/{{token}}") && made.text.contains("in the header X-Key") && made.text.contains("with the scope read")
-        assert made.left_out == ["R: the password in the address", "R: the value of the header authorization", "R: the value of the header Cookie"]
+        assert made.left_out == ["R: a login or a token in the address", "R: the value of the header authorization", "R: the value of the header Cookie", "R: secrets of this workspace. Their names are in their place"]
     }
     // A password that is a variable can stay.
     let kept = export_docs(Folder { items: [.Request { request: SavedRequest { url: "https://u:{{pw}}@a.test/x@y:z" } }] }, .Markdown, mask)
     assert kept.text.contains("https://u:{{pw}}@a.test/x@y:z") && kept.left_out.is_empty()
+}
+
+test "what was typed in full and lets somebody in is left out of the documentation, and the user is told" {
+    let urls = ["https://typed-s3cret@a.test/x", "https:/u:typed-s3cret@a.test/x", "https:///u:typed-s3cret@a.test/x", "u:typed-s3cret@a.test/?next=http://b.test", "https://a.test/x?api_key=typed-s3cret&page=2", "https://a.test/x#access_token=typed-s3cret"]
+    let rows: Vec<Row> = [Row { name: "X-Api-Key", value: "typed-s3cret" }, Row { name: "page", value: "2" }]
+    let json = "{\"user\": \"sam\", \"password\": \"typed-s3cret\"}"
+    let bodies: Vec<Body> = [
+        .Raw { format: .Json, text: json.clone() }, .GraphQl { query: "{ me }", variables: json.clone() }, .UrlEncoded { fields: rows.clone() }, .Form { fields: [FormField { name: "password", value: .Text { text: "typed-s3cret" } }] }
+        .Grpc { method: "a.B/C", message: json.clone(), schema: .Server }, .Mcp { kind: .Tool, name: "t", arguments: json.clone() }
+    ]
+    let requests = [SavedRequest { name: "U", url: url.clone() } for url in urls]
+    requests.push(SavedRequest { name: "R", url: "https://a.test", params: rows.clone(), headers: rows.clone(), path_variables: rows.clone() })
+    for body in bodies { requests.push(SavedRequest { name: "B", url: "https://a.test", body: body.clone() }) }
+    for r in requests {
+        for format in [DocsFormat.Html, .Markdown] {
+            let made = export_docs(Folder { items: [.Request { request: r.clone() }] }, format, no_secrets())
+            assert !made.text.contains("s3cret") && !made.left_out.is_empty() && !std.text.join(made.left_out, "").contains("s3cret")
+            assert made.text.contains("a.test")
+        }
+    }
+    // Names of variables aren't secret, and nothing is said about them.
+    let fine = export_docs(Folder { items: [.Request { request: SavedRequest { url: "https://{{user}}:{{pw}}@a.test/?token={{t}}#part", headers: [Row { name: "X-Api-Key", value: "{{key}}" }], body: .Raw { format: .Json, text: "{\"password\":\"{{pw}}\"}" } } }] }, .Html, no_secrets())
+    assert fine.left_out.is_empty() && fine.text.contains("https://{{user}}:{{pw}}@a.test/?token={{t}}#part") && fine.text.contains("{{key}}")
+}
+
+test "a secret with several lines is hidden, also where the documentation makes one line of it" {
+    let key = "-----BEGIN KEY-----\nabcdef\n-----END KEY-----"
+    let mask = no_secrets()
+    mask.add([SecretValue { name: "pem", value: key.clone() }])
+    let made = export_docs(Folder { description: "Use ${key} here", items: [.Request { request: SavedRequest { headers: [Row { name: "X", value: key.clone() }], body: .Mcp { kind: .Tool, name: key.clone(), arguments: "" } } }] }, .Markdown, mask)
+    assert !made.text.contains("abcdef") && made.text.contains("Use {{pem}} here")
+}
+
+test "a token that was typed as a login is hidden where a body repeats it" {
+    let r = SavedRequest { name: "R", auth: .Bearer { token: "typed-s3cret" }, body: .Raw { format: .Text, text: "again typed-s3cret" } }
+    assert !export_docs(Folder { items: [.Request { request: r }] }, .Html, no_secrets()).text.contains("s3cret")
+}
+
+test "invisible characters are shown as such" {
+    for c in ["\u{200b}", "\u{2060}", "\u{ad}", "\u{e0041}"] { assert export_docs(Folder { name: "a${c}b" }, .Html, no_secrets()).text.contains("a\u{fffd}b") }
+}
+
+test "documentation shows the examples of a request, without their secrets" {
+    let sent = ExampleRequest { method: "GET", url: "https://a.test/x" }
+    let other = ExampleRequest { method: "POST", url: "https://a.test/other", headers: [Row { name: "Cookie", value: "sid=typed-s3cret" }] }
+    let json: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }, Header { name: "Set-Cookie", value: "sid=typed-s3cret" }]
+    let r = SavedRequest { name: "R", url: "https://a.test/x", examples: [
+        Example { name: "Found <b>", status: AnswerStatus(201), headers: json, body: .Text { text: "{\"id\":7,\"access_token\":\"typed-s3cret\",\"again\":\"typed-s3cret\",\"mine\":\"hunter2-s3cret\"}" }, request: sent.clone() }
+        Example { name: "Picture", body: .Binary { bytes: [0xff, 1, 2] }, request: other }
+        Example { name: "Gone", body: .Unread { file: "a.example.txt" }, request: sent }
+    ] }
+    let shop = Folder { variables: [Variable { name: "token", value: "hunter2-s3cret", secret: true }], items: [.Request { request: r }] }
+    for format in [DocsFormat.Html, .Markdown] {
+        let made = export_docs(shop, format, no_secrets())
+        assert !made.text.contains("s3cret") && !std.text.join(made.left_out, "").contains("s3cret") && !made.text.contains("<b>")
+        assert made.text.contains("201 Created") && made.text.contains("Picture") && made.text.contains("3 bytes") && made.text.contains("https://a.test/other") && made.text.contains("{{token}}")
+        assert made.left_out.any({ line => line.contains("access_token") }) && made.left_out.any({ line => line.contains("Set-Cookie") })
+        // What was sent is only shown when it isn't what the request has.
+        assert made.text.split("Sent with").len() == 2
+    }
 }
 
 test "folders deeper than six levels keep their level for a screen reader" {

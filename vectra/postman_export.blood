@@ -92,6 +92,7 @@ priv fn export_folder(folder: Folder, mut ex: Exporting) -> Vec<(str, str)> {
 priv fn export_request(r: SavedRequest, mut ex: Exporting) -> str {
     let s = r.settings
     if s.timeout.is_some() { ex.note("the time limit") }
+    for line in r.typed_secrets() { ex.note("${line} is in the file, and looks like a secret") }
     let version = match s.http_version {
         .None => ""
         .Some(.Http1_1) => "\"http1\""
@@ -224,14 +225,7 @@ priv fn export_auth(auth: Auth, mut ex: Exporting) -> str {
     let secrets: Vec<SecretValue> = []
     let shared = without_secrets(auth, "", mut secrets)
     for s in secrets { ex.note("the ${s.name} of the authorization") }
-    let typed: Vec<SecretValue> = []
-    match auth {
-        .Basic { password, .. } => { let _ = keep_apart(password, "password", "", mut typed) }
-        .Bearer { token } => { let _ = keep_apart(token, "token", "", mut typed) }
-        .ApiKey { value, .. } => { let _ = keep_apart(value, "API key", "", mut typed) }
-        _ => ()
-    }
-    for t in typed { ex.note("the ${t.name} is in the file, because it isn't a variable") }
+    for t in typed_login(auth) { ex.note("the ${t.name} is in the file, because it isn't a variable") }
     match shared {
         .Inherit => ""
         .NoAuth => object([text_field("type", "noauth")])

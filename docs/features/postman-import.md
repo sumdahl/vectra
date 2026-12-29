@@ -31,6 +31,8 @@ It passes when every step matches. Step 5 matters most: nobody has tried it with
 
 ## Known problems
 
+- What looks like a secret and was typed in full, such as a password in a body, a token in a header or a login, is imported, because the request needs it. It is named, with its place and without its value.
+  Make it a secret variable before you share the collection. Variables with such names that Postman doesn't call secret are not named.
 - Basic, bearer, API key, digest, [OAuth 2.0](oauth.md), and [AWS, JWT and OAuth 1.0](signing.md) auth are imported. Tokens, the implicit grant and a redirect URI that isn't on this computer are left out and listed. Another kind becomes No Auth and is listed, so that the request never sends the
   folder's credentials instead.
 - [Client certificates](client-certificates.md) are imported for each host, with their password. Patterns such as `https://*.example.com/*` are listed.
