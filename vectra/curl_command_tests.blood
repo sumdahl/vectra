@@ -1,0 +1,220 @@
+namespace vectra
+
+priv fn header(name: str, value: str) -> Header { Header { name: name.clone(), value: value.clone() } }
+
+test "a command copied from Chrome gives the same request" {
+    let import = parse_curl(r#"curl 'https://a.test/api?q=1&r=%20x' \
+  -H 'accept: application/json' \
+  -H 'content-type: application/json' \
+  -b 'sid=abc; theme=dark' \
+  -H 'user-agent: Mozilla/5.0 (X11; Linux x86_64)' \
+  --data-raw $'{"name":"O\'Brien","mark":"\u0021","line":"a\\nb"}' \
+  --compressed ;
+"#)?
+    assert import.request == Request {
+        method: "POST"
+        url: "https://a.test/api?q=1&r=%20x"
+        headers: [
+            header("accept", "application/json"), header("content-type", "application/json")
+            header("user-agent", "Mozilla/5.0 (X11; Linux x86_64)"), header("Cookie", "sid=abc; theme=dark")
+        ]
+        body: std.bytes.of_str(r#"{"name":"O'Brien","mark":"!","line":"a\nb"}"#)
+    }
+    assert import.notes.is_empty()
+}
+
+test "a command copied from Firefox gives the same request" {
+    let import = parse_curl("curl 'https://a.test/items/3' -X PUT -H 'Accept: */*' -H 'Content-Type: text/plain' -H 'TE: trailers' --data-raw 'hello there'")?
+    assert import == CurlImport { request: Request {
+        method: "PUT"
+        url: "https://a.test/items/3"
+        headers: [header("Accept", "*/*"), header("Content-Type", "text/plain"), header("TE", "trailers")]
+        body: b"hello there"
+    } }
+}
+
+test "a command copied from Postman gives the same request, and says that redirects aren't followed" {
+    let import = parse_curl(r#"curl --location --request POST 'https://a.test/users' \
+--header 'Content-Type: application/json' \
+--header 'Authorization: Bearer {{token}}' \
+--data '{
+    "name": "Asha"
+}'"#)?
+    assert import.request == Request {
+        method: "POST"
+        url: "https://a.test/users"
+        headers: [header("Content-Type", "application/json"), header("Authorization", "Bearer {{token}}")]
+        body: b"{\n    \"name\": \"Asha\"\n}"
+    }
+    assert import.notes == [.Unsupported { option: "--location" }]
+}
+
+test "a form copied from Postman becomes a multipart body, and its files are reported" {
+    let import = parse_curl(r#"curl 'https://a.test/up' --form 'name="a \"b\"; c"' --form 'note=hi;type=text/x;filename="n;1.txt"' --form 'file=@"/etc/passwd"'"#)?
+    assert import.request.method == "POST"
+    assert import.request.headers == [header("Content-Type", "multipart/form-data; boundary=vectra-form-0")]
+    assert import.request.body.to_str()? == "--vectra-form-0\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\na \"b\"; c\r\n--vectra-form-0\r\nContent-Disposition: form-data; name=\"note\"; filename=\"n;1.txt\"\r\nContent-Type: text/x\r\n\r\nhi\r\n--vectra-form-0--\r\n"
+    assert import.notes == [.FileNotRead { option: "--form" }]
+}
+
+test "a multipart body never contains its own boundary" {
+    let import = parse_curl("curl a.test -F 'a=vectra-form-0' -F 'b=--vectra-form-1' -H 'Content-Type: multipart/form-data'")?
+    assert import.request.headers == [header("Content-Type", "multipart/form-data; boundary=vectra-form-2")]
+}
+
+test "encoded data is joined and encoded once" {
+    let import = parse_curl("curl a.test --data-urlencode 'q=a b&c' --data-urlencode '=x=y' -d raw=%20 --data-urlencode 'é'")?
+    assert import.request.body.to_str()? == "q=a+b%26c&x%3Dy&raw=%20&%C3%A9"
+    assert import.request.headers == [header("Content-Type", "application/x-www-form-urlencoded")]
+}
+
+test "data goes into the URL with --get" {
+    assert parse_curl("curl -G 'a.test/x?p=1#top' -d a=1 -d b=2")?.request == Request { url: "a.test/x?p=1&a=1&b=2#top" }
+    assert parse_curl("curl -G a.test -d a=1 -X POST")?.request == Request { method: "POST", url: "a.test?a=1" }
+}
+
+test "short options can share a dash and carry their value" {
+    let import = parse_curl("curl -XPATCH -Hx:1 -uasha:pw a.test")?
+    assert import == CurlImport { request: Request {
+        method: "PATCH", url: "a.test", headers: [header("x", "1"), header("Authorization", "Basic YXNoYTpwdw==")]
+    } }
+    let shared = parse_curl("curl -skIm2.5 --url a.test")?
+    assert shared.request == Request { method: "HEAD", url: "a.test", timeout: std.time.millis(2500) }
+    assert shared.notes == [.Unsupported { option: "-s" }, .Unsupported { option: "-k" }]
+}
+
+test "a password for another auth scheme is never sent as basic auth" {
+    let import = parse_curl("curl --digest -u asha:s3cret a.test")?
+    assert import.request.headers.is_empty()
+    assert import.notes == [.Unsupported { option: "--digest" }, .Unsupported { option: "--user" }]
+}
+
+test "headers can be empty or removed as cURL allows" {
+    let import = parse_curl("curl a.test -H 'X-Empty;' -H 'Content-Type:' -H Accept: -d x")?
+    assert import.request.headers == [header("X-Empty", "")]
+    assert parse_curl("curl a.test --json '{}' --json '[]'")?.request == Request {
+        method: "POST", url: "a.test", body: b"{}[]"
+        headers: [header("Content-Type", "application/json"), header("Accept", "application/json")]
+    }
+}
+
+test "files are reported and never read" {
+    let import = parse_curl("curl a.test -d @/etc/passwd --data-binary @b --json @c --data-urlencode n@d -F e=@f -F 'g=<h' -b jar.txt -H @headers -T up")?
+    assert import.notes == [
+        .FileNotRead { option: "-d" }, .FileNotRead { option: "--data-binary" }, .FileNotRead { option: "--json" }
+        .FileNotRead { option: "--data-urlencode" }, .FileNotRead { option: "-F" }, .FileNotRead { option: "-b" }
+        .FileNotRead { option: "-H" }, .FileNotRead { option: "-T" }
+    ]
+    assert parse_curl("curl a.test --data-raw @name")?.request.body == b"@name"
+}
+
+test "whatever isn't in the request is reported by name and without its value" {
+    let import = parse_curl("curl a.test b.test --proxy http://u:s3cret@p --brand-new=s3cret -m s3cret -u s3cret -%s3cret -H s3cret -H \"T: $$TOKEN `cat s3cret`\" --next c.test | sh s3cret")?
+    assert import.notes == [
+        .NotReplaced { text: "$$TOKEN" }, .NotReplaced { text: "`...`" }, .ExtraArgument
+        .Unsupported { option: "--proxy" }, .Unsupported { option: "--brand-new" }, .InvalidValue { option: "-m" }
+        .InvalidValue { option: "-u" }, .Unsupported { option: "-%" }, .InvalidValue { option: "-H" }
+        .Unsupported { option: "--next" }, .RestNotRead
+    ]
+    assert !"${import.notes}".contains("s3cret")
+    assert import.request.url == "a.test"
+}
+
+test "a header value can't start another header" {
+    let import = parse_curl("curl a.test -H $$'X: a\\r\\nY: b' -A $$'a\\nb' -b $$'a=1\\nb'")?
+    assert import.request.headers.is_empty()
+    assert import.notes == [
+        .InvalidValue { option: "-H" }, .InvalidValue { option: "-A" }, .InvalidValue { option: "-b" }
+    ]
+}
+
+test "a command that can't be a request says why" {
+    let cases: Vec<(str, CurlError)> = [
+        ("", .NotCurl), ("wget a.test", .NotCurl), ("curl -s", .NoUrl), ("curl 'a", .Unclosed { at: 5 })
+        ("curl a.test -H", .MissingValue { option: "-H" }), ("curl --data", .MissingValue { option: "--data" })
+        ("curl ^\"a.test^\"", .WindowsQuoting)
+    ]
+    for (command, error) in cases { assert (try parse_curl(command)).err() == .Some(error.clone()) }
+    let long = std.text.repeat("a", MAX_CURL_BYTES + 1)
+    assert (try parse_curl(long)).err() == .Some(.TooLong { limit: MAX_CURL_BYTES })
+}
+
+test "a request is written as a command that people can read" {
+    let request = Request {
+        method: "PUT", url: "https://a.test/{id}", headers: [header("Accept", "a/b"), header("X", "")]
+        body: b"it's", timeout: std.time.millis(1500)
+    }
+    assert request.to_curl()? == r#"curl --globoff 'https://a.test/{id}' \
+  -X PUT \
+  -H 'Accept: a/b' \
+  -H 'X;' \
+  -H 'Content-Type:' \
+  --data-raw 'it'\''s' \
+  --max-time 1.5"#
+    assert Request { url: "http://a.test/" }.to_curl()? == "curl http://a.test/"
+}
+
+test "a request that no command can hold is refused" {
+    let plain = Request { url: "a.test" }
+    assert (try Request { method: "A B", ..plain.clone() }.to_curl()).err() == .Some(.InvalidMethod)
+    assert (try Request { timeout: std.time.millis(0), ..plain.clone() }.to_curl()).err() == .Some(.InvalidTimeout)
+    assert (try Request { body: b"a\0", ..plain.clone() }.to_curl()).err() == .Some(.ZeroByte)
+    let split = Request { headers: [header("X", "s3cret\r\nY: 1")], ..plain.clone() }
+    assert (try split.to_curl()).err() == .Some(.InvalidHeader { name: "X" })
+}
+
+test "a request can be exported with its secrets as names" {
+    let variables = Variables {
+        environment: [Variable { name: "token", value: "s3cret", secret: true }]
+        secrets: .KeepName
+    }
+    let request = Request { url: "http://a.test/", headers: [header("Authorization", "Bearer {{token}}")] }
+    let command = variables.fill_request(request).request.to_curl()?
+    assert command == "curl http://a.test/ \\\n  -H 'Authorization: Bearer {{token}}'"
+}
+
+priv fn draw_token(mut t: std.Tape) -> str {
+    let names: Vec<str> = ["X-A", "content-type", "Accept", "Cookie", "a!#$$%&'*+.^_`|~"]
+    names[t.pick(names.len())].clone()
+}
+
+priv fn draw_request(mut t: std.Tape) -> Request {
+    let methods: Vec<str> = ["GET", "POST", "HEAD", "PUT", "get", "$$X'"]
+    let headers = t.vec(4) { mut t =>
+        Header { name: draw_token(mut t), value: t.utf8(12).replace("\0", "").replace("\r", "").replace("\n", "") }
+    }
+    headers.retain({ h => !has_control(h.value) && !(h.value.trim().is_empty() && !h.value.is_empty()) })
+    let body = if t.bool() { std.bytes.of_str(t.utf8(20)) } else { t.bytes(20) }
+    body.retain({ b => b != 0 })
+    Request {
+        method: methods[t.pick(methods.len())].clone()
+        url: t.utf8(20).replace("\0", "")
+        headers, body
+        timeout: std.time.nanos(t.uint_span(1, 100_000_000_000))
+        max_body: t.pick(1000)
+    }
+}
+
+test "a request written as cURL and read back is the same request" {
+    verify.property(seed: 4, trials: 2000) { mut t =>
+        let request = draw_request(mut t)
+        let import = parse_curl(request.to_curl() ?? "") ?? CurlImport { request: Request { url: "failed" }, notes: [.RestNotRead] }
+        import == CurlImport { request }
+    }
+}
+
+test "any command is read without a crash" {
+    let pieces: Vec<str> = [
+        "-", "--", "-H", "-F", "a=", "=", ";", "\"", "'", "@", "\\", "$$'", "-d", "--data-urlencode", "-b", "-u", ":", "é", "-é"
+        "-m", "1.", "99999999999999999999", "-X", " ", "\n", "-G", "#", "?", "--json", "type=", ";filename=\"", "a"
+    ]
+    verify.property(seed: 5, trials: 3000) { mut t =>
+        let command = "curl "
+        for _ in 0..t.pick(14) {
+            command.push(pieces[t.pick(pieces.len())])
+            if t.bool() { command.push(" ") }
+        }
+        let _ = try parse_curl(command)
+        true
+    }
+}
