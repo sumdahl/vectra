@@ -23,6 +23,7 @@ priv fn redirected(request: vectra.Request, status: u16, target: str) -> vectra.
         next.files = []
         next.headers = [h.clone() for h in next.headers if !h.name.lower().starts_with("content-")]
     }
+    if vectra.secret_site(request.url) != vectra.secret_site(target) { next.leave_secrets() }
     next
 }
 

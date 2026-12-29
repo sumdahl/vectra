@@ -136,3 +136,49 @@ test "the built-in list knows suffixes" {
         assert list.contains("\nco.uk\n") && list.contains("\ngithub.io\n") && list.contains("Mozilla Public")
     }
 }
+
+/// A POST with the secret `k3y-value` in a header and maybe in its body, which may go to `https://a.test`.
+priv fn posted_secret(body: str) -> vectra.Request {
+    vectra.Request {
+        method: "POST", url: "https://a.test/start", headers: [vectra.Header { name: "X-Mine", value: "k3y-value" }, vectra.Header { name: "X-Other", value: "1" }], body: std.bytes.of_str(body)
+        secrets: [vectra.SecretValue { name: "key", value: "k3y-value" }], allowed: [vectra.AllowedSecret { secret: "key", to: "https://a.test" }]
+    }
+}
+
+test "a redirect to another host leaves a header with a secret behind, and one in the body or the address has to be allowed" {
+    let away = redirected(posted_secret("plain"), 307, "https://b.test/")
+    assert names(away) == ["X-Other"] && (try vectra.check_secrets(away)).is_ok()
+    for (request, status, target) in [
+        (posted_secret("{\"k\":\"k3y-value\"}"), 307u16, "https://b.test/"), (posted_secret("plain"), 302u16, "https://b.test/?k=k3y-value"), (posted_secret("k3y-value"), 308u16, "http://a.test/")
+    ] {
+        let next = redirected(request, status, target)
+        assert (try vectra.check_secrets(next)).err() is .Some(.SecretsNotAllowed { secrets }) && secrets.len() == 1 && secrets[0].secret == "key" && !secrets[0].shown.contains("k3y")
+        next.allowed.push(vectra.AllowedSecret { secret: "key", to: vectra.secret_site(target) })
+        assert (try vectra.check_secrets(next)).is_ok()
+    }
+    // A GET has no body any more, and the same host keeps everything.
+    assert (try vectra.check_secrets(redirected(posted_secret("k3y-value"), 303, "https://b.test/"))).is_ok()
+    assert names(redirected(posted_secret("k3y-value"), 307, "https://a.test:443/next")).len() == 2
+    // What the user allowed for the other host goes along.
+    let known = posted_secret("k3y-value")
+    known.allowed.push(vectra.AllowedSecret { secret: "key", to: "https://b.test" })
+    assert names(redirected(known, 307, "https://b.test/")).len() == 2 && (try vectra.check_secrets(redirected(known, 307, "https://b.test/"))).is_ok()
+}
+
+@tag("network")
+test "a server that redirects can't move a secret to another host" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let request = posted_secret("k=k3y-value")
+            request.url = "${at.https}/redirect-to?status_code=307&url=${at.http}/anything"
+            request.follow_redirects = true
+            assert (try send(request)).err() is .Some(.SecretsNotAllowed { .. })
+            request.allowed = [vectra.AllowedSecret { secret: "key", to: vectra.secret_site(at.https) }]
+            assert (try send(request)).err() is .Some(.SecretsNotAllowed { secrets }) && secrets.len() == 1 && secrets[0].to == vectra.secret_site(at.http)
+            request.body = b"plain".to_vec()
+            let echo = std.text.from_utf8_lossy(send(request)?.body)
+            assert echo.contains("X-Other") && !echo.contains("k3y-value")
+        } }
+    }
+}

@@ -13,7 +13,7 @@ pub enum LoginMsg {
 
 /// The login that the open tab's request uses, also one of its folder. `status` is in words.
 @derive(Eq)
-priv struct ShownLogin { key: vectra.oauth.TokenKey, status: str, has_token: bool, verify_tls: bool, timeout: std.time.Duration }
+priv struct ShownLogin { key: vectra.oauth.TokenKey, status: str, has_token: bool, verify_tls: bool, timeout: std.time.Duration, request: vectra.Request }
 
 /// There is one at a time. `address` is empty until it is known.
 priv struct RunningLogin { id: LoginId, tab: TabId, key: vectra.oauth.TokenKey, address: str = "" }
@@ -73,7 +73,12 @@ priv fn do_login(mut s: State, m: LoginMsg, shown: Option<ShownLogin>) needs { L
         .GetToken => {
             let .Some(now) = shown else { return }
             if s.login.running is .Some(r) { Logins.cancel(r.id) }
+            let asked = secrets_to_ask(now.request)
             s.login.problem = .None
+            if !asked.is_empty() {
+                s.login.problem = .Some((now.key.clone(), problem_of(.SecretsNotAllowed { secrets: asked }, "").help))
+                return
+            }
             let work = LoginWork.Get { key: now.key.clone(), browser: now.key.settings.grant is .AuthorizationCode, verify_tls: now.verify_tls, timeout: now.timeout }
             s.login.running = if Logins.start(work) is .Some(id) { .Some(RunningLogin { id, tab: s.tabs.current().id, key: now.key.clone() }) } else { .None }
         }
@@ -94,13 +99,14 @@ priv fn State.login_of_tab(s: State) -> Option<ShownLogin> needs { vectra.oauth.
     let e = s.tabs.current().request
     if !(e.auth.kind is .OAuth2 || e.auth.kind is .Inherit) { return .None }
     let (variables, inherited) = s.library.context(s.tabs.current().node)
-    let (login, url) = vectra.login_for(e.saved().auth, e.saved().url, variables, inherited)
-    let vectra.Login.OAuth { settings } = login else { return .None }
-    let key = vectra.oauth.TokenKey.of(settings, vectra.http_url_of(url) ?? url)?
+    let request = vectra.login_for(e.saved().auth, e.saved().url, variables, inherited)
+    request.allowed = s.allowed_of(s.tabs.current())
+    let vectra.Login.OAuth { settings } = request.login else { return .None }
+    let key = vectra.oauth.TokenKey.of(settings, vectra.http_url_of(request.url) ?? request.url)?
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let found = vectra.oauth.Tokens.status(key, now)
     let timeout = if e.timeout_ms() is .Some(ms) { std.time.millis(ms.to_u64().to_i64()) } else { std.time.seconds(30) };
-    .Some(ShownLogin { status: token_text(found, settings.grant, now), has_token: found.is_some(), key, verify_tls: e.verify_tls, timeout })
+    .Some(ShownLogin { status: token_text(found, settings.grant, now), has_token: found.is_some(), key, verify_tls: e.verify_tls, timeout, request })
 }
 
 /// The time left is in whole minutes, so that the window isn't drawn again each second.

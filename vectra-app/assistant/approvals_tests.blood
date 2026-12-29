@@ -46,3 +46,36 @@ test "a site can't be allowed for a request that logs in at another one" {
         assert send.can_allow_site == same && send.headers.contains("a token from")
     }
 }
+
+/// Answers the next question. Whether there was one, and whether the request may be sent.
+priv fn ask_with(request: vectra.Request, decision: Decision) -> (bool, bool) needs { Approvals, std.tasks.Tasks } {
+    let cancel = std.tasks.CancelSource.new()
+    defer cancel.close()
+    let asked = false
+    let sent = scope {
+        let asking = fork { Approvals.ask(request, cancel) }
+        // A site that is allowed gives no question, so this can't wait for one without an end.
+        for _ in 0..25 {
+            if Approvals.waiting() is .Some((n, _)) {
+                asked = true
+                Approvals.decide(n, decision)
+                break
+            }
+            let _ = cancel.token().wait_timeout(20_000_000)
+        }
+        asking.join_ok()
+    }
+    (asked, sent)
+}
+
+priv fn with_secret(name: str) -> vectra.Request { vectra.Request { url: "https://a.test/", secrets: [vectra.SecretValue { name: name.clone(), value: "x7x7x7" }] } }
+
+test "an allowed site gets only the secrets that were in the box, and each new one is asked about" {
+    let plain = vectra.Request { url: "https://a.test/" }
+    assert AskedSend.of(with_secret("token")).secrets == ["token"]
+    provide { std.tasks.PoolTasks } { provide { Approvals.Shared } {
+        assert ask_with(plain, .Site) == (true, true) && ask_with(plain, .Refuse) == (false, true)
+        assert ask_with(with_secret("token"), .Site) == (true, true) && ask_with(with_secret("token"), .Refuse) == (false, true)
+        assert ask_with(with_secret("other"), .Refuse) == (true, false)
+    } }
+}

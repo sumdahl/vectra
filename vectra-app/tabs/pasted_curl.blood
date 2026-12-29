@@ -10,7 +10,11 @@ priv fn take_curl(mut tab: Tab, command: str) {
         if !(tab.exchange is .Sending { .. }) { tab.exchange = .Failed { problem } }
         return
     }
-    if (try vectra.parse_curl(text)) is .Ok(import) && (try import.request.body.to_str()).is_ok() { tab.request.take_curl(import.saved()) }
+    if (try vectra.parse_curl(text)) is .Ok(import) && (try import.request.body.to_str()).is_ok() {
+        tab.request.take_curl(import.saved())
+        // Commands are copied from all kinds of places.
+        tab.by_user = false
+    }
 }
 
 /// Reads a command that was just pasted again, from the clipboard. The URL field turned its line breaks into spaces, also those

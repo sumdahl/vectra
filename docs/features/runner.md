@@ -37,6 +37,7 @@ It passes when every step matches.
 
 ## Known problems
 
+- A request that would take a secret to a [new host](secrets-and-hosts.md) isn't sent. Send it once by itself to allow that.
 - Changes in a tab that aren't saved don't count.
 - A data file with millions of rows needs much more memory than its size: about 2.6 GB for 4.9 million rows with `vectra-cli run`.
 - Requests can't be left out or put in another order, and a run isn't kept after Vectra closes. For a report file, use `vectra-cli run --junit`.

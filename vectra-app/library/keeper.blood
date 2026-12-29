@@ -11,9 +11,9 @@ pub enum DiskJob {
     Load { path: str },
     /// `trusted` is whether its scripts may run, and `picked` the files that it may send. Once it is on the disk, both are remembered for
     /// the next start.
-    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool, picked: Vec<vectra.PickedFile> },
+    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool, picked: Vec<vectra.PickedFile>, known: vectra.KnownHosts },
     /// `screen` is the variables screen that asked, if one did.
-    SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment },
+    SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, typed: Vec<str> = [] },
     Delete { workspace: str, on_disk: vectra.OnDisk },
     /// Reads a Postman collection or environment.
     Import { path: str },
@@ -34,7 +34,7 @@ pub enum DiskJob {
 pub enum DiskResult {
     NoWorkspace,
     /// `trusted` is what each collection may do.
-    Loaded { path: str, workspace: vectra.Workspace, trusted: Vec<Trusted> },
+    Loaded { path: str, workspace: vectra.Workspace, trusted: Vec<Trusted>, typed: Vec<str> },
     CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
     EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
@@ -113,18 +113,20 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> Di
             if result is .Loaded { .. } { remember(remembered, path) }
             result
         }
-        .SaveCollection { workspace, id, saved, trusted, picked } => {
+        .SaveCollection { workspace, id, saved, trusted, picked, known } => {
             let before = saved.on_disk.path.clone()
             let error = (try vectra.Collections.save_collection(workspace, mut saved)).err()
             if error.is_none() {
                 let file = trust_file(remembered)
                 if before != saved.on_disk.path { record_trust(file, workspace, before, .None, []) }
-                record_trust(file, workspace, saved.on_disk.path, if trusted { .Some(scripts_hash(saved.collection)) } else { .None }, picked)
+                record_trust(file, workspace, saved.on_disk.path, if trusted { .Some(scripts_hash(saved.collection)) } else { .None }, picked, vectra.KnownHosts { written: marks_in(saved.collection, known.written), ..known.clone() })
+                record_typed(file, workspace, known.typed)
             }
             .CollectionSaved { id, on_disk: saved.on_disk.clone(), error: store_reason(error) }
         }
-        .SaveEnvironment { workspace, index, screen, saved } => {
+        .SaveEnvironment { workspace, index, screen, saved, typed } => {
             let error = (try vectra.Collections.save_environment(workspace, mut saved)).err()
+            if error.is_none() { record_typed(trust_file(remembered), workspace, typed) }
             .EnvironmentSaved { index, screen, saved, error: store_reason(error) }
         }
         .Delete { workspace, on_disk } => {
@@ -162,7 +164,7 @@ priv fn load(path: str, remembered: str) -> DiskResult needs { vectra.Collection
         return .Failed { title: "Couldn't open ${path}", reason: "Vectra's own settings are in it, with cookies and unsaved tabs. They must not get into Git. Pick another folder." }
     }
     let workspace = vectra.Collections.load(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: store_text(e) } }
-    .Loaded { path: path.clone(), workspace, trusted: trusted_now(trust_file(remembered), path, workspace.collections) }
+    .Loaded { path: path.clone(), workspace, trusted: trusted_now(trust_file(remembered), path, workspace.collections), typed: typed_in(trust_file(remembered), path) }
 }
 
 /// Whether the folder of the settings is `path` or inside it.

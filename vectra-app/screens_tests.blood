@@ -487,6 +487,28 @@ test "bodies with files and the question about them are drawn" {
 }
 
 @tag("screens")
+test "the question about secrets and new hosts is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let one: Vec<vectra.AskedSecret> = [vectra.AskedSecret { secret: "token", to: "", shown: "https://evil.test" }]
+        let login: Vec<vectra.AskedSecret> = [vectra.AskedSecret { secret: "client_secret", to: "", shown: s.clone() } for s in ["https://api.example.com", "https://login.example.com:8443"]]
+        for (theme, end) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            for (name, w, h) in [("secrets-one", 1280.0f32, 800.0f32), ("secrets-login", 1280.0f32, 800.0f32), ("secrets-narrow", 640.0f32, 480.0f32), ("secrets-socket", 1280.0f32, 800.0f32)] {
+                let state = State {}
+                state.look.theme = theme
+                state.tabs.open_request(vectra.SavedRequest { url: if name == "secrets-socket" { "wss://evil.test/chat" } else { "https://evil.test/?t={{token}}" } })
+                let i = state.tabs.active
+                if name == "secrets-socket" {
+                    state.tabs.list[i].socket.link = .Open
+                    state.tabs.list[i].socket.composer.set_text("{\"login\": \"{{token}}\"}")
+                    state.tabs.list[i].socket.asked = one.clone()
+                } else { state.tabs.list[i].exchange = .AskingSecrets { secrets: if name == "secrets-login" { login.clone() } else { one.clone() } } }
+                save_screen(move state, "${name}-${end}", w, h)?
+            }
+        }
+    }
+}
+
+@tag("screens")
 test "globals, the history and a recovered tab are drawn" {
     provide { std.sys.Host, ui.WindowHost } {
         for (theme, name) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {

@@ -62,10 +62,14 @@ with tempfile.TemporaryDirectory() as folder:
     code, out, err = run("run", folder, "Shop", "--var", f"secret={SECRET}")
     assert code == 0 and given("cli-run") == before + 1, (code, out, err, before, given("cli-run"))
 
+    # Without a host that may get the client secret, an agent gets no token.
+    everything, got = agent(["--allow-send", "--workspace", folder], ("send-saved", {"path": "Shop/One", "variables": {"secret": SECRET}}))
+    assert got[1]["isError"] and given("cli-run") == before + 1, got[1]
+
     # An agent uses the login of the user's request. The API repeats the token, and the agent only sees its name.
     for name in ["One", "Two"]:
         Path(shop, f"{name}.toml").write_text(request("cli-agent", secret=SECRET).replace('"Get"', f'"{name}"'))
-    everything, got = agent(["--allow-send", "--workspace", folder], ("send-saved", {"path": "Shop/One"}), ("run", {"path": "Shop"}), ("send", {"request": request("cli-agent", secret=SECRET)}),
+    everything, got = agent(["--allow-send", "--allow-secret-host", http.split("//")[1], "--workspace", folder], ("send-saved", {"path": "Shop/One"}), ("run", {"path": "Shop"}), ("send", {"request": request("cli-agent", secret=SECRET)}),
                             ("send-saved", {"path": "Shop/One", "variables": {"secret": "x"}}))
     assert not got[1].get("isError") and "Bearer {{token}}" in json.dumps(got[1]), got[1]
     assert not got[2].get("isError"), got[2]

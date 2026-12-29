@@ -34,12 +34,16 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cook
     let ready: i32 = start_libcurl()
     defer stop_libcurl(ready)
 
-    fn check_files(request: vectra.Request) fails { vectra.SendError } { let _ = check_files(request)? }
+    fn check_files(request: vectra.Request) fails { vectra.SendError } {
+        vectra.check_secrets(request)?
+        let _ = check_files(request)?
+    }
     fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
         if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
         check(request)?
         // Sending it without its login would look as if the server refused the user.
         if request.login is .OAuth { .. } { fail .LoginFailed { message: "this program can't log in with OAuth 2.0" } }
+        vectra.check_secrets(request)?
         let files = check_files(request)?
         let next = with_secret_boundary(request)?
         let left = std.num.max(request.timeout.ns / 1_000_000, 1)
@@ -78,7 +82,8 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cook
             // Each address asks its own question, and another site gets no answer.
             answers = 0
             proof = ""
-            // The user may have picked the files for the first host only.
+            // The user may have allowed the secrets and the files for the first host only.
+            vectra.check_secrets(next)?
             let _ = check_files(next)?
         }
     }

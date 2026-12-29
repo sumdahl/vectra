@@ -25,6 +25,7 @@ pub enum Msg {
     Send,
     /// Allows the files that the active tab asks about, and sends it.
     AllowFiles,
+    AllowSecrets,
     Cancel,
     /// Something in the sidebar, the environment menu or a dialog.
     Library(LibraryMsg),
@@ -283,6 +284,7 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
                 }
             }
             .AskingFiles { files } => draw_asked_files(files, s.look, mut v)
+            .AskingSecrets { secrets } => draw_asked_secrets(secrets, "Allow and send", s.look, mut v)
             .Cancelled { after } => note(s.look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
         }
     }
@@ -368,7 +370,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             .Submit => send(mut s, mut cmds)
             .GraphQl(.Fetch) => {
                 let (variables, inherited) = s.library.context(s.tabs.current().node)
-                s.tabs.fetch_schema(variables, inherited)
+                s.tabs.fetch_schema(variables, inherited, s.allowed_of(s.tabs.current()))
                 look_again(mut s, mut cmds)
             }
             .Grpc(.Fetch) => {
@@ -398,6 +400,14 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
         .AllowFiles => if s.shows_tabs() {
             allow_files(mut s)
             if s.tabs.current().call.link is .AskingFiles { fetching: true, .. } {
+                s.tabs.list[s.tabs.active].call.link = if s.tabs.current().call.answer.is_some() { .Answered } else { .Never }
+                fetch_methods(mut s)
+                look_again(mut s, mut cmds)
+            } else { send(mut s, mut cmds) }
+        }
+        .AllowSecrets => if s.shows_tabs() {
+            allow_secrets(mut s)
+            if !s.tabs.current().socket.asked.is_empty() { on_socket(mut s, .Say) } else if s.tabs.current().call.link is .AskingSecrets { fetching: true, .. } {
                 s.tabs.list[s.tabs.active].call.link = if s.tabs.current().call.answer.is_some() { .Answered } else { .Never }
                 fetch_methods(mut s)
                 look_again(mut s, mut cmds)
@@ -448,6 +458,8 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
         .Reopen { index } => if index < s.history.all().len() && leave_settings(mut s) {
             let sent = s.history.all()[index]
             s.tabs.open_request(sent.request())
+            // The history also has what was sent for somebody else's address.
+            s.tabs.list[s.tabs.active].by_user = s.library.wrote(sent.request())
         }
         .KeepHistory { on } => {
             s.history.on = on
@@ -476,7 +488,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
 
 priv fn fetch_methods(mut s: State) {
     let (variables, inherited) = s.library.context(s.tabs.current().node)
-    s.tabs.fetch_methods(variables, inherited, s.files_of(s.tabs.current()), s.library.mask())
+    s.tabs.fetch_methods(variables, inherited, s.files_of(s.tabs.current()), s.library.mask(), s.allowed_of(s.tabs.current()))
 }
 
 priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.sys.Clock } {
@@ -497,7 +509,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.s
         }
     }
     s.learn_secrets()
-    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_grpc() { .Some(s.library.mask()) } else { .None })
+    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_grpc() { .Some(s.library.mask()) } else { .None }, s.allowed_of(s.tabs.current()))
     if !already && (s.tabs.current().call.is_alive() || s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
         s.remember_sent()
     }

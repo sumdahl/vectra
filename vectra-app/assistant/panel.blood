@@ -154,6 +154,7 @@ fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { 
             s.tabs.list[s.tabs.active].touch()
             // A tab outside of a collection has the user's own scripts, except here.
             s.tabs.list[s.tabs.active].choice = .NotAsked
+            s.tabs.list[s.tabs.active].by_user = false
         }
         .Copy { turn, part } => {
             if turn >= s.assistant.turns.len() || part >= s.assistant.turns[turn].parts.len() { return }
@@ -405,6 +406,7 @@ priv fn draw_asked_send(n: u64, send: AskedSend, look: Look, mut v: ui.View<Assi
         if !send.verify_tls { v.text_box("tls", "The server's certificate isn't checked.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.danger), font: small_font() })) }
         // It stays in sight, whatever is above the body.
         v.text_box("size", "With ${send.size}", .Fill, .Hug, quiet)
+        if !send.secrets.is_empty() { v.text_box("secrets", "It has your ${if send.secrets.len() == 1 { "secret" } else { "secrets" }} ${one_line(std.text.join(send.secrets, ", "))}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() })) }
         v.scroll("request", ui.Box { h: .Fixed { pt: 120.0 }, gap: SPACING_1 }) { mut v =>
             v.text_box("line", "${one_line(send.method)} ${safe_lines(send.url)}", .Fill, .Hug, code)
             if !send.headers.is_empty() { v.text_box("headers", safe_lines(send.headers), .Fill, .Hug, quiet) }
