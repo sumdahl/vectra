@@ -83,14 +83,21 @@ priv fn is_credential(name: str) -> bool {
     false
 }
 
-/// Finds the secret values of the open workspace in text.
+/// The secret values of the open workspace.
+fn Library.secrets(l: Library) -> Vec<vectra.SecretValue> {
+    let groups = l.globals.on_disk.secrets.clone()
+    for c in l.collections { groups.append_cloned(c.on_disk.secrets) }
+    for e in l.environments { groups.append_cloned(e.on_disk.secrets) }
+    let values: Vec<vectra.SecretValue> = []
+    for g in groups { values.append_cloned(g.values) }
+    values
+}
+
+/// Finds those in text.
 fn Library.mask(l: Library) -> vectra.SecretMask {
-    let secrets = l.globals.on_disk.secrets.clone()
-    for c in l.collections { secrets.append_cloned(c.on_disk.secrets) }
-    for e in l.environments { secrets.append_cloned(e.on_disk.secrets) }
-    let all = vectra.Workspace {}
-    all.globals.on_disk.secrets = secrets
-    vectra.SecretMask.of(all)
+    let mask = vectra.SecretMask.of(vectra.Workspace {})
+    mask.add(l.secrets())
+    mask
 }
 
 /// Remembers the request that the active tab just sent.

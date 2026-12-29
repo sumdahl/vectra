@@ -87,10 +87,10 @@ pub struct Run {
     priv stopped: bool = false,
 }
 
-/// `changes` is what scripts set before the run.
-pub fn Run.new(name: str, items: [ScriptedRequest], changes: [VariableChange], options: RunOptions) -> Run {
+/// `changes` is what scripts set before the run. The rows of data can be large, so `options` isn't copied.
+pub fn Run.new(name: str, items: [ScriptedRequest], changes: [VariableChange], move options: RunOptions) -> Run {
     let iterations = options.iterations ?? std.num.min(std.num.max(options.data.len(), 1), 4_294_967_295).to_u32()
-    Run { name: name.clone(), items: [i.clone() for i in items], changes: [c.clone() for c in changes], options: options.clone(), iterations }
+    Run { name: name.clone(), items: [i.clone() for i in items], changes: [c.clone() for c in changes], options, iterations }
 }
 
 /// How many requests the whole run has.
@@ -130,7 +130,7 @@ priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Var
         let saved_environment = find_environment(w, name)?
         for i in 0..items.len() { items[i].variables.environment = saved_environment.clone() }
     }
-    let run = Run.new(std.text.trim(path), items, [], options)
+    let run = Run.new(std.text.trim(path), items, [], options.clone())
     let steps: Vec<RunStep> = []
     while run.next(policy, cancel)? is .Some(step) { steps.push(step.clone()) }
     RunReport { name: run.name.clone(), steps, left: run.left() }

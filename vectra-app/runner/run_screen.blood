@@ -209,10 +209,8 @@ priv fn RunScreen.serve(mut r: RunScreen) -> bool needs { Runner } {
         }
     }
     let .Some(run) = r.run else { return false }
-    if r.to_cancel {
-        r.to_cancel = false
-        Runner.cancel(run)
-    }
+    let cancelled = std.mem.replace(mut r.to_cancel, false)
+    if cancelled { Runner.cancel(run) }
     let changed = false
     for (n, news) in Runner.take_news() {
         if n != run { continue }
@@ -227,6 +225,13 @@ priv fn RunScreen.serve(mut r: RunScreen) -> bool needs { Runner } {
                 r.phase = if problem.is_empty() { .Ended { cancelled, left } } else { .Ready }
             }
         }
+    }
+    // It still reads the data file, which can take longer than a user wants to wait. Nothing was sent, and nothing will be.
+    if cancelled && r.run.is_some() && r.total == 0 && !std.text.trim(r.data.value).is_empty() {
+        r.run = .None
+        r.ended = true
+        r.phase = .Ended { cancelled: true, left: 0 }
+        changed = true
     }
     changed
 }

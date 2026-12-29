@@ -25,11 +25,13 @@ It passes when every step matches.
 - A body is JSON if the operation takes JSON, then a form, then anything else. It comes from the first example, or is made from the schema.
 - Basic, bearer and API key auth become the auth of the collection or the request. OAuth 2 and OpenID become a bearer token. The secrets are empty variables: `token`,
   `apiKey`, or `username` and `password`.
-- The file isn't trusted. A `$ref` to another file or address is never opened, only listed. Files that repeat themselves without end are refused or cut short.
+- The file isn't trusted. A `$ref` to another file or address is never opened, only listed. Files that repeat themselves without end are refused or cut short, also when they
+  repeat only a long text. A collection gets at most about 60 MB of text.
 
 ## Checked
 
 - Automated tests: parameters, bodies, `$ref`, `allOf`, types that contain themselves, JSON against YAML, every refusal, and hostile files.
+- By hand: 18 hostile files, each with at most 6 GB of memory. The slowest took 1.3 s, and the most memory was 570 MB.
 - By hand with the command line: GitHub's description (14.7 MB of JSON, 0.2 s) and Stripe's (6.6 MB of YAML, 0.1 s). All 1,307 and 612 operations are there,
   with the right method, and for GitHub also with the right path.
 - `scripts/test_import.py` imports a description with the real program and sends its requests to a real server.
@@ -41,6 +43,10 @@ It passes when every step matches.
 - Importing a newer version of a description makes a new collection. It doesn't update the old one.
 - Example responses, tests, callbacks, webhooks and cookie parameters aren't imported. Callbacks, webhooks and cookies are listed.
 - Only the first tag, the first auth and the first example of an operation are used. A server that belongs to one operation isn't used.
+- An example over 100,000 bytes has no lines and spaces added.
+- A description can have `{{name}}` in an address or a value. If you have a variable with this name, its value is sent there, also when it is secret. Look at requests from people you don't know
+  before you send them.
+- An import can't be cancelled.
 - XML bodies without an example are empty. A list in the query has one value.
 
 ## Where it lives

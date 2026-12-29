@@ -109,7 +109,7 @@ pub fn Conversation.new(provider: Provider, instructions: str, tools: [Tool], qu
 /// Asks the model to go on, and waits for its whole answer.
 pub fn Conversation.next(mut c: Conversation, cancel: std.tasks.CancelSource) -> Turn needs { vectra.Transport, std.tasks.Tasks } fails { AssistantError } {
     let response = send(c.request(), cancel)?
-    if response.status != 200 { fail .Rejected { status: response.status, message: explain(response.body) } }
+    if response.status != 200 { fail .Rejected { status: response.status, message: c.without_key(explain(response.body)) } }
     let (raw, turn) = read_turn(c.provider.format, response.body)?
     c.messages.push(raw)
     turn
@@ -165,6 +165,8 @@ priv fn Conversation.request(c: Conversation) -> vectra.Request {
     }
     vectra.Request {
         method: "POST", url: "${base}/${path}", headers, timeout: std.time.seconds(600), max_body: 16_777_216
+        // The jar holds the user's own cookies.
+        cookies: false
         body: std.bytes.of_str("{${c.fixed},\"messages\":[${std.text.join(c.messages, ",")}]}")
     }
 }
@@ -189,6 +191,9 @@ priv fn retry_after(response: vectra.Response) -> Option<u64> {
     }
     .None
 }
+
+/// Some providers repeat the key in an error, and errors are shown.
+priv fn Conversation.without_key(c: Conversation, text: str) -> str { if c.provider.key.is_empty() { text.clone() } else { text.replace(c.provider.key, "[the key]") } }
 
 /// The explanation in an error. Both formats have `error.message`.
 priv fn explain(body: [u8]) -> str {
