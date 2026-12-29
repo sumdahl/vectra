@@ -1,0 +1,144 @@
+/// The real layer, in a temporary folder.
+namespace vectra.store
+
+priv fn collection(name: str) -> vectra.SavedCollection {
+    vectra.SavedCollection {
+        collection: vectra.Folder {
+            name: name.clone()
+            variables: [vectra.Variable { name: "token", value: "s3cret", secret: true }]
+            items: [request("Get"), .Folder(vectra.Folder { name: "Users", items: [request("Add")] })]
+        }
+    }
+}
+
+test "a workspace on the disk loads back the same, and leaves no temporary files" {
+    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        let saved = collection("Shop")
+        vectra.Collections.save_collection(top, mut saved)?
+        saved.collection.name = "Store"
+        vectra.Collections.save_collection(top, mut saved)?
+        let loaded = vectra.Collections.load(top)?
+        assert loaded.problems.is_empty()
+        assert loaded.collections.len() == 1 && loaded.collections[0].collection == saved.collection
+        assert [e.name.clone() for e in std.sys.Fs.list("$top/collections")?] == ["Store"]
+        assert [e.name.clone() for e in std.sys.Fs.list("$top/collections/Store")?] == ["Get.toml", "Users", "collection.toml"]
+        vectra.Collections.delete(top, mut saved.on_disk)?
+        assert std.sys.Fs.list("$top/collections")?.is_empty()
+    }
+}
+
+test "only the user can read the secret values" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        let saved = collection("Shop")
+        vectra.Collections.save_collection(top, mut saved)?
+        assert std.sys.Fs.stat("$top/.vectra")?.mode & 0o777 == 0o700
+        assert std.sys.Fs.stat("$top/.vectra/secrets.toml")?.mode & 0o777 == 0o600
+    }
+}
+
+test "nothing is read or written through a symbolic link" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.join("work")?
+        let outside = dir.join("outside")?
+        std.sys.Fs.make_dir_all("$top/collections")?
+        std.sys.Fs.create_dir(outside)?
+        std.sys.Fs.write_atomic("$outside/Get.toml", "name = \"Outside\"")?
+        std.sys.Fs.write_atomic("$outside/collection.toml", "name = \"Outside\"")?
+        std.sys.Fs.symlink(outside, "$top/collections/Linked")?
+
+        let saved = collection("Shop")
+        vectra.Collections.save_collection(top, mut saved)?
+        // A folder and a file of the saved collection become links.
+        std.sys.Fs.remove_tree("$top/collections/Shop/Users")?
+        std.sys.Fs.symlink(outside, "$top/collections/Shop/Users")?
+        std.sys.Fs.remove("$top/collections/Shop/Get.toml")?
+        std.sys.Fs.symlink("$outside/Get.toml", "$top/collections/Shop/Get.toml")?
+
+        let loaded = vectra.Collections.load(top)?
+        assert loaded.problems == [
+            problem("collections/Linked", .Link)
+            problem("collections/Shop/Get.toml", .Link)
+            problem("collections/Shop/Users", .Link)
+        ]
+        assert loaded.collections.len() == 1 && loaded.collections[0].collection.items.is_empty()
+
+        let edited = saved.clone()
+        edited.collection.items = [request("Get"), .Folder(vectra.Folder { name: "Users", items: [request("New")] })]
+        assert (try vectra.Collections.save_collection(top, mut edited)).err() == .Some(problem("collections/Shop/Users", .Link))
+        edited.collection.items = [.Request(vectra.SavedRequest { name: "Get", method: "PUT" })]
+        assert (try vectra.Collections.save_collection(top, mut edited)).err() == .Some(problem("collections/Shop/Get.toml", .Link))
+        assert (try vectra.Collections.delete(top, mut saved.on_disk)).err() is .Some(vectra.StoreError { reason: .Link, .. })
+        assert std.sys.Fs.list(outside)?.len() == 2
+        assert std.sys.Fs.read_text("$outside/Get.toml")? == "name = \"Outside\""
+    }
+}
+
+test "secret values aren't written through a linked private folder" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.join("work")?
+        let outside = dir.join("outside")?
+        std.sys.Fs.create_dir(top)?
+        std.sys.Fs.create_dir(outside)?
+        std.sys.Fs.symlink(outside, "$top/.vectra")?
+        let saved = collection("Shop")
+        assert (try vectra.Collections.save_collection(top, mut saved)).err() == .Some(problem(".vectra", .Link))
+        assert std.sys.Fs.list(outside)?.is_empty()
+    }
+}
+
+test "two saves at the same time keep both collections and all secret values" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Secrets.Files, vectra.Collections.Files } {
+        // The first save in a new workspace also makes its folders, so each round starts with a new one.
+        for round in 0..30 {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let top = dir.path()
+            let results = scope {
+                let first = fork { save_new(top, "A")? }
+                let second = fork { save_new(top, "B")? }
+                (first.join(), second.join())
+            }
+            assert results.0.err() == .None && results.1.err() == .None
+            let loaded = vectra.Collections.load(top)?
+            assert loaded.problems.is_empty() && loaded.collections.len() == 2
+            assert loaded.collections.all({ c => c.collection.variables[0].value == "s3cret" })
+        }
+    }
+}
+
+priv fn save_new(top: str, name: str) needs { vectra.Collections } fails { vectra.StoreError } {
+    let saved = collection(name)
+    vectra.Collections.save_collection(top, mut saved)?
+}
+
+test "1,000 requests load in less than 200 ms" {
+    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Large" } }
+        for f in 0..10 {
+            let items = [request("Request $f-$i") for i in 0..100]
+            saved.collection.items.push(.Folder(vectra.Folder { name: "Folder $f", items }))
+        }
+        vectra.Collections.save_collection(top, mut saved)?
+        let written = std.sys.Clock.now()
+        let loaded = vectra.Collections.load(top)?
+        let ended = std.sys.Clock.now()
+        assert loaded.collections[0].collection == saved.collection
+        assert ended - written < 200_000_000
+    }
+}

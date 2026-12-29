@@ -1,7 +1,7 @@
 # Collections
 
-Folders and requests in the user's order, saved as one TOML file for each request. This part works on text and paths. Reading and
-writing the disk comes later. Issue: #16.
+Folders and requests in the user's order, saved as one TOML file for each request. This part works on text and paths.
+[Storage](storage.md) reads and writes the disk. Issue: #16.
 
 A collection is a folder:
 
@@ -35,8 +35,7 @@ There is nothing to see yet. Run `blood test vectra/collection_files_tests.blood
 - Comments in a file are lost when it is saved.
 - The value of a secret variable is returned apart from the files, by folder path and name. Renaming the folder by hand loses it.
 - A password or token typed straight into the auth fields is saved in the file. The window must warn about that.
-- Whether a script is trusted isn't saved, so the store has to keep that somewhere else.
-- Environments have a type, but no file format yet.
+- Whether a script is trusted isn't saved. [Storage](storage.md) says where it belongs.
 
 ## Where it lives
 
