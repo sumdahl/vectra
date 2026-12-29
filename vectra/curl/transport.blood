@@ -2,7 +2,7 @@
 namespace vectra.curl
 
 /// How long to wait for the network before checking whether the send was cancelled.
-priv const STEP_MS: i32 = 50
+priv const STEP_MS: i32 = 20
 
 priv const RUNNING: i32 = -1
 
