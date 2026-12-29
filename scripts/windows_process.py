@@ -67,6 +67,17 @@ def _told(handle, what):
     return data.raw[start:start + size].decode("utf-16-le") if size else ""
 
 
+def _name(file):
+    what = kernel.GetFileType(file)
+    if what == PIPE:
+        return "pipe"  # Asking for its name can wait forever.
+    if what != DISK:
+        return _told(file, 1)
+    path = ctypes.create_unicode_buffer(1024)
+    kernel.GetFinalPathNameByHandleW(file, path, 1024, 0)
+    return path.value.removeprefix("\\\\?\\")
+
+
 class Process:
     """Holds the process open, so that its id can't go to another one."""
 
@@ -98,30 +109,17 @@ class Process:
         values = self._number(basic[1] + 0x20)
         return self._text(values + 0x70), self._text(values + 0x38), self._read(self._number(values + 0x80), self._number(values + 0x3F0))
 
-    def _handles(self):
-        """The kind and a copy of each open handle. The caller only looks at the copies, and they close when this program ends."""
+    def files(self):
+        """The path of each open file, the name of each device, and "pipe"."""
         found = []
         for value in range(4, 8192, 4):
             copy = w.HANDLE()
             if not kernel.DuplicateHandle(self.handle, value, kernel.GetCurrentProcess(), ctypes.byref(copy), 0, False, SAME_ACCESS):
                 continue
-            found.append((_told(copy, 2), copy))
-        return found
-
-    def files(self):
-        """The path of each open file, the name of each device, and "pipe"."""
-        found = []
-        for kind, copy in self._handles():
-            if kind != "File":
-                continue
-            what = kernel.GetFileType(copy)
-            if what == DISK:
-                path = ctypes.create_unicode_buffer(1024)
-                kernel.GetFinalPathNameByHandleW(copy, path, 1024, 0)
-                found.append(path.value.removeprefix("\\\\?\\"))
-            else:
-                # Asking for the name of a pipe can wait forever.
-                found.append("pipe" if what == PIPE else _told(copy, 1))
+            if _told(copy, 2) == "File":
+                found.append(_name(copy))
+            # A copy that stays open would keep a pipe alive after its process ended.
+            kernel.CloseHandle(copy)
         return found
 
     def integrity(self):
