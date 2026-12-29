@@ -1,0 +1,295 @@
+/// Reads a GraphQL query as far as an editor needs it: which type each `{ }` is about, which fields the schema doesn't have,
+/// and where a new field goes. The query may be unfinished.
+namespace vectra
+
+/// How many mistakes are looked for.
+priv const MAX_MISTAKES: u64 = 200
+priv const STEP: str = "  "
+
+@derive(Copy, Eq)
+priv enum TokenKind { Name, Spread, Open, Close, OpenArgs, CloseArgs, Colon, Directive, Other, End }
+
+@derive(Copy)
+priv struct QueryToken { kind: TokenKind, from: u64, to: u64 }
+
+/// A part of the query that the schema doesn't have.
+@derive(Eq, Show)
+pub struct GraphQlMistake { pub from: u64, pub to: u64, pub message: str }
+
+/// The fields between a `{` and its `}`, which are at `from - 1` and `to`. Without a `}`, `to` is the end of the query.
+priv struct Selection {
+    from: u64,
+    to: u64,
+    /// Where the type is in the schema, when it is known.
+    place: Option<u64>,
+    /// The fields without another name, and where each ends with its arguments.
+    fields: Vec<(str, u64)>,
+}
+
+/// What `read_query` found. The selections are in the order in which they start.
+priv struct ReadQuery { selections: Vec<Selection> = [], mistakes: Vec<GraphQlMistake> = [], has_operation: bool = false }
+
+/// The fields and types in `query` that `schema` doesn't have.
+pub fn check_graphql(query: str, schema: GraphQlSchema) -> Vec<GraphQlMistake> {
+    let ReadQuery { mistakes, .. } = read_query(query, schema)
+    mistakes
+}
+
+priv fn next_token(text: str, mut at: u64) -> QueryToken {
+    let bytes: [u8] = text
+    while at < text.len() {
+        let b = bytes[at]
+        if b == '#' { at = std.bytes.find_byte(bytes, at, text.len(), '\n') } else if b <= ' ' || b == ',' { at += 1 } else { break }
+    }
+    let from = at
+    if at >= text.len() { return QueryToken { kind: .End, from, to: from } }
+    let rest: str = text[at..]
+    let kind: TokenKind = match bytes[at] {
+        // `{{name}}` is one of Vectra's variables.
+        '{' => if rest.starts_with("{{") { at = std.num.min(at + (rest.find("}}") ?? 0) + 1, text.len() - 1); .Other } else { .Open }
+        '}' => .Close
+        '(' => .OpenArgs
+        ')' => .CloseArgs
+        ':' => .Colon
+        '@' => .Directive
+        '"' => { at = end_of_string(text, at) - 1; .Other }
+        '.' => if rest.starts_with("...") { at += 2; .Spread } else { .Other }
+        '$' => { at = std.text.skip_bytes(text, at + 1, { b => is_name_byte(b) }) - 1; .Other }
+        b => if is_name_byte(b) { at = std.text.skip_bytes(text, at, { c => is_name_byte(c) }) - 1; .Name }
+            else { at = text.floor_char_boundary(at) + std.text.decode_char(text, at).len - 1; .Other }
+    }
+    at += 1
+    QueryToken { kind, from, to: at }
+}
+
+/// The end of the string that starts at `at`. A `"""` string can have line breaks, and a `"` string can't.
+priv fn end_of_string(text: str, at: u64) -> u64 {
+    let bytes: [u8] = text
+    if text[at..].starts_with("\"\"\"") {
+        let from = at + 3
+        loop {
+            let end = from + (text[from..].find("\"\"\"") ?? (return text.len()))
+            if bytes[end - 1] != '\\' { return end + 3 }
+            from = end + 3
+        }
+    }
+    let i = at + 1
+    while i < text.len() {
+        if bytes[i] == '"' { return i + 1 }
+        if bytes[i] == '\n' { return i }
+        i += if bytes[i] == '\\' && i + 1 < text.len() && bytes[i + 1] < 0x80 && bytes[i + 1] != '\n' { 2 } else { 1 }
+    }
+    text.len()
+}
+
+/// Goes on to the `)` that belongs to the `(` just read, and returns where it ends.
+priv fn skip_args(text: str, mut at: u64) -> u64 {
+    let depth: u64 = 1
+    while depth > 0 {
+        match next_token(text, mut at).kind {
+            .OpenArgs => depth += 1
+            .CloseArgs => depth -= 1
+            .End => break
+            _ => {}
+        }
+    }
+    at
+}
+
+/// It keeps its own list of open selections, so that deep nesting can't use up the stack.
+priv fn read_query(text: str, schema: GraphQlSchema) -> ReadQuery {
+    let found = ReadQuery {}
+    let open: Vec<u64> = []
+    // The type of the next `{`. A query can start with one.
+    let next = schema.place_of(schema.query)
+    let in_fragment = false
+    // Whether arguments that come now belong to the last of the `fields`.
+    let plain = false
+    let at: u64 = 0
+    loop {
+        let token = next_token(text, mut at)
+        let around: Option<u64> = if open.is_empty() { .None } else { .Some(open[open.len() - 1]) }
+        match token.kind {
+            .End => break
+            .OpenArgs => {
+                let end = skip_args(text, mut at)
+                if plain { if around is .Some(i) {
+                    let last = found.selections[i].fields.len() - 1
+                    found.selections[i].fields[last].1 = end
+                } }
+            }
+            .Directive => { let _ = next_token(text, mut at) }
+            .Open => {
+                if around is .None && !in_fragment { found.has_operation = true }
+                open.push(found.selections.len())
+                found.selections.push(Selection { from: token.to, to: text.len(), place: next, fields: [] })
+                next = .None
+                plain = false
+            }
+            .Close => {
+                if open.try_pop() is .Some(i) { found.selections[i].to = token.from }
+                next = if open.is_empty() { schema.place_of(schema.query) } else { .None }
+                in_fragment = false
+                plain = false
+            }
+            .Name => {
+                let word = text[token.from..token.to].clone()
+                if around is .Some(i) {
+                    let field = token
+                    let after = at
+                    plain = !(next_token(text, mut after).kind is .Colon)
+                    if !plain {
+                        // The name before the colon is only the one in the answer.
+                        field = next_token(text, mut after)
+                        if !(field.kind is .Name) { continue }
+                        at = field.to
+                        word = text[field.from..field.to].clone()
+                    }
+                    next = field_in(schema, found.selections[i].place, word, field.from, field.to, mut found.mistakes)
+                    if plain { found.selections[i].fields.push((move word, field.to)) }
+                } else if word == "fragment" {
+                    // Its name, and `on`.
+                    let _ = next_token(text, mut at)
+                    let _ = next_token(text, mut at)
+                    next = type_after(text, mut at, schema, mut found.mistakes)
+                    in_fragment = true
+                } else {
+                    next = match word {
+                        "query" => schema.place_of(schema.query)
+                        "mutation" => schema.place_of(schema.mutation)
+                        "subscription" => schema.place_of(schema.subscription)
+                        _ => continue
+                    }
+                    let after = at
+                    if next_token(text, mut after).kind is .Name { at = after }
+                }
+            }
+            .Spread => {
+                plain = false
+                next = if around is .Some(i) { found.selections[i].place } else { .None }
+                let after = at
+                let word = next_token(text, mut after)
+                if word.kind is .Name {
+                    at = after
+                    if text[word.from..word.to] == "on" { next = type_after(text, mut at, schema, mut found.mistakes) }
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Reads the name of a type, and reports one that the schema doesn't have.
+priv fn type_after(text: str, mut at: u64, schema: GraphQlSchema, mut mistakes: Vec<GraphQlMistake>) -> Option<u64> {
+    let after = at
+    let token = next_token(text, mut after)
+    if !(token.kind is .Name) { return .None }
+    at = after
+    let name = text[token.from..token.to].clone()
+    let place = schema.place_of(name)
+    if place is .None && mistakes.len() < MAX_MISTAKES && !name.starts_with("__") {
+        mistakes.push(GraphQlMistake { from: token.from, to: token.to, message: "There is no type ${name}" })
+    }
+    place
+}
+
+/// The type of the field `name`, which is at `from..to`. Reports one that the type at `place` doesn't have.
+priv fn field_in(schema: GraphQlSchema, place: Option<u64>, name: str, from: u64, to: u64, mut mistakes: Vec<GraphQlMistake>) -> Option<u64> {
+    let parent = place?
+    // GraphQL's own fields, such as `__typename`.
+    if name.starts_with("__") { return .None }
+    match schema.field_of(parent, name) {
+        .Some(i) => schema.place_of(schema.types[parent].fields[i].type_name)
+        .None => {
+            if mistakes.len() < MAX_MISTAKES {
+                mistakes.push(GraphQlMistake { from, to, message: "${schema.types[parent].name} has no field ${name}" })
+            }
+            .None
+        }
+    }
+}
+
+/// A change that puts a field in a query: `text` replaces `from..to`, and the caret then goes to `caret`.
+@derive(Eq, Show)
+pub struct GraphQlInsert { pub from: u64, pub to: u64, pub text: str, pub caret: u64 }
+
+/// Puts field number `field` of the type at `parent` in `query`: where the caret is, when the fields of that type belong there,
+/// or else in the closest place around it, or anywhere else. `.None` means that the query has no place for it.
+pub fn insert_graphql_field(query: str, caret: u64, schema: GraphQlSchema, parent: u64, field: u64) -> Option<GraphQlInsert> {
+    let owner = schema.types[parent]
+    let wanted = owner.fields[field]
+    let read = read_query(query, schema)
+    let best: Option<u64> = .None
+    for i in 0..read.selections.len() {
+        let s = read.selections[i]
+        if !(s.place is .Some(place) && (place == parent || schema.types[place].possible.contains(owner.name))) { continue }
+        let around = s.from <= caret && caret <= s.to
+        // They come in the order in which they start, so a later one around the caret is closer to it.
+        if around || best is .None { best = .Some(i) }
+    }
+    let .Some(i) = best else {
+        let word = if owner.name == schema.query { "query" } else if owner.name == schema.mutation { "mutation" }
+            else if owner.name == schema.subscription { "subscription" } else { return .None }
+        // A second operation would need names, and a way to choose one.
+        if read.has_operation { return .None }
+        let start = if std.text.trim(query).is_empty() { "" } else { "\n" }
+        let (text, inner) = field_text(schema, wanted, STEP)
+        let before = "${start}${word} {\n${STEP}"
+        return .Some(GraphQlInsert { from: query.len(), to: query.len(), text: "${before}${text}\n}", caret: query.len() + before.len() + inner })
+    }
+    let s = read.selections[i]
+    for (name, end) in s.fields { if name == wanted.name && s.place == .Some(parent) { return .Some(GraphQlInsert { from: end, to: end, text: "", caret: end }) } }
+    let base = indent_of(query, s.from - 1)
+    let own = "${base}${STEP}"
+    let at = s.from + std.text.trim_end(query[s.from..s.to]).len()
+    let (text, inner) = if s.place == .Some(parent) { field_text(schema, wanted, own) } else {
+        let (text, inner) = field_text(schema, wanted, "${own}${STEP}")
+        let head = "... on ${owner.name} {\n${own}${STEP}"
+        ("${head}${text}\n${own}}", head.len() + inner)
+    }
+    let before = "\n${own}"
+    .Some(GraphQlInsert { from: at, to: s.to, text: "${before}${text}${if s.to < query.len() { "\n${base}" } else { "" }}", caret: at + before.len() + inner })
+}
+
+/// The spaces that the line of byte `at` starts with.
+priv fn indent_of(text: str, at: u64) -> str {
+    let from = at
+    while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+    text[from..std.text.skip_bytes(text, from, { b => b == ' ' || b == '\t' })].clone()
+}
+
+/// A field as it is written, with the arguments that it needs, and where the caret goes in it.
+priv fn field_text(schema: GraphQlSchema, field: GraphQlField, indent: str) -> (str, u64) {
+    let out = field.name.clone()
+    let args = ["${a.name}: ${example(schema, a)}" for a in field.args if a.required]
+    if !args.is_empty() { out.push("(${std.text.join(args, ", ")})") }
+    let kind = if schema.place_of(field.type_name) is .Some(i) { schema.types[i].kind } else { GraphQlKind.Scalar }
+    if !(kind is .Object | .Interface | .Union) { return (out.clone(), out.len()) }
+    out.push(" {\n${indent}${STEP}")
+    let caret = out.len()
+    out.push("\n${indent}}")
+    (out, caret)
+}
+
+/// A value of the right kind for an argument, to be replaced.
+priv fn example(schema: GraphQlSchema, arg: GraphQlField) -> str {
+    if arg.type_text.starts_with("[") { return "[]" }
+    match arg.type_name {
+        "Int" => return "0"
+        "Float" => return "0.0"
+        "Boolean" => return "false"
+        _ => {}
+    }
+    let .Some(place) = schema.place_of(arg.type_name) else { return "\"\"" }
+    let found = schema.types[place]
+    match found.kind {
+        .Enum => if found.fields.is_empty() { "\"\"" } else { found.fields[0].name.clone() }
+        .Input => {
+            // One level is enough to show what is needed.
+            let needed = ["${f.name}: ${if schema.place_of(f.type_name) is .Some(i) && schema.types[i].kind is .Input { "{}" } else { example(schema, f) }}" for f in found.fields if f.required]
+            "{${std.text.join(needed, ", ")}}"
+        }
+        _ => "\"\""
+    }
+}

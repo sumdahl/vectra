@@ -1,0 +1,160 @@
+/// The token of the open tab's request: whether there is one, and the buttons to get it, in the Authorization tab.
+namespace vectra_app
+
+@derive(Copy)
+pub enum LoginMsg {
+    GetToken,
+    /// Opens the address in the user's browser. It never opens by itself.
+    OpenBrowser,
+    CopyAddress,
+    CancelLogin,
+    ForgetToken,
+}
+
+/// The login that the open tab's request uses, also one of its folder. `status` is in words.
+@derive(Eq)
+priv struct ShownLogin { key: vectra.oauth.TokenKey, status: str, has_token: bool, verify_tls: bool, timeout: std.time.Duration, request: vectra.Request }
+
+/// There is one at a time. `address` is empty until it is known.
+priv struct RunningLogin { id: LoginId, tab: TabId, key: vectra.oauth.TokenKey, address: str = "" }
+
+pub struct LoginPanel {
+    /// `.None` when the request uses something else, or its settings aren't complete.
+    priv shown: Option<ShownLogin> = .None,
+    priv running: Option<RunningLogin> = .None,
+    /// Why the last login for a key didn't work.
+    priv problem: Option<(vectra.oauth.TokenKey, str)> = .None,
+    /// What `serve_logins` has to do, because only the main loop can reach the threads.
+    to_do: Vec<LoginMsg> = [],
+    priv copied: Option<str> = .None,
+}
+
+fn LoginPanel.is_busy(l: LoginPanel) -> bool { l.running.is_some() || !l.to_do.is_empty() }
+
+/// What has to go to the clipboard.
+fn LoginPanel.take_copied(mut l: LoginPanel) -> Option<str> { std.mem.replace(mut l.copied, Option<str>.None) }
+
+/// Does what the user asked for, and looks at the token again. Returns whether something changed that is shown. Call it after each turn of
+/// the runner.
+fn serve_logins(mut s: State) -> bool needs { Logins, vectra.oauth.Tokens, std.sys.Clock } {
+    let served = false
+    for (id, news) in Logins.take_news() {
+        served = true
+        let mine = s.login.running is .Some(r) && r.id == id
+        match news {
+            .Address { url } => if mine && s.login.running is .Some(r) { s.login.running = .Some(RunningLogin { id, tab: r.tab, key: r.key.clone(), address: url.clone() }) }
+            .Ended { problem } => {
+                // One without a problem of its own, such as the browser's, is about the login that still waits.
+                if !problem.is_empty() && s.login.running is .Some(r) { s.login.problem = .Some((r.key.clone(), problem.clone())) }
+                if mine { s.login.running = .None }
+            }
+        }
+    }
+    let asked = std.mem.replace(mut s.login.to_do, [])
+    let shown = if s.tabs.current().request.section is .Authorization { s.login_of_tab() } else { Option<ShownLogin>.None }
+    if s.login.running is .Some(r) && !s.tabs.list.any({ t => t.id == r.tab }) {
+        Logins.cancel(r.id)
+        s.login.running = .None
+    }
+    for m in asked {
+        served = true
+        do_login(mut s, m, shown)
+    }
+    if !asked.is_empty() { shown = s.login_of_tab() }
+    if s.login.shown != shown {
+        served = true
+        s.login.shown = shown
+    }
+    served
+}
+
+priv fn do_login(mut s: State, m: LoginMsg, shown: Option<ShownLogin>) needs { Logins, vectra.oauth.Tokens } {
+    match m {
+        .GetToken => {
+            let .Some(now) = shown else { return }
+            if s.login.running is .Some(r) { Logins.cancel(r.id) }
+            let asked = secrets_to_ask(now.request)
+            s.login.problem = .None
+            if !asked.is_empty() {
+                s.login.problem = .Some((now.key.clone(), problem_of(.SecretsNotAllowed { secrets: asked }, "").help))
+                return
+            }
+            let work = LoginWork.Get { key: now.key.clone(), browser: now.key.settings.grant is .AuthorizationCode, verify_tls: now.verify_tls, timeout: now.timeout }
+            s.login.running = if Logins.start(work) is .Some(id) { .Some(RunningLogin { id, tab: s.tabs.current().id, key: now.key.clone() }) } else { .None }
+        }
+        .OpenBrowser => if s.login.running is .Some(r) && !r.address.is_empty() {
+            s.login.problem = .None
+            let _ = Logins.start(.OpenBrowser { url: r.address.clone() })
+        }
+        .CopyAddress => if s.login.running is .Some(r) && !r.address.is_empty() { s.login.copied = .Some(r.address.clone()) }
+        .CancelLogin => {
+            if s.login.running is .Some(r) { Logins.cancel(r.id) }
+            s.login.running = .None
+        }
+        .ForgetToken => if shown is .Some(now) { vectra.oauth.Tokens.forget(now.key) }
+    }
+}
+
+priv fn State.login_of_tab(s: State) -> Option<ShownLogin> needs { vectra.oauth.Tokens, std.sys.Clock } {
+    let e = s.tabs.current().request
+    if !(e.auth.kind is .OAuth2 || e.auth.kind is .Inherit) { return .None }
+    let (variables, inherited) = s.library.context(s.tabs.current().node)
+    let request = vectra.login_for(e.saved().auth, e.saved().url, variables, inherited)
+    request.allowed = s.allowed_of(s.tabs.current())
+    let vectra.Login.OAuth { settings } = request.login else { return .None }
+    let key = vectra.oauth.TokenKey.of(settings, vectra.http_url_of(request.url) ?? request.url)?
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let found = vectra.oauth.Tokens.status(key, now)
+    let timeout = if e.timeout_ms() is .Some(ms) { std.time.millis(ms.to_u64().to_i64()) } else { std.time.seconds(30) };
+    .Some(ShownLogin { status: token_text(found, settings.grant, now), has_token: found.is_some(), key, verify_tls: e.verify_tls, timeout, request })
+}
+
+/// The time left is in whole minutes, so that the window isn't drawn again each second.
+priv fn token_text(status: Option<vectra.oauth.TokenStatus>, grant: vectra.OAuthGrant, now: i64) -> str {
+    match status {
+        .Some(t) if t.good => match t.ends {
+            .Some(end) if end - now < 60 => "There is a token for less than a minute."
+            .Some(end) if end - now < 7200 => "There is a token for ${(end - now) / 60} min."
+            .Some(end) => "There is a token for ${(end - now) / 3600} hours."
+            .None => "There is a token. The server didn't say when it ends."
+        }
+        .Some(t) if t.refreshes => "The token has ended. Send gets a new one by itself."
+        _ => if grant is .AuthorizationCode { "There is no token. Press Get token to log in with your browser." } else { "There is no token yet. Send gets one by itself." }
+    }
+}
+
+/// `own` is whether the request has these settings itself, and not from its folder.
+fn draw_login(l: LoginPanel, own: bool, look: Look, mut v: ui.View<LoginMsg>) {
+    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    let words = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: small_font() })
+    let .Some(now) = l.shown else {
+        if own { v.text_box("status", "Type the request's URL and the fields above to get a token. Every {{variable}} in them needs a value.", .Fill, .Hug, words) }
+        return
+    }
+    let running = l.running is .Some(r) && r.key == now.key
+    v.col("token", ui.Box { gap: SPACING_2, max_w: 640.0 }) { mut v =>
+        if !own { v.text_box("inherited", "The folder's OAuth 2.0 is used, with the client ID ${one_line(now.key.settings.client_id)}.", .Fill, .Hug, words) }
+        if l.problem is .Some(p) && p.0 == now.key { ui.kit.callout(mut v, "problem", .Danger, "Couldn't get a token", p.1, look.theme) }
+        if !running {
+            v.text_box("status", now.status, .Fill, .Hug, words)
+            v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
+                ui.kit.button(mut v, "get", if now.has_token { "Get a new token" } else { "Get token" }, small, look.theme, .GetToken)
+                if now.has_token { ui.kit.button(mut v, "forget", "Forget token", small, look.theme, .ForgetToken) }
+            }
+            return
+        }
+        let address = if l.running is .Some(r) { r.address.clone() } else { "" }
+        if address.is_empty() { v.text_box("status", "Getting a token...", .Fill, .Hug, words) } else {
+            v.text_box("status", "Check the address, then log in there with your browser. Vectra waits up to 10 minutes for the answer.", .Fill, .Hug, words)
+            // It is plain ASCII, and the user has to see all of it.
+            v.text_box("address", address, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: code_font(look.code_face) }))
+        }
+        v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
+            if !address.is_empty() {
+                ui.kit.button(mut v, "open", "Open in browser", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, look.theme, .OpenBrowser)
+                ui.kit.button(mut v, "copy", "Copy address", small, look.theme, .CopyAddress)
+            }
+            ui.kit.button(mut v, "cancel", "Cancel", small, look.theme, .CancelLogin)
+        }
+    }
+}

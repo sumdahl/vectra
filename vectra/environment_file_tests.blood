@@ -1,0 +1,35 @@
+namespace vectra
+
+priv fn staging() -> Environment {
+    Environment {
+        name: "Staging"
+        variables: [
+            Variable { name: "host", value: "a.test", description: "Where" }
+            Variable { name: "token", value: "s3cret", secret: true, enabled: false }
+        ]
+    }
+}
+
+test "an environment is one readable TOML file, without its secret values" {
+    assert write_environment(staging()) == r#"name = "Staging"
+variables = [
+  { name = "host", value = "a.test", description = "Where" },
+  { name = "token", secret = true, enabled = false },
+]
+"#
+}
+
+test "an environment reads back the same with its secret values" {
+    let text = write_environment(staging())
+    assert read_environment("Staging.toml", text, staging().secrets())? == staging()
+    assert read_environment("Staging.toml", text, [])?.variables[1].value == ""
+}
+
+test "an environment without a name is named after its file" {
+    assert read_environment("environments/Local.toml", "", [])?.name == "Local"
+}
+
+test "a broken environment is an error with its path" {
+    assert (try read_environment("e.toml", "name = 1", [])).err() == .Some(.InvalidField { path: "e.toml", field: "name" })
+    assert (try read_environment("e.toml", "colour = \"x\"", [])).err() == .Some(.UnknownField { path: "e.toml", field: "colour" })
+}

@@ -1,0 +1,317 @@
+/// Writes a gRPC request: which method, where its types come from, and the message.
+///
+/// Handling an input only notes work in `orders`. `Tabs.serve_calls` gives it to the workers.
+namespace vectra_app
+
+/// What a saved gRPC request, a tab and the history have in the place of an HTTP method.
+const GRPC: str = "GRPC"
+
+@derive(Copy, Eq, Show)
+pub enum GrpcSource { Server, Proto, Descriptors }
+
+const GRPC_SOURCES: [GrpcSource; 3] = [.Server, .Proto, .Descriptors]
+
+/// Methods that were read. `from` is the server and the source they came from, with every variable filled in.
+priv struct LoadedMethods { id: SchemaId, from: str, methods: Vec<vectra.grpc.Method> }
+
+/// A row of the list: a service, or one of its methods.
+@derive(Copy, Eq, Show)
+priv enum MethodRow { Service { of: u64 }, Method { at: u64 } }
+
+pub struct GrpcEditor {
+    pub method: ui.TextField = ui.TextField {},
+    pub message: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
+    pub source: GrpcSource = .Server,
+    pub file: ui.TextField = ui.TextField {},
+    /// Where imports start. Empty means the folder of `file`.
+    pub root: ui.TextField = ui.TextField {},
+    /// Whether the methods are shown.
+    pub browsing: bool = false,
+    pub search: ui.TextField = ui.TextField {},
+    /// Why the methods couldn't be fetched.
+    pub problem: Option<Problem> = .None,
+    loaded: Option<LoadedMethods> = .None,
+    listed: Vec<MethodRow> = [],
+    priv marked: Option<u64> = .None,
+    priv top: u64 = 0,
+    priv rows: u64 = 1,
+    /// The example that was put in the message last. While the message still is the same, another one may replace it.
+    priv example: str = "",
+    /// An example that waits for the user, because the message has something else.
+    pub offer: Option<str> = .None,
+    priv orders: Vec<CallWork> = [],
+    priv fetching: Option<CallId> = .None,
+    priv asking_example: Option<CallId> = .None,
+    /// What the methods that are being fetched will be from.
+    priv fetching_from: str = "",
+}
+
+pub enum GrpcMsg {
+    Method(ui.FieldChange),
+    Message(vectra_app.code_editor.Msg),
+    PickSource(GrpcSource),
+    File(ui.FieldChange),
+    Root(ui.FieldChange),
+    /// Asks for the methods, or stops asking. The window does it.
+    Fetch,
+    Browse,
+    Search(ui.FieldChange),
+    ClearSearch,
+    /// Scrolls the list, marks a row, or picks one with the pointer.
+    List { event: ui.InputEvent },
+    /// Picks the marked row.
+    PickMarked,
+    /// Replaces the message with the example, or keeps it.
+    TakeExample,
+    KeepMessage,
+}
+
+pub fn GrpcEditor.open(method: str, message: str, schema: vectra.GrpcSchema) -> GrpcEditor {
+    let g = GrpcEditor { message: vectra_app.code_editor.CodeEditor.new(message, true) }
+    g.method.set(method)
+    match schema {
+        .Server => ()
+        .Proto { file, root } => {
+            g.source = .Proto
+            g.file.set(file)
+            g.root.set(root)
+        }
+        .Descriptors { file } => {
+            g.source = .Descriptors
+            g.file.set(file)
+        }
+    }
+    g
+}
+
+/// `from` is the body that the editor was opened with.
+fn GrpcEditor.saved(g: GrpcEditor, from: vectra.Body) -> vectra.Body {
+    let (method, schema) = if from is .Grpc { method, schema, .. } { (method.clone(), schema.clone()) } else { ("", vectra.GrpcSchema.Server) }
+    let (file, root) = match schema { .Server => ("", ""), .Proto { file, root } => (file.clone(), root.clone()), .Descriptors { file } => (file.clone(), "") };
+    .Grpc { method: kept_text(g.method, method), message: g.message.text(), schema: match g.source {
+        .Server => .Server
+        .Proto => .Proto { file: kept_text(g.file, file), root: kept_text(g.root, root) }
+        .Descriptors => .Descriptors { file: kept_text(g.file, file) }
+    } }
+}
+
+/// Applies one edit. Returns whether the request changed.
+fn GrpcEditor.apply(mut g: GrpcEditor, move msg: GrpcMsg) -> bool {
+    match move msg {
+        .Method(change) => return edit_field(mut g.method, change)
+        .Message(m) => return vectra_app.code_editor.update(mut g.message, move m)
+        .PickSource(source) => return set_to(mut g.source, source)
+        .File(change) => return edit_field(mut g.file, change)
+        .Root(change) => return edit_field(mut g.root, change)
+        .Fetch => {}
+        .Browse => g.browsing = !g.browsing
+        .Search(change) => if edit_field(mut g.search, change) { g.list_methods() }
+        .ClearSearch => { g.search = ui.TextField {}; g.list_methods() }
+        .List { event } => {
+            let clicked = event.kind is .Down { .. }
+            if list_input(event, g.listed.len(), g.marked, mut g.top, mut g.rows) is .Some(row) {
+                g.marked = .Some(row)
+                if clicked { return g.pick(row) }
+            }
+        }
+        .PickMarked => if g.marked is .Some(row) { return g.pick(row) }
+        .TakeExample => if std.mem.replace(mut g.offer, .None) is .Some(text) { return g.use_example(text) }
+        .KeepMessage => g.offer = .None
+    }
+    false
+}
+
+/// Takes the method in a row, and asks for an example of its message.
+priv fn GrpcEditor.pick(mut g: GrpcEditor, row: u64) -> bool {
+    let .Some(loaded) = g.loaded else { return false }
+    if row >= g.listed.len() { return false }
+    let .Method { at } = g.listed[row] else { return false }
+    let path = method_path(loaded.methods[at])
+    g.offer = .None
+    g.asking_example = .None
+    g.orders.retain({ o => !(o is .Example { .. }) })
+    g.orders.push(.Example { schema: loaded.id, method: path.clone() })
+    if g.method.value == path { return false }
+    g.method.set(path)
+    true
+}
+
+/// Puts an example in the message, unless the user wrote something there. Then it waits for an answer. Returns whether the message changed.
+fn GrpcEditor.take_example(mut g: GrpcEditor, text: str) -> bool {
+    let now = g.message.text()
+    if now == text { return false }
+    if std.text.trim(now).is_empty() || now == g.example { return g.use_example(text) }
+    g.offer = .Some(text.clone())
+    false
+}
+
+/// Undo takes it back.
+priv fn GrpcEditor.use_example(mut g: GrpcEditor, text: str) -> bool {
+    g.offer = .None
+    g.example = text.clone()
+    g.message.put(0, g.message.len(), text, 0)
+}
+
+/// `methods` are sorted.
+fn GrpcEditor.take_methods(mut g: GrpcEditor, id: SchemaId, move methods: Vec<vectra.grpc.Method>) {
+    g.loaded = .Some(LoadedMethods { id, from: g.fetching_from.clone(), methods })
+    g.problem = .None
+    g.browsing = true
+    g.list_methods()
+}
+
+/// Lists what matches the search, with a row for each service.
+priv fn GrpcEditor.list_methods(mut g: GrpcEditor) {
+    g.top = 0
+    g.marked = .None
+    g.listed.clear()
+    let .Some(loaded) = g.loaded else { return }
+    let wanted = std.text.trim(g.search.value)
+    let listed: Vec<MethodRow> = []
+    let service = ""
+    for i in 0..loaded.methods.len() {
+        let m = loaded.methods[i]
+        if !wanted.is_empty() && (try std.text.find_fold_from(method_path(m), wanted, 0)).is_err() { continue }
+        if listed.is_empty() || m.service != service {
+            listed.push(.Service { of: i })
+            service = m.service.clone()
+        }
+        listed.push(.Method { at: i })
+    }
+    g.listed = move listed
+}
+
+fn method_path(m: vectra.grpc.Method) -> str { "${m.service}/${m.name}" }
+
+/// The method that is picked, when its schema is known.
+fn GrpcEditor.picked(g: GrpcEditor) -> Option<vectra.grpc.Method> {
+    let loaded = g.loaded?
+    let path = std.text.trim(g.method.value)
+    // Each frame asks, so nothing is put together for the comparison.
+    loaded.methods.find({ m => path.len() == m.service.len() + 1 + m.name.len() && path.ends_with(m.name) && path.starts_with(m.service) && path.byte(m.service.len()) == '/' })
+}
+
+/// Whether the methods are on their way.
+pub fn GrpcEditor.is_fetching(g: GrpcEditor) -> bool { g.fetching.is_some() || g.orders.any({ o => o is .Load { .. } }) }
+
+fn GrpcEditor.is_busy(g: GrpcEditor) -> bool { g.is_fetching() || g.asking_example.is_some() || !g.orders.is_empty() }
+
+/// The height that the request area needs for gRPC.
+const GRPC_HEIGHT: f32 = 420.0
+/// From this width on, the message and the methods are side by side.
+priv const GRPC_SIDE_BY_SIDE: f32 = 760.0
+priv const METHODS_WIDTH: f32 = 330.0
+
+/// Draws `g`, `width` points wide, in the height that is left.
+fn draw_grpc(g: GrpcEditor, look: Look, width: f32, mut v: ui.View<GrpcMsg>) {
+    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    v.row("method_line", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        v.row("method", ui.Box { w: .Fill }) { mut v => text_input(mut v, "field", "Method, such as shop.v1.Orders/Get", g.method, look.theme, |move change| .Method(move change)) }
+        ui.kit.button(mut v, "fetch", if g.is_fetching() { "Cancel" } else if g.loaded.is_some() { "Fetch again" } else { "Fetch methods" }, small, look.theme, .Fetch)
+        if g.loaded.is_some() { ui.kit.button(mut v, "browse", if g.browsing { "Hide methods" } else { "Show methods" }, small, look.theme, .Browse) }
+    }
+    v.row("source_line", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        ui.kit.segments(mut v, "source", ["Reflection", ".proto file", "Descriptor set"], GRPC_SOURCES.find_index({ s => s == g.source }) ?? 0, 300.0, look.theme, |i| .PickSource(GRPC_SOURCES[i]))
+        if !(g.source is .Server) {
+            v.row("file", ui.Box { w: .Fill }) { mut v => text_input(mut v, "field", "Path of the file", g.file, look.theme, |move change| .File(move change)) }
+        }
+        if g.source is .Proto {
+            v.row("root", ui.Box { w: .Fill }) { mut v => text_input(mut v, "field", "Folder of imports, if another", g.root, look.theme, |move change| .Root(move change)) }
+        }
+    }
+    let p = Palette.of(look.theme)
+    let (text, warn) = about_grpc(g)
+    v.text_box("state", text, .Fill, .Hug, v.style(ui.Style { color: .Some(if warn { p.warning } else { p.base.muted }), font: small_font() }))
+    v.describe_live_polite()
+    if g.offer.is_some() {
+        v.row("offer", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            v.text_box("ask", "Replace what you wrote with an example for this method?", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
+            v.describe_live_polite()
+            ui.kit.button(mut v, "keep", "Keep mine", small, look.theme, .KeepMessage)
+            ui.kit.button(mut v, "take", "Use the example", small, look.theme, .TakeExample)
+        }
+    }
+    let shown = g.browsing && g.loaded.is_some()
+    if width >= GRPC_SIDE_BY_SIDE && shown {
+        let room = width - METHODS_WIDTH - SPACING_3
+        v.row("parts", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+            v.col("message_part", ui.Box { w: .Fixed { pt: room }, h: .Fill }) { mut v => draw_message(g, look, room, mut v) }
+            v.col("methods", ui.Box { w: .Fixed { pt: METHODS_WIDTH }, h: .Fill, gap: SPACING_1 }) { mut v => draw_methods(g, look, mut v) }
+        }
+    } else if shown {
+        // There isn't room for both. The first line says how to go back.
+        v.col("methods", ui.Box { h: .Fill, gap: SPACING_1 }) { mut v => draw_methods(g, look, mut v) }
+    } else {
+        v.col("message_part", ui.Box { h: .Fill }) { mut v => draw_message(g, look, width, mut v) }
+    }
+}
+
+/// What to say about the method and where it comes from, and whether it is a problem.
+priv fn about_grpc(g: GrpcEditor) -> (str, bool) {
+    if g.is_fetching() { return ("Reading the methods...", false) }
+    if g.problem is .Some(p) { return (std.text.trim("${p.title}. ${p.help} ${p.detail}"), true) }
+    if g.picked() is .Some(m) {
+        let how = match (m.sends_stream, m.gets_stream) {
+            (false, false) => "One message, one answer."
+            (false, true) => "One message, many answers."
+            (true, false) => "Many messages, one answer. Write them as an array: [{}, {}]. You can send more while the call goes on."
+            (true, true) => "Many messages, many answers. Write them as an array: [{}, {}]. You can send more while the call goes on."
+        }
+        return ("${how} ${one_line(m.input)} to ${one_line(m.output)}.", false)
+    }
+    if g.loaded is .Some(loaded) { return ("${loaded.methods.len()} methods. Pick one, and an example of its message is filled in.", false) }
+    (match g.source {
+        .Server => "The server is asked for its methods. http:// has no TLS, and https:// has."
+        .Proto => "Vectra asks before it reads the file and what it imports."
+        .Descriptors => "Made with protoc --include_imports --descriptor_set_out=FILE. Vectra asks before it reads it."
+    }, false)
+}
+
+priv fn draw_message(g: GrpcEditor, look: Look, width: f32, mut v: ui.View<GrpcMsg>) {
+    v.scope("message", |move m: vectra_app.code_editor.Msg| -> GrpcMsg { .Message(move m) }) { mut v =>
+        vectra_app.code_editor.draw(g.message, look, width, mut v, "gRPC message, as JSON")
+    }
+}
+
+/// Only the rows that can be on the screen are drawn.
+priv fn draw_methods(g: GrpcEditor, look: Look, mut v: ui.View<GrpcMsg>) {
+    let .Some(loaded) = g.loaded else { return }
+    let p = Palette.of(look.theme)
+    v.row("search", ui.Box { gap: SPACING_1 }) { mut v =>
+        text_input(mut v, "field", "Search services and methods", g.search, look.theme, |move change| .Search(move change))
+        v.on_key(.Escape, ui.Mods {}, .ClearSearch)
+    }
+    if g.listed.is_empty() { v.text_box("none", "Nothing matches.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })) }
+    let id = v.scope_id().child("rows")
+    let shown = std.f32.ceil(v.height() / ROW_HEIGHT).to_u64()
+    v.col("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(p.base.bg), focus_for: id }) }) { mut v =>
+        for row in g.top..std.num.min(g.top + shown, g.listed.len()) { draw_method_row(g, loaded, row, look, mut v) }
+    }
+    v.describe_label("Methods. Use the arrow keys, and Enter to pick one.")
+    v.on_key(.Enter, ui.Mods {}, .PickMarked)
+    v.on_input { move event => if list_wants(event) { .Send(.List { event: move event }) } else { .Pass } }
+}
+
+priv fn draw_method_row(g: GrpcEditor, loaded: LoadedMethods, row: u64, look: Look, mut v: ui.View<GrpcMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    match g.listed[row] {
+        .Service { of } => {
+            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true, bg: if g.marked == .Some(row) { .Some(p.hover) } else { .None } }) }) { mut v =>
+                v.text_box("service", one_line(loaded.methods[of].service), .Fill, .Fixed { pt: 20.0 }, quiet)
+            }
+        }
+        .Method { at } => {
+            let m = loaded.methods[at]
+            let picked = method_path(m) == g.method.value
+            let style = v.style(ui.Style { pad: ui.Insets.xy(SPACING_4, 0.0), clip_children: true, bg: if g.marked == .Some(row) || picked { .Some(p.hover) } else { .None } })
+            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style }) { mut v =>
+                v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                if picked { v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, MARK_WIDTH, ROW_HEIGHT), fill: p.base.accent }) }
+                v.text_box("name", one_line(m.name), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+                let kind = match (m.sends_stream, m.gets_stream) { (false, false) => "", (false, true) => "many answers", (true, false) => "many messages", (true, true) => "many both ways" }
+                if !kind.is_empty() { v.text("kind", kind, quiet) }
+            }
+        }
+    }
+}

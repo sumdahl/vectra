@@ -1,0 +1,273 @@
+/// What a program can ask Vectra to do. The command line and the MCP server run these same commands.
+namespace vectra
+
+/// A `request` is a cURL command, a URL, or the text of a request file.
+@derive(std.Eq)
+pub enum Command {
+    Send { request: str, variables: Vec<Variable> },
+    /// Turns a cURL command into the text of a request file.
+    FromCurl { command: str },
+    /// Turns a request into a cURL command, without sending it.
+    ToCurl { request: str, variables: Vec<Variable> },
+    /// Turns a request into code, without sending it.
+    ToCode { request: str, variables: Vec<Variable>, language: str },
+    /// Names the saved requests and environments.
+    List { workspace: Workspace },
+    /// Sends the saved request at `path`, such as `Shop/Users/Add`.
+    SendSaved { workspace: Workspace, path: str, environment: Option<str>, variables: Vec<Variable> },
+    /// Sends every request at `path`, which is a collection, a folder or a request, and runs their scripts and tests.
+    Run { workspace: Workspace, path: str, environment: Option<str>, variables: Vec<Variable>, options: RunOptions },
+}
+
+/// The name of every command, for checking that each program offers them all.
+pub const COMMAND_NAMES: [str; 7] = ["send", "from-curl", "to-curl", "to-code", "list", "send-saved", "run"]
+
+pub fn Command.name(c: Command) -> str {
+    match c {
+        .Send { .. } => "send"
+        .FromCurl { .. } => "from-curl"
+        .ToCurl { .. } => "to-curl"
+        .ToCode { .. } => "to-code"
+        .List { .. } => "list"
+        .SendSaved { .. } => "send-saved"
+        .Run { .. } => "run"
+    }
+}
+
+/// `notes` lists what was left out. It holds names, never values.
+@derive(std.Eq)
+pub enum Outcome {
+    Sent { response: Response, notes: Vec<str> },
+    Text { text: str, notes: Vec<str> },
+    Ran { report: RunReport },
+}
+
+@derive(std.Eq, std.Show)
+pub enum CommandError {
+    /// The command can't be understood or prepared.
+    BadInput { message: str },
+    /// The request can't be sent, because something in it is missing or wrong.
+    Incomplete { problem: PrepareProblem },
+    /// The program's settings don't allow it.
+    NotAllowed { message: str },
+    /// It was sent, or tried, and there is no response.
+    NoResponse { error: SendError },
+}
+
+pub fn CommandError.message(e: CommandError) -> str {
+    match e {
+        .BadInput { message } | .NotAllowed { message } => message.clone()
+        .Incomplete { problem: .GrpcRequest } => GRPC_REFUSED.clone()
+        .Incomplete { problem } => "the request isn't complete: ${problem}"
+        .NoResponse { error } => send_error_text(error)
+    }
+}
+
+const GRPC_REFUSED: str = "this is a gRPC request, which only Vectra's window can send. For a call without the window, use grpc with its server and method"
+
+/// Which requests a program may send.
+@derive(std.Eq)
+pub struct SendPolicy {
+    pub allowed: bool = false,
+    /// Host names, or `name:port`. Empty means every host. With a list, redirects aren't followed, because one could leave it.
+    pub hosts: Vec<str> = [],
+    /// The caller's variables can't change where a saved request goes. For agents.
+    pub keep_host: bool = false,
+    /// Whether the user allows the scripts of saved requests to run.
+    pub scripts: ScriptTrust = .NotTrusted,
+    /// Whether requests share cookies, if the program keeps any.
+    pub cookies: CookieUse = .Off,
+    /// Which files of this computer a request may send. An agent may send none, not even with a request that the user saved.
+    pub files: FileUse = .Refused,
+    /// Which hosts may get the user's secrets.
+    pub secret_hosts: SecretHosts = .Named { hosts: [] },
+    /// How much to take of a response that is an event stream.
+    pub streams: StreamLimit = StreamLimit {},
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum CookieUse { Off, Keep }
+
+pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+    match c {
+        .FromCurl { command } => {
+            let import = read_curl(command)?
+            if (try import.request.body.to_str()).is_err() { fail .BadInput { message: "the body isn't text, so it can't be kept in a request file" } }
+            .Text { text: write_request(import.saved()), notes: note_texts(import.notes) }
+        }
+        .ToCurl { request, variables } => {
+            let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
+            if prepared.follow_redirects {
+                for name in prepared.credentials { notes.push("cURL sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }
+            }
+            note_login(mut prepared, mut notes)
+            .Text { text: (prepared.to_curl() catch { e => fail .BadInput { message: "it can't be written as cURL: ${e}" } }), notes }
+        }
+        .ToCode { request, variables, language } => {
+            let chosen = read_code_language(language) ?? fail .BadInput { message: "the language is one of ${std.text.join([l.key() for l in CODE_LANGUAGES], ", ")}" }
+            let (saved, notes) = read_request_text(request)?
+            let prepared = saved.prepare(Variables { local: variables.clone() }, .NoAuth)
+            for note in problem_notes(prepared.problems)? { notes.push(note.clone()) }
+            prepared.problems = []
+            let code = prepared.to_code(chosen) catch { CodeError { message } => fail .BadInput { message } }
+            for note in code.notes { notes.push(note.clone()) }
+            .Text { text: code.text, notes }
+        }
+        .Send { request, variables } => {
+            check_allowed(policy)?
+            let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
+            // It could name a login of the user, and get the token that is kept for that.
+            if policy.keep_host && prepared.login is .OAuth { .. } {
+                fail .NotAllowed { message: "only a saved request can log in with OAuth 2.0. Ask the user to save one, and use send-saved" }
+            }
+            send_prepared(move prepared, move notes, policy, cancel, { _ => Watching.More })?
+        }
+        .List { workspace } => {
+            let (text, notes) = list_workspace(workspace)
+            .Text { text, notes }
+        }
+        .SendSaved { workspace, path, environment, variables } => {
+            check_allowed(policy)?
+            let (prepared, notes) = prepare_saved(workspace, path, environment, variables, policy.keep_host)?
+            send_prepared(move prepared, move notes, policy, cancel, { _ => Watching.More })?
+        }
+        .Run { workspace, path, environment, variables, options } => {
+            check_allowed(policy)?
+            .Ran { report: run_saved(workspace, path, environment, variables, options, policy, cancel)? }
+        }
+    }
+}
+
+/// Whether the policy lets `request` be sent. Its URL and headers have to be the ones that are sent.
+pub fn SendPolicy.check(policy: SendPolicy, request: Request) fails { CommandError } {
+    check_allowed(policy)?
+    if policy.hosts.is_empty() { return }
+    if request.login is .OAuth { settings } && !allows(policy.hosts, settings.token_url) {
+        fail .NotAllowed { message: "the server that gives the token isn't in the list given with --allow-host" }
+    }
+    if !allows(policy.hosts, request.url) { fail .NotAllowed { message: "this host isn't in the list given with --allow-host" } }
+    if escape_in(request) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
+}
+
+priv fn check_allowed(policy: SendPolicy) fails { CommandError } {
+    if !policy.allowed { fail .NotAllowed { message: "sending is off. Start the server with --allow-send to turn it on" } }
+}
+
+priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) -> Outcome needs { Transport } fails { CommandError } {
+    policy.check(prepared)?
+    if !policy.hosts.is_empty() { prepared.follow_redirects = false }
+    use_files(mut prepared, policy)?
+    policy.allow_secrets(mut prepared)
+    prepared.cookies = prepared.cookies && policy.cookies == .Keep
+    if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
+    let followed = follow_events(prepared, policy.streams, cancel, watch) catch { error => fail .NoResponse { error } }
+    if followed.note() is .Some(note) { notes.push(note) }
+    .Sent { response: followed.response, notes }
+}
+
+/// Lets the request read what the policy allows. It refuses before the disk is touched, so that an agent can't learn which files exist.
+priv fn use_files(mut request: Request, policy: SendPolicy) fails { CommandError } {
+    if request.files.is_empty() { return }
+    if policy.files is .Refused { fail .NotAllowed { message: "this request sends a file of the user's computer, and only the user can do that" } }
+    request.file_use = policy.files.clone()
+}
+
+priv const LOGIN_CHANGED: str = "these variables or a script would change how this request logs in"
+
+priv const HOST_MOVED: str = "these variables would change the host that this request goes to"
+
+priv fn read_curl(command: str) -> CurlImport fails { CommandError } {
+    parse_curl(command) catch { e => fail .BadInput { message: "the cURL command can't be read: ${e}" } }
+}
+
+priv fn note_texts(notes: [CurlNote]) -> Vec<str> { ["${n}" for n in notes] }
+
+/// The request that `text` describes, ready to send.
+priv fn prepare_text(text: str, variables: Variables) -> (Request, Vec<str>) fails { CommandError } {
+    let (saved, notes) = read_request_text(text)?
+    let prepared = saved.prepare(variables, .NoAuth)
+    for note in problem_notes(prepared.problems)? { notes.push(note.clone()) }
+    (prepared.request, notes)
+}
+
+/// The request in a cURL command, a URL, or the text of a request file, and what was left out of it.
+pub fn read_request_text(text: str) -> (SavedRequest, Vec<str>) fails { CommandError } {
+    let trimmed = text.trim()
+    let notes: Vec<str> = []
+    let saved = if trimmed.starts_with("curl ") {
+        let import = read_curl(trimmed)?
+        for note in import.notes {
+            if note is .FileNotRead { option } { fail .BadInput { message: "${option} names a file in a way that Vectra can't send. It can send --data-binary @file, -F name=@file and -T file" } }
+        }
+        notes = note_texts(import.notes)
+        if (try import.request.body.to_str()).is_err() { fail .BadInput { message: "the body isn't text" } }
+        import.saved()
+    } else if !trimmed.contains("\n") && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        SavedRequest { url: trimmed.clone() }
+    } else {
+        read_request("request.toml", text) catch { e => fail .BadInput { message: "the request can't be read: ${e}" } }
+    }
+    (saved, notes)
+}
+
+/// What to tell the caller about a prepared request. It fails if something is missing from it.
+fn problem_notes(problems: [PrepareProblem]) -> Vec<str> fails { CommandError } {
+    let notes: Vec<str> = []
+    for problem in problems {
+        if problem is .SettingNotUsed { .. } { notes.push("${problem}") } else { fail .Incomplete { problem: problem.clone() } }
+    }
+    notes
+}
+
+/// Whether `url` goes to one of `hosts`. A URL that isn't written plainly is refused, so that this and the network can't read it
+/// differently: user names, backslashes, percent codes and other names for the host aren't allowed.
+fn allows(hosts: [str], url: str) -> bool {
+    let .Some(site) = site_of(url) else { return false }
+    let authority = site[(site.find("//") ?? 0) + 2..site.len()].clone()
+    let name_end = if authority.starts_with("[") { (authority.find("]") ?? 0) + 1 } else { authority.find(":") ?? authority.len() }
+    let name = authority[0..name_end].clone()
+    for host in hosts { if host.lower() == authority || host.lower() == name { return true } }
+    false
+}
+
+/// The scheme, host and port that `url` goes to, such as `https://a.test:8080`. `.None` when it isn't written plainly.
+pub fn site_of(url: str) -> Option<str> {
+    let lower = url.lower()
+    let scheme = if lower.starts_with("http://") { "http://" } else if lower.starts_with("https://") { "https://" } else { return .None }
+    let rest = lower[scheme.len()..lower.len()].clone()
+    let end = std.text.skip_bytes(rest, 0, { b => b != '/' && b != '?' && b != '#' })
+    let authority = rest[0..end].clone()
+    let plain = std.text.skip_bytes(authority, 0, { b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == ':' || b == '[' || b == ']' })
+    if authority.is_empty() || plain != authority.len() { .None } else { .Some("${scheme}${authority}") }
+}
+
+/// What in the request could reach another site behind an allowed address: another host name, a second request hidden in the
+/// body, or a tunnel.
+priv fn escape_in(request: Request) -> Option<str> {
+    if request.method.trim().lower() == "connect" { return .Some("the method CONNECT") }
+    for h in request.headers {
+        for name in ["Host", "Content-Length", "Transfer-Encoding", "Connection", "Upgrade", "TE", "Trailer"] {
+            if std.text.eq_ignore_ascii_case(std.text.trim(h.name), name) { return .Some("the header ${name}") }
+        }
+    }
+    .None
+}
+
+pub fn send_error_text(error: SendError) -> str {
+    match error {
+        .InvalidUrl { .. } => "the URL isn't valid"
+        .HostNotFound { host } => "the host ${host} wasn't found"
+        .ConnectionFailed { message } => "couldn't connect: ${message}"
+        .CertificateRejected { message } => "the server's certificate isn't trusted: ${message}"
+        .TlsFailed { message } => "the secure connection failed: ${message}"
+        .TimedOut { phase } => "it took too long, while in the phase ${phase}"
+        .BodyTooLarge { limit } => "the response is larger than ${limit} bytes"
+        .Cancelled => "it was cancelled"
+        .FilesNotPicked { files } => "it would send ${std.text.join([f.file.real.clone() for f in files], " and ")}. Add --allow-file with the path if you want that"
+        .SecretsNotAllowed { secrets } => "it would send ${std.text.join(["the secret ${s.secret} to ${s.shown}" for s in secrets], " and ")}. Add --allow-secret-host with the host if you want that"
+        .BadFile { path, problem } => "the file ${path} can't be sent: ${problem.message()}"
+        .LoginNeeded => "this request needs a login in a browser. Get its token in the Authorization tab of Vectra's window. Another program can't use that token"
+        .LoginFailed { message } => message.clone()
+        .Other { message } => message.clone()
+    }
+}

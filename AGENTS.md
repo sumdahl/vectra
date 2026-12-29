@@ -15,7 +15,10 @@ truth. Look in Blood's own packages before you write something new.
    it owns and the issues that block it. Label it `ready-for-agent` only when all of that is filled in.
 3. **Build:** one ticket, one agent, one worktree, one branch. Tests first.
 4. **Review:** a different agent reviews the branch against the ticket and this file.
-5. **Merge:** open a pull request with `Closes #N`. Only the maintainer merges.
+5. **Document:** add or update the feature's page in `docs/features/`, using the template there. List every known problem.
+6. **Finish a milestone:** add `docs/milestones/<milestone>.md` with test phases, steps and pass criteria, and update
+   `README.md`. Say which criteria passed, failed or weren't tested.
+7. **Merge:** open a pull request with `Closes #N`. Only the maintainer merges.
 
 If the spec turns out wrong, stop and update the issue before the code.
 
@@ -35,6 +38,7 @@ If the spec turns out wrong, stop and update the issue before the code.
   and quickjs-ng shims, and Go only in `testserver/`.
 - Build the interface with Blood's native `ui` and `ui.kit`, for Linux, macOS and Windows.
 - The UI thread never waits for the network, disk or a script.
+- Add each user action as a `Command`, so the window, the CLI and the MCP server all get it. See Decision 5 in `SPEC.md`.
 - The `vectra` package has no window, network or disk access.
 - Never weaken a budget or security rule in `SPEC.md` to make a check pass.
 - Commits are authored by the maintainer alone. Never credit an AI tool in commits, pull requests or issues.

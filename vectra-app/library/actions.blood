@@ -1,0 +1,350 @@
+/// What the user can do with the sidebar and its dialogs. These functions change tabs too, so they work on the whole state.
+namespace vectra_app
+
+pub enum LibraryMsg {
+    /// Opens or closes a folder, or shows a request in a tab.
+    Pick { id: NodeId, folder: bool },
+    ToggleMenu { id: NodeId },
+    Ask(DialogKind),
+    DialogText(ui.FieldChange),
+    PickParent { id: NodeId },
+    Confirm,
+    /// Sends a request whose scripts the user doesn't allow.
+    SendWithoutScripts,
+    /// Shows the request of the open tab as code.
+    ShowCode(vectra.CodeLanguage),
+    Dismiss,
+    AddRequest { parent: NodeId },
+    Duplicate { id: NodeId },
+    Search(ui.FieldChange),
+    ClearSearch,
+    ToggleEnvironments,
+    /// 0 is no environment.
+    PickEnvironment { index: u64 },
+    HideTrouble,
+    OpenSettings(SettingsTarget),
+    Settings(SettingsMsg),
+    SaveSettings,
+    CloseSettings,
+    /// Shows the runner for a folder or collection.
+    OpenRunner { folder: NodeId },
+    /// Shows or hides the values of the cookies.
+    RevealCookies,
+    DeleteCookie { index: u64 },
+    ClearCookies,
+}
+
+fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
+    apply_library(mut s, move msg)
+    s.library.forget_cookies()
+}
+
+priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
+    if s.library.loading && !(msg is .Confirm || msg is .Dismiss || msg is .DialogText(_) || msg is .PickParent { .. } || msg is .HideTrouble) {
+        s.library.busy()
+        return
+    }
+    if !(msg is .ToggleMenu { .. }) { s.library.menu = .None }
+    match move msg {
+        .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else if leave_settings(mut s) { show_request(mut s, id) }
+        .ToggleMenu { id } => s.library.menu = if s.library.menu == .Some(id) { .None } else { .Some(id) }
+        .Ask(kind) => if kind is .Workspace { ask_workspace(mut s) } else {
+            if kind is .Cookies { s.library.give_quietly(.ListCookies) }
+            ask(mut s, kind)
+        }
+        .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
+        .PickParent { id } => pick_parent(mut s.library.dialog, id)
+        .Confirm => confirm(mut s)
+        .SendWithoutScripts => if s.library.dialog is .Some(d) {
+            let kind = d.kind.clone()
+            if kind is .TrustScripts { tab, .. } {
+                s.library.dialog = .None
+                choose_and_send(mut s, tab, .Without, true)
+            } else if kind is .TrustRun { folder, .. } {
+                s.library.dialog = .None
+                choose_and_run(mut s, folder, .Without)
+            }
+        }
+        .Dismiss => s.library.dialog = .None
+        .ShowCode(language) => show_code(mut s, language)
+        .AddRequest { parent } => if leave_settings(mut s) {
+            let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: "New request" } })
+            show_request(mut s, id)
+        }
+        .Duplicate { id } => { let _ = s.library.duplicate(id) }
+        .Search(change) => { let _ = edit_field(mut s.library.search, change) }
+        .ClearSearch => s.library.search.set("")
+        .ToggleEnvironments => s.library.environments_open = !s.library.environments_open
+        .PickEnvironment { index } => {
+            s.library.environments_open = false
+            s.library.active = if index == 0 { .None } else { .Some(index - 1) }
+        }
+        .HideTrouble => s.library.trouble = .None
+        .OpenSettings(target) => if leave_settings(mut s) { open_settings(mut s, target) }
+        .Settings(m) => edit_settings(mut s.library.settings, move m)
+        .SaveSettings => save_settings(mut s)
+        .RevealCookies => s.library.cookies_shown = !s.library.cookies_shown
+        .DeleteCookie { index } => if index < s.library.cookies.len() {
+            let c = s.library.cookies[index].clone()
+            s.library.give_quietly(.DeleteCookie { domain: c.domain, path: c.path, name: c.name })
+        }
+        .ClearCookies => s.library.give_quietly(.ClearCookies)
+        .OpenRunner { folder } => if leave_settings(mut s) { open_runner(mut s, folder) }
+        .CloseSettings => { let _ = leave_settings(mut s) }
+    }
+}
+
+/// Shows the tab of a saved request, or opens one.
+priv fn show_request(mut s: State, id: NodeId) {
+    if s.tabs.all().find_index({ t => t.node == .Some(id) }) is .Some(i) {
+        s.tabs.show(i)
+        return
+    }
+    if s.library.request(id) is .Some(request) {
+        s.tabs.open_saved(request, id)
+        s.tabs.list[s.tabs.active].by_user = s.library.wrote(request)
+    }
+}
+
+priv fn edit_dialog(mut dialog: Option<Dialog>, change: ui.FieldChange) -> bool {
+    match move std.mem.replace(mut dialog, .None) {
+        .Some(d) => {
+            let changed = edit_field(mut d.text, change)
+            dialog = .Some(move d)
+            changed
+        }
+        .None => false
+    }
+}
+
+priv fn pick_parent(mut dialog: Option<Dialog>, id: NodeId) {
+    if move std.mem.replace(mut dialog, .None) is .Some(d) {
+        d.parent = .Some(id)
+        dialog = .Some(move d)
+    }
+}
+
+/// Asks for a workspace, once nothing of the open one can get lost.
+priv fn ask_workspace(mut s: State) {
+    if s.library.is_waiting() {
+        s.library.busy()
+    } else if leave_settings(mut s) {
+        ask(mut s, if s.library.failed_count() > 0 { .AbandonFailed } else { .Workspace })
+    }
+}
+
+/// The whole path that the user typed, with `~` for the home folder. A relative one would depend on where Vectra was started.
+fn full_path(typed: str, home: str) -> Option<str> {
+    if typed == "~" { return .Some(home.clone()) }
+    if typed.starts_with("~/") || typed.starts_with("~\\") { return .Some("${home}${typed[1..typed.len()]}") }
+    let drive = typed.len() > 2 && typed.byte(1) == ':' && (typed.byte(2) == '/' || typed.byte(2) == '\\')
+    if typed.starts_with("/") || typed.starts_with("\\\\") || drive { .Some(typed.clone()) } else { .None }
+}
+
+/// Opens a dialog, with a name to start from.
+fn ask(mut s: State, kind: DialogKind) {
+    let d = Dialog { kind: kind.clone() }
+    match kind {
+        .Workspace => d.text.set(if s.library.is_open() { s.library.path } else { "${s.home}/vectra" })
+        .Export { .. } => d.text.set(s.save_folder)
+        .Rename { id } => {
+            let (name, _) = s.library.about(id)
+            d.text.set(name)
+        }
+        .SaveAs { .. } => {
+            d.text.set(s.tabs.current().name())
+            if !s.library.collections.is_empty() { d.parent = .Some(s.library.collections[0].root.id) }
+        }
+        _ => ()
+    }
+    s.library.dialog = .Some(move d)
+}
+
+/// Whether the dialog has what it needs.
+fn Dialog.is_ready(d: Dialog) -> bool {
+    match d.kind {
+        .Move { .. } => d.parent.is_some()
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .Exported { .. } | .TrustScripts { .. } | .TrustRun { .. } | .Cookies | .Code { .. } | .ClearHistory => true
+        _ => !std.text.trim(d.text.value).is_empty()
+    }
+}
+
+priv fn confirm(mut s: State) needs { Sender, Keeper } {
+    let .Some(d) = move std.mem.replace(mut s.library.dialog, .None) else { return }
+    if !d.is_ready() {
+        s.library.dialog = .Some(move d)
+        return
+    }
+    let text = std.text.trim(d.text.value)
+    match d.kind {
+        .Workspace | .Import | .Export { .. } => {
+            let .Some(path) = full_path(text, s.home) else {
+                s.library.trouble = .Some(Trouble { title: "Type the whole path", reason: "It starts with / or ~, or with a drive such as C:\\" })
+                s.library.dialog = .Some(move d)
+                return
+            }
+            if s.library.is_waiting() {
+                s.library.busy()
+                s.library.dialog = .Some(move d)
+                return
+            }
+            match d.kind {
+                .Export { what } => if s.library.export(what) is .Some((name, made)) {
+                    s.library.give(.Export { folder: path.clone(), name, text: made.text.clone(), left_out: made.left_out.clone() })
+                    s.save_folder = path
+                }
+                .Import => s.library.give(.Import { path })
+                _ => s.library.give(.Load { path })
+            }
+        }
+        .NewCollection => { let _ = s.library.add_collection(vectra.Folder { name: text }) }
+        .NewFolder { parent } => { let _ = s.library.add_item(parent, .Folder { folder: vectra.Folder { name: text } }) }
+        .Rename { id } => {
+            s.library.change(id, .Rename { name: text.clone() })
+            s.tabs.rename_node(id, text)
+        }
+        .Delete { id } => {
+            s.library.delete(id)
+            // Their tabs stay open as unsaved requests, so that a wrong click loses nothing.
+            detach_tabs(mut s, true)
+        }
+        .Move { id } => if d.parent is .Some(to) { s.library.move_node(id, to) }
+        .SaveAs { tab } => save_as(mut s, tab, text, d.parent)
+        .CloseTab { tab } => {
+            if s.tabs.all().find_index({ t => t.id == tab }) is .Some(i) {
+                // A save that failed left the change in the tree. The next save would write it.
+                if s.tabs.list[i].node is .Some(id) {
+                    s.library.discard(id, s.library.request(id) == .Some(s.tabs.list[i].request.saved()))
+                }
+            }
+            s.tabs.close(tab)
+        }
+        .DeleteEnvironment { index } => s.library.delete_environment(index)
+        .LeaveSettings => discard_settings(mut s)
+        .AbandonFailed => ask(mut s, .Workspace)
+        .Quit { .. } => s.quitting = true
+        .LeftOut { .. } | .Exported { .. } | .Cookies => ()
+        .Code { code, .. } => if !code.is_empty() { s.tabs.list[s.tabs.active].viewer.copy_text(code.clone()) }
+        .ClearHistory => s.library.give_quietly(.History(.Clear))
+        .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
+        .TrustRun { folder, .. } => choose_and_run(mut s, folder, .Trusted)
+    }
+}
+
+/// A secret variable keeps its name, because code is made to be shared.
+priv fn show_code(mut s: State, language: vectra.CodeLanguage) {
+    let tab = s.tabs.current()
+    let (around, variables) = s.library.around(tab.node)
+    variables.collection = around.variables.clone()
+    variables.secrets = .KeepName
+    let saved = tab.request.saved()
+    let prepared = saved.prepare(variables, around.auth)
+    let made = prepared.to_code(language) catch { vectra.CodeError { message } => vectra.RequestCode { text: "", notes: ["There is no code, because ${message}."] } }
+    if !saved.scripts.is_empty() || around.scripts.any({ x => !x.is_empty() }) { made.notes.push("Its scripts aren't in the code") }
+    ask(mut s, .Code { language, code: made.text, notes: made.notes })
+}
+
+priv fn choose_and_run(mut s: State, folder: NodeId, choice: ScriptChoice) needs { Keeper } {
+    if s.library.home_of(folder) is .Some(i) { s.library.choose(i, choice) }
+    start_run(mut s, true)
+}
+
+priv fn choose_and_send(mut s: State, tab: TabId, choice: ScriptChoice, send: bool) needs { Keeper } {
+    s.choose(tab, choice)
+    if s.tabs.all().find_index({ t => t.id == tab }) is .Some(i) {
+        s.tabs.show(i)
+        s.send_now = send
+    }
+}
+
+priv fn save_as(mut s: State, tab: TabId, name: str, parent: Option<NodeId>) needs { Keeper } {
+    let .Some(i) = s.tabs.all().find_index({ t => t.id == tab }) else { return }
+    s.tabs.list[i].request.shorten_paths(s.library.path, s.home)
+    let request = s.tabs.list[i].request.saved()
+    request.name = name.clone()
+    let folder = match parent {
+        .Some(id) => id
+        .None => s.library.add_collection(vectra.Folder { name: "My collection" })
+    }
+    if s.tabs.list[i].choice != .Trusted && !request.scripts.is_empty() && s.library.home_of(folder) is .Some(home) { s.library.distrust(home) }
+    if s.library.home_of(folder) is .Some(home) {
+        add_picked(mut s.library.collections[home].picked, s.tabs.list[i].picked)
+        s.library.collections[home].known.allowed.append_cloned(s.tabs.list[i].allowed)
+        if s.tabs.list[i].by_user { s.library.remember_written(home, request) }
+    }
+    s.tabs.list[i].picked = []
+    s.tabs.list[i].allowed = []
+    let id = s.library.add_item(folder, .Request { request })
+    s.tabs.list[i].node = .Some(id)
+    s.tabs.rename_node(id, name)
+}
+
+/// Saves the active tab where it belongs, or asks where that is.
+fn save_tab(mut s: State) needs { Keeper } {
+    if s.library.loading {
+        s.library.busy()
+        return
+    }
+    if s.library.settings.is_some() {
+        save_settings(mut s)
+        return
+    }
+    if s.runner_shown { return }
+    if !s.library.is_open() {
+        ask(mut s, .Workspace)
+        return
+    }
+    let tab = s.tabs.active_index()
+    if s.tabs.list[tab].node is .Some(id) {
+        s.tabs.list[tab].request.shorten_paths(s.library.path, s.home)
+        let request = s.tabs.list[tab].request.saved()
+        if s.tabs.list[tab].ask_scripts {
+            if !request.scripts.is_empty() && s.library.home_of(id) is .Some(home) { s.library.distrust(home) }
+            s.tabs.list[tab].ask_scripts = false
+        }
+        if s.tabs.list[tab].by_user && s.library.home_of(id) is .Some(home) { s.library.remember_written(home, request) }
+        s.library.change(id, .Replace { request })
+    } else {
+        ask(mut s, .SaveAs { tab: s.tabs.list[tab].id })
+    }
+}
+
+/// Closes a tab, after asking when that would lose something.
+fn close_tab(mut s: State, id: TabId) needs { Sender } {
+    let .Some(i) = s.tabs.all().find_index({ t => t.id == id }) else { return }
+    if s.tabs.list[i].would_lose() {
+        s.tabs.show(i)
+        ask(mut s, .CloseTab { tab: id })
+    } else {
+        s.tabs.close(id)
+    }
+}
+
+/// Tabs whose saved request is gone, because it was deleted or another workspace was opened, become ones that were never saved.
+priv fn detach_tabs(mut s: State, unsaved: bool) {
+    for i in 0..s.tabs.list.len() {
+        if s.tabs.list[i].node is .Some(node) && !s.library.has(node) {
+            s.tabs.list[i].node = .None
+            // Its scripts may be from somebody else.
+            s.tabs.list[i].choice = .NotAsked
+            if unsaved { s.tabs.list[i].touch() }
+        }
+    }
+}
+
+/// Takes the results of disk jobs. Tabs whose request is now on the disk aren't unsaved any more.
+fn collect_library(mut s: State) needs { Sender, Keeper, std.sys.Clock } {
+    let written = s.library.collect()
+    detach_tabs(mut s, false)
+    if std.mem.replace(mut s.library.history, .None) is .Some(read) { s.history.take(read, std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0) }
+    let recovered = std.mem.take(mut s.library.recovered)
+    restore_tabs(mut s, recovered)
+    settle_settings(mut s.library)
+    if !written { return }
+    for i in 0..s.tabs.list.len() {
+        if !s.tabs.list[i].edited { continue }
+        if s.tabs.list[i].node is .Some(id) && s.library.is_written(id) && s.library.request(id) == .Some(s.tabs.list[i].request.saved()) {
+            s.tabs.list[i].edited = false
+        }
+    }
+}

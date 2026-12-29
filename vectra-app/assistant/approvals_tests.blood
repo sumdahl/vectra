@@ -1,0 +1,81 @@
+/// What the permission box says, for requests that try to hide something from the user.
+namespace vectra_app
+
+priv fn asked_for(command: str) -> AskedSend {
+    let (request, _) = vectra.read_request_text(command) catch { _ => { assert false; return AskedSend.of(vectra.Request { url: "" }) } }
+    AskedSend.of(request.prepare(vectra.Variables {}, .NoAuth).request)
+}
+
+test "a site is only allowed for requests as safe as the one that the user saw" {
+    assert asked_for("curl https://a.test/x -d a=1").can_allow_site
+    assert asked_for("curl https://a.test/x --json '{\"payment_method\":1}'").can_allow_site
+    for hidden in [
+        "curl -k https://a.test/x"
+        "curl -X DELETE https://a.test/x"
+        "curl -X POST -H 'X-HTTP-Method-Override: DELETE' https://a.test/x"
+        "curl -X POST -H 'x-http-method: GET' https://a.test/x"
+        "curl -X POST -H 'X-Method-Override: delete' https://a.test/x"
+        "curl -X POST 'https://a.test/x?_method=delete'"
+        "curl -X POST 'https://a.test/x?%5Fmetho%64=delete'"
+        "curl https://a.test/x -d _method=DELETE"
+        "curl https://a.test/x -d 'a=%zz&%5Fmethod=delete'"
+        "curl https://a.test/x --json '{\"_method\":\"DELETE\"}'"
+        "curl -H 'Host: b.test' https://a.test/x"
+    ] { assert !asked_for(hidden).can_allow_site }
+}
+
+test "the values of headers are shown, except those that let their owner in" {
+    let send = asked_for("curl -H 'X-Note: the whole file' -H 'Authorization: Bearer abc' -H 'Cookie: sid=1' https://a.test/ -d hi")
+    assert send.headers.contains("X-Note: the whole file")
+    assert send.headers.contains("Authorization") && send.headers.contains("Cookie") && !send.headers.contains("abc") && !send.headers.contains("sid=1")
+}
+
+test "nothing in the box can hide the rest of the request" {
+    let long = "a".repeat(5_000)
+    let send = asked_for("curl -H 'X-Long: ${long}' 'https://a.test/${long}' -d '${long}'")
+    // The size comes first, so blank lines and long headers can't push it out of sight.
+    assert send.headers.len() < 3_000 && send.url.len() < 3_000 && send.body.len() < 3_000
+    assert send.url.contains("4.8 KB in all") && send.headers.contains("4.9 KB in all") && send.body.contains("4.8 KB in all")
+    let ghost = asked_for("curl https://a.test/ -d 'a\u{e0041}\u{200b}\u{2062}\u{ad}b'")
+    assert ghost.body == "a\u{fffd}\u{fffd}\u{fffd}\u{fffd}b"
+}
+
+test "a site can't be allowed for a request that logs in at another one" {
+    for (at, same) in [("https://a.test/token", true), ("https://login.test/token", false), ("https://a.test@evil.test/", false)] {
+        let send = AskedSend.of(vectra.Request { url: "https://a.test/x", login: .OAuth { settings: vectra.OAuthSettings { token_url: at.clone() } } })
+        assert send.can_allow_site == same && send.headers.contains("a token from")
+    }
+}
+
+/// Answers the next question. Whether there was one, and whether the request may be sent.
+priv fn ask_with(request: vectra.Request, decision: Decision) -> (bool, bool) needs { Approvals, std.tasks.Tasks } {
+    let cancel = std.tasks.CancelSource.new()
+    defer cancel.close()
+    let asked = false
+    let sent = scope {
+        let asking = fork { Approvals.ask(request, cancel) }
+        // A site that is allowed gives no question, so this can't wait for one without an end.
+        for _ in 0..25 {
+            if Approvals.waiting() is .Some((n, _)) {
+                asked = true
+                Approvals.decide(n, decision)
+                break
+            }
+            let _ = cancel.token().wait_timeout(20_000_000)
+        }
+        asking.join_ok()
+    }
+    (asked, sent)
+}
+
+priv fn with_secret(name: str) -> vectra.Request { vectra.Request { url: "https://a.test/", secrets: [vectra.SecretValue { name: name.clone(), value: "x7x7x7" }] } }
+
+test "an allowed site gets only the secrets that were in the box, and each new one is asked about" {
+    let plain = vectra.Request { url: "https://a.test/" }
+    assert AskedSend.of(with_secret("token")).secrets == ["token"]
+    provide { std.tasks.PoolTasks } { provide { Approvals.Shared } {
+        assert ask_with(plain, .Site) == (true, true) && ask_with(plain, .Refuse) == (false, true)
+        assert ask_with(with_secret("token"), .Site) == (true, true) && ask_with(with_secret("token"), .Refuse) == (false, true)
+        assert ask_with(with_secret("other"), .Refuse) == (true, false)
+    } }
+}

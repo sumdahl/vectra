@@ -1,0 +1,434 @@
+/// Calls gRPC servers and reads their schemas on threads of its own, so that the window never waits for the network, a file or a conversion.
+namespace vectra_app
+
+/// How many calls can go on at once. More wait in the queue.
+pub const CALLERS: u64 = 8
+
+/// How many can wait before a new one is refused.
+priv const CALL_QUEUE: u64 = 64
+/// The most bytes to read of a schema, from one file or from many.
+priv const MAX_SCHEMA_FILE: u64 = 67_108_864
+priv const MAX_PROTO_FILES: u64 = 2_000
+
+@derive(Copy, Eq, Show)
+pub struct CallId { priv n: u64 }
+
+/// Names a schema that a worker keeps, because one can be much too large to copy for each call.
+@derive(Copy, Eq, Show)
+pub struct SchemaId { priv n: u64 }
+
+/// Where to call, with every variable filled in.
+pub struct CallTarget {
+    pub server: vectra.grpc.Server,
+    pub schema: vectra.GrpcSchema,
+    /// Which files the schema may be read from.
+    pub files: vectra.FileUse,
+    /// The URL as the user wrote it. The one in `server` can hold a secret value.
+    pub written: str,
+    /// Hides secret values in an error about the message.
+    pub mask: vectra.SecretMask,
+}
+
+pub enum CallWork {
+    /// Reads the whole schema and keeps it.
+    Load { target: CallTarget },
+    /// Makes an example of what `method` takes.
+    Example { schema: SchemaId, method: str },
+    /// Without `loaded`, the schema of the method's service is read first.
+    Call { target: CallTarget, loaded: Option<SchemaId>, method: str, message: str },
+}
+
+pub struct CallAnswer {
+    pub status: u64,
+    /// What the server says about it.
+    pub message: str,
+    pub headers: Vec<vectra.Header>,
+    pub trailers: Vec<vectra.Header>,
+    pub time: std.time.Duration,
+}
+
+/// What a piece of work told. A call can have many of the first three, and then one of the others, which end it.
+pub enum CallNews {
+    /// The user can send more messages, until `finish`.
+    Open,
+    /// Messages that the server sent, or that were sent to it, oldest first.
+    Moved { entries: Vec<LogEntry> },
+    /// A message couldn't be sent. The call goes on.
+    NotSaid { problem: Problem },
+    Loaded { schema: SchemaId, methods: Vec<vectra.grpc.Method> },
+    Example { text: str },
+    Answered { answer: CallAnswer },
+    AskingFiles { files: Vec<vectra.AskedFile> },
+    Failed { problem: Problem },
+}
+
+/// Starts and cancels calls without waiting for them.
+pub shareable service Caller {
+    /// `.None` means that too many are already waiting.
+    fn start(work: CallWork) -> Option<CallId>;
+    /// Sends more messages in a call that is open. `message` is JSON, with every variable filled in.
+    fn say(id: CallId, message: str);
+    /// Tells the server that no message follows.
+    fn finish(id: CallId);
+    /// Stops it soon. Its news still comes.
+    fn cancel(id: CallId);
+    /// What happened since the last time, oldest first. Each piece of work ends once.
+    fn take_news() -> Vec<(CallId, CallNews)>;
+    /// Forgets every schema that was in the news, except these.
+    fn keep_schemas(ids: Vec<SchemaId>);
+}
+
+/// The threads behind `Caller.Threads`. `main` runs `work` on `CALLERS` threads.
+pub shareable service CallWorkers {
+    fn work();
+    /// Cancels everything and lets each `work` return.
+    fn stop();
+}
+
+priv struct CallJob { n: u64, work: CallWork, cancel: std.tasks.CancelSource }
+
+/// A schema that was read. `told` is whether the window knows about it, and `wanted` whether it still needs it.
+priv struct KeptSchema { n: u64, told: bool = false, wanted: bool = true, schema: std.sync.Shared<vectra.grpc.Schema> }
+
+priv struct KeptSchemas { last: u64, all: Vec<KeptSchema> }
+
+/// What the window wants in a call that goes on.
+priv struct Wishes { n: u64, messages: Vec<str> = [], finish: bool = false }
+
+/// What a call needs to talk with the window.
+priv struct Talk { n: u64, zone: i64, open: bool = false, received: u64 = 0, waiting: Vec<Vec<u8>> = [] }
+
+/// Why a piece of work didn't get to its end.
+priv enum CallTrouble { Files { files: Vec<vectra.AskedFile> }, Problem { problem: Problem } }
+
+pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.Fs, std.sys.Clock } {
+    let jobs: std.sync.Channel<CallJob> = std.sync.Channel.new<CallJob>(CALL_QUEUE)
+    defer drop_call_jobs(move jobs)
+    // It has no limit, so that a worker never waits here when the window is closing.
+    let news: std.sync.Channel<(CallId, CallNews)> = std.sync.Channel.new<(CallId, CallNews)>(0)
+    defer drop_call_news(move news)
+    let running: std.sync.Mutex<Running> = new_running()
+    defer drop_running(move running)
+    let backlog: std.sync.Mutex<Backlog> = new_backlog()
+    defer drop_backlog(move backlog)
+    let wishes: std.sync.Mutex<Vec<Wishes>> = std.sync.Mutex.new<Vec<Wishes>>([])
+    defer drop_wishes(move wishes)
+    let schemas: std.sync.Mutex<KeptSchemas> = new_schemas()
+    defer drop_schemas(move schemas)
+
+    fn start(work: CallWork) -> Option<CallId> {
+        let cancel = std.tasks.CancelSource.new()
+        let handle = cancel.share()
+        let n = running.with { mut r =>
+            r.last += 1
+            r.sends.push(Pending { n: r.last, cancel: move handle })
+            r.last
+        }
+        match jobs.try_send(CallJob { n, work: work.clone(), cancel: move cancel }) {
+            .Ok(_) => .Some(CallId { n })
+            .Err(.Full { item } | .Closed { item }) => {
+                close_call_job(move item)
+                forget(running, n)
+                .None
+            }
+        }
+    }
+    fn say(id: CallId, message: str) { wishes.with { mut all => for w in mut all { if w.n == id.n { w.messages.push(message.clone()) } } } }
+    fn finish(id: CallId) { wishes.with { mut all => for w in mut all { if w.n == id.n { w.finish = true } } } }
+    fn cancel(id: CallId) { running.with { mut r => for send in r.sends { if send.n == id.n { send.cancel.cancel() } } } }
+    fn take_news() -> Vec<(CallId, CallNews)> {
+        empty_backlog(backlog)
+        let out: Vec<(CallId, CallNews)> = []
+        while move news.try_recv().ok() is .Some(one) {
+            if one.1 is .Loaded { schema, .. } { schemas.with { mut s => for k in mut s.all { if k.n == schema.n { k.told = true } } } }
+            out.push(move one)
+        }
+        out
+    }
+    // Only a worker frees them, because freeing a large one takes a while.
+    fn keep_schemas(ids: Vec<SchemaId>) { schemas.with { mut s => for k in mut s.all { if k.told { k.wanted = ids.any({ id => id.n == k.n }) } } } }
+    fn work() {
+        loop {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            free_schemas(schemas)
+            let done: CallNews = match move try do_call_work(job, schemas, news, backlog, wishes) {
+                .Ok(news) => move news
+                .Err(.Files { files }) => .AskingFiles { files }
+                .Err(.Problem { problem }) => .Failed { problem }
+            }
+            let n = job.n
+            wishes.with { mut all => all.retain({ w => w.n != n }) }
+            close_call_job(move job)
+            forget(running, n)
+            let _ = news.send((CallId { n }, move done))
+        }
+    }
+    fn stop() {
+        running.with { mut r => for send in r.sends { send.cancel.cancel() } }
+        jobs.close()
+    }
+}
+
+priv fn drop_wishes(move wishes: std.sync.Mutex<Vec<Wishes>>) { let _ = std.sync.Mutex.into_inner(move wishes) }
+
+priv fn do_call_work(job: CallJob, schemas: std.sync.Mutex<KeptSchemas>, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>, wishes: std.sync.Mutex<Vec<Wishes>>) -> CallNews
+    needs { vectra.Transport, std.sys.Fs, std.sys.Clock } fails { CallTrouble } {
+    let cancel = job.cancel
+    if cancel.is_cancelled() { fail trouble("Cancelled", "") }
+    match job.work {
+        .Load { target } => {
+            let schema = load_schema(target, "", cancel)?
+            let methods = schema.methods.clone()
+            if methods.is_empty() { fail trouble("There are no methods", if target.schema is .Server { "The server offers only its schema." } else { "The file has no service." }) }
+            // Those of one service stay together, in the order of their names.
+            methods.sort_by({ a, b => if a.service == b.service { a.name.cmp(b.name) } else { a.service.cmp(b.service) } })
+            let shared = std.sync.Shared.new(move schema)
+            let n = schemas.with { mut s =>
+                s.last += 1
+                s.all.push(KeptSchema { n: s.last, schema: move shared })
+                s.last
+            }
+            .Loaded { schema: SchemaId { n }, methods }
+        }
+        .Example { schema: id, method } => {
+            let text = with_kept(schemas, id) { s =>
+                match s.method(method) { .Some(m) => s.example(m.input), .None => "{}" }
+            }
+            .Example { text: vectra.format_json(text ?? "{}", cancel) ?? "{}" }
+        }
+        .Call { target, loaded, method, message } => {
+            if loaded is .Some(id) {
+                let called = with_kept(schemas, id) { s => try call_with(target, s, method, message, job, news, backlog, wishes) }
+                if move called is .Some(result) { return .Answered { answer: (move result)? } }
+            }
+            let schema = load_schema(target, vectra.grpc.service_of(method), cancel)?;
+            .Answered { answer: call_with(target, schema, method, message, job, news, backlog, wishes)? }
+        }
+    }
+}
+
+/// Uses a kept schema without holding the lock, so that calls don't wait for each other.
+priv fn with_kept<R>(schemas: std.sync.Mutex<KeptSchemas>, id: SchemaId, use_it: |vectra.grpc.Schema| -> R) -> Option<R> {
+    let handle = schemas.with { mut s =>
+        match s.all.find_index({ k => k.n == id.n }) { .Some(i) => Option<std.sync.Shared<vectra.grpc.Schema>>.Some(s.all[i].schema.share()), .None => Option<std.sync.Shared<vectra.grpc.Schema>>.None }
+    }
+    let .Some(schema) = move handle else { return .None }
+    let result = schema.with(use_it)
+    std.sync.Shared.release(move schema)
+    .Some(result)
+}
+
+/// Calls, and tells the window each message when it moves.
+priv fn call_with(
+    target: CallTarget, schema: vectra.grpc.Schema, method: str, message: str, job: CallJob, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>, wishes: std.sync.Mutex<Vec<Wishes>>,
+) -> CallAnswer needs { vectra.Transport, std.sys.Clock } fails { CallTrouble } {
+    let .Some(m) = schema.method(method) else { fail trouble("There is no method ${one_line(target.mask.hide(method))}", "Fetch the methods, and pick one from the list.") }
+    let messages = schema.messages_from_json(m, message) catch { e => fail .Problem { problem: unfit(m, e, target.mask) } }
+    if job.cancel.is_cancelled() { fail trouble("Cancelled", "") }
+    let talk = Talk { n: job.n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, open: m.sends_stream }
+    if talk.open {
+        wishes.with { mut all => all.push(Wishes { n: job.n }) }
+        let _ = news.send((CallId { n: job.n }, .Open))
+        talk.tell_sent(messages, schema, m, target.mask, news, backlog)
+    }
+    let result = try vectra.grpc.Call { server: target.server.clone(), path: "${m.service}/${m.name}", messages }.follow(m.sends_stream, job.cancel) { heard =>
+        if heard is .Message { bytes } {
+            talk.received += 1
+            // What can't be shown as its type is shown as it came.
+            let shown: vectra.SocketMessage = match try schema.to_json(m.output, bytes) { .Ok(text) => .Text { text }, .Err(_) => .Binary { bytes: bytes.clone() } }
+            return if talk.tell_moved(.Received, shown, bytes.len(), news, backlog) { .Go } else { .Wait }
+        }
+        talk.next_wish(schema, m, target.mask, news, backlog, wishes)
+    }
+    let answer = match result {
+        .Ok(.Some(a)) => a.clone()
+        .Ok(.None) => fail trouble("Cancelled", "")
+        .Err(.Send { error }) if talk.received > 0 => fail .Problem { problem: broken_off(error, target.written) }
+        .Err(e) => fail .Problem { problem: call_problem(e, target.written) }
+    }
+    let t = answer.timings
+    CallAnswer {
+        status: answer.status, message: answer.message.clone(), headers: answer.headers.clone(), trailers: answer.trailers.clone()
+        time: std.time.Duration { ns: t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns }
+    }
+}
+
+/// Returns whether there is room for more.
+priv fn Talk.tell_moved(t: Talk, kind: EntryKind, shown: vectra.SocketMessage, size: u64, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> bool needs { std.sys.Clock } {
+    let entry = LogEntry { n: 0, kind, at: time_of_day(t.zone), size, message: shown.clone() }
+    let _ = news.send((CallId { n: t.n }, .Moved { entries: [entry] }))
+    add_to_backlog(backlog, shown.len())
+}
+
+/// The log shows what was sent with the names of secrets, not their values.
+priv fn Talk.tell_sent(t: Talk, messages: Vec<Vec<u8>>, schema: vectra.grpc.Schema, m: vectra.grpc.Method, mask: vectra.SecretMask, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) needs { std.sys.Clock } {
+    for bytes in messages {
+        let shown: vectra.SocketMessage = match try schema.to_json(m.input, bytes) { .Ok(text) => .Text { text: mask.hide(text) }, .Err(_) => .Text { text: "" } }
+        let _ = t.tell_moved(.Sent, shown, bytes.len(), news, backlog)
+    }
+}
+
+/// What the user wants now: one more message, the end, or nothing.
+priv fn Talk.next_wish(mut t: Talk, schema: vectra.grpc.Schema, m: vectra.grpc.Method, mask: vectra.SecretMask, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>, wishes: std.sync.Mutex<Vec<Wishes>>) -> vectra.grpc.CallReply needs { std.sys.Clock } {
+    if t.open {
+        let wanted = Wishes { n: t.n }
+        wishes.with { mut all => for w in mut all { if w.n == t.n { wanted = std.mem.replace(mut w, Wishes { n: t.n, finish: w.finish }) } } }
+        for text in wanted.messages {
+            match try schema.messages_from_json(m, text) {
+                .Ok(messages) => {
+                    t.tell_sent(messages, schema, m, mask, news, backlog)
+                    t.waiting.append_cloned(messages)
+                }
+                .Err(e) => { let _ = news.send((CallId { n: t.n }, .NotSaid { problem: unfit(m, e, mask) })) }
+            }
+        }
+        if (try t.waiting.remove(0)) is .Ok(next) { return .Say { message: next.clone() } }
+        if wanted.finish {
+            t.open = false
+            return .Finish
+        }
+    }
+    if has_room(backlog) { .Go } else { .Wait }
+}
+
+priv fn unfit(m: vectra.grpc.Method, e: vectra.grpc.InputError, mask: vectra.SecretMask) -> Problem {
+    Problem { title: "The message doesn't fit ${one_line(m.input)}", help: "Nothing was sent.", detail: mask.hide(e.message()) }
+}
+
+/// The schema of the service `only`, or of everything when it is empty. A file always has everything.
+priv fn load_schema(t: CallTarget, only: str, cancel: std.tasks.CancelSource) -> vectra.grpc.Schema needs { vectra.Transport, std.sys.Fs } fails { CallTrouble } {
+    match t.schema {
+        .Server => t.server.schema(only, cancel) catch { e => fail .Problem { problem: reflection_problem(e, t.written) } }
+        .Descriptors { file } => {
+            let found = vectra.grpc.Schema.new()
+            for bytes in read_allowed(t, [file.clone()])? { found.add_set(bytes) catch { _ => fail trouble("The file isn't a descriptor set", "Make one with protoc --include_imports --descriptor_set_out=FILE.") } }
+            found
+        }
+        .Proto { file, root } => proto_schema(t, file, root, cancel)?
+    }
+}
+
+/// The schema in `file` and in everything that it imports from `root`. The user is asked about each file before it is read.
+priv fn proto_schema(t: CallTarget, typed_file: str, typed_root: str, cancel: std.tasks.CancelSource) -> vectra.grpc.Schema needs { vectra.Transport, std.sys.Fs } fails { CallTrouble } {
+    // Both as whole paths, because one of them can be saved relative to the workspace, and the other not.
+    let file = t.whole(typed_file)
+    let root = if typed_root.is_empty() { "" } else { t.whole(typed_root) }
+    let folder = if root.is_empty() { std.path.parent(file) ?? "" } else { root.clone() }
+    let first = if root.is_empty() { std.path.file_name(file) ?? file.clone() } else {
+        name_below(file, folder) ?? fail trouble("The .proto file isn't in the folder where imports start", "Leave that folder empty, or type one that has the file in it.")
+    }
+    let files: Vec<vectra.grpc.ProtoFile> = []
+    let size: u64 = 0
+    let names: Vec<str> = [first]
+    while files.len() < names.len() {
+        if cancel.is_cancelled() { fail trouble("Cancelled", "") }
+        let next: Vec<str> = names[files.len()..].to_vec()
+        for name in next {
+            if name.starts_with("/") || name.contains("\\") || name.contains(":") || name.split("/").any({ p => p == ".." }) { fail trouble("An import leaves the folder", "Imports have to start in the folder of the file, or in the one that you type beside it.", one_line(name)) }
+        }
+        let texts = read_allowed(t, [if folder.is_empty() { n.clone() } else { std.path.join(folder, n) } for n in next])?
+        for i in 0..next.len() {
+            size += texts[i].len()
+            if size > MAX_SCHEMA_FILE { fail trouble("The .proto files are too large", "Together they can have ${size_text(MAX_SCHEMA_FILE)}.") }
+            let text = texts[i].to_str() catch { _ => fail trouble("A .proto file isn't text", "", one_line(next[i])) }
+            let read = vectra.grpc.ProtoFile { path: next[i].clone(), text }
+            for import in read.imports() { if !names.contains(import) { names.push(import.clone()) } }
+            if names.len() > MAX_PROTO_FILES { fail trouble("There are too many imports", "Vectra reads up to ${MAX_PROTO_FILES} files.") }
+            files.push(read)
+        }
+    }
+    vectra.grpc.schema_of(files) catch { e => fail trouble("The .proto file has a mistake", "", e.message()) }
+}
+
+priv fn CallTarget.whole(t: CallTarget, path: str) -> str {
+    let .Picked { folder, home, .. } = t.files else { return path.clone() }
+    full_path(path, home) ?? (if folder.is_empty() { path.clone() } else { "${folder}/${path}" })
+}
+
+/// The content of files that the user allowed, and still are what was allowed.
+priv fn read_allowed(t: CallTarget, paths: [str]) -> Vec<Vec<u8>> needs { vectra.Transport, std.sys.Fs } fails { CallTrouble } {
+    let .Picked { folder, home, files: picked } = t.files else { fail trouble("Files can't be read here", "") }
+    if paths.any({ p => std.text.trim(p).is_empty() }) { fail trouble("No file is given", "Type the path of the file with the methods.") }
+    let request = vectra.Request { url: t.server.url.clone(), file_use: t.files.clone(), files: [vectra.BodyFile { path: p.clone(), at: 0 } for p in paths] }
+    let before: Vec<vectra.PickedFile> = []
+    for p in paths { before.push(vectra.curl.pick_file(p, folder, home) catch { e => fail file_trouble(e) }) }
+    vectra.Transport.check_files(request) catch { e => fail file_trouble(e) }
+    let out: Vec<Vec<u8>> = []
+    for i in 0..paths.len {
+        // The one that was checked has to be the one that is read.
+        let same = picked.any({ p => p.real == before[i].real && p.size == before[i].size && p.modified == before[i].modified })
+        if !same { fail trouble("A file changed while it was read", "Try again.", shown_path(paths[i])) }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(before[i].real, MAX_SCHEMA_FILE) catch { _ => fail trouble("A file can't be read", "It may be larger than ${size_text(MAX_SCHEMA_FILE)}.", shown_path(paths[i])) }
+        out.push(std.bytes.Bytes.into_vec(move bytes))
+        if (vectra.curl.pick_file(paths[i], folder, home) catch { e => fail file_trouble(e) }) != before[i] { fail trouble("A file changed while it was read", "Try again.", shown_path(paths[i])) }
+    }
+    out
+}
+
+priv fn file_trouble(error: vectra.SendError) -> CallTrouble {
+    match error {
+        .FilesNotPicked { files } => .Files { files: files.clone() }
+        .BadFile { path, problem } => trouble("A file can't be read", "${shown_path(path)}: ${problem.message()}.")
+        other => .Problem { problem: problem_of(other, "") }
+    }
+}
+
+/// `a/b.proto` for the file `/x/a/b.proto` in the folder `/x`. `.None` for a file somewhere else.
+fn name_below(file: str, folder: str) -> Option<str> {
+    let start = if folder.ends_with("/") || folder.ends_with("\\") { folder.len() } else { folder.len() + 1 }
+    if start >= file.len() || !file.starts_with(folder) || (file.byte(start - 1) != '/' && file.byte(start - 1) != '\\') { return .None }
+    let rest = file[start..file.len()].clone();
+    .Some(rest.replace("\\", "/"))
+}
+
+priv fn trouble(title: str, help: str, detail: str = "") -> CallTrouble { .Problem { problem: Problem { title: title.clone(), help: help.clone(), detail: detail.clone() } } }
+
+priv fn call_problem(error: vectra.grpc.CallError, written: str) -> Problem {
+    match error {
+        .Send { error: why } => problem_of(why, written)
+        .NotGrpc { status } => Problem { title: "This isn't a gRPC server", help: "It answered with HTTP status ${status}. Check the address and the port." }
+        .Broken { reason } => Problem { title: "The answer can't be read", help: one_line(reason) }
+        .Reserved { name } => Problem { title: "gRPC sets ${one_line(name)} itself", help: "Remove it in the Metadata tab." }
+    }
+}
+
+fn reflection_problem(error: vectra.grpc.ReflectionError, written: str) -> Problem {
+    match error {
+        .Call { error: why } => call_problem(why, written)
+        .NotOffered => Problem { title: "The server doesn't tell its methods", help: "Pick a .proto file or a descriptor set instead of Reflection." }
+        .Refused { status, message } => Problem { title: "The server didn't give its methods", help: "Check the authorization and the metadata.", detail: "${vectra.grpc.status_name(status)}: ${one_line(message)}" }
+        .Broken { reason } => Problem { title: "The server's schema can't be read", help: one_line(reason) }
+    }
+}
+
+priv fn close_call_job(move job: CallJob) {
+    let CallJob { cancel, .. } = move job
+    std.tasks.CancelSource.close(move cancel)
+}
+
+priv fn drop_call_jobs(move jobs: std.sync.Channel<CallJob>) { std.sync.Channel.close_drain(move jobs) { move job => close_call_job(move job) } }
+priv fn drop_call_news(move news: std.sync.Channel<(CallId, CallNews)>) { std.sync.Channel.release(move news) }
+
+priv fn new_schemas() -> std.sync.Mutex<KeptSchemas> { std.sync.Mutex.new<KeptSchemas>(KeptSchemas { last: 0, all: Vec.new_linear<KeptSchema>() }) }
+
+priv fn close_schema(move kept: KeptSchema) {
+    let KeptSchema { schema, .. } = move kept
+    std.sync.Shared.release(move schema)
+}
+
+priv fn drop_schemas(move schemas: std.sync.Mutex<KeptSchemas>) {
+    let KeptSchemas { all, .. } = std.sync.Mutex.into_inner(move schemas)
+    Vec.drain_with(move all) { move kept => close_schema(move kept) }
+}
+
+/// Frees what the window doesn't need any more, outside the lock.
+// ponytail: a schema of a closed tab stays until the next piece of work. Wake a worker for it if that memory ever matters.
+priv fn free_schemas(schemas: std.sync.Mutex<KeptSchemas>) {
+    loop {
+        let old = schemas.with { mut s =>
+            match s.all.find_index({ k => !k.wanted }) { .Some(i) => s.all.try_remove(i), .None => Option<KeptSchema>.None }
+        }
+        let .Some(kept) = move old else { return }
+        close_schema(move kept)
+    }
+}

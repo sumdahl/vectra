@@ -1,0 +1,262 @@
+/// Shows a response body, read-only: formatted JSON, the raw text, an image or the first bytes, with line numbers, selection,
+/// copying and search.
+///
+/// It takes a body and never fetches one. Only the rows on the screen are laid out, so a frame costs the same for any size.
+namespace vectra_app.viewer
+
+/// `Pretty` is formatted JSON or an image, and `Raw` the text as it was received or the first bytes.
+@derive(Copy, Eq, Show)
+pub enum Mode { Pretty, Raw }
+
+pub enum Msg {
+    Show(Mode),
+    /// Copies the selection, or everything when nothing is selected.
+    Copy,
+    Input { event: ui.InputEvent, grid: Grid },
+    /// Opens the search.
+    Find,
+    Search { change: ui.FieldChange, grid: Grid },
+    /// Selects the next match, or the one before.
+    Match { forward: bool, grid: Grid },
+    CloseSearch,
+}
+
+/// What the lines above the text can take, and the least height to count on, in points.
+priv const TAKEN: f32 = 100.0
+priv const LEAST: f32 = 80.0
+
+/// The state of one viewer. Other packages reach it only through the functions here.
+pub struct Viewer {
+    /// The body whose parts are still being prepared.
+    waiting: Option<BodyId> = .None,
+    /// Whether the server called the body JSON.
+    json: bool = false,
+    raw: Document = Document.empty(),
+    pretty: Option<Document> = .None,
+    damaged: bool = false,
+    error: Option<vectra.FormatError> = .None,
+    mode: Mode = .Pretty,
+    pane: Pane = Pane {},
+    copied: Option<str> = .None,
+    copy_failed: bool = false,
+    /// What the text is, for screen readers.
+    label: str = "Response body",
+    /// The type that the server gave the body, or empty.
+    kind: str = "",
+    /// Whether the text or the first bytes are there.
+    ready: bool = false,
+    binary: bool = false,
+    /// The body as it was received, when the text doesn't have all of it.
+    received: Option<Vec<u8>> = .None,
+    /// The width and height of the image that was received.
+    image_size: Option<(u32, u32)> = .None,
+    /// The pixels until the window has them, and then the window's name for them.
+    pixels: Option<image.Image> = .None,
+    texture: ui.ImageId = ui.ImageId.none(),
+    /// How many errors the answer to a GraphQL request has.
+    pub errors: u64 = 0,
+    search: Search = Search {},
+    /// How the text was laid out for the latest search, to scroll to a match that is found later.
+    grid: Option<Grid> = .None,
+}
+
+/// Replaces what is shown with `body`. Work on the one before it stops. `kind` is the type that the server gave it. The way of
+/// showing and the search stay.
+pub fn Viewer.open(mut v: Viewer, move body: Vec<u8>, kind: str, graphql: bool = false) needs { Preparer } {
+    v.close()
+    let mode = v.mode
+    let search = std.mem.replace(mut v.search, Search {})
+    v = Viewer { waiting: .Some(Preparer.start(move body, kind, graphql)), json: kind.contains("json"), kind: kind.clone(), mode, search: move search }
+    v.search_again()
+}
+
+/// A viewer for a short text, which needs no preparing.
+pub fn Viewer.of_text(text: str, label: str) -> Viewer {
+    Viewer { raw: Document.of(text.clone(), false), label: label.clone(), ready: true }
+}
+
+/// A viewer that has every part of `body`, prepared before this returns. For tests and the development program.
+fn Viewer.prepared(move body: Vec<u8>, kind: str, graphql: bool = false) -> Viewer {
+    let id = BodyId { n: 1 }
+    let viewer = Viewer { waiting: .Some(id), json: kind.contains("json"), kind: kind.clone() }
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    let parts: Vec<Part> = []
+    prepare(move body, kind, graphql, never) { move part => parts.push(move part) }
+    Vec.drain_with(move parts) { move part => viewer.accept(Prepared { id, part: move part }) }
+    viewer
+}
+
+/// Stops preparing the body. What is already shown stays.
+pub fn Viewer.close(mut v: Viewer) needs { Preparer } {
+    if v.waiting is .Some(id) { Preparer.cancel(id) }
+    v.waiting = .None
+}
+
+/// Whether parts of the body are still to come. Keep calling `accept` with them.
+pub fn Viewer.is_waiting(v: Viewer) -> bool { v.waiting.is_some() }
+
+/// Whether this viewer shows the body `id`, and parts of it are still to come.
+pub fn Viewer.waits_for(v: Viewer, id: BodyId) -> bool { v.waiting == .Some(id) }
+
+/// Takes a part of a body. One that belongs to another body is dropped.
+pub fn Viewer.accept(mut v: Viewer, move prepared: Prepared) {
+    if !v.waits_for(prepared.id) { return }
+    let Prepared { part, .. } = move prepared
+    match move part {
+        .Raw { document, damaged, more, binary, received } => {
+            v.raw = move document
+            v.damaged = damaged
+            v.binary = binary
+            v.received = move received
+            v.ready = true
+            v.search_again()
+            if !more { v.waiting = .None }
+        }
+        .Pretty { result, errors } => {
+            v.waiting = .None
+            v.errors = errors
+            match move result {
+                .Ok(document) => {
+                    v.pretty = .Some(move document)
+                    if v.mode is .Pretty { v.pane = v.pane.at_start(); v.search_again() }
+                }
+                // Text that only looked like JSON has no mistake to report.
+                .Err(error) => if v.json || error is .TooLarge { v.error = .Some(move error) }
+            }
+        }
+        .Image { picture } => {
+            v.waiting = .None
+            if move picture is .Some(found) {
+                let Picture { width, height, pixels } = move found
+                v.image_size = .Some((width, height))
+                v.pixels = .Some(move pixels)
+            }
+        }
+        .Saved { .. } | .Schema { .. } => {}
+    }
+}
+
+/// The text to put on the clipboard, once after each copy.
+pub fn Viewer.take_copied(mut v: Viewer) -> Option<str> { std.mem.replace(mut v.copied, .None) }
+
+/// Says whether the system took the text from `take_copied`.
+pub fn Viewer.copy_finished(mut v: Viewer, ok: bool) { v.copy_failed = !ok }
+
+fn Viewer.document(v: Viewer) -> view Document from { v } {
+    if v.mode is .Pretty { if v.pretty is .Some(pretty) { return pretty } }
+    v.raw
+}
+
+pub fn update(mut v: Viewer, move msg: Msg) {
+    match move msg {
+        .Show(mode) => if v.mode != mode { v.mode = mode; v.pane = v.pane.at_start(); v.search_again() }
+        .Copy => v.take_copy()
+        .Input { event, grid } => {
+            if event.kind is .Down { .. } { v.copy_failed = false }
+            if is_copy(event) { v.take_copy() } else {
+                // Taken out for a moment, because the document is read from the same value.
+                let pane = v.pane
+                pane.input(v.document(), event, grid)
+                v.pane = pane
+            }
+        }
+        .Find => v.search.open = true
+        .Search { change, grid } => {
+            v.grid = .Some(grid)
+            if vectra_app.edit_field(mut v.search.field, change) { v.search_again(); v.search_more() }
+        }
+        .Match { forward, grid } => {
+            v.grid = .Some(grid)
+            v.search.go(forward)
+            v.show_match()
+        }
+        .CloseSearch => v.search = Search {}
+    }
+}
+
+/// Whether there is more of the text to search. Keep calling `search_more`.
+pub fn Viewer.is_searching(v: Viewer) -> bool {
+    v.ready && !v.search.is_done(v.document().text)
+}
+
+/// Searches a part of the text, small enough for one frame.
+pub fn Viewer.search_more(mut v: Viewer) {
+    if !v.is_searching() { return }
+    // Taken out for a moment, because the document is read from the same value.
+    let search = std.mem.replace(mut v.search, Search {})
+    let selected = search.step(v.document().text)
+    v.search = move search
+    if selected { v.show_match() }
+}
+
+priv fn Viewer.search_again(mut v: Viewer) {
+    let (from, _) = v.pane.selection()
+    v.search.restart(from)
+}
+
+/// Selects the current match in the text and scrolls to it.
+priv fn Viewer.show_match(mut v: Viewer) {
+    let .Some((from, to)) = v.search.selected() else { return }
+    let pane = v.pane
+    pane.anchor = from
+    pane.cursor = to
+    if v.grid is .Some(grid) {
+        // The search and the form for saving may have taken space since the height was measured, or it isn't known yet.
+        pane.height = std.f32.max(pane.height - TAKEN, LEAST)
+        pane.reveal(v.document(), grid)
+        pane.height = v.pane.height
+    }
+    v.pane = pane
+}
+
+/// Whether the body, or its first bytes, is there.
+pub fn Viewer.is_ready(v: Viewer) -> bool { v.ready }
+
+/// The whole body, byte for byte as it was received.
+pub fn Viewer.body(v: Viewer) -> Vec<u8> {
+    if v.received is .Some(bytes) { bytes.clone() } else { std.bytes.of_str(v.raw.text) }
+}
+
+/// The body as text to copy: as it was received, or what it is when it isn't text.
+pub fn Viewer.body_text(v: Viewer) -> str {
+    if v.binary { "[${vectra_app.size_text(v.body().len())} of ${v.type_name()}]" } else { v.raw.text.clone() }
+}
+
+/// The same, but at most `most` bytes of a text, and whether that is all of it. It never cuts a character.
+pub fn Viewer.body_start(v: Viewer, most: u64) -> (str, bool) {
+    if v.binary { return (v.body_text(), true) }
+    let end = v.raw.text.floor_char_boundary(std.num.min(most, v.raw.text.len()))
+    (v.raw.text[..end].clone(), end == v.raw.text.len())
+}
+
+/// The server's name for the type of the body, or the one its first bytes say.
+fn Viewer.type_name(v: Viewer) -> str {
+    if !v.kind.is_empty() { return v.kind.clone() }
+    if v.received is .Some(bytes) { std.mime.sniff(bytes).clone() } else { "text/plain" }
+}
+
+/// Copies `text`, which is more than the viewer shows.
+pub fn Viewer.copy_text(mut v: Viewer, move text: str) { v.copied = .Some(move text) }
+
+/// Whether the window has to take the image, with `take_image`.
+pub fn Viewer.has_new_image(v: Viewer) -> bool { v.pixels.is_some() }
+
+/// Hands the image to the window, and forgets the pixels. The caller releases `texture` when no viewer has it any more.
+pub fn Viewer.upload_image(mut v: Viewer, mut window: ui.Window) -> ui.ImageId needs { ui.WindowHost } {
+    if move std.mem.take(mut v.pixels) is .Some(pixels) {
+        v.texture = window.upload_image(pixels.pixels, pixels.w.to_u64(), pixels.h.to_u64())
+    }
+    v.texture
+}
+
+priv fn Viewer.take_copy(mut v: Viewer) {
+    let (from, to) = v.pane.selection()
+    let text = v.document().text
+    v.copied = .Some(if from == to { text.clone() } else { text[from..to].clone() })
+}
+
+/// Whether this input is Ctrl+C, or Cmd+C on macOS.
+fn is_copy(event: ui.InputEvent) -> bool {
+    event.kind is .Key { key, .. } && key == ui.KeyIn.Char { ch: 'c' } && event.mods == ui.Mods { cmd: true }
+}

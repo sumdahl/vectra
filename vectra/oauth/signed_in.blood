@@ -1,0 +1,144 @@
+/// `Transport.SignedIn`: gives requests with OAuth 2.0 their token. Everything that sends goes through it, so nothing else has to know tokens.
+namespace vectra.oauth
+
+/// How often a request that waits for another one's token looks for it.
+priv const WAIT_NS: u64 = 10_000_000
+
+/// Puts a token into the requests that need one, and gets it first when there is none. A login in a browser never starts here.
+pub layer Transport.SignedIn: vectra.Transport needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } {
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
+        let (signed, used) = sign(request, cancel)?
+        after_sending(vectra.Transport.send(signed, cancel)?, used)
+    }
+    fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
+        let (signed, used) = sign(request, cancel)?
+        let response = vectra.Transport.converse(signed, cancel) { news =>
+            // Whoever watches has to know the token before anything of the body.
+            if news is .Began { status, headers, tokens } && used is .Some((_, access)) {
+                let all = tokens.clone()
+                all.push(access.clone())
+                return tell(.Began { status, headers: headers.clone(), tokens: all })
+            }
+            tell(news)
+        }?
+        after_sending(move response, used)
+    }
+    fn check_files(request: vectra.Request) fails { vectra.SendError } { vectra.Transport.check_files(request)? }
+}
+
+/// The request with its token, and which one that is. `.None` when it needs none.
+priv fn sign(request: vectra.Request, cancel: std.tasks.CancelSource) -> (vectra.Request, Option<(TokenKey, str)>) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
+    let vectra.Login.OAuth { settings } = request.login else { return (request.clone(), .None) }
+    let key = TokenKey.of(settings, request.url) ?? fail .InvalidUrl { url: request.url.clone() }
+    // Without this, a refused file or secret would be found only after the token was asked for.
+    vectra.Transport.check_files(request)?
+    let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout }, false, cancel)?
+    let signed = request.clone()
+    signed.login = .Nothing
+    // The network's layer never sends this header along with a redirect to another site.
+    signed.headers.push(vectra.Header { name: "Authorization", value: "Bearer ${token.access}" })
+    (signed, .Some((key, token.access.clone())))
+}
+
+/// Forgets a token that the server refused, and says in the response which one was used.
+priv fn after_sending(move response: vectra.Response, used: Option<(TokenKey, str)>) -> vectra.Response needs { Tokens } {
+    if used is .Some((key, access)) {
+        if is_refused(response) { Tokens.refused(key, access) }
+        response.tokens.push(access.clone())
+    }
+    response
+}
+
+/// Gets a new token now, whether one is kept or not. Not for a login in the browser.
+pub fn renew(key: TokenKey, verify_tls: bool, timeout: std.time.Duration, cancel: std.tasks.CancelSource) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
+    let _ = token_for(key, How { verify_tls, timeout }, true, cancel)?
+}
+
+/// The kept token, or a new one. `fresh` is for a user who wants a new one.
+priv fn token_for(key: TokenKey, how: How, fresh: bool, cancel: std.tasks.CancelSource) -> Token needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
+    // A time in the far future makes every kept token old.
+    let when = if fresh { 0x7FFF_FFFF_FFFF } else { unix_seconds() }
+    loop {
+        if cancel.is_cancelled() { fail .Cancelled }
+        match Tokens.turn(key, when) {
+            .Ready { token } => return token.clone()
+            // ponytail: it looks 100 times a second. A condition variable can't wait for Cancel too.
+            .Wait => { let _ = cancel.token().wait_timeout(WAIT_NS) }
+            .Yours { refresh } => {
+                let old = refresh.clone()
+                match try get_token(key.settings, old, how, cancel) {
+                    .Ok(token) => {
+                        Tokens.done(key, .Got { token: token.clone() })
+                        return token
+                    }
+                    .Err(e) => {
+                        // Without a network, the refresh token is still good.
+                        Tokens.done(key, if e is .LoginNeeded { .Gone } else { .Same })
+                        fail e.clone()
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn get_token(s: vectra.OAuthSettings, refresh: str, how: How, cancel: std.tasks.CancelSource) -> Token needs { vectra.Transport, std.sys.Clock } fails { vectra.SendError } {
+    if !refresh.is_empty() {
+        match ask_server(s, .Refresh { token: refresh.clone() }, how, cancel)? {
+            .Ok(token) => return Token { refresh: if token.refresh.is_empty() { refresh.clone() } else { token.refresh.clone() }, ..token.clone() }
+            // The refresh token ended too, so the user or the client has to log in again.
+            .Err(no) => if no.code != "invalid_grant" { fail .LoginFailed { message: no.message.clone() } }
+        }
+    }
+    let proof: Proof = match s.grant { .ClientCredentials => .Client, .Password => .Password, .AuthorizationCode => fail .LoginNeeded }
+    match ask_server(s, proof, how, cancel)? {
+        .Ok(token) => token.clone()
+        .Err(no) => fail .LoginFailed { message: no.message.clone() }
+    }
+}
+
+/// Asks for a token. The inner result is what the server said.
+priv fn ask_server(s: vectra.OAuthSettings, proof: Proof, how: How, cancel: std.tasks.CancelSource) -> Result<Token, NoToken> needs { vectra.Transport, std.sys.Clock } fails { vectra.SendError } {
+    if s.token_url.is_empty() { fail .LoginFailed { message: "The token URL is empty" } }
+    if vectra.site_of(s.token_url).is_none() { fail .LoginFailed { message: "The token URL has to start with http:// or https://, and can't have a user name in it" } }
+    if s.client_id.is_empty() { fail .LoginFailed { message: "The client ID is empty" } }
+    let sent: Vec<str> = match proof { .Code { code, verifier, .. } => [code.clone(), verifier.clone()], .Refresh { token } => [token.clone()], _ => [] }
+    let response = vectra.Transport.send(token_request(s, proof, how), cancel) catch {
+        vectra.SendError.Cancelled => fail .Cancelled
+        e => fail .LoginFailed { message: "The authorization server: ${vectra.send_error_text(e)}" }
+    }
+    match try read_token(response, unix_seconds()) {
+        .Ok(token) => Result<Token, NoToken>.Ok(token.clone())
+        .Err(no) => Result<Token, NoToken>.Err(NoToken { code: no.code.clone(), message: hide_sent(no.message, s, sent) })
+    }
+}
+
+/// Whether the server says that the token isn't good any more. gRPC says it in a trailer.
+priv fn is_refused(r: vectra.Response) -> bool {
+    r.status == 401 || r.trailers.any({ h => h.name.lower() == "grpc-status" && h.value == "16" }) || r.headers.any({ h => h.name.lower() == "grpc-status" && h.value == "16" })
+}
+
+priv fn unix_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// Gives WebSocket connections their token in the same way.
+pub layer Sockets.SignedIn: vectra.Sockets needs { vectra.Sockets, vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } {
+    fn open(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Socket fails { vectra.SocketError } {
+        let vectra.Login.OAuth { settings } = request.login else { return vectra.Sockets.open(request, cancel)? }
+        let key = TokenKey.of(settings, vectra.http_url_of(request.url) ?? "") ?? fail .Failed { error: .InvalidUrl { url: request.url.clone() } }
+        vectra.check_secrets(request) catch { error => fail .Failed { error } }
+        let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout }, false, cancel) catch { error => fail .Failed { error } }
+        let signed = request.clone()
+        signed.login = .Nothing
+        signed.headers.push(vectra.Header { name: "Authorization", value: "Bearer ${token.access}" })
+        vectra.Sockets.open(signed, cancel) catch {
+            e => {
+                if e is .Refused { status: 401 } { Tokens.refused(key, token.access) }
+                fail e
+            }
+        }
+    }
+    fn say(mut socket: vectra.Socket, message: vectra.SocketMessage) { vectra.Sockets.say(mut socket, message) }
+    fn say_goodbye(mut socket: vectra.Socket, code: u16) { vectra.Sockets.say_goodbye(mut socket, code) }
+    fn step(mut socket: vectra.Socket, wait_ms: u32, read: bool) -> Vec<vectra.SocketEvent> { vectra.Sockets.step(mut socket, wait_ms, read) }
+    fn close(move socket: vectra.Socket) { vectra.Sockets.close(move socket) }
+}

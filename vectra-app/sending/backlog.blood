@@ -1,0 +1,33 @@
+/// What workers told and the window hasn't taken yet. When that is a lot, they stop reading, and the servers have to wait.
+namespace vectra_app
+
+priv const BACKLOG_COUNT: u64 = 2_000
+priv const BACKLOG_BYTES: u64 = 4_194_304
+/// What an entry takes besides its message.
+priv const ENTRY_BYTES: u64 = 256
+
+@derive(Copy)
+struct Backlog { count: u64 = 0, bytes: u64 = 0, streams: u64 = 0 }
+
+fn new_backlog() -> std.sync.Mutex<Backlog> { std.sync.Mutex.new<Backlog>(Backlog {}) }
+
+fn drop_backlog(move b: std.sync.Mutex<Backlog>) { let _ = std.sync.Mutex.into_inner(move b) }
+
+/// Counts one more. Returns whether there is still room.
+fn add_to_backlog(b: std.sync.Mutex<Backlog>, bytes: u64) -> bool {
+    b.with { mut b =>
+        b.count += 1
+        b.bytes += bytes + ENTRY_BYTES
+        b.count < BACKLOG_COUNT && b.bytes < BACKLOG_BYTES
+    }
+}
+
+fn has_room(b: std.sync.Mutex<Backlog>) -> bool { b.with({ mut b => b.count < BACKLOG_COUNT && b.bytes < BACKLOG_BYTES }) }
+
+/// The window took everything. It calls this before it takes, so that nothing is forgotten.
+fn empty_backlog(b: std.sync.Mutex<Backlog>) {
+    b.with { mut b =>
+        b.count = 0
+        b.bytes = 0
+    }
+}

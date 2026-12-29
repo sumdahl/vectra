@@ -1,0 +1,399 @@
+/// `Transport.Curl`: sends requests with libcurl.
+namespace vectra.curl
+
+/// How long to wait for the network before checking whether the send was cancelled.
+priv const STEP_MS: i32 = 20
+
+priv const RUNNING: i32 = -1
+
+// The parts of an exchange, as `shim.h` numbers them.
+priv const HEAD: i32 = 0
+priv const BODY: i32 = 1
+priv const ERROR: i32 = 2
+priv const REDIRECT: i32 = 3
+
+/// What libcurl measured. Times are microseconds since the start, and zero for a phase that wasn't reached.
+priv struct Measured {
+    status: i64,
+    version: i64,
+    dns: i64,
+    connect: i64,
+    tls: i64,
+    first_byte: i64,
+    total: i64,
+    too_large: bool,
+    /// The bytes of the body before it was decompressed.
+    received: i64,
+    /// How much of a body with files libcurl hasn't asked for.
+    unsent: i64,
+}
+
+/// Sends with libcurl. `ca_pem` replaces the system's trusted certificates when it isn't empty.
+// ponytail: a new connection for every send. Keep one multi handle per worker when repeated sends to one host matter.
+pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let ready: i32 = start_libcurl()
+    defer stop_libcurl(ready)
+
+    fn check_files(request: vectra.Request) fails { vectra.SendError } {
+        vectra.check_secrets(request)?
+        let _ = check_files(request)?
+    }
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
+        if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
+        if request.more_body { fail .Other { message: "the rest of the body can't be sent this way" } }
+        send_all(request, ca_pem, false, cancel, { _ => vectra.ExchangeReply.Go })?
+    }
+    fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
+        if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
+        send_all(request, ca_pem, true, cancel, tell)?
+    }
+}
+
+/// Sends a request and what follows from it: redirects, and the answer to a question for a digest login. With `live`, `tell` hears about
+/// the last response while it arrives.
+priv fn send_all(request: vectra.Request, ca_pem: str, live: bool, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response
+    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { vectra.SendError } {
+    check(request)?
+    // Sending it without its login would look as if the server refused the user.
+    if request.login is .OAuth { .. } { fail .LoginFailed { message: "this program can't log in with OAuth 2.0" } }
+    vectra.check_secrets(request)?
+    let files = check_files(request)?
+    let next = with_secret_boundary(request)?
+    let begun = std.sys.Clock.now()
+    let left = std.num.max(request.timeout.ns / 1_000_000, 1)
+    let spent = vectra.Timings {}
+    let kept = request.cookies && !has_header(request.headers, "Cookie")
+    let redirects: u64 = 0
+    // How often the server's question for a digest login was answered since the last redirect, and with what.
+    let answers: u64 = 0
+    let proof = ""
+    loop {
+        // A login often sets its cookie in the answer that redirects, so this looks again for each request.
+        let sent = next.clone()
+        if kept {
+            let cookies = vectra.Cookies.header_for(next.url, unix_seconds())
+            if !cookies.is_empty() { sent.headers.push(vectra.Header { name: "Cookie", value: cookies }) }
+        }
+        if !proof.is_empty() { sent.headers.push(vectra.Header { name: "Authorization", value: proof.clone() }) }
+        let (response, target, path) = exchange(sent, files, ca_pem, left, if live { .Some(begun) } else { .None }, cancel, tell)?
+        if request.cookies { vectra.Cookies.store(next.url, response.headers, unix_seconds()) }
+        left = std.num.max(left - length(response.timings).ns / 1_000_000, 1)
+        spent = add_timings(spent, response.timings)
+        if response.status == 401 && answers < 2 && !request.more_body && next.login is .Digest { username, password } {
+            if vectra.answer_digest(response.headers, vectra.DigestLogin { username: username.clone(), password: password.clone(), method: next.method.clone(), target: path.clone(), cnonce: random_text()? }) is .Some(answer) && (answers == 0 || answer.stale) {
+                proof = answer.header.clone()
+                answers += 1
+                continue
+            }
+        }
+        if !request.follow_redirects || request.more_body || target.is_empty() || !is_redirect(response.status) {
+            response.timings = spent
+            return response
+        }
+        if redirects == MAX_REDIRECTS { fail .Other { message: "the server redirected more than ${MAX_REDIRECTS} times" } }
+        redirects += 1
+        next = redirected(next, response.status, target)
+        // Each address asks its own question, and another site gets no answer.
+        answers = 0
+        proof = ""
+        // The user may have allowed the secrets and the files for the first host only.
+        vectra.check_secrets(next)?
+        let _ = check_files(next)?
+    }
+}
+
+/// For the client's part of a digest login.
+priv fn random_text() -> str needs { std.sys.Random } fails { vectra.SendError } {
+    let random = std.sys.Random.bytes(16) catch { _ => fail .Other { message: "the system gave no random numbers, which a digest login needs" } }
+    std.enc.hex_str(random)
+}
+
+priv fn unix_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// One request and its response, with the URL that the response redirects to, or an empty text, and the path and query that were asked for.
+/// `begun` is when a live exchange began.
+priv fn exchange(request: vectra.Request, files: [CheckedFile], ca_pem: str, ms: i64, begun: Option<u64>, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> (vectra.Response, str, str)
+    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs } fails { vectra.SendError } {
+    check(request)?
+    // A redirect can take the body away. libcurl sends none with HEAD.
+    let has_files = !request.files.is_empty() && request.method != "HEAD"
+    let nothing: Vec<u8> = []
+    let body: [u8] = if has_files || request.more_body { nothing.view_of() } else { request.body.view_of() }
+    let verify: i32 = if request.verify_tls { 1 } else { 0 }
+    let .Some(x) = Sys.open(request.method, request.url, body, ca_pem, ms, request.max_body, verify) else {
+        fail .Other { message: "libcurl couldn't prepare the request" }
+    }
+    defer Sys.close(x)
+    for line in header_lines(request) {
+        if Sys.add_header(x, line) != 0 { fail .Other { message: "libcurl refused a header" } }
+    }
+    if request.plain_http2 && request.url.starts_with("http:") && Sys.plain_http2(x) != 0 { fail .Other { message: "libcurl can't speak HTTP/2" } }
+    let upload = Upload { text: if has_files { request.body.clone() } else { [] }, files: [f.clone() for f in files] }
+    let measured = if begun is .Some(at) { run_live(x, request, if has_files { .Some(upload) } else { .None }, at, ms, cancel, tell)? } else if has_files { run_upload(x, request, upload, cancel)? } else {
+        if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
+        run(x, request, cancel)?
+    }
+    let head = std.text.from_utf8_lossy(part(x, HEAD))
+    let fields = parse_headers(head)
+    let response = vectra.Response {
+        status: measured.status.to_u16()
+        version: version_of(measured.version)
+        headers: fields.headers
+        trailers: fields.trailers
+        body: part(x, BODY)
+        timings: timings_of(measured)
+        head_size: last_head_size(head)
+        received: measured.received.to_u64()
+    }
+    (response, std.text.from_utf8_lossy(part(x, REDIRECT)), std.text.from_utf8_lossy(part(x, PATH)))
+}
+
+/// Works on a started exchange until it is done.
+priv fn run(x: Handle, request: vectra.Request, cancel: std.tasks.CancelSource) -> Measured needs { Sys } fails { vectra.SendError } {
+    let code = RUNNING
+    while code == RUNNING {
+        if cancel.is_cancelled() { fail .Cancelled }
+        code = Sys.step(x, STEP_MS)
+    }
+    finish(x, code, request)?
+}
+
+/// Like `run`, and gives libcurl the body when it asks for it.
+priv fn run_upload(x: Handle, request: vectra.Request, upload: Upload, cancel: std.tasks.CancelSource) -> Measured needs { Sys, std.sys.Fs } fails { vectra.SendError } {
+    if Sys.in_pieces(x, upload_size(upload)) != 0 { fail .Other { message: "libcurl couldn't prepare the files" } }
+    if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
+    let code = RUNNING
+    while code == RUNNING {
+        if cancel.is_cancelled() { fail .Cancelled }
+        code = Sys.step(x, STEP_MS)
+        if code == RUNNING { give_piece(x, upload)? }
+    }
+    finish(x, code, request)?
+}
+
+priv fn give_piece(x: Handle, upload: Upload) needs { Sys, std.sys.Fs } fails { vectra.SendError } {
+    let at = Sys.wants(x)
+    if at < 0 { return }
+    let piece = piece_of(upload, at.to_u64())?
+    if Sys.give(x, at.to_u64(), piece) != 0 { fail .Other { message: "libcurl refused a part of the body" } }
+}
+
+/// What a live exchange is doing.
+@derive(Copy)
+priv struct Live {
+    /// Whether `tell` knows about the response, or never will.
+    decided: bool = false,
+    in_pieces: bool = false,
+    /// `tell` has no room.
+    waiting: bool = false,
+    stopped: bool = false,
+    /// When the time is up.
+    ends: Option<u64>,
+}
+
+/// Works on an exchange until it is done, and tells what happens. `begun` is when the whole request started, and this part of it has `ms` left.
+priv fn run_live(x: Handle, request: vectra.Request, upload: Option<Upload>, begun: u64, ms: i64, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> Measured
+    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs } fails { vectra.SendError } {
+    let failed = Sys.live(x)
+    if failed == 0 && upload is .Some(u) { failed = Sys.in_pieces(x, upload_size(u)) }
+    if failed == 0 && request.more_body {
+        failed = Sys.more_body(x)
+        if failed == 0 && !request.body.is_empty() { failed = Sys.say(x, request.body, 0) }
+    }
+    if failed != 0 || Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
+    let live = Live { ends: if request.more_body { Option<u64>.None } else { .Some(std.sys.Clock.now() + ms.to_u64() * 1_000_000) } }
+    let code = RUNNING
+    loop {
+        if cancel.is_cancelled() { fail .Cancelled }
+        // After the end, only what `tell` had no room for is left.
+        if code != RUNNING { Sys.idle(x, STEP_MS) } else { code = Sys.step(x, STEP_MS) }
+        if code == RUNNING && upload is .Some(u) { give_piece(x, u)? }
+        if !live.decided && Sys.began(x) == 1 {
+            live.decided = true
+            let status = measure(x).status.to_u16()
+            let whole = !request.more_body && ((request.follow_redirects && is_redirect(status)) || (status == 401 && request.login is .Digest { .. }))
+            if !whole {
+                let headers = parse_headers(std.text.from_utf8_lossy(part(x, HEAD))).headers
+                live.follow(x, tell(.Began { status, headers: headers.clone(), tokens: [] }), begun)?
+                // The end of the exchange can be far away.
+                if live.in_pieces && request.cookies { vectra.Cookies.store(request.url, headers, unix_seconds()) }
+            }
+            if !live.in_pieces && Sys.read_as(x, 0) != 0 { fail .Other { message: "libcurl couldn't go on" } }
+        }
+        if live.stopped { return measure(x) }
+        if live.in_pieces && !live.waiting && Sys.len(x, BODY) > 0 {
+            let bytes = part(x, BODY)
+            if Sys.taken(x) != 0 { fail .Other { message: "libcurl couldn't go on" } }
+            live.follow(x, tell(.Piece { bytes }), begun)?
+        } else if live.in_pieces || (request.more_body && !live.decided) { live.follow(x, tell(.Quiet), begun)? }
+        if live.stopped { return measure(x) }
+        let rest = live.in_pieces && Sys.len(x, BODY) > 0
+        // `tell` may still have something that it had no room for.
+        if code != RUNNING && !rest && !live.waiting { return finish(x, code, request)? }
+        if live.ends is .Some(at) && std.sys.Clock.now() >= at {
+            if rest { let _ = tell(.Piece { bytes: part(x, BODY) }) }
+            fail .TimedOut { phase: phase_of(measure(x), request.url) }
+        }
+    }
+}
+
+/// Does what `tell` answered.
+priv fn Live.follow(mut live: Live, x: Handle, reply: vectra.ExchangeReply, begun: u64) needs { Sys } fails { vectra.SendError } {
+    live.waiting = reply is .Wait
+    match reply {
+        .Go | .Wait => ()
+        .Stop => live.stopped = true
+        .Say { bytes, last } => if Sys.say(x, bytes, if last { 1 } else { 0 }) != 0 { fail .Other { message: "libcurl refused a part of the body" } }
+        .InPieces { limit } => if !live.in_pieces {
+            live.in_pieces = true
+            live.ends = match limit { .Some(time) => .Some(begun + std.num.max(time.ns, 0).to_u64()), .None => .None }
+            if Sys.read_as(x, 1) != 0 { fail .Other { message: "libcurl couldn't go on" } }
+        }
+    }
+}
+
+priv fn finish(x: Handle, code: i32, request: vectra.Request) -> Measured needs { Sys } fails { vectra.SendError } {
+    let measured = measure(x)
+    if code != 0 { fail error_of(code, measured, request, std.text.from_utf8_lossy(part(x, ERROR))) }
+    measured
+}
+
+priv fn start_libcurl() -> i32 needs { Sys } { Sys.init() }
+
+priv fn stop_libcurl(ready: i32) needs { Sys } { if ready == 0 { Sys.cleanup() } }
+
+/// Refuses what could change the meaning of the request on the wire.
+priv fn check(request: vectra.Request) fails { vectra.SendError } {
+    if request.url.is_empty() || has_control(request.url) { fail .InvalidUrl { url: request.url.clone() } }
+    if !vectra.is_token(request.method) { fail .Other { message: "the method isn't valid" } }
+    for h in request.headers {
+        // libcurl reads some other characters, such as `;` at the end of a name, as instructions to itself.
+        if !vectra.is_token(h.name) || has_control(h.value) { fail .Other { message: "the header \"${h.name}\" isn't valid" } }
+    }
+}
+
+priv fn has_control(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if (b < 0x20 && b != '\t') || b == 0x7F { return true } }
+    false
+}
+
+/// The headers as libcurl takes them. `Name;` is its form for an empty value, and `Name:` removes one that it would add. A value
+/// of only spaces counts as empty in HTTP, and libcurl would read it as the second form.
+priv fn header_lines(request: vectra.Request) -> Vec<str> {
+    let lines = [if h.value.trim().is_empty() { "${h.name};" } else { "${h.name}: ${h.value}" } for h in request.headers]
+    for name in ["Accept", "Content-Type", "Expect"] {
+        if !has_header(request.headers, name) { lines.push("${name}:") }
+    }
+    lines
+}
+
+priv fn has_header(headers: Vec<vectra.Header>, name: str) -> bool {
+    for h in headers { if std.text.eq_ignore_ascii_case(h.name, name) { return true } }
+    false
+}
+
+priv struct Fields { headers: Vec<vectra.Header>, trailers: Vec<vectra.Header> }
+
+/// The headers of the last response in `head`, and what came after its body. Earlier ones are interim, such as `100 Continue`.
+priv fn parse_headers(head: str) -> Fields {
+    let headers: Vec<vectra.Header> = []
+    let trailers: Vec<vectra.Header> = []
+    let ended = false
+    for line in head.lines() {
+        if line.starts_with("HTTP/") {
+            headers.clear()
+            trailers.clear()
+            ended = false
+        } else if line.trim().is_empty() {
+            ended = true
+        } else {
+            let at = line.find(":") ?? line.len()
+            let value = if at < line.len() { std.text.trim(line[at + 1..line.len()]) } else { "" }
+            let field = vectra.Header { name: line[0..at].clone(), value }
+            if ended { trailers.push(field) } else { headers.push(field) }
+        }
+    }
+    Fields { headers, trailers }
+}
+
+/// The size of the last status line and its headers, with the empty line after them.
+priv fn last_head_size(head: str) -> u64 {
+    let start: u64 = 0
+    while (try std.text.find(head[start..], "\r\n\r\nHTTP/")).ok() is .Some(at) { start += at + 4 }
+    let end = (try std.text.find(head[start..], "\r\n\r\n")).ok()
+    if end is .Some(at) { at + 4 } else { head.len() - start }
+}
+
+priv fn part(x: Handle, which: i32) -> Vec<u8> needs { Sys } {
+    let out = Vec.filled<u8>(Sys.len(x, which), 0)
+    Sys.copy(x, which, mut out)
+    out
+}
+
+priv fn measure(x: Handle) -> Measured needs { Sys } {
+    let out: [i64; 10] = [0; 10]
+    Sys.result(x, mut out)
+    Measured {
+        status: out[0], version: out[1], dns: out[2], connect: out[3], tls: out[4], first_byte: out[5], total: out[6],
+        too_large: out[7] != 0, received: out[8], unsent: out[9],
+    }
+}
+
+/// libcurl counts every time from the start. This gives the length of each phase.
+priv fn timings_of(m: Measured) -> vectra.Timings {
+    let connected = std.num.max(m.connect, m.dns)
+    let secured = std.num.max(m.tls, connected)
+    vectra.Timings {
+        dns: micros(m.dns)
+        connect: micros(connected - m.dns)
+        tls: micros(secured - connected)
+        wait: micros(m.first_byte - secured)
+        download: micros(m.total - m.first_byte)
+    }
+}
+
+priv fn micros(n: i64) -> std.time.Duration { std.time.Duration { ns: std.num.max(n, 0) * 1000 } }
+
+priv fn version_of(curl: i64) -> vectra.HttpVersion {
+    match curl {
+        1 => .Http1_0
+        3 => .Http2
+        30 => .Http3
+        _ => .Http1_1
+    }
+}
+
+/// Turns a `CURLcode` into the failure the user sees.
+priv fn error_of(code: i32, m: Measured, request: vectra.Request, move detail: str) -> vectra.SendError {
+    let message = if detail.is_empty() { "libcurl error ${code}" } else { move detail }
+    match code {
+        1 | 3 => .InvalidUrl { url: request.url.clone() }
+        6 => .HostNotFound { host: host_of(request.url) }
+        7 | 52 | 55 | 56 => .ConnectionFailed { message }
+        23 if m.too_large => .BodyTooLarge { limit: request.max_body }
+        28 => .TimedOut { phase: phase_of(m, request.url) }
+        35 | 58 | 59 => .TlsFailed { message }
+        60 | 77 | 83 | 90 | 91 => .CertificateRejected { message }
+        _ => .Other { message }
+    }
+}
+
+/// The phase an unfinished exchange was in.
+priv fn phase_of(m: Measured, url: str) -> vectra.Phase {
+    if m.dns == 0 { return .Dns }
+    if m.connect == 0 { return .Connect }
+    if m.tls == 0 && url.starts_with("https:") { return .Tls }
+    if m.unsent > 0 { return .Upload }
+    if m.first_byte == 0 { return .Wait }
+    .Download
+}
+
+/// The host in `url`, for an error message. libcurl has already accepted the URL.
+priv fn host_of(url: str) -> str {
+    let start = (url.find("://") ?? 0)
+    let rest = if start > 0 { url[start + 3..url.len()].clone() } else { url.clone() }
+    let authority = rest.split("/")[0].split("?")[0].split("#")[0].clone()
+    let parts = authority.split("@")
+    let host = parts[parts.len() - 1].clone()
+    if host.starts_with("[") { host } else { host.split(":")[0].clone() }
+}

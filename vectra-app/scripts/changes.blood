@@ -1,0 +1,65 @@
+/// The variables that scripts set. They count for later sends until Vectra closes, and no file ever gets them, because a value may be a
+/// secret.
+namespace vectra_app
+
+/// How many bytes are kept in total.
+priv const MAX_KEPT: u64 = 4_194_304
+
+/// Where a changed variable belongs.
+@derive(Eq)
+pub enum ChangePlace {
+    Global,
+    /// The path of its file, or an empty text for sending without an environment.
+    Environment { path: str },
+    Collection { id: NodeId },
+}
+
+@derive(Eq)
+pub struct KeptChange { pub place: ChangePlace, pub change: vectra.VariableChange }
+
+/// The environment and the collection that a request was sent with.
+@derive(Eq)
+pub struct SentWith { pub environment: str = "", pub collection: Option<NodeId> = .None }
+
+/// What to keep after a send. A local variable ends with the send, and one of a collection needs a collection.
+fn changes_to_keep(changes: [vectra.VariableChange], sent: SentWith) -> Vec<KeptChange> {
+    let kept: Vec<KeptChange> = []
+    for c in changes {
+        let place: ChangePlace = match c.scope {
+            .Local | .Data => continue
+            .Global => .Global
+            .Environment => .Environment { path: sent.environment.clone() }
+            .Collection => match sent.collection { .Some(id) => .Collection { id }, .None => continue }
+        }
+        kept.push(KeptChange { place, change: c.clone() })
+    }
+    kept
+}
+
+/// Keeps newer changes instead of older ones of the same variables.
+fn Library.keep(mut l: Library, changes: [KeptChange]) {
+    for new in changes {
+        l.kept.retain({ old => old.place != new.place || old.change.name != new.change.name })
+        let size: u64 = 0
+        for k in l.kept { size += size_of_change(k) }
+        if size + size_of_change(new) > MAX_KEPT {
+            l.trouble = .Some(Trouble { title: "Scripts have set too much", reason: "Vectra keeps up to 4 MB of variables that scripts set. The rest is lost." })
+            return
+        }
+        l.kept.push(new.clone())
+    }
+}
+
+priv fn size_of_change(k: KeptChange) -> u64 { k.change.name.len() + (if k.change.value is .Some(v) { v.len() } else { 0 }) }
+
+/// The user saved the variables of this place, so those count again.
+fn Library.forget_changes(mut l: Library, place: ChangePlace) { l.kept.retain({ k => k.place != place }) }
+
+/// What scripts changed in one environment, one collection and everywhere.
+fn Library.kept_for(l: Library, sent: SentWith) -> Vec<vectra.VariableChange> {
+    [k.change.clone() for k in l.kept if match k.place {
+        .Global => true
+        .Environment { path } => path == sent.environment
+        .Collection { id } => sent.collection == .Some(id)
+    }]
+}

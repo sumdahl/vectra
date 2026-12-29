@@ -1,0 +1,26 @@
+namespace vectra_cli
+
+test "every command is on the command line and is a tool" {
+    let on_command_line = cli.help(cli.describe<Args>("vectra-cli"), cli.ROOT_CMD, .Short)
+    let offered = [t.name.clone() for t in vectra.agent.tools(vectra.SendPolicy {})]
+    for name in vectra.COMMAND_NAMES {
+        assert on_command_line.contains(name)
+        assert offered.contains(name)
+    }
+}
+
+test "a variable needs a name, and its value may hold an equals sign" {
+    let v = read_variables(["a=b=c", "empty="])?
+    assert v[0].value == "b=c" && v[1].value.is_empty()
+    assert (try read_variables(["=x"])).is_err() && (try read_variables(["x"])).is_err()
+}
+
+test "a path of Windows gets slashes, and only there" {
+    assert with_slashes("C:\\p\\a.proto", true) == "C:/p/a.proto" && with_slashes("/p/a\\b.proto", false) == "/p/a\\b.proto"
+    assert std.path.parent(with_slashes("C:\\p\\a.proto", true))? == "C:/p"
+}
+
+test "a .proto file is named from its root on every system" {
+    assert below("/p/a/b.proto", "/p") == "a/b.proto" && below("/p/a/b.proto", "/p/") == "a/b.proto" && below("C:\\p\\a\\b.proto", "C:\\p") == "a/b.proto"
+    assert below("a/b.proto", "/p") == "a/b.proto" && below("/pq/b.proto", "/p") == "/pq/b.proto" && below("/p", "/p") == "/p"
+}

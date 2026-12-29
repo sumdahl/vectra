@@ -1,0 +1,75 @@
+/// A row that Vectra draws itself, for lists that `ui.kit` has no control for.
+namespace vectra_app
+
+@derive(Copy, Eq, Show)
+enum RowState { Normal, Selected, Disabled }
+
+/// One line that can be clicked, or activated with Enter or Space. Its label is its accessible name.
+fn row<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: RowState, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = Palette.of(theme)
+    let disabled = state is .Disabled
+    let selected = state is .Selected
+    let shape = ui.Style { pad: ui.Insets.xy(SPACING_3, 0.0), radius: RADIUS, clip_children: true }
+    let look = if disabled { ui.Style { opacity: DISABLED_OPACITY, ..shape } } else {
+        ui.Style {
+            bg: if selected { .Some(p.hover) } else { .None }
+            hover_bg: .Some(p.hover)
+            pressed_bg: .Some(p.pressed)
+            focus_for: v.scope_id().child(key)
+            ..shape
+        }
+    }
+    let text = v.style(ui.Style { font: body_font(), color: .Some(p.base.text) })
+    v.row(key, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, align: .Center, style: v.style(look) }) { mut v =>
+        if disabled { v.describe(ui.DISABLED, "") } else {
+            v.on_click(move msg)
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+        if selected {
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, MARK_WIDTH, ROW_HEIGHT), fill: p.base.accent })
+        }
+        v.text("label", label, text)
+    }
+}
+
+/// Whether a list with rows of one height uses this input. Anything else is left for the window.
+fn list_wants(event: ui.InputEvent) -> bool {
+    match event.kind {
+        .Down { button, .. } => button is .Left
+        .Wheel { .. } => true
+        .Key { key, .. } => key is .Up || key is .Down || key is .PageUp || key is .PageDown || key is .Home || key is .End
+        _ => false
+    }
+}
+
+/// Scrolls such a list of `count` rows, or returns the row to pick and scrolls just far enough to show it. `top` is the first row in
+/// view, and `rows` becomes how many whole ones fit.
+fn list_input(event: ui.InputEvent, count: u64, picked: Option<u64>, mut top: u64, mut rows: u64) -> Option<u64> {
+    if count == 0 { return .None }
+    rows = std.num.max(std.f32.floor(event.rect.h / ROW_HEIGHT).to_u64(), 1)
+    let last = count - 1
+    let row: u64 = match event.kind {
+        .Wheel { dy, .. } => {
+            let far = std.num.max(std.f32.ceil(std.f32.abs(dy) / ROW_HEIGHT).to_u64(), 1)
+            top = if dy < 0.0 { top.saturating_sub(far) } else { std.num.min(top + far, count.saturating_sub(rows)) }
+            return .None
+        }
+        .Down { .. } => {
+            let row = top + std.f32.floor(std.f32.max(event.y, 0.0) / ROW_HEIGHT).to_u64()
+            if row > last { return .None }
+            row
+        }
+        .Key { key, .. } => std.num.min(match key {
+            .Up => if picked is .Some(i) { i.saturating_sub(1) } else { 0 }
+            .Down => if picked is .Some(i) { i + 1 } else { 0 }
+            .PageUp => (picked ?? 0).saturating_sub(rows)
+            .PageDown => (picked ?? 0) + rows
+            .End => last
+            _ => 0
+        }, last)
+        _ => return .None
+    }
+    if row < top { top = row }
+    if row >= top + rows { top = row + 1 - rows }
+    .Some(row)
+}

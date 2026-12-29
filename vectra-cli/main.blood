@@ -1,0 +1,287 @@
+/// Use Vectra without its window. `docs/features/cli.md` has the exit codes.
+namespace vectra_cli
+
+const SENT: u8 = 0
+/// There is no response, or the command isn't possible.
+const FAILED: u8 = 1
+const BAD_USAGE: u8 = 2
+/// With `--fail`: the status is 400 or higher.
+const BAD_STATUS: u8 = 3
+/// With `run`: a test failed, a script failed, or a request had no response.
+const RUN_FAILED: u8 = 4
+
+@derive(cli.Command)
+@cli.Command(name: "vectra-cli", about: "Send HTTP requests, from a shell or for an AI agent")
+pub enum Args {
+    @cli.Command(help: "Send a request and print the response body")
+    Send {
+        @cli.Command(positional: true, help: "A cURL command in quotes, a URL, a request file, or - for standard input")
+        request: str,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(value_name: "FILE", help: "Let the request send this file, as it is now. Can be repeated")
+        allow_file: Vec<str>,
+        @cli.Command(value_name: "N", help: "If the answer is an event stream, stop after this many events. Usually 1000")
+        count: Option<u32>,
+        @cli.Command(value_name: "S", help: "If the answer is an event stream, stop after this time and print what arrived. Usually 30")
+        seconds: Option<u32>,
+        @cli.Command(help: "Print the status, headers and body as JSON")
+        json: bool,
+        @cli.Command(help: "Exit with 3 when the status is 400 or higher")
+        fail: bool,
+    },
+    @cli.Command(help: "Turn a cURL command into a request file")
+    FromCurl {
+        @cli.Command(positional: true, help: "A cURL command in quotes, or - for standard input")
+        command: str,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Turn a request into a cURL command, without sending it")
+    ToCurl {
+        @cli.Command(positional: true, help: "A URL, a request file, or - for standard input")
+        request: str,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Turn a request into code for another program, without sending it")
+    ToCode {
+        @cli.Command(positional: true, help: "A URL, a cURL command, a request file, or - for standard input")
+        request: str,
+        @cli.Command(value_name: "LANGUAGE", help: "javascript, python, go, http or curl")
+        language: str,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "List the saved requests and environments of a workspace")
+    List {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Bring Postman collections, Postman environments and OpenAPI descriptions into a workspace")
+    Import {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(positional: true, help: "Files that Postman exported as v2.1, or OpenAPI 3 descriptions as JSON or YAML")
+        files: Vec<str>,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Write a collection or an environment as a Postman v2.1 file, without secret values")
+    Export {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(positional: true, help: "The collection, such as Shop")
+        name: str,
+        @cli.Command(help: "NAME is an environment. Globals are called Globals")
+        environment: bool,
+        @cli.Command(value_name: "FILE", help: "Write to this new file, and not to standard output. A file that is there is never replaced")
+        output: Option<str>,
+    },
+    @cli.Command(help: "Send a saved request, with its environment, folder variables and authorization")
+    SendSaved {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(positional: true, help: "The request, such as Shop/Users/Add")
+        path: str,
+        @cli.Command(value_name: "NAME", help: "Use the variables of this environment")
+        env: Option<str>,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(value_name: "FILE", help: "Let the request send this file, as it is now. Can be repeated")
+        allow_file: Vec<str>,
+        @cli.Command(value_name: "HOST", help: "Send secrets only to this host. Can be repeated")
+        allow_secret_host: Vec<str>,
+        @cli.Command(value_name: "N", help: "If the answer is an event stream, stop after this many events. Usually 1000")
+        count: Option<u32>,
+        @cli.Command(value_name: "S", help: "If the answer is an event stream, stop after this time and print what arrived. Usually 30")
+        seconds: Option<u32>,
+        @cli.Command(help: "Print the status, headers and body as JSON")
+        json: bool,
+        @cli.Command(help: "Exit with 3 when the status is 400 or higher")
+        fail: bool,
+    },
+    @cli.Command(help: "Send every request of a collection or folder in order, and run its tests")
+    Run {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(positional: true, help: "A collection, folder or request, such as Shop/Users")
+        path: str,
+        @cli.Command(value_name: "NAME", help: "Use the variables of this environment")
+        env: Option<str>,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(help: "Run the scripts of these requests. Read scripts from other people first")
+        allow_scripts: bool,
+        @cli.Command(value_name: "FILE", help: "Let the request send this file, as it is now. Can be repeated")
+        allow_file: Vec<str>,
+        @cli.Command(value_name: "HOST", help: "Send secrets only to this host. Can be repeated")
+        allow_secret_host: Vec<str>,
+        @cli.Command(help: "Keep cookies during the run, so that a login works for the requests after it")
+        cookies: bool,
+        @cli.Command(value_name: "FILE", help: "Run once for each row of this CSV or JSON file, with its values as variables")
+        data: Option<str>,
+        @cli.Command(value_name: "N", help: "Repeat the whole run")
+        repeat: Option<u32>,
+        @cli.Command(help: "Stop after the first request that fails")
+        bail: bool,
+        @cli.Command(value_name: "MS", help: "Wait between requests")
+        delay: Option<u32>,
+        @cli.Command(value_name: "FILE", help: "Also write the results as JUnit XML, for CI")
+        junit: Option<str>,
+        @cli.Command(help: "Print the results as JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Call a gRPC method, or list the methods of a server")
+    Grpc {
+        @cli.Command(positional: true, help: "The server, such as https://api.example.com or http://localhost:50051. http has no TLS")
+        url: str,
+        @cli.Command(positional: true, help: "The method, such as shop.v1.Orders/Get. Without it, the methods are listed")
+        method: Option<str>,
+        @cli.Command(value_name: "JSON", help: "The message, a file with @ in front, or - for standard input. An array has all messages of a stream")
+        data: Option<str>,
+        @cli.Command(help: "Print an example of the message, without calling the method")
+        example: bool,
+        @cli.Command(value_name: "NAME=VALUE", help: "Send this metadata. Can be repeated")
+        metadata: Vec<str>,
+        @cli.Command(value_name: "FILE", help: "Read the schema from this .proto file, not from the server")
+        proto: Option<str>,
+        @cli.Command(value_name: "FOLDER", help: "Where the imports of the .proto file start. Usually its own folder")
+        proto_root: Option<str>,
+        @cli.Command(value_name: "FILE", help: "Read the schema from a file that protoc --include_imports --descriptor_set_out wrote")
+        descriptors: Option<str>,
+        @cli.Command(value_name: "MS", help: "How long the call may take. Usually 30000")
+        timeout: Option<u32>,
+        @cli.Command(value_name: "N", help: "Stop after this many messages of a stream. Usually 1000")
+        count: Option<u32>,
+        @cli.Command(help: "Don't check who the server is")
+        insecure: bool,
+        @cli.Command(help: "Print the status, metadata and messages as JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Ask an AI model to work with your API. It uses the same tools as an agent over mcp")
+    Ask {
+        @cli.Command(positional: true, help: "What to do, or - for standard input")
+        question: str,
+        @cli.Command(value_name: "FORMAT", help: "anthropic, or openai for every service with an OpenAI-compatible API")
+        provider: str,
+        @cli.Command(value_name: "NAME", help: "The model's name, as the provider writes it")
+        model: str,
+        @cli.Command(value_name: "URL", help: "The provider's address, such as http://localhost:11434/v1")
+        url: Option<str>,
+        @cli.Command(value_name: "NAME", help: "The environment variable that has the key")
+        key_env: Option<str>,
+        @cli.Command(value_name: "FOLDER", help: "Let the model list and use the saved requests in this workspace")
+        workspace: Option<str>,
+        @cli.Command(help: "Let the model send requests. Without it, it can only read and convert")
+        allow_send: bool,
+        @cli.Command(value_name: "HOST", help: "Limit sending to this host. Can be repeated")
+        allow_host: Vec<str>,
+        @cli.Command(value_name: "HOST", help: "Let your secrets go to this host, and to those of --allow-host. Without one, they stay here")
+        allow_secret_host: Vec<str>,
+        @cli.Command(help: "Run the scripts of your saved requests when the model uses run")
+        allow_scripts: bool,
+    },
+    @cli.Command(help: "Serve these commands to an AI agent over standard input and output")
+    Mcp {
+        @cli.Command(help: "Let the agent send requests. Without it, it can only read and convert")
+        allow_send: bool,
+        @cli.Command(value_name: "HOST", help: "Limit sending to this host. Can be repeated")
+        allow_host: Vec<str>,
+        @cli.Command(value_name: "HOST", help: "Let your secrets go to this host, and to those of --allow-host. Without one, they stay here")
+        allow_secret_host: Vec<str>,
+        @cli.Command(value_name: "FOLDER", help: "Let the agent list and use the saved requests in this workspace")
+        workspace: Option<str>,
+        @cli.Command(help: "Run the scripts of your saved requests when the agent uses run")
+        allow_scripts: bool,
+    },
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
+        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.oauth.Tokens.InMemory, vectra.Secrets.Files, vectra.Collections.Files } { provide { vectra.oauth.Transport.SignedIn } {
+            let args = try { cli.parse<Args>(std.os.args())? } catch {
+                cli.Usage { kind, message, .. } => {
+                    if kind is .Error { .. } {
+                        std.sys.Stdio.eprintln(message)
+                        return BAD_USAGE
+                    }
+                    print(message)
+                    return SENT
+                }
+            }
+            match args {
+                .List { workspace, json } => {
+                    let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.List { workspace: loaded }, vectra.SendPolicy {}, json, false)
+                }
+                .Export { workspace, name, environment, output } => export_file(workspace, name, environment, output)
+                .Import { workspace, files, json } => import_files(workspace, files, json)
+                .SendSaved { workspace, path, env, var, allow_file, allow_secret_host, count, seconds, json, fail } => {
+                    let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let files = allowed_files(allow_file, workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.SendSaved { workspace: loaded, path: path.clone(), environment: env.clone(), variables }, vectra.SendPolicy { allowed: true, files, secret_hosts: hosts_for_secrets(allow_secret_host), streams: stream_limit(count, seconds) }, json, fail)
+                }
+                .Run { workspace, path, env, var, allow_scripts, allow_file, allow_secret_host, cookies, data, repeat, bail, delay, junit, json } => {
+                    let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let files = allowed_files(allow_file, workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let rows = read_rows(data) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    // A run of nothing would look like a success.
+                    if repeat == .Some(0) { return refuse("--repeat needs a number above zero", json) }
+                    let options = vectra.RunOptions { iterations: repeat, data: rows, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
+                    let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
+                    run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off }, files, secret_hosts: hosts_for_secrets(allow_secret_host) }, junit, json)
+                }
+                .Grpc { url, method, data, example, metadata, proto, proto_root, descriptors, timeout, count, insecure, json } => {
+                    let server = vectra.agent.grpc_server(url, metadata, timeout ?? 30_000, insecure) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let from: SchemaSource = if descriptors is .Some(file) { .Descriptors { file: file.clone() } } else if proto is .Some(file) { .Proto { file: file.clone(), root: proto_root.clone() } } else { .Server }
+                    grpc(server, from, method ?? "", data, example, std.num.max(count ?? 1_000, 1).to_u64(), json) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                }
+                .Ask { question, provider, model, url, key_env, workspace, allow_send, allow_host, allow_secret_host, allow_scripts } => {
+                    let policy = vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, secret_hosts: .Named { hosts: allow_secret_host.clone() }, scripts: trust_from(allow_scripts) }
+                    let from = provider_from(provider, model, url, key_env) catch { vectra.agent.Refused { message } => return refuse(message, false) }
+                    // A question isn't a file name, so only `-` is special.
+                    let asked = if question == "-" { read_source(question) catch { vectra.agent.Refused { message } => return refuse(message, false) } } else { question.clone() }
+                    ask(from, asked, vectra.agent.Toolbox.new(policy, workspace))
+                }
+                .Mcp { allow_send, allow_host, allow_secret_host, workspace, allow_scripts } =>
+                    serve(vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, secret_hosts: .Named { hosts: allow_secret_host.clone() }, scripts: trust_from(allow_scripts) }, workspace)
+                .Send { request, var, allow_file, count, seconds, json, fail } => {
+                    let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let text = read_source(request) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    // The user picked the files in a command that they typed. One from a file or from standard input can be from anybody.
+                    let named = [f.clone() for f in allow_file]
+                    named.append_cloned(vectra.files_in_curl(request))
+                    let files = allowed_files(named, ".") catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.Send { request: text, variables }, vectra.SendPolicy { allowed: true, files, secret_hosts: .AsWritten, streams: stream_limit(count, seconds) }, json, fail)
+                }
+                .FromCurl { command, json } => {
+                    let text = read_source(command) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.FromCurl { command: text }, vectra.SendPolicy {}, json, false)
+                }
+                .ToCode { request, language, var, json } => {
+                    let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let text = read_source(request) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.ToCode { request: text, variables, language: language.lower() }, vectra.SendPolicy {}, json, false)
+                }
+                .ToCurl { request, var, json } => {
+                    let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let text = read_source(request) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.ToCurl { request: text, variables }, vectra.SendPolicy {}, json, false)
+                }
+            }
+        } }
+    }
+}
+
+/// Somebody typed this command, or wrote it down for CI, with the workspace that it names. So the hosts in there get their secrets, unless the
+/// command names the hosts itself.
+fn hosts_for_secrets(named: [str]) -> vectra.SecretHosts { if named.len() == 0 { .AsWritten } else { .Named { hosts: named.to_vec() } } }

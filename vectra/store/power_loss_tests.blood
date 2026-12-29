@@ -1,0 +1,109 @@
+/// Saves on a simulated disk that fills up or loses power.
+namespace vectra.store
+
+priv fn example(url: str) -> vectra.SavedCollection {
+    vectra.SavedCollection {
+        collection: vectra.Folder {
+            name: "Shop"
+            variables: [vectra.Variable { name: "token", value: url.clone(), secret: true }]
+            items: [.Request(vectra.SavedRequest { name: "Get", url: url.clone() })]
+        }
+    }
+}
+
+priv fn save_over(old: str, new: str) needs { std.sys.Fs } fails { vectra.StoreError } {
+    provide { vectra.Secrets.Files, vectra.Collections.Files } {
+        let saved = example(old)
+        if !new.is_empty() {
+            saved = vectra.Collections.load("/work")?.collections[0].clone()
+            saved.collection = example(new).collection
+        }
+        vectra.Collections.save_collection("/work", mut saved)?
+    }
+}
+
+/// Replaces a saved collection while the power fails.
+priv layer Replacing: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.create_dir("/work")?
+        save_over("https://old.test", "") catch { e => fail std.sys.io(.Invalid, e.path) }
+    }
+    fn run() fails { std.sys.IoError } {
+        save_over("https://old.test", "https://new.test") catch { e => fail std.sys.io(.Invalid, e.path) }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        provide { vectra.Secrets.Files, vectra.Collections.Files } {
+            let loaded = vectra.Collections.load("/work") catch { e => fail std.sys.io(.Invalid, e.path) }
+            if !loaded.problems.is_empty() || loaded.collections.len() != 1 { return false }
+            let found = loaded.collections[0].collection.clone()
+            let olds = example("https://old.test").collection
+            let news = example("https://new.test").collection
+            (found.items == olds.items || found.items == news.items)
+                && (found.variables == olds.variables || found.variables == news.variables)
+        }
+    }
+}
+
+test "a power loss at any step leaves each file old or new" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Replacing } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline() && sweep.edges() > 0
+        assert sweep.first_bad() == (0, false)
+        assert sweep.passed()
+    }
+}
+
+/// Renames a saved collection, which moves all of its files, while the power fails.
+priv layer Renaming: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.create_dir("/work")?
+        save_over("https://old.test", "") catch { e => fail std.sys.io(.Invalid, e.path) }
+    }
+    fn run() fails { std.sys.IoError } {
+        provide { vectra.Secrets.Files, vectra.Collections.Files } {
+            let found = vectra.Collections.load("/work") catch { e => fail std.sys.io(.Invalid, e.path) }
+            let saved = found.collections[0].clone()
+            saved.collection.name = "Store"
+            vectra.Collections.save_collection("/work", mut saved) catch { e => fail std.sys.io(.Invalid, e.path) }
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        provide { vectra.Secrets.Files, vectra.Collections.Files } {
+            let loaded = vectra.Collections.load("/work") catch { e => fail std.sys.io(.Invalid, e.path) }
+            let before = example("https://old.test").collection
+            let after = before.clone()
+            after.name = "Store"
+            loaded.collections.any({ c => c.collection == before || c.collection == after })
+        }
+    }
+}
+
+test "a power loss during a rename leaves the whole collection under its old or new name" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Renaming } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline() && sweep.edges() > 0
+        assert sweep.first_bad() == (0, false)
+        assert sweep.passed()
+    }
+}
+
+test "a full disk leaves the old files, and the same save works once there is space" {
+    provide { std.sim.SimDisk, std.sys.SimFs, vectra.Secrets.Files, vectra.Collections.Files } {
+        std.sys.Fs.create_dir("/work")?
+        let saved = example("https://old.test")
+        vectra.Collections.save_collection("/work", mut saved)?
+        saved.collection.items = [
+            .Request(vectra.SavedRequest { name: "Get", url: "https://new.test" })
+            .Request(vectra.SavedRequest { name: "Large", description: "x".repeat(5000) })
+        ]
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 3000 })
+        let error = (try vectra.Collections.save_collection("/work", mut saved)).err()
+        assert error is .Some(vectra.StoreError { path: "collections/Shop/Large.toml", reason: .Refused { .. } })
+        let loaded = vectra.Collections.load("/work")?
+        assert loaded.problems.is_empty() && loaded.collections[0].collection.items.len() == 1
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        saved.collection.description = "Changed in between"
+        vectra.Collections.save_collection("/work", mut saved)?
+        assert vectra.Collections.load("/work")?.collections[0].collection == saved.collection
+    }
+}

@@ -1,0 +1,145 @@
+namespace vectra
+
+priv fn events_in(pieces: [str]) -> Vec<(str, str, str)> {
+    let r = EventReader {}
+    let out: Vec<(str, str, str)> = []
+    for p in pieces { for e in (r.read(std.bytes.of_str(p))) { out.push((e.kind.clone(), e.id.clone(), e.data.clone())) } }
+    out
+}
+
+test "events have a type, an id and data, and only an empty line ends them" {
+    assert events_in(["data: a\n\n"]) == [("message", "", "a")]
+    assert events_in(["event: tick\nid: 7\ndata: a\ndata: b\n\n"]) == [("tick", "7", "a\nb")]
+    // The id stays for later events, and the type doesn't.
+    assert events_in(["event: x\nid: 1\ndata: a\n\ndata: b\n\nid\ndata: c\n\n"]) == [("x", "1", "a"), ("message", "1", "b"), ("message", "", "c")]
+    assert events_in(["data: never ended"]).is_empty() && events_in(["data: never ended\n"]).is_empty()
+}
+
+test "the examples and special cases of the standard are read as it says" {
+    assert events_in(["data: YHOO\ndata: +2\ndata: 10\n\n"]) == [("message", "", "YHOO\n+2\n10")]
+    assert events_in([": test stream\n\ndata: first event\nid: 1\n\ndata:second event\nid\n\ndata:  third event\n\n"]) == [("message", "1", "first event"), ("message", "", "second event"), ("message", "", " third event")]
+    assert events_in(["data\n\ndata\ndata\n\ndata:"]) == [("message", "", ""), ("message", "", "\n")]
+    assert events_in(["data:test\n\ndata: test\n\n"]) == [("message", "", "test"), ("message", "", "test")]
+    // Without data there is no event, and its type is forgotten.
+    assert events_in(["event: x\n\ndata: a\n\n"]) == [("message", "", "a")]
+    assert events_in(["id: 1\n\ndata: a\n\n"]) == [("message", "1", "a")]
+    assert events_in(["id: 1\ndata: a\n\nid: 2\0\ndata: b\n\n"]) == [("message", "1", "a"), ("message", "1", "b")]
+    assert events_in(["Data: a\n data: b\nretry: 10\nother: c\ndata: d\n\n"]) == [("message", "", "d")]
+    // Only one mark at the start is left out.
+    assert events_in(["\u{FEFF}data: a\n\n\u{FEFF}data: b\n\ndata: c\n\n"]) == [("message", "", "a"), ("message", "", "c")]
+    let r = EventReader {}
+    assert (r.read([100, 97, 116, 97, 58, 0xFF, 10, 10]))[0].data == "\u{FFFD}"
+}
+
+test "lines can end with a return, a line feed or both, also in one stream" {
+    for end in ["\n", "\r", "\r\n"] { assert events_in(["id: 1${end}data: a${end}data: b${end}${end}data: c${end}${end}"]) == [("message", "1", "a\nb"), ("message", "1", "c")] }
+    assert events_in(["data: a\r\ndata: b\rdata: c\n\r\n"]) == [("message", "", "a\nb\nc")]
+    // The empty line is complete at its return. The line feed after it is not another one.
+    assert events_in(["data: a\r\n\r", "\ndata: b\r\n\r\n"]) == [("message", "", "a"), ("message", "", "b")]
+}
+
+test "a stream that is cut anywhere gives the same events" {
+    let ends = ["\n", "\r", "\r\n"]
+    let words = ["data: ", "data:é\u{1F600}", "event: tick", "id: 5", ": note", "", "", "data", "\u{FEFF}data: x", "id: \0"]
+    verify.property(seed: 101, trials: 400) { mut t =>
+        let text = ""
+        for _ in 0..t.pick(30) { text.push("${words[t.pick(words.len())]}${ends[t.pick(3)]}") }
+        let bytes = std.bytes.of_str(text)
+        let whole = EventReader {}
+        let expected = whole.read(bytes)
+        let cut = EventReader {}
+        let got: Vec<ServerEvent> = []
+        let at: u64 = 0
+        while at < bytes.len() {
+            let to = std.num.min(at + 1 + t.pick(6), bytes.len())
+            got.append_cloned(cut.read(bytes[at..to]))
+            at = to
+        }
+        // What a reader sees is also the same after writing the events again.
+        let again = EventReader {}
+        let written = again.read(std.bytes.of_str(event_text(expected)))
+        got == expected && [(e.kind.clone(), e.id.clone(), e.data.clone()) for e in written] == [(e.kind.clone(), e.id.clone(), e.data.clone()) for e in expected]
+    }
+}
+
+test "an event that never ends is refused before it fills the memory" {
+    let r = EventReader {}
+    let piece = Vec.filled<u8>(1_048_576, 'a')
+    let refused = false
+    for _ in 0..17 { if r.read(piece).is_empty() && r.too_large { refused = true; break } }
+    assert refused
+    // Also when it has many short lines.
+    let lines = EventReader {}
+    let many = std.bytes.of_str("data: aaaaaaaaa\n".repeat(65_536))
+    refused = false
+    for _ in 0..40 { if lines.read(many).is_empty() && lines.too_large { refused = true; break } }
+    assert refused
+}
+
+test "a long id is refused, because every later event would have it too" {
+    let r = EventReader {}
+    assert r.read(std.bytes.of_str("id: ${"i".repeat(1_024)}\ndata: a\n\n")).len() == 1 && !r.too_large
+    assert r.read(std.bytes.of_str("data: b\n\nid: ${"i".repeat(1_025)}\ndata: c\n\ndata: d\n\n")).len() == 1 && r.too_large
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        TransportControl.respond_in_pieces(stream_head(), [std.bytes.of_str("data: a\n\nid: ${"i".repeat(2_000)}\ndata: b\n\n")], .Open)
+        let w = watch_all(StreamLimit {})
+        assert w.seen == ["began 200", "a"] && ended_with(w) is .Some(.Failed { .. }) && w.result is .Ok(f) && f.response.broke_off.is_some()
+    }
+}
+
+test "the response's type decides about a stream" {
+    assert is_event_stream([Header { name: "content-type", value: "Text/Event-Stream; charset=utf-8" }])
+    assert !is_event_stream([Header { name: "Content-Type", value: "text/event-stream-x" }]) && !is_event_stream([])
+}
+
+priv fn stream_head() -> Response { Response { status: 200, headers: [Header { name: "Content-Type", value: "text/event-stream" }] } }
+
+priv struct Watched { result: Result<Followed, SendError>, seen: Vec<str> }
+
+priv fn watch_all(limit: StreamLimit) -> Watched needs { Transport } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let seen: Vec<str> = []
+    let result = try follow_events(Request { url: "http://a.test/" }, limit, cancel) { news =>
+        match news { .Began { status, .. } => seen.push("began ${status}"), .Arrived { event } => seen.push(event.data.clone()), .Quiet => () }
+        .More
+    }
+    Watched { result, seen }
+}
+
+priv fn ended_with(w: Watched) -> Option<StreamEnd> { if w.result is .Ok(f) { f.end.clone() } else { .None } }
+
+priv fn kept_body(w: Watched) -> str { if w.result is .Ok(f) { std.text.from_utf8_lossy(f.response.body) } else { "failed" } }
+
+test "a stream stops at a number of events, at a time, at its end or at an error, and keeps what arrived" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let pieces: Vec<Vec<u8>> = [std.bytes.of_str("data: a\n\ndata: b\n\nda"), std.bytes.of_str("ta: c\n\ndata: half")]
+        TransportControl.respond_in_pieces(stream_head(), pieces, .Done)
+        let w = watch_all(StreamLimit {})
+        assert w.seen == ["began 200", "a", "b", "c"] && ended_with(w) == .Some(.ByServer) && kept_body(w) == "data: a\n\ndata: b\n\ndata: c\n\n"
+
+        TransportControl.respond_in_pieces(stream_head(), pieces, .Open)
+        w = watch_all(StreamLimit { events: .Some(2) })
+        assert w.seen == ["began 200", "a", "b"] && ended_with(w) == .Some(.AtCount { events: 2 }) && kept_body(w) == "data: a\n\ndata: b\n\n"
+
+        for (error, end) in [(SendError.TimedOut { phase: .Download }, StreamEnd.AtTime), (SendError.ConnectionFailed { message: "gone" }, StreamEnd.Failed { error: .ConnectionFailed { message: "gone" } })] {
+            TransportControl.respond_in_pieces(stream_head(), pieces, .Fails { error: error.clone() })
+            w = watch_all(StreamLimit {})
+            assert ended_with(w) == .Some(end.clone()) && kept_body(w) == "data: a\n\ndata: b\n\ndata: c\n\n"
+        }
+        TransportControl.respond_in_pieces(stream_head(), pieces, .Done)
+        w = watch_all(StreamLimit { keep: 20 })
+        assert w.seen.len() == 4 && kept_body(w) == "data: a\n\ndata: b\n\n" && w.result is .Ok(f) && f.left_out
+    }
+}
+
+test "any other response is the same as without watching" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let answer = Response { status: 201, headers: [Header { name: "Content-Type", value: "text/plain" }], body: std.bytes.of_str("data: a\n\n") }
+        TransportControl.respond(answer)
+        let w = watch_all(StreamLimit { events: .Some(1) })
+        assert w.seen.is_empty() && w.result is .Ok(f) && f.end.is_none() && f.response == answer
+        TransportControl.fail_with(.BodyTooLarge { limit: 5 })
+        assert watch_all(StreamLimit {}).result == .Err(.BodyTooLarge { limit: 5 })
+    }
+}

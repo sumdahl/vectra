@@ -1,0 +1,70 @@
+# Collections and environments in the window
+
+Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
+
+## What it does
+
+- **Open a folder** loads a workspace, or makes one. Vectra opens it again at the next start.
+- The tree shows collections, folders and requests. Click a request to open it in a tab. A request that is already open is shown, not opened twice.
+- "..." or a right click shows a row's actions: add a request or folder, rename, delete. Deleting asks first and says how many requests go.
+- The search field shows what matches by name, method or URL. The request of the active tab is marked.
+- **Duplicate** copies a request, folder or collection beside itself. **Move** puts one in another folder or collection. Between collections, the new
+  place is saved before the old one, so a failure leaves two copies and never none.
+- **Ctrl+S** saves the tab. A request that was never saved asks for a name and a folder. "•" on a tab means unsaved changes, and closing such a tab asks first.
+- **Import** reads a Postman collection (v2.1), environment or globals, saves it, and lists what was left out.
+- The menu beside the tabs picks the environment. A request uses its variables, those of the folders around it, and their auth.
+- **Environments** in the rail lists the environments. A new or existing one opens as a table of variables, with a name, a value, "Secret" and a description.
+- **Variables**, in a folder's or collection's actions, opens the same table and the authorization for requests that inherit it.
+- Secret values are masked until "Show secret values", and are kept in a private file that Git ignores.
+- Closing a changed table, or quitting with unsaved changes, asks first. Quitting waits for saves that are running. Quit again to stop waiting.
+  If an import left something out meanwhile, or something failed, the window stays open and says so.
+- **Closing without saving** goes back to what the disk holds. A save that is still running when a newer change is given up isn't undone.
+- While a workspace opens, nothing in the sidebar can be changed.
+- The disk is used on its own thread, so the window doesn't wait. A problem appears under the tabs, and the tab keeps its changes.
+
+## Test it by hand
+
+Start with an empty folder. Run `cd testserver && go run .` in another terminal. `HTTP` is the `http` address that it prints.
+
+| Step | Passes when |
+|---|---|
+| 1. Open a folder, make a collection "Shop", and add a request to it | Both appear in the tree, and as files in the folder |
+| 2. Type `HTTP/get` in the request and press Ctrl+S | "•" becomes "×", and the file has the URL |
+| 3. Press Ctrl+T, type `HTTP/ip`, press Ctrl+S and pick "Shop" | It appears under "Shop" |
+| 4. Change a request and press Ctrl+W | It asks. Cancel keeps the tab and the change |
+| 5. Import a collection exported from Postman | Its folders and requests appear. Anything unsupported is listed |
+| 6. Import a Postman environment, pick it, and send a request that uses `{{a variable}}` from it | The value is used |
+| 7. Pick "No environment" and send it again | Nothing is sent, and the missing variable is named |
+| 8. Open a request, change its file in another editor, then change it in Vectra and press Ctrl+S | A problem is shown, and the other change is still in the file |
+| 9. Delete a folder | It asks, and says how many requests it holds |
+| 10. Close Vectra and start it again | The same workspace is open |
+| 11. Under Environments, make "Local" with `host` set to the server's address, and save | It appears in the list and in the menu beside the tabs |
+| 12. Pick it, and send `{{host}}/get` | `200 OK` |
+| 13. Add a variable `token`, tick Secret, save, and run `grep -r` for its value in the workspace folder | Only a file in `.vectra` has it, and `git status` doesn't list that file |
+| 14. In "Shop", open Variables, choose Bearer token, write `{{token}}`, save, and send `{{host}}/bearer` from a request that inherits | `200 OK` |
+| 15. Change a variable and close the window without saving | It asks. Cancel keeps the change |
+| 16. Search for a part of a URL | Only what matches and its folders are shown. Escape clears it |
+| 17. Move a request to another collection, then look in both folders on the disk | The file is only in the new one, and its tab still works |
+| 18. Import a large collection and press Ctrl+Q at once | Vectra closes when it is saved. After a restart the collection is there |
+| 19. Import a collection that uses Hawk auth and press Ctrl+Q at once | The window stays open and says what was left out. Ctrl+Q then closes it |
+| 20. Save a request, change it again, and close the tab without saving | Opened again, it is as it was saved |
+
+## Known problems
+
+- Only unsaved tabs are opened again, and only [after a crash](keep-work.md).
+- Nothing shows which value of a variable wins.
+- Making a saved value secret doesn't remove it from Git's history.
+- An environment can't be saved while another save is running. Vectra says so, and keeps the changes.
+- A save that fails after Vectra was told to stop waiting isn't reported.
+- When a save fails after it wrote some of its files, quitting asks until a save succeeds, also when the change was taken back.
+- Folders are typed as a path, because Blood has no file dialog on Linux.
+- Deleting has no Undo, and nothing can be dragged.
+- **A password or token typed in a collection's Authorization goes into a file that Git sees.** The screen says so. Use a secret variable.
+- After a change by another program, opening the workspace again shows its version. There is no comparison yet.
+- The sidebar is hidden in a window narrower than 900 points.
+- After another workspace is opened, tabs of the old one stay open as requests that were never saved.
+- The tree draws every open row. Collections with more than about 1,000 visible requests haven't been measured.
+
+## Where it lives
+
+`vectra-app/library/`: `tree` (the data), `library` (the state), `actions` (what clicks do), `keeper` (the disk thread), `settings` (variables and auth) and the views.

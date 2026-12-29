@@ -1,0 +1,181 @@
+namespace vectra_app
+
+priv fn header(name: str, value: str) -> vectra.Header { vectra.Header { name: name.clone(), value: value.clone() } }
+
+test "cookies are read with their attributes, also strange ones" {
+    let found = cookies_in([
+        header("Set-Cookie", "id=a=b; Path=/; HttpOnly"), header("Content-Type", "text/plain"), header("set-cookie", " theme = dark ;; Secure ")
+        header("Set-Cookie", "alone"), header("Set-Cookie", "")
+    ])
+    assert found == [
+        Cookie { name: "id", value: "a=b", attributes: ["Path=/", "HttpOnly"] }, Cookie { name: "theme", value: "dark", attributes: ["Secure"] }
+        Cookie { name: "alone", value: "", attributes: [] }, Cookie { name: "", value: "", attributes: [] }
+    ]
+    assert cookies_text(found[0..2]) == "id = a=b\n    Path=/\n    HttpOnly\ntheme = dark\n    Secure"
+}
+
+test "the suggested name comes from the server, the URL or the type" {
+    let json = header("Content-Type", "application/json; charset=utf-8")
+    for (disposition, url, name) in [
+        ("attachment; filename=\"a; b.csv\"", "http://a.test/x", "a; b.csv"), ("attachment; filename=plain.txt ; x=1", "http://a.test/x", "plain.txt")
+        ("attachment; filename=\"old.txt\"; filename*=UTF-8''n%C3%A9w.txt", "http://a.test/x", "néw.txt"), ("inline", "http://a.test/items/7?q=a/b#c/d", "7.json")
+        ("", "http://a.test/a%20b.png", "a b.png"), ("", "http://a.test", "response.json"), ("", "http://a.test/", "response.json"), ("", "a.test/v1.0", "v1.0")
+    ] { assert suggested_name([json.clone(), header("Content-Disposition", disposition)], url) == name }
+}
+
+test "no name can leave the chosen folder, and no two names share a file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let folder = "${root}/chosen"
+        std.sys.Fs.make_dir_all(folder)?
+        let names = [
+            "../out.txt", "../../../../etc/passwd", "/etc/passwd", "..\\out.txt", "C:\\x.txt", "..", ".", "", ".bashrc", "CON", "a\0b.txt", "a\nb.txt"
+            "a\u{202e}txt.exe", "~/x", std.text.repeat("long", 200), "x.${std.text.repeat("e", 300)}"
+        ]
+        for name in names {
+            let direct = save_file(folder, name, std.bytes.of_str(name))?
+            assert std.path.parent(direct)? == folder && std.sys.Fs.read(direct)? == std.bytes.of_str(name)
+            let sent = suggested_name([header("Content-Disposition", "attachment; filename=\"${name.replace("\\", "\\\\")}\"")], "http://a.test/${name}")
+            assert !sent.contains("/") && !sent.contains("\\") && !sent.starts_with(".") && !sent.is_empty()
+            let _ = save_file(folder, sent, b"")?
+        }
+        assert [e.name.clone() for e in std.sys.Fs.list(root)?] == ["chosen"]
+        assert std.sys.Fs.list(folder)?.len() == names.len() * 2
+    }
+}
+
+/// Windows lets only administrators make a link.
+@target(os: "linux", os: "macos")
+test "saving never writes through a link" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let folder = "${root}/chosen"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write("${folder}/report.json", b"first".to_vec())?
+        std.sys.Fs.symlink("${root}/target", "${folder}/report 2.json")?
+        assert save_file(folder, "report.json", b"second")? == "${folder}/report 3.json"
+        assert std.sys.Fs.read("${folder}/report.json")? == b"first" && !std.sys.Fs.exists("${root}/target")?
+    }
+}
+
+test "a folder that can't be used is explained" {
+    provide { std.sys.Host } {
+        assert (try save_file("Downloads", "a", b"")) is .Err(.NotAFullPath)
+        assert (try save_file("/no/such/folder", "a", b"")) is .Err(.NoFolder { .. })
+    }
+}
+
+// Windows has no read-only folders in this sense.
+@target(os: "linux", os: "macos")
+test "a folder that refuses new files is explained" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let locked = "${dir.path()}/locked"
+        std.sys.Fs.create_dir_mode(locked, 0o555)?
+        assert (try save_file(locked, "a", b"")) is .Err(.Refused { .. })
+    }
+}
+
+/// Sends a request that gets `response`, and waits until its body is shown. The test gives the rest.
+priv fn shown_response(mut d: Driver, response: vectra.Response, url: str) needs {
+    Sender, Keeper, vectra_app.viewer.Preparer, vectra.TransportControl, std.sys.Clock, std.tasks.Tasks,
+} {
+    vectra.TransportControl.respond(response)
+    send_to(mut d, url)
+    settle_response(mut d)
+}
+
+/// Looks for results until nothing is running.
+priv fn settle_response(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..20_000 {
+        tell(mut d, .Look)
+        if !d.state.tabs.is_waiting() { break }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+    assert !d.state.tabs.is_waiting()
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+}
+
+test "a response is looked at, searched, copied and saved with the keyboard alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        scope {
+            let worker = fork { SendWorkers.work() }
+            let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+            defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let d = open_driver()
+            d.state.save_folder = dir.path().clone()
+            let headers: Vec<vectra.Header> = [header("Content-Type", "text/plain"), header("Set-Cookie", "id=1; Path=/"), header("X-A", "b")]
+            shown_response(mut d, vectra.Response { status: 200, headers, body: b"find me, FIND me".to_vec() }, "http://a.test/notes.txt")
+
+            let cmd = ui.Mods { cmd: true }
+            press(mut d, .Char { ch: 'f' }, cmd)
+            give(mut d, .Focus { id: search_field(d.state.tabs.current()) })
+            give(mut d, .Commit { text: "find" })
+            assert d.state.tabs.current().viewer.search.status("") == "1 of 2"
+            press(mut d, .Enter, ui.Mods {})
+            assert d.state.tabs.current().viewer.pane.selection() == (9, 13)
+            press(mut d, .Escape, ui.Mods {})
+
+            // Tab reaches every control of the response, and Enter or Space uses it.
+            let reached: Vec<ui.Id> = []
+            for _ in 0..80 {
+                press(mut d, .Tab, ui.Mods {})
+                let id = d.scene.focused()
+                if !reached.contains(id) { reached.push(id) }
+            }
+            let summary = response_id(d.state.tabs.current()).child("about").child("summary")
+            let controls = [
+                summary.child("parts").child("tabs").child("items").index(1).child("tab"), summary.child("parts").child("tabs").child("items").index(2).child("tab")
+                summary.child("time").child("button"), summary.child("size").child("button"), summary.child("copy"), summary.child("save")
+            ]
+            for control in controls { assert reached.contains(control) }
+            for (control, part) in [(controls[0], ResponsePart.Cookies), (controls[1], .Headers)] {
+                give(mut d, .Focus { id: control })
+                press(mut d, .Enter, ui.Mods {})
+                assert d.state.tabs.current().response.part == part
+            }
+            assert d.state.tabs.current().response.cookies.raw.text == "id = 1\n    Path=/"
+            give(mut d, .Focus { id: controls[2] })
+            press(mut d, .Enter, ui.Mods {})
+            assert d.state.tabs.current().response.detail == .Time
+            give(mut d, .Focus { id: controls[4] })
+            press(mut d, .Enter, ui.Mods {})
+            let copied = ""
+            assert d.state.tabs.serve_clipboard_with({ => .None }, { text => { copied = text.clone(); true } })
+            assert copied == "HTTP/1.1 200 OK\nContent-Type: text/plain\nSet-Cookie: id=1; Path=/\nX-A: b\n\nfind me, FIND me"
+
+            give(mut d, .Focus { id: controls[5] })
+            press(mut d, .Enter, ui.Mods {})
+            give(mut d, .Focus { id: save_name_field(d.state.tabs.current()) })
+            press(mut d, .Enter, ui.Mods {})
+            settle_response(mut d)
+            assert d.state.tabs.current().response.save.state is .Saved { path } && path == std.path.join(dir.path(), "notes.txt")
+            assert std.sys.Fs.read("${dir.path()}/notes.txt")? == b"find me, FIND me"
+            press(mut d, .Escape, ui.Mods {})
+            assert !d.state.tabs.current().response.save.open
+        }
+    }
+}
+
+test "the summary explains the time and the size" {
+    let timings = vectra.Timings { dns: std.time.millis(1), connect: std.time.millis(2), tls: std.time.millis(30), wait: std.time.millis(100), download: std.time.millis(9) }
+    assert time_details(timings) == "DNS: 1 ms\nConnect: 2 ms\nTLS: 30 ms\nWait: 100 ms\nDownload: 9 ms"
+    let response = completed(vectra.Response { status: 200, body: b"12345".to_vec(), timings, head_size: 120, received: 3 })
+    assert response.time == std.time.millis(142) && size_details(response) == "Headers: 120 B\nBody: 5 B\nReceived, compressed: 3 B"
+}
+
+test "a new response closes the save form and keeps the open part" {
+    let r = ResponseView { part: .Headers, save: SaveForm { open: true } }
+    r.show(completed(vectra.Response { status: 200, headers: [header("A", "1")] }), "http://a.test/")
+    assert r.part == .Headers && !r.save.open && r.headers.raw.text == "A: 1" && r.name == "response"
+}

@@ -1,0 +1,141 @@
+namespace vectra.grpc
+
+priv fn answer_with(status: str, message: str, messages: [Vec<u8>]) -> vectra.Response {
+    let body: Vec<u8> = []
+    for m in messages {
+        let head: Vec<u8> = [0, 0, 0, 0, m.len().to_u8()]
+        body.append_cloned(head)
+        body.append_cloned(m)
+    }
+    vectra.Response { status: 200, headers: [header("Content-Type", "application/grpc+proto")], trailers: [header("grpc-status", status), header("grpc-message", message)], body }
+}
+
+test "a call has gRPC's headers and framing, and its answer is taken apart" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        vectra.TransportControl.respond(answer_with("5", "no %C3%A9 100%", [[1, 2], []]))
+        let server = Server { url: "https://a.test/", metadata: [header("X-Key", "k")], timeout: std.time.millis(1500) }
+        let answer = Call { server: server.clone(), path: "a.B/C", messages: [[7], [8, 9]] }.send(cancel)?
+        assert answer.status == 5 && answer.message == "no \u{e9} 100%" && answer.messages == [[1, 2], []]
+        let sent = vectra.TransportControl.sent()[0].clone()
+        assert sent.url == "https://a.test/a.B/C" && sent.method == "POST" && sent.plain_http2 && !sent.cookies && !sent.follow_redirects
+        assert sent.body == [0, 0, 0, 0, 1, 7, 0, 0, 0, 0, 2, 8, 9]
+        assert value_of(sent.headers, "grpc-timeout") == .Some("1500m") && value_of(sent.headers, "te") == .Some("trailers") && value_of(sent.headers, "x-key") == .Some("k")
+        server.metadata = [header("Grpc-Timeout", "1S")]
+        assert (try Call { server, path: "a.B/C", messages: [] }.send(cancel)) is .Err(.Reserved { .. })
+    }
+}
+
+test "answers that aren't gRPC, end early or are compressed are errors" {
+    let page = vectra.Response { status: 502, headers: [header("content-type", "text/html")] }
+    assert (try read_status(page)) is .Err(.NotGrpc { status: 502 })
+    let cut = answer_with("0", "", [[1]])
+    cut.trailers = []
+    assert (try read_status(cut)) is .Err(.Broken { .. })
+    let bad: Vec<Vec<u8>> = [[1, 0, 0, 0, 0], [0, 0, 0, 0, 1], [0, 0], [0, 255, 255, 255, 255, 1]]
+    for body in bad {
+        let reader = MessageReader { largest: 1000 }
+        assert reader.read(body).is_empty() && (try reader.finish()) is .Err(.Broken { .. })
+    }
+    // A server that fails at once has everything in the headers.
+    let early = vectra.Response { status: 200, headers: [header("grpc-status", "16"), header("grpc-message", "who?")] }
+    assert read_status(early)?.message == "who?" && status_name(16) == "UNAUTHENTICATED" && status_name(99) == "STATUS_99"
+}
+
+test "messages that are cut anywhere are read one by one, and a mistake doesn't take away the ones before it" {
+    let body: [u8] = [0, 0, 0, 0, 2, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 9]
+    verify.property(seed: 73, trials: 200) { mut t =>
+        let reader = MessageReader { largest: 2 }
+        let got: Vec<Vec<u8>> = []
+        let at: u64 = 0
+        while at < body.len() {
+            let to = std.num.min(at + 1 + t.pick(7), body.len())
+            got.append_cloned(reader.read(body[at..to]))
+            at = to
+        }
+        got == [[7, 8], [], [9]] && (try reader.finish()).is_ok()
+    }
+    let reader = MessageReader { largest: 1 }
+    assert reader.read([0, 0, 0, 0, 1, 5, 0, 0, 0, 0, 2, 1, 1]) == [[5]] && (try reader.finish()) is .Err(.Broken { .. }) && reader.read([0, 0, 0, 0, 1, 5]).is_empty()
+}
+
+priv struct Followed { result: Result<Option<Answer>, CallError>, told: Vec<Vec<u8>> }
+
+/// Follows a call, says `more` one by one, each after one more answer, and finishes.
+priv fn follow_call(open: bool, more: Vec<Vec<u8>>, stop_after: u64 = 1000) -> Followed needs { vectra.Transport } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let told: Vec<Vec<u8>> = []
+    let said: u64 = 0
+    let call = Call { server: Server { url: "https://a.test" }, path: "a.B/C", messages: [[7]] }
+    let result = try call.follow(open, cancel) { news =>
+        if news is .Message { bytes } { told.push(bytes.clone()) }
+        if told.len() >= stop_after { return .Stop }
+        if told.len() > said {
+            said += 1
+            return if said <= more.len() { CallReply.Say { message: more[said - 1].clone() } } else { CallReply.Finish }
+        }
+        .Go
+    }
+    Followed { result, told }
+}
+
+test "answers are told one by one while messages are said, and what arrived stays after a mistake" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let end = answer_with("0", "", [])
+        vectra.TransportControl.respond_in_pieces(end, [[0, 0, 0, 0, 1, 1, 0], [0, 0, 0, 1, 2]], .AfterLast)
+        let f = follow_call(true, [[8, 9]])
+        assert f.told == [[1], [2]] && f.result is .Ok(.Some(a)) && a.status == 0 && a.messages.is_empty()
+        assert vectra.TransportControl.sent()[0].more_body && vectra.TransportControl.said() == [([0, 0, 0, 0, 2, 8, 9], false), ([], true)]
+
+        // The second message is compressed. The first came in the same piece.
+        vectra.TransportControl.respond_in_pieces(end, [[0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0]], .Open)
+        f = follow_call(false, [])
+        assert f.told == [[1]] && f.result is .Err(.Broken { .. }) && !vectra.TransportControl.sent()[1].more_body
+        vectra.TransportControl.respond_in_pieces(end, [[0, 0, 0, 0, 1, 1, 0]], .Fails { error: .TimedOut { phase: .Download } })
+        f = follow_call(false, [])
+        assert f.told == [[1]] && f.result == .Err(.Send { error: .TimedOut { phase: .Download } })
+        vectra.TransportControl.respond_in_pieces(end, [[0, 0, 0, 0, 1, 1, 0]], .Done)
+        assert follow_call(false, []).result is .Err(.Broken { .. })
+        vectra.TransportControl.respond_in_pieces(end, [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]], .Open)
+        f = follow_call(false, [], 1)
+        assert f.told.len() == 1 && f.result == .Ok(.None)
+        vectra.TransportControl.respond(vectra.Response { status: 502 })
+        assert follow_call(true, []).result == .Err(.NotGrpc { status: 502 })
+    }
+}
+
+test "an older server is asked with the older name, and missing files are asked for" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        vectra.TransportControl.respond(answer_with("12", "unknown service", []))
+        vectra.TransportControl.respond(answer_with("0", "", [file_answer("a.proto", "b.proto")]))
+        vectra.TransportControl.respond(answer_with("0", "", [file_answer("b.proto", "a.proto")]))
+        let s = Server { url: "http://a.test" }.schema("a.B", cancel)?
+        assert s.files.to_vec_cloned() == ["a.proto", "b.proto"]
+        let sent = vectra.TransportControl.sent()
+        assert sent.len() == 3 && sent[0].url.contains(".v1.") && sent[2].url == "http://a.test/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo"
+        // An error for one question.
+        let error = proto.Writer.new()
+        put_number(mut error, 1, .Int32, 5)
+        put_piece(mut error, 2, std.bytes.of_str("no such service"))
+        let whole = proto.Writer.new()
+        put_piece(mut whole, 7, error.view_of())
+        vectra.TransportControl.respond(answer_with("0", "", [whole.finish()]))
+        assert (try Server { url: "http://a.test" }.schema("x.Y", cancel)) is .Err(.Refused { status: 5, .. })
+    }
+}
+
+/// A `ServerReflectionResponse` with one small file.
+priv fn file_answer(name: str, needs_file: str) -> Vec<u8> {
+    let file = proto.Writer.new()
+    put_piece(mut file, 1, std.bytes.of_str(name))
+    put_piece(mut file, 3, std.bytes.of_str(needs_file))
+    let files = proto.Writer.new()
+    put_piece(mut files, 1, file.view_of())
+    let whole = proto.Writer.new()
+    put_piece(mut whole, 4, files.view_of())
+    whole.finish()
+}

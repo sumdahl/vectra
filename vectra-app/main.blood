@@ -1,0 +1,105 @@
+/// The desktop program: opens the window and picks the real layers.
+namespace vectra_app
+
+const TITLE: str = "Vectra"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.curl.Sys, vectra.script.Sys } {
+        let started = std.sys.Clock.now()
+        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.oauth.Tokens.InMemory, vectra.oauth.Browser.System } { provide { vectra.oauth.Transport.SignedIn, vectra.oauth.Sockets.SignedIn } {
+            provide { vectra.Secrets.Files, vectra.Collections.Files, Keeper.Thread(remembered_file()), Sender.Threads, Connector.Threads, Caller.Threads, Runner.Thread, Logins.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(provider_file(remembered_file())) } {
+                report_startup(started)
+                let status = scope {
+                    let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
+                    let preparing = [fork { vectra_app.viewer.PrepareWorkers.work() } for _ in 0..vectra_app.viewer.WORKERS]
+                    let connecting = [fork { SocketWorkers.work() } for _ in 0..SOCKETS]
+                    let calling = [fork { CallWorkers.work() } for _ in 0..CALLERS]
+                    let others = fork { run_other_threads() }
+                    let keeping = fork { KeeperWork.work() }
+                    let status = run_window()
+                    KeeperWork.finish()
+                    SendWorkers.stop()
+                    SocketWorkers.stop()
+                    CallWorkers.stop()
+                    LoginWorkers.stop()
+                    RunWork.stop()
+                    AssistantWork.stop()
+                    vectra_app.viewer.PrepareWorkers.stop()
+                    keeping.join_ok()
+                    others.join_ok()
+                    Vec.drain_with(move preparing) { move worker => worker.join_ok() }
+                    Vec.drain_with(move workers) { move worker => worker.join_ok() }
+                    Vec.drain_with(move calling) { move worker => worker.join_ok() }
+                    Vec.drain_with(move connecting) { move worker => worker.join_ok() }
+                    status
+                }
+                if status == NO_WINDOW { std.sys.Stdio.eprintln(NO_WINDOW_HELP) }
+                status
+            } } }
+        }
+        }
+    }
+}
+
+/// The threads of the runner, the assistant and logins. They are together because Blood 0.0.26 refuses more threads in `main` ("reading from an
+/// uninitialized or already-moved slot").
+priv fn run_other_threads() needs { RunWork, LoginWorkers, AssistantWork, std.tasks.Tasks } {
+    scope {
+        let logging_in = [fork { LoginWorkers.work() } for _ in 0..LOGINS]
+        let assisting = fork { AssistantWork.work() }
+        RunWork.work()
+        assisting.join_ok()
+        Vec.drain_with(move logging_in) { move worker => worker.join_ok() }
+    }
+}
+
+/// Shows the window until it closes. The program's exit status.
+priv fn run_window() -> u8 needs { ui.WindowHost, Sender, Connector, Caller, Runner, Assistant, Approvals, Logins, vectra.oauth.Tokens, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = State { home: "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""}" }
+    state.save_folder = download_folder()
+    let runner = open_window<Msg>(TITLE, mut state.look)
+    defer runner.close()
+    if !runner.is_open(ui.app.MAIN) { return NO_WINDOW }
+    let reporting = std.sys.Env.var("VECTRA_STARTUP").is_some()
+    state.library.give_quietly(.LoadCookies)
+    state.library.give_quietly(.History(.Read))
+    state.library.give(.Resume)
+    // It needs the workspace.
+    state.library.give_quietly(.Recover)
+    let _ = runner.send(mut state, ui.app.MAIN, .Look, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+    while runner.next(
+        mut state,
+        { s, mut shell =>
+            declare_window(mut shell, TITLE, s.look.theme)
+            // The window's own close button asks about unsaved changes too.
+            shell.on_close(.Quit)
+        },
+        { _, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
+    ) {
+        if reporting && state.library.is_open() {
+            // `scripts/budgets.py` measures with saved requests, and this proves that they were loaded.
+            std.sys.Stdio.eprintln("saved-requests ${state.library.count()}")
+            reporting = false
+        }
+        let served = false
+        runner.with_window(ui.app.MAIN) { mut window =>
+            served = state.tabs.serve_window(mut window)
+            if state.login.take_copied() is .Some(address) { let _ = window.clipboard_write(address) }
+        }
+        if state.tabs.serve_sockets() { served = true }
+        if state.tabs.serve_calls() { served = true }
+        if serve_run(mut state) { served = true }
+        if state.assistant.serve() { served = true }
+        if serve_logins(mut state) { served = true }
+        if served { runner.invalidate(ui.app.MAIN) }
+    }
+    0
+}
+
+/// Tells `scripts/budgets.py` how long the program took before opening its window.
+priv fn report_startup(started: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("VECTRA_STARTUP") is .Some(_) {
+        std.sys.Stdio.eprintln("startup-ms ${(std.sys.Clock.now() - started) / 1_000_000}")
+    }
+}

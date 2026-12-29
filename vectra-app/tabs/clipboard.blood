@@ -1,0 +1,75 @@
+/// Gives the tabs what only the window has: the system's clipboard, and a place for images.
+namespace vectra_app
+
+/// Copies, cuts and pastes what the tabs asked for, and shows new images. Call it after each turn of the runner, and draw the window again when it
+/// returns true.
+fn Tabs.serve_window(mut t: Tabs, mut window: ui.Window) -> bool needs { ui.WindowHost } {
+    let served = t.serve_images(mut window)
+    t.serve_clipboard_with({ => window.clipboard_read() }, { text => window.clipboard_write(text) }) || served
+}
+
+priv fn copy_from(mut viewer: vectra_app.viewer.Viewer, write: |str| -> bool) -> bool {
+    let .Some(text) = move viewer.take_copied() else { return false }
+    viewer.copy_finished(write(text))
+    true
+}
+
+/// Hands new images to the window, and frees those that no tab shows any more. Returns whether there was a new one.
+fn Tabs.serve_images(mut t: Tabs, mut window: ui.Window) -> bool needs { ui.WindowHost } {
+    let added = false
+    for tab in mut t.list {
+        if !tab.viewer.has_new_image() { continue }
+        t.textures.push(tab.viewer.upload_image(mut window))
+        added = true
+    }
+    let kept: Vec<ui.ImageId> = []
+    for texture in t.textures {
+        if t.list.find_index({ tab => tab.viewer.texture == texture }).is_some() { kept.push(texture) } else { window.release_image(texture) }
+    }
+    t.textures = move kept
+    added
+}
+
+/// Like `serve_clipboard`, for any clipboard. It looks at every tab, because the user can change tabs in the same turn.
+fn Tabs.serve_clipboard_with(mut t: Tabs, read: || -> Option<str>, write: |str| -> bool) -> bool {
+    let served = false
+    for tab in mut t.list {
+        if copy_from(mut tab.viewer, write) || copy_from(mut tab.response.headers, write) || copy_from(mut tab.response.cookies, write) || copy_from(mut tab.response.tests, write) || copy_from(mut tab.call.metadata, write) { served = true }
+        if tab.pasted_curl.is_some() {
+            reread_curl(mut tab, read())
+            served = true
+        }
+        if tab.socket.composer.needs_clipboard() {
+            let _ = tab.socket.composer.serve_clipboard_with(read, write)
+            served = true
+        }
+        if tab.request.body.grpc.message.needs_clipboard() {
+            if tab.request.body.grpc.message.serve_clipboard_with(read, write) { tab.touch() }
+            served = true
+        }
+        if tab.request.body.text.needs_clipboard() {
+            if tab.request.body.text.serve_clipboard_with(read, write) { tab.touch() }
+            served = true
+        }
+        if tab.request.scripts.pre_request.needs_clipboard() {
+            if tab.request.scripts.pre_request.serve_clipboard_with(read, write) { tab.touch() }
+            served = true
+        }
+        if tab.request.scripts.post_response.needs_clipboard() {
+            if tab.request.scripts.post_response.serve_clipboard_with(read, write) { tab.touch() }
+            served = true
+        }
+        if tab.request.body.graphql.query.needs_clipboard() {
+            if tab.request.body.graphql.query.serve_clipboard_with(read, write) {
+                tab.touch()
+                tab.request.body.graphql.check()
+            }
+            served = true
+        }
+        if tab.request.body.graphql.variables.needs_clipboard() {
+            if tab.request.body.graphql.variables.serve_clipboard_with(read, write) { tab.touch() }
+            served = true
+        }
+    }
+    served
+}

@@ -1,0 +1,22 @@
+/// `vectra.script`: runs JavaScript with quickjs-ng, in a process of its own. A script gets no files, network or processes.
+Package {
+    name: "vectra.script"
+    version: "0.1.0"
+    // `.Process` only to start this same program again, for one script.
+    caps: [.Process]
+    test_caps: [.Clock, .Process, .Scheduler]
+    deps: [Dep { name: "vectra", caps: [] }]
+    ffi: Ffi {
+        symbols: ["vectra_script_*"]
+        common: Link {
+            c_sources: ["shim.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"]
+            libs: ["qjs"]
+        }
+        // `scripts/install_quickjs.sh` puts the library there, where the linker on Linux doesn't look by itself.
+        linux: Link { ld_flags: ["-L/usr/local/lib"] }
+        macos: Link { ld_flags: ["-L/usr/local/lib"] }
+        // `scripts/install_windows.sh` fills these.
+        windows: Link { libs: ["advapi32"], include_dirs: ["vendor/include"], lib_dirs: ["vendor/lib"] }
+    }
+}

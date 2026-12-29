@@ -1,0 +1,60 @@
+/// OAuth 2.0 and digest, from the saved request to what may be sent, shown and copied.
+namespace vectra
+
+priv const LOGIN: OAuthSettings = OAuthSettings { grant: .ClientCredentials, token_url: "https://{{login}}/token", client_id: "id", client_secret: "{{secret}}", username: "{{unused}}" }
+
+priv fn login_variables() -> Vec<Variable> { [Variable { name: "login", value: "login.test" }, Variable { name: "secret", value: "s3cret", secret: true }, Variable { name: "id", value: "1" }] }
+
+priv fn login_workspace() -> Workspace {
+    let get = SavedRequest { name: "Get", url: "https://api.test/{{id}}" }
+    let shop = Folder { name: "Shop", auth: .OAuth2 { settings: LOGIN.clone() }, items: [.Request { request: get }] }
+    Workspace { collections: [SavedCollection { collection: shop }], environments: [SavedEnvironment { environment: Environment { name: "Local", variables: login_variables() } }] }
+}
+
+priv fn send_login(given: [Variable]) -> Command { .SendSaved { workspace: login_workspace(), path: "Shop/Get", environment: .Some("Local"), variables: [v.clone() for v in given] } }
+
+test "a login is filled in, only with what its grant uses, and a header of the request wins" {
+    let saved = SavedRequest { url: "https://api.test", auth: .OAuth2 { settings: LOGIN.clone() } }
+    let prepared = saved.prepare(Variables { environment: login_variables() }, .NoAuth)
+    assert prepared.problems.is_empty() && prepared.request.headers.is_empty()
+    assert prepared.request.login == .OAuth { settings: OAuthSettings { grant: .ClientCredentials, token_url: "https://login.test/token", client_id: "id", client_secret: "s3cret" } }
+    saved.headers = [Row { name: "authorization", value: "mine" }]
+    assert saved.prepare(Variables { environment: login_variables() }, .NoAuth).request.login == .Nothing
+    let digest = SavedRequest { url: "https://api.test", auth: .Digest { username: "u", password: "{{secret}}" } }.prepare(Variables { environment: login_variables() }, .NoAuth)
+    assert digest.request.login == .Digest { username: "u", password: "s3cret" } && digest.request.headers.is_empty()
+}
+
+test "an agent can use a saved login, but not change it, send its own, or reach a token server that isn't allowed" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let agent = SendPolicy { allowed: true, keep_host: true, secret_hosts: .AsWritten }
+        TransportControl.respond(Response { status: 200 })
+        let _ = run(send_login([Variable { name: "id", value: "7" }]), agent)?
+        assert TransportControl.sent().len() == 1 && TransportControl.sent()[0].login is .OAuth { .. }
+        for (name, value) in [("login", "evil.test"), ("secret", "x")] {
+            assert (try run(send_login([Variable { name: name.clone(), value: value.clone() }]), agent)).err() is .Some(.NotAllowed { .. })
+        }
+        let own = write_request(SavedRequest { url: "https://api.test", auth: .OAuth2 { settings: OAuthSettings { token_url: "https://login.test/token", client_id: "id", client_secret: "x" } } })
+        assert (try run(send(own), agent)).err() is .Some(.NotAllowed { .. })
+        assert (try run(send_login([]), SendPolicy { allowed: true, keep_host: true, hosts: ["api.test"], secret_hosts: .AsWritten })).err() is .Some(.NotAllowed { .. })
+        assert TransportControl.sent().len() == 1
+        TransportControl.respond(Response { status: 200 })
+        let _ = run(send_login([]), SendPolicy { allowed: true, keep_host: true, hosts: ["api.test", "login.test"], secret_hosts: .AsWritten })?
+    }
+}
+
+test "code and cURL have a place for a token instead of the client secret" {
+    let prepared = SavedRequest { url: "https://api.test", auth: .OAuth2 { settings: LOGIN.clone() } }.prepare(Variables { environment: login_variables() }, .NoAuth)
+    for language in CODE_LANGUAGES {
+        let code = prepared.to_code(language)?
+        assert code.text.contains("Bearer YOUR_ACCESS_TOKEN") && !code.text.contains("s3cret") && code.notes.any({ n => n.contains("YOUR_ACCESS_TOKEN") })
+    }
+    let digest = SavedRequest { url: "https://api.test", auth: .Digest { username: "u", password: "{{secret}}" } }.prepare(Variables { environment: login_variables(), secrets: .KeepName }, .NoAuth)
+    assert digest.to_code(.Curl)?.text.contains("--digest") && digest.to_code(.Curl)?.text.contains("u:{{secret}}")
+    assert digest.to_code(.Python)?.notes.any({ n => n.contains("digest") })
+}
+
+test "a token is hidden once the mask knows it" {
+    let mask = SecretMask.of(Workspace {})
+    mask.add([SecretValue { name: "token", value: "ey.abc" }])
+    assert mask.hide("Bearer ey.abc ${std.enc.base64_str(b"ey.abc", .Standard)}") == "Bearer {{token}} {{token}}"
+}

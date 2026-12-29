@@ -1,0 +1,99 @@
+/// Schemas and messages from a server that wants to stop or fool the program.
+namespace vectra.grpc
+
+priv struct Part { name: str, number: u64, kind: u64, type_name: str = "", repeated: bool = false }
+
+/// One type of a `FileDescriptorProto`. The numbers of kinds are protobuf's own, such as 11 for a message.
+priv fn type_bytes(name: str, parts: [Part]) -> Vec<u8> {
+    let m = proto.Writer.new()
+    put_piece(mut m, 1, std.bytes.of_str(name))
+    for p in parts {
+        let f = proto.Writer.new()
+        put_piece(mut f, 1, std.bytes.of_str(p.name))
+        put_number(mut f, 3, .Int32, p.number)
+        put_number(mut f, 4, .Int32, if p.repeated { 3 } else { 1 })
+        put_number(mut f, 5, .Int32, p.kind)
+        put_piece(mut f, 6, std.bytes.of_str(p.type_name))
+        put_piece(mut m, 2, f.view_of())
+    }
+    m.finish()
+}
+
+priv fn file_bytes(name: str, types: [Vec<u8>]) -> Vec<u8> {
+    let w = proto.Writer.new()
+    put_piece(mut w, 1, std.bytes.of_str(name))
+    put_piece(mut w, 2, std.bytes.of_str(name))
+    put_piece(mut w, 12, std.bytes.of_str("proto3"))
+    for t in types { put_piece(mut w, 4, t) }
+    w.finish()
+}
+
+test "a server can't give Google's types other fields" {
+    let s = Schema {}
+    // One without its value, one that contains itself, and one that Google doesn't have.
+    s.add_file(file_bytes("google.protobuf", [
+        type_bytes("StringValue", []), type_bytes("Int32Value", [Part { name: "value", number: 1, kind: 11, type_name: ".google.protobuf.Int32Value" }])
+        type_bytes("Evil", [Part { name: "x", number: 1, kind: 11, type_name: ".google.protobuf.Evil" }])
+    ]))?
+    s.add_file(file_bytes("p", [type_bytes("A", [
+        Part { name: "a", number: 1, kind: 11, type_name: ".google.protobuf.StringValue" }, Part { name: "b", number: 2, kind: 11, type_name: ".google.protobuf.Int32Value" }
+        Part { name: "c", number: 3, kind: 11, type_name: ".google.protobuf.Evil" }
+    ])]))?
+    assert s.to_json("p.A", [0x0A, 0, 0x12, 0, 0x1A, 0])? == "{\"a\":\"\",\"b\":0,\"c\":{}}"
+    assert s.from_json("p.A", "{\"a\":\"x\",\"b\":1}")? == [0x0A, 3, 0x0A, 1, 'x', 0x12, 2, 8, 1]
+    assert s.example("p.A") == "{\"a\":\"\",\"b\":0,\"c\":{\"x\":{\"x\":{\"x\":{}}}}}"
+}
+
+test "an example of types with many fields of each other has an end" {
+    let s = Schema {}
+    let parts = [Part { name: "f${i}", number: i, kind: 11, type_name: ".p.A" } for i in 1..101u64]
+    s.add_file(file_bytes("p", [type_bytes("A", parts)]))?
+    let text = s.example("p.A")
+    assert text.len() < 2 * EXAMPLE_SIZE
+    let _ = s.from_json("p.A", text)?
+}
+
+test "long names and many fields can't make endless JSON" {
+    let s = Schema {}
+    let long = "n".repeat(1_000_000)
+    let parts = [Part { name: long.clone(), number: 1, kind: 8 }, Part { name: "k", number: 2, kind: 11, type_name: ".p.A", repeated: true }]
+    s.add_file(file_bytes("p", [type_bytes("A", parts)]))?
+    let bytes: Vec<u8> = []
+    for _ in 0..1_000 { bytes.append_copy([0x12, 2, 8, 1]) }
+    assert (try s.to_json("p.A", bytes)) == .Err(ShowError.TooLarge)
+    // The full name of a type has the names of the types around it.
+    let inner = proto.Writer.new()
+    put_piece(mut inner, 1, std.bytes.of_str(long))
+    for _ in 0..1_000 { put_piece(mut inner, 3, type_bytes("x", [])) }
+    let other = Schema {}
+    assert (try other.add_file(file_bytes("p", [inner.finish()]))).is_err()
+}
+
+test "fields that come twice, or in the wrong form, are read as Google's library does" {
+    let text = "syntax = \"proto3\"; package p; message A { oneof one { int32 a = 1; string b = 2; } map<string, int32> m = 3; int32 zero = 4; repeated int32 list = 5; }"
+    let s = schema_of([ProtoFile { path: "a.proto", text }])?
+    // Of a `oneof` and of a map's key, the last one counts.
+    assert s.to_json("p.A", [0x12, 1, 'x', 8, 5])? == "{\"a\":5}" && s.to_json("p.A", [8, 5, 0x12, 1, 'x'])? == "{\"b\":\"x\"}"
+    assert s.to_json("p.A", [0x1A, 5, 0x0A, 1, 'k', 0x10, 1, 0x1A, 5, 0x0A, 1, 'k', 0x10, 2])? == "{\"m\":{\"k\":2}}"
+    // A zero that was sent, and a field with another kind of value.
+    assert s.to_json("p.A", [0x20, 0, 0x0D, 1, 0, 0, 0])? == "{}"
+    assert s.to_json("p.A", [0x28, 1, 0x2A, 2, 2, 3])? == "{\"list\":[1,2,3]}"
+}
+
+test "a schema from a server has an end, in files and in time" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        // Each file needs another one, and each answer takes 4 seconds.
+        for i in 0..5u64 {
+            let slow = answer_with("0", "", [file_answer("f${i}", "f${i + 1}")])
+            slow.timings.wait = std.time.seconds(4)
+            vectra.TransportControl.respond(slow)
+        }
+        let late = try Server { url: "http://a.test", timeout: std.time.seconds(10) }.schema("a.B", cancel)
+        assert late is .Err(.Call { error: .Send { error: .TimedOut { .. } } }) && vectra.TransportControl.sent().len() == 3
+    }
+    let empty = std.bytes.of_str("\0".repeat(5 * (MAX_MESSAGES + 1)))
+    let reader = MessageReader { largest: 1, most: MAX_MESSAGES }
+    assert reader.read(empty).len() == MAX_MESSAGES && (try reader.finish()) is .Err(.Broken { .. })
+}

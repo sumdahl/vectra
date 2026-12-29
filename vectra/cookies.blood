@@ -1,0 +1,49 @@
+/// The contract between the network and the cookies that are kept.
+namespace vectra
+
+/// Keeps cookies between requests. `Transport` asks it before each request, also one that follows a redirect, and tells it what came back.
+/// Times are seconds since 1970.
+pub shareable service Cookies {
+    /// The `Cookie` header for a request to `url`, or an empty text.
+    fn header_for(url: str, now: i64) -> str;
+    fn store(url: str, headers: [Header], now: i64);
+}
+
+/// What the user sees of the kept cookies, and what goes in a file.
+pub shareable service CookieControl {
+    /// By domain. The values are credentials.
+    fn current(now: i64) -> Vec<Cookie>;
+    fn delete(domain: str, path: str, name: str);
+    fn clear();
+    /// The cookies that outlive the program, if any of them changed since the last call. After a save that failed, `mark_changed` gives them again.
+    fn take_changed(now: i64) -> Option<Vec<Cookie>>;
+    fn mark_changed();
+    /// Adds saved cookies. Newer ones stay.
+    fn restore(saved: [Cookie], now: i64);
+}
+
+/// Keeps nothing.
+pub layer Cookies.Off: Cookies {
+    fn header_for(_url: str, _now: i64) -> str { "" }
+    fn store(_url: str, _headers: [Header], _now: i64) {}
+}
+
+/// Keeps cookies until the program ends. `suffixes` is the public suffix list.
+pub layer Cookies.InMemory(suffixes: str): Cookies, CookieControl {
+    let jar: std.sync.Shared<std.sync.Mutex<CookieJar>> = shared_jar(suffixes)
+
+    fn header_for(url: str, now: i64) -> str { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.header_for(url, now)) }
+    fn store(url: str, headers: [Header], now: i64) {
+        std.sync.Shared.with_mutex(jar, |mut j: CookieJar| {
+            for h in headers { if std.text.eq_ignore_ascii_case(h.name, "Set-Cookie") { j.store(url, h.value, now) } }
+        })
+    }
+    fn current(now: i64) -> Vec<Cookie> { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.current(now)) }
+    fn delete(domain: str, path: str, name: str) { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.delete(domain, path, name)) }
+    fn clear() { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.clear()) }
+    fn take_changed(now: i64) -> Option<Vec<Cookie>> { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.take_changed(now)) }
+    fn mark_changed() { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.mark_changed()) }
+    fn restore(saved: [Cookie], now: i64) { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.restore(saved, now)) }
+}
+
+priv fn shared_jar(suffixes: str) -> std.sync.Shared<std.sync.Mutex<CookieJar>> { std.sync.Shared.new_mutex<CookieJar>(CookieJar.new(suffixes.clone())) }

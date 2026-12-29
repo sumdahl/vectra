@@ -1,0 +1,521 @@
+/// A request while it is being edited. `saved` gives the request to keep or send.
+namespace vectra_app
+
+const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+
+@derive(Copy, Eq, Show)
+pub enum Section { Params, Authorization, Headers, Body, Scripts, Settings }
+
+const SECTIONS: [Section; 6] = [.Params, .Authorization, .Headers, .Body, .Scripts, .Settings]
+const GRPC_SECTIONS: [Section; 4] = [.Body, .Headers, .Authorization, .Settings]
+
+/// `Grpc` isn't a body: the whole request is a gRPC call. `File` is a body that is one file. `Kept` is one that can't be edited here yet. It is sent and saved as it was.
+@derive(Copy, Eq, Show)
+pub enum BodyKind { Empty, Form, UrlEncoded, Raw, File, GraphQl, Kept, Grpc }
+
+const FORMATS: [vectra.RawFormat; 5] = [.Json, .Text, .JavaScript, .Xml, .Html]
+
+@derive(Copy, Eq, Show)
+pub enum AuthKind { Inherit, NoAuth, Basic, Bearer, ApiKey, Digest, OAuth2 }
+
+@derive(Copy, Eq, Show)
+pub enum AuthField { Username, Password, Token, KeyName, KeyValue, TokenUrl, ClientId, ClientSecret, Scope, Audience, AuthUrl, RedirectUri }
+
+pub struct AuthEditor {
+    pub kind: AuthKind = .Inherit,
+    pub username: ui.TextField = ui.TextField {},
+    pub password: ui.TextField = ui.TextField {},
+    pub token: ui.TextField = ui.TextField {},
+    pub key_name: ui.TextField = ui.TextField {},
+    pub key_value: ui.TextField = ui.TextField {},
+    pub place: vectra.ApiKeyPlace = .Header,
+    pub grant: vectra.OAuthGrant = .ClientCredentials,
+    pub secret_in: vectra.ClientSecretPlace = .Header,
+    pub token_url: ui.TextField = ui.TextField {},
+    pub client_id: ui.TextField = ui.TextField {},
+    pub client_secret: ui.TextField = ui.TextField {},
+    pub scope: ui.TextField = ui.TextField {},
+    pub audience: ui.TextField = ui.TextField {},
+    pub auth_url: ui.TextField = ui.TextField {},
+    pub redirect_uri: ui.TextField = ui.TextField {},
+    /// Whether secrets are shown. It ends when the user looks at something else.
+    pub reveal: bool = false,
+}
+
+/// Holds the content of every body type, so that switching between them loses nothing.
+pub struct BodyEditor {
+    pub kind: BodyKind = .Empty,
+    pub format: vectra.RawFormat = .Json,
+    pub text: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
+    pub fields: Table = Table.new(),
+    pub form: Table = Table.with_files(Table.new()),
+    /// The path of the file that is the whole body, and what it was opened with.
+    pub file: ui.TextField = ui.TextField {},
+    priv file_from: str = "",
+    pub graphql: GraphQlEditor = GraphQlEditor {},
+    pub grpc: GrpcEditor = GrpcEditor {},
+    /// The kind of body to go back to when the request stops being a gRPC call.
+    priv before_grpc: BodyKind = .Empty,
+}
+
+/// `phase` is the script that is shown.
+pub struct ScriptsEditor {
+    pub phase: vectra.ScriptPhase = .PreRequest,
+    pub pre_request: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
+    pub post_response: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
+}
+
+pub struct RequestEditor {
+    /// What the editor was opened with. It keeps the parts that can't be edited here yet.
+    priv from: vectra.SavedRequest = vectra.SavedRequest {},
+    /// The URL field right after opening.
+    priv from_url: str = "",
+    pub method: ui.TextField,
+    /// Whether the method is typed instead of picked.
+    pub custom_method: bool = false,
+    pub methods_open: bool = false,
+    /// The whole URL, with the params that are switched on.
+    pub url: ui.TextField = ui.TextField {},
+    pub section: Section = .Params,
+    pub params: Table = Table.new(),
+    /// The values for the `:name` parts of the path. The URL decides which rows there are.
+    pub path: Table = Table.new(),
+    priv path_left: Vec<TableRow> = [],
+    pub headers: Table = Table.new(),
+    pub auth: AuthEditor = AuthEditor {},
+    pub body: BodyEditor = BodyEditor {},
+    pub scripts: ScriptsEditor = ScriptsEditor {},
+    pub timeout: ui.TextField = ui.TextField {},
+    pub follow_redirects: bool = true,
+    pub verify_tls: bool = true,
+    pub cookies: bool = true,
+}
+
+pub enum EditorMsg {
+    /// Enter in the method or URL field. The window sends the request.
+    Submit,
+    OpenMethods,
+    PickMethod { index: u64 },
+    Method(ui.FieldChange),
+    Url(ui.FieldChange),
+    Show(Section),
+    Params(TableMsg),
+    Path(TableMsg),
+    Headers(TableMsg),
+    PickAuth(AuthKind),
+    Auth { field: AuthField, change: ui.FieldChange },
+    PickPlace(vectra.ApiKeyPlace),
+    PickGrant(vectra.OAuthGrant),
+    PickSecretPlace(vectra.ClientSecretPlace),
+    /// Something about the token. The window handles it.
+    Login(LoginMsg),
+    Reveal,
+    PickBody(BodyKind),
+    PickFormat(vectra.RawFormat),
+    BodyText(vectra_app.code_editor.Msg),
+    BodyFields(TableMsg),
+    BodyForm(TableMsg),
+    BodyFile(ui.FieldChange),
+    GraphQl(GraphQlMsg),
+    Grpc(GrpcMsg),
+    ShowScript(vectra.ScriptPhase),
+    /// For the script that is shown.
+    ScriptText(vectra_app.code_editor.Msg),
+    /// Asks whether the scripts may run. The window handles it, and the next one.
+    ReviewScripts,
+    StopTrusting,
+    Timeout(ui.FieldChange),
+    ToggleRedirects,
+    ToggleVerify,
+    ToggleCookies,
+}
+
+pub fn RequestEditor.new() -> RequestEditor { RequestEditor.open(vectra.SavedRequest {}) }
+
+pub fn RequestEditor.open(saved: vectra.SavedRequest) -> RequestEditor {
+    let e = RequestEditor { method: ui.TextField {}, from: saved.clone() }
+    e.method.set(saved.method)
+    e.custom_method = METHODS.find_index({ m => m == saved.method }).is_none()
+    // The URL's own query comes first when it is sent, so its rows come first too.
+    let (base, query) = vectra.split_url_query(saved.url)
+    for row in query { add_row(mut e.params, row) }
+    for row in saved.params { add_row(mut e.params, row) }
+    e.url.set(url_with_params(base, e.params))
+    e.from_url = e.url.value.clone()
+    for row in saved.path_variables { add_row(mut e.path, row) }
+    for name in path_names(base) { if !saved.path_variables.any({ r => r.name == name }) { e.path.add(name, "") } }
+    for row in saved.headers { add_row(mut e.headers, row) }
+    open_auth(mut e.auth, saved.auth)
+    open_body(mut e.body, saved.body)
+    if e.is_grpc() {
+        e.custom_method = false
+        e.section = .Body
+    }
+    e.scripts.pre_request = vectra_app.code_editor.CodeEditor.new(saved.scripts.pre_request, false)
+    e.scripts.post_response = vectra_app.code_editor.CodeEditor.new(saved.scripts.post_response, false)
+    if saved.settings.timeout is .Some(ms) { e.timeout.set("${ms.to_u64()}") }
+    e.follow_redirects = saved.settings.follow_redirects ?? true
+    e.verify_tls = saved.settings.verify_tls ?? true
+    e.cookies = saved.settings.cookies ?? true
+    e
+}
+
+priv fn add_row(mut t: Table, row: vectra.Row) { t.add(row.name, row.value, row.description, row.enabled) }
+
+priv fn open_auth(mut a: AuthEditor, auth: vectra.Auth) {
+    match auth {
+        .Inherit => a.kind = .Inherit
+        .NoAuth => a.kind = .NoAuth
+        .Basic { username, password } => {
+            a.kind = .Basic
+            a.username.set(username)
+            a.password.set(password)
+        }
+        .Bearer { token } => {
+            a.kind = .Bearer
+            a.token.set(token)
+        }
+        .ApiKey { name, value, place } => {
+            a.kind = .ApiKey
+            a.key_name.set(name)
+            a.key_value.set(value)
+            a.place = place
+        }
+        .Digest { username, password } => {
+            a.kind = .Digest
+            a.username.set(username)
+            a.password.set(password)
+        }
+        .OAuth2 { settings } => {
+            a.kind = .OAuth2
+            a.grant = settings.grant
+            a.secret_in = settings.client_secret_in
+            a.token_url.set(settings.token_url)
+            a.client_id.set(settings.client_id)
+            a.client_secret.set(settings.client_secret)
+            a.scope.set(settings.scope)
+            a.audience.set(settings.audience)
+            a.username.set(settings.username)
+            a.password.set(settings.password)
+            a.auth_url.set(settings.auth_url)
+            a.redirect_uri.set(settings.redirect_uri)
+        }
+    }
+}
+
+priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
+    match body {
+        .Empty => b.kind = .Empty
+        .Raw { format, text } => {
+            b.kind = .Raw
+            b.format = format
+            b.text = vectra_app.code_editor.CodeEditor.new(text, format is .Json)
+        }
+        .UrlEncoded { fields } => {
+            b.kind = .UrlEncoded
+            for row in fields { add_row(mut b.fields, row) }
+        }
+        .Form { fields } => {
+            b.kind = .Form
+            for f in fields {
+                // The table has no place for a field's own type.
+                if !f.content_type.is_empty() { b.kind = .Kept }
+                match f.value {
+                    .Text { text } => b.form.add(f.name, text, f.description, f.enabled)
+                    .File { path } => {
+                        b.form.add(f.name, path, f.description, f.enabled)
+                        b.form.mark_file()
+                    }
+                }
+            }
+        }
+        .GraphQl { query, variables } => {
+            b.kind = .GraphQl
+            b.graphql = GraphQlEditor.open(query, variables)
+        }
+        .Grpc { method, message, schema } => {
+            b.kind = .Grpc
+            b.grpc = GrpcEditor.open(method, message, schema)
+        }
+        .File { path } => {
+            b.kind = .File
+            b.file.set(path)
+            b.file_from = path.clone()
+        }
+    }
+}
+
+/// Becomes the request of a cURL command. The name, description and scripts stay.
+fn RequestEditor.take_curl(mut e: RequestEditor, command: vectra.SavedRequest) {
+    e = RequestEditor.open(vectra.SavedRequest {
+        name: e.from.name.clone(), description: e.from.description.clone(), scripts: e.saved_scripts()
+        ..command.clone()
+    })
+}
+
+/// Whether this is a gRPC call instead of an HTTP request.
+pub fn RequestEditor.is_grpc(e: RequestEditor) -> bool { e.body.kind is .Grpc }
+
+fn RequestEditor.sections(e: RequestEditor) -> Vec<Section> { if e.is_grpc() { [s for s in GRPC_SECTIONS] } else { [s for s in SECTIONS] } }
+
+pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
+    let saved = e.from.clone()
+    if e.method.value != ui.field_single_line(e.from.method) { saved.method = std.text.trim(e.method.value) }
+    save_url(e, mut saved)
+    saved.path_variables = path_rows(e.path, e.from.path_variables)
+    saved.headers = rows_of(e.headers)
+    saved.auth = saved_auth(e.auth, e.from.auth)
+    if !(e.body.kind is .Kept) { saved.body = if e.is_grpc() { e.body.grpc.saved(e.from.body) } else { saved_body(e.body) } }
+    saved.scripts = e.saved_scripts()
+    saved.settings.timeout = e.timeout_ms()
+    saved.settings.follow_redirects = kept_switch(e.follow_redirects, e.from.settings.follow_redirects)
+    saved.settings.verify_tls = kept_switch(e.verify_tls, e.from.settings.verify_tls)
+    saved.settings.cookies = kept_switch(e.cookies, e.from.settings.cookies)
+    saved
+}
+
+pub fn RequestEditor.saved_scripts(e: RequestEditor) -> vectra.Scripts {
+    vectra.Scripts { pre_request: e.scripts.pre_request.text(), post_response: e.scripts.post_response.text(), trust: e.from.scripts.trust }
+}
+
+/// A switch that is on by default. A saved `true` stays `true`.
+priv fn kept_switch(on: bool, from: Option<bool>) -> Option<bool> {
+    if (from ?? true) == on { from } else { .Some(on) }
+}
+
+/// Splits what the URL field shows into the URL and the params, unless neither was edited.
+priv fn save_url(e: RequestEditor, mut saved: vectra.SavedRequest) {
+    let rows = rows_of(e.params)
+    let (_, opened) = vectra.split_url_query(e.from.url)
+    for row in e.from.params { opened.push(row.clone()) }
+    if e.url.value == e.from_url && rows == opened { return }
+    let url = std.text.trim(e.url.value)
+    let described = e.params.filled().find_index({ r => is_in_url(r) && !r.note.value.is_empty() }).is_some()
+    if has_empty_param(url) && !described {
+        // Only the URL can hold such a query. The rows it doesn't show stay rows.
+        saved.url = url
+        saved.params = [r.saved() for r in e.params.filled() if !is_in_url(r)]
+        return
+    }
+    let (base, _) = vectra.split_url_query(url)
+    saved.url = base
+    saved.params = move rows
+}
+
+priv fn rows_of(t: Table) -> Vec<vectra.Row> {
+    [r.saved() for r in t.filled()]
+}
+
+/// `from` is the auth that the editor was opened with.
+priv fn saved_auth(a: AuthEditor, from: vectra.Auth) -> vectra.Auth {
+    match a.kind {
+        .Inherit => .Inherit
+        .NoAuth => .NoAuth
+        .Basic => {
+            let (name, password) = if from is .Basic { username, password } { (username.clone(), password.clone()) } else { ("", "") }
+            .Basic { username: kept_text(a.username, name), password: kept_text(a.password, password) }
+        }
+        .Bearer => .Bearer { token: kept_text(a.token, if from is .Bearer { token } { token.clone() } else { "" }) }
+        .ApiKey => {
+            let (name, value) = if from is .ApiKey { name, value, .. } { (name.clone(), value.clone()) } else { ("", "") }
+            .ApiKey { name: kept_text(a.key_name, name), value: kept_text(a.key_value, value), place: a.place }
+        }
+        .Digest => {
+            let (name, password) = if from is .Digest { username, password } { (username.clone(), password.clone()) } else { ("", "") }
+            .Digest { username: kept_text(a.username, name), password: kept_text(a.password, password) }
+        }
+        .OAuth2 => {
+            let old = if from is .OAuth2 { settings } { settings.clone() } else { vectra.OAuthSettings { token_url: "", client_id: "" } }
+            // The fields for the user are shared with other kinds, so a password of those must not get in here unseen.
+            let (username, password) = if a.grant is .Password { (kept_text(a.username, old.username), kept_text(a.password, old.password)) }
+                else if a.grant == old.grant { (old.username.clone(), old.password.clone()) } else { ("", "") }
+            .OAuth2 { settings: vectra.OAuthSettings {
+                grant: a.grant, client_secret_in: a.secret_in, username, password
+                token_url: kept_text(a.token_url, old.token_url), client_id: kept_text(a.client_id, old.client_id), client_secret: kept_text(a.client_secret, old.client_secret)
+                scope: kept_text(a.scope, old.scope), audience: kept_text(a.audience, old.audience)
+                auth_url: kept_text(a.auth_url, old.auth_url), redirect_uri: kept_text(a.redirect_uri, old.redirect_uri)
+            } }
+        }
+    }
+}
+
+priv fn saved_body(b: BodyEditor) -> vectra.Body {
+    match b.kind {
+        .Empty | .Kept | .Grpc => .Empty
+        .Raw => .Raw { format: b.format, text: b.text.text() }
+        .GraphQl => .GraphQl { query: b.graphql.query.text(), variables: b.graphql.variables.text() }
+        .UrlEncoded => .UrlEncoded { fields: rows_of(b.fields) }
+        .File => .File { path: kept_text(b.file, b.file_from) }
+        .Form => .Form { fields: [form_field_of(r) for r in b.form.filled()] }
+    }
+}
+
+priv fn form_field_of(row: TableRow) -> vectra.FormField {
+    let r = row.saved()
+    let value: vectra.FormValue = if row.file { .File { path: r.value.clone() } } else { .Text { text: r.value.clone() } }
+    vectra.FormField { name: r.name.clone(), value, description: r.description.clone(), enabled: r.enabled }
+}
+
+/// Makes the paths of files inside the workspace relative to it, so that they also work in a copy of it.
+fn RequestEditor.shorten_paths(mut e: RequestEditor, workspace: str, home: str) {
+    if workspace.is_empty() || e.body.kind is .Kept { return }
+    shorten_path(mut e.body.file, workspace, home)
+    shorten_path(mut e.body.grpc.file, workspace, home)
+    shorten_path(mut e.body.grpc.root, workspace, home)
+    e.body.form.shorten_paths(workspace, home)
+}
+
+fn shorten_path(mut path: ui.TextField, workspace: str, home: str) {
+    let whole = full_path(path.value, home) ?? return
+    let short = vectra.path_in_workspace(whole, workspace)
+    if short != whole { path.set(short) }
+}
+
+/// The height that the open section needs, in points, or 0 when any will do.
+fn RequestEditor.least_height(e: RequestEditor) -> f32 {
+    if !(e.section is .Body) { return 0.0 }
+    match e.body.kind { .GraphQl => GRAPHQL_HEIGHT, .Grpc => GRPC_HEIGHT, _ => 0.0 }
+}
+
+pub fn RequestEditor.name(e: RequestEditor) -> str { e.from.name.clone() }
+
+pub fn RequestEditor.rename(mut e: RequestEditor, name: str) { e.from.name = name.clone() }
+
+/// The typed time limit. `.None` when the field is empty or isn't a number above zero.
+pub fn RequestEditor.timeout_ms(e: RequestEditor) -> Option<vectra.TimeoutMs> {
+    let n = (try std.num.parse_u32(std.text.trim(e.timeout.value))).ok()?
+    vectra.TimeoutMs.check(n)
+}
+
+/// Applies one edit. Returns whether the request changed, not only what is shown.
+pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
+    match move msg {
+        .Submit | .ReviewScripts | .StopTrusting | .Login(_) => false
+        .OpenMethods => {
+            e.methods_open = !e.methods_open
+            false
+        }
+        .PickMethod { index } => {
+            e.methods_open = false
+            if index > METHODS.len() { return e.become_grpc() }
+            let was_grpc = e.is_grpc()
+            if was_grpc { e.body.kind = e.body.before_grpc }
+            e.custom_method = index == METHODS.len()
+            let before = e.method.value.clone()
+            e.method.set(if e.custom_method { "" } else { METHODS[index] })
+            was_grpc || e.method.value != before
+        }
+        .Method(change) => edit_field(mut e.method, change)
+        .Url(change) => {
+            let typed = !(change.operation is .Paste)
+            if !edit_field(mut e.url, change) { return false }
+            match_path(mut e.path, mut e.path_left, path_names(e.url.value), typed)
+            let (_, query) = vectra.split_url_query(e.url.value)
+            match_params(mut e.params, query)
+            true
+        }
+        .Show(section) => {
+            e.section = section
+            e.auth.reveal = false
+            false
+        }
+        .Params(m) => {
+            if !e.params.apply(move m) { return false }
+            let (base, _) = vectra.split_url_query(e.url.value)
+            e.url.set(url_with_params(base, e.params))
+            true
+        }
+        // The URL has the names, and decides which rows there are.
+        .Path(m) => match move m {
+            .Edit { row, column, change } => !(column is .Key) && filled_index(e.path, row).is_some() && e.path.apply(.Edit { row, column, change: move change })
+            .Toggle { row } => e.path.apply(.Toggle { row })
+            _ => false
+        }
+        .Headers(m) => e.headers.apply(move m)
+        .PickAuth(kind) => {
+            e.auth.reveal = false
+            set_to(mut e.auth.kind, kind)
+        }
+        .Auth { field, change } => {
+            // A secret stays readable while it is typed.
+            if field is .Password || field is .Token || field is .KeyValue || field is .ClientSecret { e.auth.reveal = true }
+            match field {
+                .Username => edit_field(mut e.auth.username, change)
+                .Password => edit_field(mut e.auth.password, change)
+                .Token => edit_field(mut e.auth.token, change)
+                .KeyName => edit_field(mut e.auth.key_name, change)
+                .KeyValue => edit_field(mut e.auth.key_value, change)
+                .TokenUrl => edit_field(mut e.auth.token_url, change)
+                .ClientId => edit_field(mut e.auth.client_id, change)
+                .ClientSecret => edit_field(mut e.auth.client_secret, change)
+                .Scope => edit_field(mut e.auth.scope, change)
+                .Audience => edit_field(mut e.auth.audience, change)
+                .AuthUrl => edit_field(mut e.auth.auth_url, change)
+                .RedirectUri => edit_field(mut e.auth.redirect_uri, change)
+            }
+        }
+        .PickPlace(place) => set_to(mut e.auth.place, place)
+        .PickGrant(grant) => {
+            e.auth.reveal = false
+            set_to(mut e.auth.grant, grant)
+        }
+        .PickSecretPlace(place) => set_to(mut e.auth.secret_in, place)
+        .Reveal => {
+            e.auth.reveal = !e.auth.reveal
+            false
+        }
+        .PickBody(kind) => {
+            // It is always sent with POST.
+            if kind is .GraphQl && !e.custom_method { e.method.set("POST") }
+            set_to(mut e.body.kind, kind)
+        }
+        .PickFormat(format) => {
+            e.body.text.set_json(format is .Json)
+            set_to(mut e.body.format, format)
+        }
+        .BodyText(m) => vectra_app.code_editor.update(mut e.body.text, move m)
+        .BodyFields(m) => e.body.fields.apply(move m)
+        .BodyForm(m) => e.body.form.apply(move m)
+        .BodyFile(change) => edit_field(mut e.body.file, change)
+        .GraphQl(m) => e.body.graphql.apply(move m)
+        .Grpc(m) => e.body.grpc.apply(move m)
+        .ShowScript(phase) => {
+            e.scripts.phase = phase
+            false
+        }
+        .ScriptText(m) => match e.scripts.phase {
+            .PreRequest => vectra_app.code_editor.update(mut e.scripts.pre_request, move m)
+            .PostResponse => vectra_app.code_editor.update(mut e.scripts.post_response, move m)
+        }
+        .Timeout(change) => edit_field(mut e.timeout, change)
+        .ToggleRedirects => {
+            e.follow_redirects = !e.follow_redirects
+            true
+        }
+        .ToggleCookies => {
+            e.cookies = !e.cookies
+            true
+        }
+        .ToggleVerify => {
+            e.verify_tls = !e.verify_tls
+            true
+        }
+    }
+}
+
+/// Turns an HTTP request into a gRPC call. Its body and params come back when the user picks another method.
+priv fn RequestEditor.become_grpc(mut e: RequestEditor) -> bool {
+    if e.is_grpc() { return false }
+    e.body.before_grpc = e.body.kind
+    e.body.kind = .Grpc
+    e.custom_method = false
+    e.method.set(GRPC)
+    e.section = .Body
+    true
+}
+
+fn set_to<T: Copy + Eq>(mut slot: T, value: T) -> bool {
+    let changed = slot != value
+    slot = value.clone()
+    changed
+}

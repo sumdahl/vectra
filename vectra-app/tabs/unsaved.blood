@@ -1,0 +1,247 @@
+/// Keeps unsaved tabs in a private file, so that they come back after a crash. The file is gone once nothing is unsaved, and when the
+/// user quits. It has everything that was typed, also passwords, and it isn't encrypted.
+///
+/// Each window has a file of its own and holds a lock beside it for as long as it runs. A file whose lock is free is from a window that is
+/// gone, so a new window may take it.
+namespace vectra_app
+
+/// How long changes wait until they are kept, so that typing doesn't write at each key.
+priv const KEEP_AFTER: std.time.Duration = std.time.seconds(1)
+/// How many windows can keep their tabs at the same time.
+priv const MAX_WINDOWS: u64 = 16
+priv const MAX_UNSAVED_TABS: u64 = 100
+/// How much text of bodies and scripts is kept for one window.
+priv const MAX_UNSAVED_TEXT: u64 = 4_194_304
+priv const MAX_UNSAVED_FILE: u64 = 33_554_432
+/// In seconds: 90 days.
+priv const MAX_UNSAVED_AGE: i64 = 7_776_000
+priv const VERSION: u64 = 1
+
+/// What the window knows about its file.
+pub struct Unsaved {
+    /// Whether the next look at the tabs is planned.
+    due: bool = false,
+    /// The unsaved tabs that the file has, each with how often it was edited.
+    kept: Vec<(TabId, u64)> = [],
+    /// Whether the user was told about a tab that doesn't fit.
+    told: bool = false,
+}
+
+/// An unsaved tab. `saved` is the request that it changes, at `place` in `workspace`.
+pub struct OpenTab { request: vectra.SavedRequest, workspace: str = "", place: str = "", saved: Option<vectra.SavedRequest> = .None }
+
+/// A tab from the file. `base` is a hash of the request that it changes.
+pub struct RecoveredTab { request: vectra.SavedRequest, workspace: str, place: str, base: str }
+
+@derive(std.Json)
+priv struct UnsavedFile { version: u64, saved: i64, tabs: Vec<UnsavedTab> }
+
+/// `request` has the text of a request file.
+@derive(std.Json)
+priv struct UnsavedTab { workspace: str, place: str, base: str, request: str }
+
+fn unsaved_folder(remembered: str) -> str { std.path.join(std.path.parent(remembered) ?? "", "unsaved") }
+
+fn unsaved_file(folder: str, n: u64) -> str { std.path.join(folder, "${n}.json") }
+
+/// Finds a file that no other window has, and locks it.
+fn claim_unsaved(folder: str) -> Option<(std.sys.Fs.Lock, u64)> needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    for n in 1..=MAX_WINDOWS {
+        match move lock_now(unsaved_file(folder, n)) {
+            .Some(lock) => return .Some((move lock, n))
+            .None => ()
+        }
+    }
+    .None
+}
+
+/// The lock beside `file`, unless another window has it or the folder can't be written.
+priv fn lock_now(file: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } {
+    match move try std.sys.Fs.try_lock_path(file) {
+        .Ok(lock) => move lock
+        .Err(_) => .None
+    }
+}
+
+/// Makes `file` hold these tabs, or removes it when there are none.
+fn keep_tabs(file: str, tabs: [OpenTab]) -> Option<Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    write_unsaved(file, [UnsavedTab {
+        workspace: t.workspace.clone(), place: t.place.clone(), request: vectra.write_request(t.request)
+        base: if t.saved is .Some(saved) { request_hash(saved) } else { "" }
+    } for t in tabs])
+}
+
+priv fn write_unsaved(file: str, move tabs: Vec<UnsavedTab>) -> Option<Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    let failed = if tabs.is_empty() { (try remove_if_there(file)).err() } else {
+        let text = std.json.encode(UnsavedFile { version: VERSION, saved: seconds_now(), tabs })
+        if text.len() > MAX_UNSAVED_FILE { return .Some(too_large()) }
+        (try write_private(file, text)).err()
+    }
+    if failed is .Some(e) { return .Some(Trouble { title: "Unsaved tabs can't be kept", reason: "${file}: ${e.kind.message()}. Save your requests, because a crash would lose them." }) }
+    .None
+}
+
+priv fn too_large() -> Trouble {
+    Trouble { title: "A tab is too large to keep", reason: "Vectra keeps up to 100 unsaved tabs with 4 MB of text. Save this one, because a crash would lose its changes." }
+}
+
+priv fn request_hash(request: vectra.SavedRequest) -> str { std.enc.hex_32(std.hash.blake3(vectra.write_request(request))) }
+
+/// The tabs of this window's file, `own`, and of windows that are gone. Those move into `own` before their file is removed.
+fn recover_tabs(folder: str, own: Option<u64>) -> DiskResult needs { std.sys.Fs, std.sys.Clock } {
+    let found: Vec<UnsavedTab> = []
+    let problems: Vec<str> = []
+    if own is .Some(mine) {
+        read_unsaved(unsaved_file(folder, mine), mut found, mut problems)
+        for n in 1..=MAX_WINDOWS {
+            let file = unsaved_file(folder, n)
+            // The rest waits for the next start.
+            if n == mine || found.len() >= MAX_UNSAVED_TABS || !(std.sys.Fs.exists(file) ?? false) { continue }
+            let .Some(lock) = move lock_now(file) else { continue }
+            defer lock.release()
+            let before = found.len()
+            read_unsaved(file, mut found, mut problems)
+            if found.len() == before { continue }
+            let moved = write_unsaved(unsaved_file(folder, mine), found.clone())
+            if moved is .Some(t) { problems.push(t.reason) } else { remove_if_there(file) ?? () }
+        }
+    }
+    let tabs: Vec<RecoveredTab> = []
+    for t in found {
+        if (try vectra.read_request("tab", t.request)).ok() is .Some(request) {
+            tabs.push(RecoveredTab { request: request.clone(), workspace: t.workspace.clone(), place: t.place.clone(), base: t.base.clone() })
+        }
+    }
+    let trouble: Option<Trouble> = if problems.is_empty() { .None } else {
+        .Some(Trouble { title: "Some unsaved tabs couldn't be read", reason: std.text.join(problems, "\n") })
+    }
+    .Recovered { tabs, trouble }
+}
+
+/// A file that can't be read is set aside, because it can have the only copy of something.
+priv fn read_unsaved(file: str, mut found: Vec<UnsavedTab>, mut problems: Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    if !(std.sys.Fs.exists(file) ?? false) { return }
+    let aside = "${file}.damaged"
+    let text = match move try std.sys.Fs.read_regular_bounded_nofollow(file, MAX_UNSAVED_FILE) {
+        .Ok(bytes) => (try bytes.into_str()).ok() ?? ""
+        .Err(_) => ""
+    }
+    if (try std.json.decode<UnsavedFile>(text)).ok() is .Some(read) && read.version == VERSION {
+        if read.saved < seconds_now() - MAX_UNSAVED_AGE {
+            remove_if_there(file) ?? ()
+            return
+        }
+        let good = [t.clone() for t in read.tabs if (try vectra.read_request("tab", t.request)).is_ok()]
+        if good.len() < read.tabs.len() {
+            write_private(aside, text) ?? ()
+            problems.push("One tab or more is damaged. ${aside} has all of it.")
+        }
+        found.append_cloned(good)
+        return
+    }
+    std.sys.Fs.rename(file, aside) catch {
+        e => {
+            problems.push("${file} can't be read or moved: ${e.kind.message()}.")
+            return
+        }
+    }
+    problems.push("The file is damaged or from another version of Vectra. It is now ${aside}.")
+}
+
+/// Plans the next look when an unsaved tab changed, and forgets all of them when the user quits.
+fn keep_unsaved(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Keeper } {
+    if s.quitting {
+        if !s.unsaved.kept.is_empty() { s.library.give_quietly(.KeepUnsaved { tabs: [] }) }
+        s.unsaved.kept = []
+        return
+    }
+    if s.unsaved.due || edits(s.tabs) == s.unsaved.kept { return }
+    s.unsaved.due = true
+    cmds.after(KEEP_AFTER, .KeepUnsaved)
+}
+
+priv fn edits(t: Tabs) -> Vec<(TabId, u64)> { [(tab.id, tab.edits) for tab in t.list if tab.edited] }
+
+/// Gives the unsaved tabs to the disk's thread.
+fn State.write_unsaved_tabs(mut s: State) needs { Keeper } {
+    s.unsaved.due = false
+    // The last answer isn't here yet, or the tabs of the last time aren't. `keep_unsaved` plans another look.
+    if s.library.loading || s.library.quiet_jobs > 0 { return }
+    s.unsaved.kept = edits(s.tabs)
+    let nothing = RequestEditor.new().saved()
+    let open: Vec<OpenTab> = []
+    let size: u64 = 0
+    let left_out = false
+    for tab in s.tabs.list {
+        if !tab.edited { continue }
+        if open.len() == MAX_UNSAVED_TABS || size + tab.request.text_size() > MAX_UNSAVED_TEXT {
+            left_out = true
+            continue
+        }
+        size += tab.request.text_size()
+        let request = tab.request.saved()
+        if tab.node is .Some(id) && s.library.home_of(id) is .Some(i) {
+            open.push(OpenTab { request, workspace: s.library.path.clone(), place: s.library.collections[i].place_of(id), saved: s.library.request(id) })
+        } else if request != nothing { open.push(OpenTab { request }) }
+    }
+    s.library.give_quietly(.KeepUnsaved { tabs: open })
+    if left_out && !s.unsaved.told {
+        s.unsaved.told = true
+        s.library.trouble = .Some(too_large())
+    }
+}
+
+/// How much text the large fields have.
+priv fn RequestEditor.text_size(e: RequestEditor) -> u64 {
+    e.body.grpc.message.len() + e.body.text.len() + e.body.graphql.query.len() + e.body.graphql.variables.len() + e.scripts.pre_request.len() + e.scripts.post_response.len()
+}
+
+/// The names on the way to a request, from the folder of its collection.
+priv fn OpenCollection.place_of(c: OpenCollection, id: NodeId) -> str {
+    let path = c.root.path_to(id) ?? []
+    "${c.on_disk.path}${names_along(c.root, path)}"
+}
+
+priv fn names_along(n: Node, path: [u64]) -> str {
+    if path.len() == 0 { return "" }
+    "\n${n.children[path[0]].name()}${names_along(n.children[path[0]], path[1..path.len()])}"
+}
+
+/// The saved request that a recovered tab changes, if it is still the same and there is only one like it.
+priv fn Library.origin_of(l: Library, t: RecoveredTab) -> Option<NodeId> {
+    if t.base.is_empty() || t.workspace != l.path { return .None }
+    let found: Vec<NodeId> = []
+    for c in l.collections {
+        for r in c.root.all_requests() {
+            if c.place_of(r) == t.place && l.request(r) is .Some(saved) && request_hash(saved) == t.base { found.push(r) }
+        }
+    }
+    if found.len() == 1 { .Some(found[0]) } else { .None }
+}
+
+/// Opens the tabs of the last time. Their scripts count as somebody else's, unless they are exactly those of the collection.
+fn restore_tabs(mut s: State, tabs: [RecoveredTab]) needs { Sender } {
+    if tabs.len() == 0 { return }
+    let first = s.tabs.list[0].id
+    let unused = s.tabs.list.len() == 1 && !s.tabs.list[0].edited && s.tabs.list[0].exchange is .Idle
+    for t in tabs {
+        let origin = s.library.origin_of(t)
+        s.tabs.open_request(t.request)
+        let tab = s.tabs.active
+        s.tabs.list[tab].node = origin
+        // A command that was pasted over it can be from anybody.
+        s.tabs.list[tab].by_user = false
+        s.tabs.list[tab].touch()
+        let scripts = t.request.scripts
+        if origin is .Some(id) {
+            s.tabs.list[tab].ask_scripts = !scripts.is_empty() && s.library.request(id) is .Some(saved) && saved.scripts != scripts
+        } else if !scripts.is_empty() { s.tabs.list[tab].choice = .NotAsked }
+        s.unsaved.kept.push((s.tabs.list[tab].id, s.tabs.list[tab].edits))
+    }
+    if unused { s.tabs.close(first) }
+    if s.library.trouble.is_none() {
+        let title = if tabs.len() == 1 { "1 unsaved tab is back" } else { "${tabs.len()} unsaved tabs are back" }
+        s.library.trouble = .Some(Trouble { title, reason: "Vectra stopped last time before they were saved." })
+    }
+}

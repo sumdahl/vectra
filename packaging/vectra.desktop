@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vectra
+GenericName=API client
+Comment=Send and test HTTP, GraphQL, gRPC and WebSocket requests
+Exec=vectra
+Icon=vectra
+Terminal=false
+Categories=Development;WebDevelopment;
+Keywords=API;REST;HTTP;GraphQL;gRPC;WebSocket;
+StartupWMClass=vectra

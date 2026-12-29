@@ -1,0 +1,122 @@
+/// Lays out JSON text for reading. Only the whitespace between tokens changes.
+namespace vectra
+
+/// The longest result, in bytes. Deep nesting can make the result many times longer than the text.
+pub const MAX_FORMATTED: u64 = 268_435_456
+
+/// Looks for a cancel once in this many tokens.
+priv const CHECK_EVERY: u64 = 4096
+
+/// Why a text wasn't formatted.
+@derive(Eq, Show)
+pub enum FormatError {
+    /// The text isn't JSON. `line` and `column` count from 1, and `column` counts characters.
+    Invalid { line: u64, column: u64, reason: str },
+    /// The result would be longer than the limit.
+    TooLarge,
+    Cancelled,
+}
+
+/// What may come next in the text.
+@derive(Copy, Eq)
+priv enum Expect { Value, FirstItem, FirstKey, Key, Colon, Separator, End }
+
+/// `text` with a line for each member and item, indented by two spaces. Numbers, strings, the order of keys and repeated keys
+/// stay exactly as they are. `limit` is the longest result to accept.
+pub fn format_json(text: str, cancel: std.tasks.CancelSource, limit: u64 = MAX_FORMATTED) -> str fails { FormatError } {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(text.len() + text.len() / 2, limit))
+    walk(text, cancel, limit, true, mut out)?
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Finds the first mistake in `text`, if it isn't JSON.
+pub fn check_json(text: str) fails { FormatError } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    let nothing = std.bytes.Bytes.new()
+    walk(text, never, 0, false, mut nothing)?
+}
+
+/// Goes through `text` token by token, and writes the formatted text to `out` when `write` is set.
+priv fn walk(text: str, cancel: std.tasks.CancelSource, limit: u64, write: bool, mut out: std.bytes.Bytes) fails { FormatError } {
+    let bytes: [u8] = text
+    // Whether each open bracket is a `{`.
+    let open: Vec<bool> = []
+    let expect: Expect = .Value
+    let at: u64 = 0
+    let count: u64 = 0
+    loop {
+        if count % CHECK_EVERY == 0 && cancel.is_cancelled() { fail .Cancelled }
+        count += 1
+        let from = std.json.skip_ws(bytes, at)
+        at = from
+        let token = std.json.lex(bytes, mut at)
+        if expect is .End {
+            if from == text.len() { return }
+            fail invalid(text, from, "the end of the text")
+        }
+        let is_close = token is .Close | .CloseList
+        let wanted = match expect {
+            .Value => token is .Open | .OpenList | .Str | .Number | .True | .False | .Null
+            .FirstItem => token is .Open | .OpenList | .Str | .Number | .True | .False | .Null | .CloseList
+            .FirstKey => token is .Str | .Close
+            .Key => token is .Str
+            .Colon => token is .Colon
+            .Separator => token is .Comma || (if open[open.len() - 1] { token is .Close } else { token is .CloseList })
+            .End => false
+        }
+        if !wanted {
+            fail invalid(text, from, match expect {
+                .Value | .End => "a value"
+                .FirstItem => "a value or `]`"
+                .FirstKey => "a key in quotes or `}`"
+                .Key => "a key in quotes"
+                .Colon => "`:`"
+                .Separator => if open[open.len() - 1] { "`,` or `}`" } else { "`,` or `]`" }
+            })
+        }
+        if is_close { open.truncate(open.len() - 1) }
+        // An empty object or list stays on one line.
+        let own_line = if is_close { expect is .Separator } else { expect is .FirstItem | .FirstKey }
+        let indent = if own_line { open.len() * 2 + 1 } else { 0 }
+        let space: u64 = if token is .Colon { 1 } else { 0 }
+        if write {
+            if out.len() + indent + (at - from) + space > limit { fail .TooLarge }
+            if own_line { new_line(mut out, open.len()) }
+            out.push_bytes(bytes[from..at])
+        }
+        expect = match token {
+            .Open => { open.push(true); .FirstKey }
+            .OpenList => { open.push(false); .FirstItem }
+            .Colon => { if write { out.push_byte(' ') }; .Value }
+            .Comma => {
+                if write {
+                    if out.len() + open.len() * 2 + 1 > limit { fail .TooLarge }
+                    new_line(mut out, open.len())
+                }
+                if open[open.len() - 1] { .Key } else { .Value }
+            }
+            _ => if expect is .Key || (expect is .FirstKey && !is_close) { .Colon } else if open.is_empty() { .End } else { .Separator }
+        }
+    }
+}
+
+priv fn new_line(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth { out.push_str("  ") }
+}
+
+priv fn invalid(text: str, at: u64, expected: str) -> FormatError {
+    let bytes: [u8] = text
+    let (line, start): (u64, u64) = (1, 0)
+    let found = std.bytes.find_byte(bytes, 0, at, '\n')
+    while found < at {
+        line += 1
+        start = found + 1
+        found = std.bytes.find_byte(bytes, start, at, '\n')
+    }
+    let column: u64 = 1
+    for i in start..at { if bytes[i] & 0xc0 != 0x80 { column += 1 } }
+    let reason = if at == text.len() { "expected ${expected}, but the text ends" } else { "expected ${expected}" }
+    .Invalid { line, column, reason }
+}

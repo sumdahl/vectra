@@ -1,0 +1,4 @@
+Workspace {
+    members: ["vectra", "vectra/curl", "vectra/agent", "vectra/assistant", "vectra/grpc", "vectra/oauth", "vectra/script", "vectra/store", "vectra-app", "vectra-cli"]
+    toolchain: "0.0.26"
+}

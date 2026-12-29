@@ -1,0 +1,57 @@
+/// Google's own types that have their own form in JSON. They are built in, so that a server can't give them other fields.
+namespace vectra.grpc
+
+/// By name. `Any`, `Timestamp`, `Duration` and `FieldMask` are read and written without a description.
+priv fn google_types() -> std.BTreeMap<str, Message> {
+    let value = "google.protobuf.Value"
+    let types: Vec<Message> = [
+        Message { name: "Empty" }
+        Message { name: "DoubleValue", fields: [google_field(1, .Double)] }
+        Message { name: "FloatValue", fields: [google_field(1, .Float)] }
+        Message { name: "Int64Value", fields: [google_field(1, .Int64)] }
+        Message { name: "UInt64Value", fields: [google_field(1, .Uint64)] }
+        Message { name: "Int32Value", fields: [google_field(1, .Int32)] }
+        Message { name: "UInt32Value", fields: [google_field(1, .Uint32)] }
+        Message { name: "BoolValue", fields: [google_field(1, .Bool)] }
+        Message { name: "StringValue", fields: [google_field(1, .Text)] }
+        Message { name: "BytesValue", fields: [google_field(1, .Bytes)] }
+        Message { name: "Struct", fields: [google_field(1, .Message, "google.protobuf.Struct.FieldsEntry", true)] }
+        Message { name: "Struct.FieldsEntry", fields: [google_field(1, .Text), google_field(2, .Message, value)], is_map: true }
+        Message { name: "ListValue", fields: [google_field(1, .Message, value, true)] }
+        Message {
+            name: "Value"
+            fields: [
+                google_field(1, .Enum, "google.protobuf.NullValue"), google_field(2, .Double), google_field(3, .Text), google_field(4, .Bool)
+                google_field(5, .Message, "google.protobuf.Struct"), google_field(6, .Message, "google.protobuf.ListValue")
+            ]
+        }
+    ]
+    let all = std.BTreeMap.new<str, Message>()
+    for t in types {
+        let name = "google.protobuf.${t.name}"
+        all.insert(name.clone(), Message { name, fields: t.fields.clone(), is_map: t.is_map })
+    }
+    all
+}
+
+/// Their own names never show in JSON.
+priv fn google_field(number: u32, kind: Kind, type_name: str = "", repeated: bool = false) -> Field {
+    Field { name: "", json: "", number, kind, type_name: type_name.clone(), repeated, packed: false, implicit: false, oneof: .None }
+}
+
+/// Whether a message has a form of its own in JSON. Inside an `Any`, that form is in `value`.
+priv fn has_own_form(type_name: str) -> bool {
+    if !type_name.starts_with("google.protobuf.") { return false }
+    match type_name["google.protobuf.".len()..type_name.len()] {
+        "Any" | "Timestamp" | "Duration" | "FieldMask" | "Struct" | "ListValue" | "Value" => true
+        short => is_wrapper(short)
+    }
+}
+
+/// Whether this is one of the types that hold one value, so that it can also be missing.
+priv fn is_wrapper(short: str) -> bool {
+    match short {
+        "DoubleValue" | "FloatValue" | "Int64Value" | "UInt64Value" | "Int32Value" | "UInt32Value" | "BoolValue" | "StringValue" | "BytesValue" => true
+        _ => false
+    }
+}

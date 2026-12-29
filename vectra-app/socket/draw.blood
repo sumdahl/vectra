@@ -1,0 +1,106 @@
+/// Draws a WebSocket connection in the place of the response.
+namespace vectra_app
+
+priv const COMPOSER_HEIGHT: f32 = 112.0
+/// Below this height there is no room for the composer and the log, so the composer is smaller.
+priv const ROOMY: f32 = 320.0
+priv const SMALL_COMPOSER: f32 = 72.0
+
+/// `width` and `height` are the room for the whole area.
+fn draw_socket(tab: Tab, look: Look, now: u64, width: f32, height: f32, mut v: ui.View<Msg>) {
+    let s = tab.socket
+    let half = std.f32.floor((width - SPACING_3) / 2.0)
+    v.scope("socket", |move m| .Socket(move m)) { mut v =>
+        draw_link(s, look, now, mut v)
+        if s.link is .Open || s.link is .Leaving { draw_composer(s, look, width, if height < ROOMY { SMALL_COMPOSER } else { COMPOSER_HEIGHT }, mut v) }
+    }
+    if !s.asked.is_empty() {
+        draw_asked_secrets(s.asked, "Allow and send", look, mut v)
+        return
+    }
+    if s.log.len() == 0 { return }
+    v.row("messages", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill, gap: SPACING_1 }) { mut v =>
+            draw_log(s.log, look, mut v, |move event| .Socket(.Log { event: move event }))
+        }
+        v.col("picked", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v =>
+            if s.log.picked.is_none() {
+                v.text_box("hint", "Pick a message to see all of it.", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
+            } else {
+                v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(tab.viewer, look, half, mut v) }
+            }
+        }
+    }
+}
+
+priv fn draw_link(s: Session, look: Look, now: u64, mut v: ui.View<SocketMsg>) {
+    let quiet = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
+    let (label, tone, detail): (str, ui.kit.BadgeTone, str) = match s.link {
+        .Never => ("", .Neutral, "")
+        .Connecting { started } => ("Connecting", .Neutral, time_text(std.time.Duration { ns: now.saturating_sub(started).to_i64() }))
+        .Open => ("Connected", .Ok, "")
+        .Leaving => ("Disconnecting", .Neutral, "")
+        .NotOpened { .. } => ("Not connected", .Danger, "")
+        .Ended { how } => match how {
+            .ByUser => ("Disconnected", .Neutral, "")
+            .ByServer { code, reason } => ("Closed by the server", .Warn, closing_words(code, reason))
+            .Failed { .. } => ("Connection failed", .Danger, "")
+        }
+    }
+    v.row("link", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
+        ui.kit.badge(mut v, "state", label, tone, look.theme)
+        v.describe_live_polite()
+        v.text_box("detail", detail, .Fill, .Hug, quiet)
+        if s.log.dropped > 0 { v.text("dropped", "${s.log.dropped} older messages were dropped", quiet) }
+        if s.log.len() > 0 { ui.kit.button(mut v, "clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Clear) }
+    }
+    let problem: Option<Problem> = match s.link {
+        .NotOpened { problem } => .Some(problem.clone())
+        .Ended { how: .Failed { problem } } => .Some(problem.clone())
+        _ => s.problem.clone()
+    }
+    if problem is .Some(p) { ui.kit.callout(mut v, "problem", .Danger, p.title, problem_text(p), look.theme) }
+}
+
+priv fn draw_composer(s: Session, look: Look, width: f32, height: f32, mut v: ui.View<SocketMsg>) {
+    v.row("formats", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
+        let choice = MESSAGE_FORMATS.find_index({ f => f == s.format }) ?? 0
+        ui.kit.segments(mut v, "format", ["Text", "JSON", "Hex", "Base64"], choice, 280.0, look.theme, |i| .PickFormat(MESSAGE_FORMATS[i]))
+        v.row("say_box", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v =>
+            let off = !(s.link is .Open) || s.composer.text().is_empty()
+            ui.kit.button(mut v, "say", "Send message", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, fill: true, disabled: off }, look.theme, .Say)
+        }
+    }
+    v.col("composer", ui.Box { h: .Fixed { pt: height } }) { mut v =>
+        v.scope("text", |move m: vectra_app.code_editor.Msg| -> SocketMsg { .Composer(move m) }) { mut v =>
+            vectra_app.code_editor.draw(s.composer, look, width, mut v)
+        }
+    }
+}
+
+/// Only the rows that can be on the screen are drawn. The area clips the rest.
+fn draw_log(l: SocketLog, look: Look, mut v: ui.View<Msg>, send: |move ui.InputEvent| -> Msg) {
+    let p = Palette.of(look.theme)
+    let id = v.scope_id().child("rows")
+    let shown = std.f32.ceil(v.height() / ROW_HEIGHT).to_u64()
+    v.col("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(p.base.bg), focus_for: id }) }) { mut v =>
+        for i in l.top..l.top + shown { if l.row(i) is .Some(e) { draw_entry(e, l.picked == .Some(e.n), look, mut v) } }
+    }
+    v.describe_label("Messages, newest first. Use the arrow keys to pick one.")
+    v.on_input { move event => if list_wants(event) { .Send(send(move event)) } else { .Pass } }
+}
+
+priv fn draw_entry(e: LogEntry, picked: bool, look: Look, mut v: ui.View<Msg>) {
+    let p = Palette.of(look.theme)
+    let line = v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true, bg: if picked { .Some(p.hover) } else { .None } })
+    v.row_ix(e.n, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style: line }) { mut v =>
+        // A word too, because the arrows alone say little to a screen reader.
+        let (mark, ink) = match e.kind { .Sent => ("↑ Out", p.warning), .Received => ("↓ In", p.success), .Note => ("", p.base.muted) }
+        let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+        v.text_box("mark", mark, .Fixed { pt: 40.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(11.0, look.code_face) }))
+        let text = if e.event is .Some(name) { "${name.label()}   ${preview(e.message)}" } else { preview(e.message) }
+        v.text_box("text", text, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(if e.kind is .Note { p.base.muted } else { p.base.text }), font: body_font() }))
+        if !(e.kind is .Note) { v.text("size", size_text(e.size), quiet) }
+        v.text("at", e.at, quiet)
+    }
+}

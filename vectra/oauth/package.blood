@@ -1,0 +1,9 @@
+/// `vectra.oauth`: gets, keeps and refreshes the tokens of OAuth 2.0.
+Package {
+    name: "vectra.oauth"
+    version: "0.1.0"
+    // `.Net` only to listen on this computer for the browser's answer, `.Process` only to open the browser.
+    caps: [.Clock, .Net, .Process, .Random]
+    test_caps: [.Scheduler]
+    deps: [Dep { name: "vectra", caps: [] }]
+}
