@@ -19,4 +19,5 @@ test "a data file that can't be used is explained" {
     assert shown("a,\n1,2") == "column 2 of the data file has no name in line 1" && shown("a,a\n1,2") == "the data file has two columns with the name a"
     assert shown("a\n\"x").contains("never closed") && shown("a\n1\nx\"y").contains("line 3")
     assert shown("[1]") == "row 1 of the data file isn't an object" && shown("[{").contains("isn't valid JSON")
+    assert shown("{\"a\":1}").contains("one list of objects") && shown("[{\"a\":1},{\"a\":1,\"a\":2}]") == "row 2 of the data file has the name a twice"
 }

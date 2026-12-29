@@ -193,6 +193,8 @@ pub fn main() -> u8 {
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
                     let files = allowed_files(allow_file, workspace) catch { Refused { message } => return refuse(message, json) }
                     let rows = read_rows(data) catch { Refused { message } => return refuse(message, json) }
+                    // A run of nothing would look like a success.
+                    if repeat == .Some(0) { return refuse("--repeat needs a number above zero", json) }
                     let options = vectra.RunOptions { iterations: repeat, data: rows, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
                     let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
                     run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off }, files }, junit, json)

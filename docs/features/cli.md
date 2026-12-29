@@ -38,6 +38,8 @@ own, both before and after sending. What a script sets with `pm.environment.set`
 - `--data FILE` runs once for each row of a CSV file, which has names in its first line, or of a JSON list of objects. The values are variables, and
   scripts read them with `pm.iterationData`. They count before the environment and the collection, and after `--var`. Every value is text. With
   `--repeat`, that many rows are used, and the last one again when there are too few. An agent can't use a data file.
+  The file has to be UTF-8, with commas between the columns, and can have 5,000,000 values. In a file with one column, a line with only `""` counts as
+  empty and isn't a row.
 - What `pm.variables.set` sets counts for one repetition.
 - A 404 or 500 isn't a failure unless a test says so.
 

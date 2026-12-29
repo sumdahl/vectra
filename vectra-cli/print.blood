@@ -186,7 +186,10 @@ priv fn read_source(source: str) -> str needs { std.sys.Fs, std.sys.Stdio } fail
         return bytes.to_str() catch { _ => fail Refused { message: "standard input isn't text" } }
     }
     if source.starts_with("curl ") || source.contains("://") { return source.clone() }
-    std.sys.Fs.read_text(source) catch { _ => fail Refused { message: "the file ${source} can't be read" } }
+    std.sys.Fs.read_text(source) catch {
+        std.Malformed { .. } => fail Refused { message: "the file ${source} isn't UTF-8 text. Save it as UTF-8 and try again" }
+        std.sys.IoError { .. } => fail Refused { message: "the file ${source} can't be read" }
+    }
 }
 
 /// Lets a request read the files that the user named, which are relative to where the program runs. A relative path in the request starts at

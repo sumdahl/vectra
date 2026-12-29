@@ -1,8 +1,9 @@
 /// The types of an API, read from protobuf's own description of them. A server or a file gives that description, so nothing in it is trusted.
 namespace vectra.grpc
 
-/// The most messages, enums and services to read.
-priv const MAX_TYPES: u64 = 100_000
+/// The most that a schema may hold, in bytes. Each part counts as `PART_SIZE` bytes and its names.
+priv const MAX_SCHEMA: u64 = 268_435_456
+priv const PART_SIZE: u64 = 64
 priv const MAX_TYPE_DEPTH: u64 = 100
 
 /// What a field holds. The numbers of protobuf's own `FieldDescriptorProto.Type` are in `kind_of`.
@@ -31,21 +32,28 @@ pub struct Field {
 pub struct Message { pub name: str, pub fields: Vec<Field> = [], pub is_map: bool = false }
 
 @derive(std.Eq, std.Show)
-pub struct Enum { pub name: str, pub values: Vec<(str, i32)> = [] }
+pub struct Enum {
+    pub name: str,
+    pub values: Vec<(str, i32)> = [],
+    /// Where the first name of each number is in `values`.
+    priv first: std.BTreeMap<i32, u64> = std.BTreeMap.new<i32, u64>(),
+}
 
 /// `service` is a full name, such as `shop.v1.Orders`.
 @derive(std.Eq, std.Show)
 pub struct Method { pub service: str, pub name: str, pub input: str, pub output: str, pub sends_stream: bool, pub gets_stream: bool }
 
 pub struct Schema {
-    pub messages: std.BTreeMap<str, Message> = std.BTreeMap.new<str, Message>(),
+    /// The first definition of a name counts, and for Google's own types the one in `google_types.blood`.
+    pub messages: std.BTreeMap<str, Message> = google_types(),
     pub enums: std.BTreeMap<str, Enum> = std.BTreeMap.new<str, Enum>(),
     pub methods: Vec<Method> = [],
     /// The names of the files that were read.
-    pub files: Vec<str> = [],
+    pub files: std.BTreeSet<str> = std.BTreeSet.new<str>(),
     /// The names of the files that those need.
-    pub needs: Vec<str> = [],
-    priv types: u64 = 0,
+    pub needs: std.BTreeSet<str> = std.BTreeSet.new<str>(),
+    /// What it holds so far. See `MAX_SCHEMA`.
+    priv size: u64 = 0,
 }
 
 pub fn Schema.new() -> Schema { Schema {} }
@@ -61,15 +69,19 @@ pub fn Schema.add_file(mut s: Schema, bytes: [u8]) fails { proto.Error } {
         match f.number() {
             1 => name = r.string(bytes, f)?
             2 => scope = r.string(bytes, f)?
-            3 => needs.push(r.string(bytes, f)?)
+            3 => {
+                let need = r.string(bytes, f)?
+                s.count(need)?
+                needs.push(need)
+            }
             // Files without `syntax` are the second version, where a list of numbers isn't packed and zero isn't the same as nothing.
             12 => old = r.string(bytes, f)? == "proto2"
             _ => ()
         }
     }
-    if s.files.contains(name) { return }
-    s.files.push(name)
-    for n in needs { s.needs.push(n.clone()) }
+    s.count(name)?
+    if !s.files.insert(name) { return }
+    for n in needs { s.needs.insert(n.clone()) }
     let again = proto.Reader.new(bytes, limits())?
     while again.next(bytes)? is .Some(f) {
         match f.number() {
@@ -98,19 +110,23 @@ priv fn limits() -> proto.Options { proto.Options { max_message_bytes: 67_108_86
 
 priv fn join_name(scope: str, name: str) -> str { if scope.is_empty() { name.clone() } else { "${scope}.${name}" } }
 
-priv fn Schema.count(mut s: Schema) fails { proto.Error } {
-    s.types += 1
-    if s.types > MAX_TYPES { fail proto.Error { at: 0, fault: .FieldLimit { max: MAX_TYPES } } }
+/// Counts a part of the schema, before it is kept.
+priv fn Schema.count(mut s: Schema, name: str) fails { proto.Error } {
+    s.size += PART_SIZE + name.len()
+    if s.size > MAX_SCHEMA { fail proto.Error { at: 0, fault: .MessageTooLarge { size: s.size, max: MAX_SCHEMA } } }
 }
 
 priv fn Schema.add_message(mut s: Schema, scope: str, bytes: [u8], old: bool, depth: u64) fails { proto.Error } {
-    s.count()?
     if depth > MAX_TYPE_DEPTH { fail proto.Error { at: 0, fault: .DepthLimit { max: MAX_TYPE_DEPTH } } }
     let m = Message { name: join_name(scope, first_text(bytes, 1)?) }
+    s.count(m.name)?
     let r = proto.Reader.new(bytes, limits())?
     while r.next(bytes)? is .Some(f) {
         match f.number() {
-            2 => if read_field(r.bytes_view(bytes, f)?, old)? is .Some(field) { m.fields.push(field) }
+            2 => if read_field(r.bytes_view(bytes, f)?, old)? is .Some(field) {
+                s.count("${field.name}${field.json}${field.type_name}")?
+                m.fields.push(field)
+            }
             3 => s.add_message(m.name, r.bytes_view(bytes, f)?, old, depth + 1)?
             4 => s.add_enum(m.name, r.bytes_view(bytes, f)?)?
             7 => m.is_map = first_number(r.bytes_view(bytes, f)?, 7)? == 1
@@ -118,12 +134,12 @@ priv fn Schema.add_message(mut s: Schema, scope: str, bytes: [u8], old: bool, de
         }
     }
     m.fields.sort_by({ a, b => a.number.cmp(b.number) })
-    s.messages.insert(m.name.clone(), m)
+    if !s.messages.contains(m.name) { s.messages.insert(m.name.clone(), m) }
 }
 
 priv fn Schema.add_enum(mut s: Schema, scope: str, bytes: [u8]) fails { proto.Error } {
-    s.count()?
     let e = Enum { name: join_name(scope, first_text(bytes, 1)?) }
+    s.count(e.name)?
     let r = proto.Reader.new(bytes, limits())?
     while r.next(bytes)? is .Some(f) {
         if f.number() == 2 {
@@ -131,7 +147,10 @@ priv fn Schema.add_enum(mut s: Schema, scope: str, bytes: [u8]) fails { proto.Er
             let number: i32 = 0
             let inner = proto.Reader.new(value, limits())?
             while inner.next(value)? is .Some(v) { if v.number() == 2 { number = inner.enum_i32(value, v)? } }
-            e.values.push((first_text(value, 1)?, number))
+            let name = first_text(value, 1)?
+            s.count(name)?
+            if !e.first.contains(number) { e.first.insert(number, e.values.len()) }
+            e.values.push((name, number))
         }
     }
     s.enums.insert(e.name.clone(), e)
@@ -142,12 +161,13 @@ priv fn Schema.add_service(mut s: Schema, scope: str, bytes: [u8]) fails { proto
     let r = proto.Reader.new(bytes, limits())?
     while r.next(bytes)? is .Some(f) {
         if f.number() == 2 {
-            s.count()?
             let m = r.bytes_view(bytes, f)?
-            s.methods.push(Method {
+            let method = Method {
                 service: service.clone(), name: first_text(m, 1)?, input: without_dot(first_text(m, 2)?), output: without_dot(first_text(m, 3)?)
                 sends_stream: first_number(m, 5)? == 1, gets_stream: first_number(m, 6)? == 1
-            })
+            }
+            s.count("${service}${method.name}${method.input}${method.output}")?
+            s.methods.push(method)
         }
     }
 }

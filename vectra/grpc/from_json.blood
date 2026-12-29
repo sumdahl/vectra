@@ -44,7 +44,7 @@ priv fn Schema.put_message(s: Schema, mut w: proto.Writer, type_name: str, value
 
 /// `skipped` is a member that isn't a field.
 priv fn Schema.put_fields(s: Schema, mut w: proto.Writer, type_name: str, value: std.json.Value, at: str, depth: u64, skipped: str) fails { InputError } {
-    let .Some(m) = s.messages.get_cloned(type_name) else { fail wrong(at, "The server didn't describe the type ${type_name}.") }
+    let .Some(m) = s.messages.get_view(type_name) else { fail wrong(at, "The server didn't describe the type ${type_name}.") }
     let .Object { keys, values } = value else { fail wrong(at, "${type_name} has to be a JSON object.") }
     let given = std.BTreeMap.new<u32, u64>()
     for i in 0..keys.len() {
@@ -66,13 +66,20 @@ priv fn Schema.put_fields(s: Schema, mut w: proto.Writer, type_name: str, value:
     }
 }
 
+/// JSON can have a key twice, but then it isn't clear which value was meant.
+priv fn refuse_twice(keys: buf<str>, at: str) fails { InputError } {
+    let seen = std.BTreeSet.new<str>()
+    for i in 0..keys.len() { if !seen.insert(keys[i].clone()) { fail wrong(at, "The key ${std.json.encode(keys[i])} is there twice.") } }
+}
+
 priv fn Schema.put_field(s: Schema, mut w: proto.Writer, f: Field, value: std.json.Value, at: str, depth: u64) fails { InputError } {
     if !f.repeated {
         s.put_one(mut w, f, value, at, depth, f.implicit)?
         return
     }
-    if f.kind == .Message && s.messages.get_cloned(f.type_name) is .Some(entry) && entry.is_map {
+    if f.kind == .Message && s.messages.get_view(f.type_name) is .Some(entry) && entry.is_map {
         let .Object { keys, values } = value else { fail wrong(at, "This is a map, so it has to be a JSON object.") }
+        refuse_twice(keys, at)?
         for i in 0..keys.len() {
             let place = "${at}[${std.json.encode(keys[i])}]"
             let inner = proto.Writer.new()
@@ -124,11 +131,10 @@ priv fn Schema.put_one(s: Schema, mut w: proto.Writer, f: Field, value: std.json
     }
 }
 
-/// Both alphabets are allowed, with or without the `=` at the end.
+/// Both alphabets are allowed, with or without the `=` at the end. Bits that are left over at the end are passed over, as Google's libraries do.
 priv fn read_base64(text: str) -> Option<Vec<u8>> {
     let plain = text.replace("-", "+").replace("_", "/").replace("=", "")
-    while plain.len() % 4 != 0 { plain.push("=") }
-    (try std.enc.base64_decode_vec(std.bytes.of_str(plain), .Standard)).ok()
+    (try std.enc.base64_decode_vec_with(std.bytes.of_str(plain), .Standard, .Lenient)).ok()
 }
 
 /// A number, `true` or the name of an enum's value, as the bits that are sent.
@@ -155,7 +161,7 @@ priv fn Schema.bits_of(s: Schema, f: Field, value: std.json.Value, at: str) -> u
         }
         .Enum => {
             if f.type_name == "google.protobuf.NullValue" && value is .Null { return 0 }
-            if value is .Str && s.enums.get_cloned(f.type_name) is .Some(e) {
+            if value is .Str && s.enums.get_view(f.type_name) is .Some(e) {
                 for (name, number) in e.values { if name == text { return number.to_i64().to_u64() } }
                 fail wrong(at, "${f.type_name} has no value ${std.json.encode(text)}. It has ${std.text.join([name.clone() for (name, _) in e.values if name.len() > 0], ", ")}.")
             }
@@ -186,13 +192,27 @@ priv fn unsigned(text: str, most: u64, at: str) -> u64 fails { InputError } {
     x
 }
 
-/// JSON may write 100 as `1e2` or `100.0`. Text that isn't such a number comes back as it was.
+/// JSON may write 100 as `1e2` or `100.0`. Text that isn't such a number comes back as it was. It works on the digits, because a float
+/// would change large numbers.
 priv fn whole_number(text: str) -> str {
+    if text == "-0" { return "0" }
     if !text.contains(".") && !text.contains("e") && !text.contains("E") { return text.clone() }
-    let .Some(x) = (try std.num.parse_f64(text)).ok() else { return text.clone() }
-    // Above this, not every whole number has a float of its own.
-    if x < -9007199254740992.0 || x > 9007199254740992.0 || x.to_i64().to_f64() != x { return text.clone() }
-    "${x.to_i64()}"
+    let sign = if text.starts_with("-") { "-" } else { "" }
+    let number = text[sign.len()..text.len()].lower()
+    let parts: Vec<str> = [p.clone() for p in number.split("e")]
+    let power = if parts.len() == 1 { 0 } else { (try std.num.parse_i64(parts[1])).ok() ?? return text.clone() }
+    let halves: Vec<str> = [h.clone() for h in parts[0].split(".")]
+    if parts.len() > 2 || halves.len() > 2 || halves[0].is_empty() || power < -1000 || power > 1000 { return text.clone() }
+    let digits = std.text.join(halves, "")
+    for d in std.bytes.of_str(digits) { if d < '0' || d > '9' { return text.clone() } }
+    // Where the point is in `digits`.
+    let point = halves[0].len().to_i64() + power
+    while digits.ends_with("0") && digits.len().to_i64() > point { digits = digits[0..digits.len() - 1].clone() }
+    if digits.is_empty() { return "0" }
+    if digits.len().to_i64() > point { return text.clone() }
+    let whole = "${digits}${"0".repeat((point - digits.len().to_i64()).to_u64())}"
+    let start = std.text.skip_bytes(whole, 0, { b => b == '0' })
+    if start == whole.len() { "0" } else { "${sign}${whole[start..whole.len()]}" }
 }
 
 /// Google's own types have their own form in JSON. It returns whether this was one of them.
@@ -201,18 +221,12 @@ priv fn Schema.put_known(s: Schema, mut w: proto.Writer, type_name: str, value: 
     let text = if value is .Str { value: t } { t.clone() } else { "" }
     match type_name["google.protobuf.".len()..type_name.len()] {
         "Timestamp" => {
-            let time = (try std.time.parse_rfc3339(text)).ok() ?? fail wrong(at, "This has to be a time such as \"2026-01-31T10:00:00Z\".")
-            let nanos = time.ns % 1_000_000_000
-            if nanos < 0 { nanos += 1_000_000_000 }
-            put_time(mut w, (time.ns - nanos) / 1_000_000_000, nanos)
+            let (seconds, nanos) = read_time(text) ?? fail wrong(at, "This has to be a time such as \"2026-01-31T10:00:00Z\".")
+            put_time(mut w, seconds, nanos)
         }
         "Duration" => {
             let (seconds, nanos) = read_duration(text) ?? fail wrong(at, "This has to be a number of seconds such as \"1.5s\".")
             put_time(mut w, seconds, nanos)
-        }
-        "DoubleValue" | "FloatValue" | "Int64Value" | "UInt64Value" | "Int32Value" | "UInt32Value" | "BoolValue" | "StringValue" | "BytesValue" => {
-            let .Some(m) = s.messages.get_cloned(type_name) else { return false }
-            for f in m.fields { s.put_one(mut w, f, value, at, depth, true)? }
         }
         "Struct" => put_struct(mut w, value, at, depth)?
         "ListValue" => put_list(mut w, value, at, depth)?
@@ -222,18 +236,24 @@ priv fn Schema.put_known(s: Schema, mut w: proto.Writer, type_name: str, value: 
             for path in text.split(",") { if !path.is_empty() { put_piece(mut w, 1, std.bytes.of_str(snake_name(path))) } }
         }
         "Any" => {
+            // Nothing was packed into it.
+            if value is .Object { keys, .. } && keys.len() == 0 { return true }
             let .Some(kind) = value.get_view("@type") else { fail wrong(at, "This needs \"@type\", such as \"type.googleapis.com/shop.Order\".") }
             let url = kind.as_str() ?? ""
             let name = type_in(url)
             let inner = proto.Writer.new()
-            if name.starts_with("google.protobuf.") && name != "google.protobuf.Empty" {
+            if has_own_form(name) || (name == "google.protobuf.Empty" && value.get_view("value").is_some()) {
                 let .Some(held) = value.get_view("value") else { fail wrong(at, "This type needs its value in \"value\".") }
                 s.put_message(mut inner, name, held, inside(at, "value"), depth + 1)?
             } else { s.put_fields(mut inner, name, value, at, depth + 1, "@type")? }
             put_piece(mut w, 1, std.bytes.of_str(url))
             if inner.len() > 0 { put_piece(mut w, 2, inner.view_of()) }
         }
-        _ => return false
+        short => {
+            if !is_wrapper(short) { return false }
+            let .Some(m) = s.messages.get_view(type_name) else { return false }
+            s.put_one(mut w, m.fields[0], value, at, depth, true)?
+        }
     }
     true
 }
@@ -275,6 +295,7 @@ priv fn put_value(mut w: proto.Writer, value: std.json.Value, at: str, depth: u6
         .Null => put_number(mut w, 1, .Enum, 0)
         .Number { value: n } => {
             let x = (try std.num.parse_f64(n.text)).ok() ?? fail wrong(at, "This number can't be read.")
+            if x > 1.7976931348623157e308 || x < -1.7976931348623157e308 { fail wrong(at, "This number is too large.") }
             put_number(mut w, 2, .Double, std.f64.to_bits(x))
         }
         .Str { value: text } => put_piece(mut w, 3, std.bytes.of_str(text))
@@ -294,6 +315,7 @@ priv fn put_value(mut w: proto.Writer, value: std.json.Value, at: str, depth: u6
 
 priv fn put_struct(mut w: proto.Writer, value: std.json.Value, at: str, depth: u64) fails { InputError } {
     let .Object { keys, values } = value else { fail wrong(at, "This has to be a JSON object.") }
+    refuse_twice(keys, at)?
     for i in 0..keys.len() {
         let held = proto.Writer.new()
         put_value(mut held, values[i], inside(at, keys[i]), depth + 1)?

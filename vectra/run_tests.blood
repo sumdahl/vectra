@@ -101,6 +101,11 @@ test "a failed test or send fails the run, which can stop there or repeat" {
         let stopped = run_at("Shop", How { options: RunOptions { stop_at_failure: true, iterations: .Some(2) } })?
         assert !stopped.passed() && stopped.steps.len() == 1 && stopped.left == 5 && stopped.steps[0].problems.is_empty()
 
+        // The most repetitions that there can be.
+        answer(1)
+        let most = run_at("Shop", How { options: RunOptions { stop_at_failure: true, iterations: .Some(std.u32.MAX) } })?
+        assert most.steps.len() == 1 && most.left == 3 * std.u32.MAX.to_u64() - 1
+
         // Nothing is prepared for the third send, so it fails.
         answer(2)
         let all = run_at("Shop")?
