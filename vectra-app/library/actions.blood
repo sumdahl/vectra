@@ -24,9 +24,18 @@ pub enum LibraryMsg {
     Settings(SettingsMsg),
     SaveSettings,
     CloseSettings,
+    /// Shows or hides the values of the cookies.
+    RevealCookies,
+    DeleteCookie { index: u64 },
+    ClearCookies,
 }
 
 fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
+    apply_library(mut s, move msg)
+    s.library.forget_cookies()
+}
+
+priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
     if s.library.loading && !(msg is .Confirm || msg is .Dismiss || msg is .DialogText(_) || msg is .PickParent { .. } || msg is .HideTrouble) {
         s.library.busy()
         return
@@ -35,7 +44,10 @@ fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
     match move msg {
         .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else if leave_settings(mut s) { show_request(mut s, id) }
         .ToggleMenu { id } => s.library.menu = if s.library.menu == .Some(id) { .None } else { .Some(id) }
-        .Ask(kind) => if kind is .Workspace { ask_workspace(mut s) } else { ask(mut s, kind) }
+        .Ask(kind) => if kind is .Workspace { ask_workspace(mut s) } else {
+            if kind is .Cookies { s.library.give_cookies(.ListCookies) }
+            ask(mut s, kind)
+        }
         .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
         .PickParent { id } => pick_parent(mut s.library.dialog, id)
         .Confirm => confirm(mut s)
@@ -60,6 +72,12 @@ fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
         .OpenSettings(target) => if leave_settings(mut s) { open_settings(mut s, target) }
         .Settings(m) => edit_settings(mut s.library.settings, move m)
         .SaveSettings => save_settings(mut s)
+        .RevealCookies => s.library.cookies_shown = !s.library.cookies_shown
+        .DeleteCookie { index } => if index < s.library.cookies.len() {
+            let c = s.library.cookies[index].clone()
+            s.library.give_cookies(.DeleteCookie { domain: c.domain, path: c.path, name: c.name })
+        }
+        .ClearCookies => s.library.give_cookies(.ClearCookies)
         .CloseSettings => { let _ = leave_settings(mut s) }
     }
 }
@@ -130,7 +148,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } | .Cookies => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -182,7 +200,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .LeaveSettings => discard_settings(mut s)
         .AbandonFailed => ask(mut s, .Workspace)
         .Quit { .. } => s.quitting = true
-        .LeftOut { .. } => ()
+        .LeftOut { .. } | .Cookies => ()
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
     }
 }

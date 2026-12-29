@@ -77,7 +77,7 @@ test "scripts are kept byte for byte, and an edit changes only them" {
 test "a script that is typed marks the tab, is saved in the request's file, and stays with a pasted cURL command" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -104,7 +104,7 @@ test "a script that is typed marks the tab, is saved in the request's file, and 
 test "scripts that nobody allowed don't run: Send asks first, and can send without them" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -145,7 +145,7 @@ test "scripts that nobody allowed don't run: Send asks first, and can send witho
 test "trusted scripts run in the order of the command line, and the results have their own tab" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -188,7 +188,7 @@ test "trusted scripts run in the order of the command line, and the results have
 test "a script that fails before sending stops the request, and its output is shown with the problem" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -219,7 +219,7 @@ test "a script that fails before sending stops the request, and its output is sh
 test "a script's variables are used by the next send, stay secret, and are in no file" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -267,7 +267,7 @@ test "a script's variables are used by the next send, stay secret, and are in no
 test "trust lasts until a script changes outside Vectra" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -302,7 +302,7 @@ test "trust lasts until a script changes outside Vectra" {
 test "trust can be taken back, and a list that is damaged trusts nothing" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -327,7 +327,7 @@ test "trust can be taken back, and a list that is damaged trusts nothing" {
 test "a copy of a trusted folder isn't trusted, and a workspace can't bring its own list" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -355,7 +355,7 @@ test "a copy of a trusted folder isn't trusted, and a workspace can't bring its 
 test "scripts from elsewhere end the trust of the collection that they come into" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -400,7 +400,7 @@ test "scripts from elsewhere end the trust of the collection that they come into
 test "scripts that the user writes in a new tab run without a question" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }

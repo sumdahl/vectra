@@ -58,6 +58,8 @@ pub struct Tabs {
     priv closed_sockets: Vec<SocketId> = [],
     /// The variables that scripts set, until the window takes them.
     changes: Vec<KeptChange> = [],
+    /// Whether a send finished, until the window has looked for new cookies.
+    finished: bool = false,
 }
 
 /// What to do about the scripts of a request.
@@ -254,6 +256,7 @@ pub fn Tabs.cancel(mut t: Tabs) needs { Sender, std.sys.Clock } {
 /// Gives each finished send, and each prepared part of a body, to the tab that is waiting for it. The rest is dropped.
 pub fn Tabs.collect(mut t: Tabs) needs { Sender, vectra_app.viewer.Preparer } {
     while move Sender.next_finished() is .Some(done) {
+        t.finished = true
         for i in 0..t.list.len() {
             let waiting = if t.list[i].exchange is .Sending { id, .. } { id == done.id } else { false }
             if waiting {

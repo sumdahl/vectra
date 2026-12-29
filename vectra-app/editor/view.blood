@@ -79,7 +79,7 @@ fn section_label(e: RequestEditor, section: Section) -> str {
         .Authorization => if e.auth.kind is .Inherit || e.auth.kind is .NoAuth { "Authorization" } else { "Authorization •" }
         .Body => if e.body.kind is .Empty { "Body" } else { "Body •" }
         .Scripts => if is_unwritten(e.scripts.pre_request) && is_unwritten(e.scripts.post_response) { "Scripts" } else { "Scripts •" }
-        .Settings => if e.verify_tls && e.follow_redirects && e.timeout.value.is_empty() { "Settings" } else { "Settings •" }
+        .Settings => if e.verify_tls && e.follow_redirects && e.cookies && e.timeout.value.is_empty() { "Settings" } else { "Settings •" }
     }
 }
 
@@ -205,6 +205,8 @@ priv fn draw_settings(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
         quiet(look, mut v, "redirects_help", "Up to 10. Credentials aren't sent on to another host.")
         ui.kit.switch(mut v, "verify", "Verify the server's certificate", e.verify_tls, .ToggleVerify, look.theme)
         quiet(look, mut v, "verify_help", "Turn it off only for a server that you trust, such as one on your own computer.")
+        ui.kit.switch(mut v, "cookies", "Send and keep cookies", e.cookies, .ToggleCookies, look.theme)
+        quiet(look, mut v, "cookies_help", "A Cookie header that you write yourself is sent instead of the kept ones.")
     }
 }
 

@@ -16,6 +16,13 @@ pub enum DiskJob {
     Delete { workspace: str, on_disk: vectra.OnDisk },
     /// Reads a Postman collection or environment.
     Import { path: str },
+    /// Fills the cookie jar from its file.
+    LoadCookies,
+    /// Writes the cookies when they changed. Like the next three, it answers with those that are kept now.
+    SaveCookies,
+    ListCookies,
+    DeleteCookie { domain: str, path: str, name: str },
+    ClearCookies,
 }
 
 pub enum DiskResult {
@@ -28,6 +35,7 @@ pub enum DiskResult {
     EnvironmentImported { environment: vectra.Environment, left_out: Vec<str> },
     Failed { title: str, reason: str },
     Deleted,
+    Cookies { kept: Vec<vectra.Cookie>, trouble: Option<Trouble> },
 }
 
 /// Jobs run one after another, in the order they were given.
@@ -45,7 +53,7 @@ pub shareable service KeeperWork {
 }
 
 /// `remembered` is the file that holds the path of the last workspace.
-pub layer Keeper.Thread(remembered: str): Keeper, KeeperWork needs { vectra.Collections, std.sys.Fs } {
+pub layer Keeper.Thread(remembered: str): Keeper, KeeperWork needs { vectra.Collections, vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
     let jobs: std.sync.Channel<DiskJob> = new_disk_jobs()
     defer drop_disk_jobs(move jobs)
     let results: std.sync.Channel<DiskResult> = new_disk_results()
@@ -63,6 +71,8 @@ pub layer Keeper.Thread(remembered: str): Keeper, KeeperWork needs { vectra.Coll
             let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
             let _ = results.send(run_disk_job(move job, remembered))
         }
+        // A cancelled send can have left a cookie that no job saved yet. The window is gone, so nobody can be told about a failure.
+        let _ = save_cookies(cookie_file(remembered))
     }
     fn finish() { jobs.close() }
 }
@@ -72,7 +82,7 @@ priv fn new_disk_results() -> std.sync.Channel<DiskResult> { std.sync.Channel.ne
 priv fn drop_disk_jobs(move jobs: std.sync.Channel<DiskJob>) { std.sync.Channel.release(move jobs) }
 priv fn drop_disk_results(move results: std.sync.Channel<DiskResult>) { std.sync.Channel.release(move results) }
 
-priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { vectra.Collections, std.sys.Fs } {
+priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { vectra.Collections, vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
     match move job {
         .Resume => {
             let path = std.text.trim(std.sys.Fs.read_text(remembered) ?? "")
@@ -105,6 +115,17 @@ priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { v
             .Deleted
         }
         .Import { path } => import_file(path)
+        .LoadCookies => cookies_result(load_cookies(cookie_file(remembered)))
+        .SaveCookies => cookies_result(save_cookies(cookie_file(remembered)))
+        .ListCookies => cookies_result(.None)
+        .DeleteCookie { domain, path, name } => {
+            vectra.CookieControl.delete(domain, path, name)
+            cookies_result(save_cookies(cookie_file(remembered)))
+        }
+        .ClearCookies => {
+            vectra.CookieControl.clear()
+            cookies_result(save_cookies(cookie_file(remembered)))
+        }
     }
 }
 
