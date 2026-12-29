@@ -107,3 +107,28 @@ impl std.Eq for TimeoutMs {
         x == y
     }
 }
+
+/// A saved request that sends the same as `request`. A body that isn't text can't be kept, and is left out.
+pub fn SavedRequest.of(request: Request) -> SavedRequest {
+    let (url, params) = split_url_query(request.url)
+    let saved = SavedRequest {
+        method: request.method.clone(), url, params
+        headers: [Row { name: h.name.clone(), value: h.value.clone() } for h in request.headers]
+    }
+    if !request.body.is_empty() && (try request.body.to_str()) is .Ok(text) {
+        saved.body = .Raw { format: raw_format_in(request.headers), text: text.clone() }
+    }
+    saved
+}
+
+priv fn raw_format_in(headers: [Header]) -> RawFormat {
+    for h in headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "Content-Type") { continue }
+        let kind = h.value.lower()
+        if kind.contains("json") { return .Json }
+        if kind.contains("javascript") { return .JavaScript }
+        if kind.contains("html") { return .Html }
+        if kind.contains("xml") { return .Xml }
+    }
+    .Text
+}

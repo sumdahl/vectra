@@ -1,0 +1,53 @@
+# Request editor
+
+Edit a whole request: method, params, authorization, headers, body and settings. Issue: #22.
+
+## Try it
+
+Start the test server and Vectra as in [Sending](sending.md). `HTTP` and `EXPIRED` are the `http` and `expired` addresses it prints.
+
+| Step | What you should see |
+|---|---|
+| 1. Pick POST in the method menu | The menu lies over the page and closes. The method changes colour in the tab too |
+| 2. Pick Custom... and type `PURGE` | The tab shows `PURGE` |
+| 3. Type `HTTP/anything?a=1&b=2` as the URL | Params shows two rows |
+| 4. Untick `b`, then change `a` to `x y&z` | The URL follows: `b` is gone, and the `&` is written `%26` |
+| 5. Send it as a POST | The response has `a` once, with the value `x y&z` |
+| 6. Authorization, Basic: `sam` and `pw`. Send `HTTP/basic-auth/sam/pw` | `200 OK`. With a wrong password, `401` |
+| 7. Leave the Authorization tab and come back | The password is dots until you press Show |
+| 8. Body, form-data: add a field. Send to `HTTP/anything` | The response lists the field and `multipart/form-data` |
+| 9. Switch to raw, type `{"n":1.50}`, then switch to form-data and back | Nothing is lost |
+| 10. Settings: turn off Follow redirects. Send `HTTP/redirect/1` | `302`. With it on, `200` |
+| 11. Send `EXPIRED/get` | "The server's certificate isn't trusted" |
+| 12. Turn off Verify the server's certificate, and send again | `200`, and "TLS not verified" beside Send |
+| 13. Type `http://{{host}}/` and send | "The variable host has no value". Nothing is sent |
+| 14. Paste `curl -X PUT 'HTTP/anything' -d '{"a":1}'` into the URL | It becomes a PUT with that body |
+
+It passes when every step matches.
+
+## Checked
+
+Automated tests on Linux:
+
+- The URL and table follow each other, and a param is sent and encoded once.
+- Every kind of saved request is the same after it was opened, also the parts that can't be edited here.
+- Form, URL-encoded, raw, params, API key and basic auth arrive at the Go test server as edited.
+- A redirect to another scheme, host or port drops `Authorization`, `Cookie` and the API key's header. More than 10 redirects, or one to a `file:` URL, fails.
+- A bad certificate is accepted only when verification is off for that request.
+- Every section was drawn with the real renderer and looked at.
+
+Not checked: the steps above by hand, using it with only the keyboard, a screen reader, macOS and Windows.
+
+## Known problems
+
+- The raw body is one line until the code editor is ready: #29.
+- Files, GraphQL, scripts, path variables, HTTP version and cookies can't be edited yet. What a saved request has is kept.
+- A credential typed in the Headers table under a name other than `Authorization` or `Cookie` is sent on when a redirect goes to another host. The API key type is safe.
+- `?flag` is sent as `?flag=`.
+- Notes from a pasted cURL command, such as options that Vectra ignores, aren't shown. A command with a binary body stays as text.
+- Generated headers are listed, but can't be switched off.
+
+## Where it lives
+
+- `vectra-app/editor/request_editor.blood`: the state. `params.blood`: the URL and table. `view.blood`: what is drawn.
+- `vectra/prepare_request.blood`: what is sent. `vectra/curl/redirect.blood`: redirects.

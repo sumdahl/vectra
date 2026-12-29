@@ -41,10 +41,10 @@ fn save_picture<Msg>(
 
 priv fn with_url(url: str, move exchange: Exchange) -> State {
     let state = State {}
-    state.tabs.open_request("GET", "https://api.example.com/users?page=2")
-    state.tabs.open_request("POST", url)
-    state.tabs.list[state.tabs.active].headers.add("Accept", "application/json", "What the server should send")
-    state.tabs.list[state.tabs.active].headers.add("X-Debug", "1", "", false)
+    state.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/users?page=2" })
+    state.tabs.open_request(vectra.SavedRequest { method: "POST", url: url.clone() })
+    state.tabs.list[state.tabs.active].request.headers.add("Accept", "application/json", "What the server should send")
+    state.tabs.list[state.tabs.active].request.headers.add("X-Debug", "1", "", false)
     state.tabs.list[state.tabs.active].exchange = move exchange
     state.history.add("GET", "https://api.example.com/users?page=2")
     state.history.add("POST", url)
@@ -71,7 +71,7 @@ test "every state of a send is drawn" {
         save_screen(with_url(url, .Done { response: ok.clone() }), "narrow", 640.0, 480.0)?
         save_screen(with_url(url, .Done { response: ok.clone() }), "middle", 900.0, 600.0)?
         let many = with_url(url, .Done { response: ok.clone() })
-        for i in 0..17 { many.tabs.open_request("GET", "https://api.example.com/things/${i}") }
+        for i in 0..17 { many.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/things/${i}" }) }
         save_screen(move many, "many-tabs", 1280.0, 800.0)?
         save_screen(in_light(with_url(url, .Done { response: ok.clone() })), "done-light", 1280.0, 800.0)?
         save_screen(in_light(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) })), "failed-light", 1280.0, 800.0)?
@@ -91,5 +91,26 @@ test "every control is drawn in both themes" {
             let kind = scene.step_host_with(state, mut shell, vectra_app.gallery.draw)
             save_picture(mut shell, mut scene, kind, name)?
         }
+    }
+}
+
+@tag("screens")
+test "every section of the request editor is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let url = "https://api.example.com/items?page=2&sort=name"
+        for (section, name) in [(Section.Params, "params"), (Section.Authorization, "auth"), (Section.Body, "body"), (Section.Settings, "settings")] {
+            let state = with_url(url, .Idle)
+            let e = RequestEditor.open(vectra.SavedRequest {
+                method: "POST", url: url.clone(), auth: .Basic { username: "sam", password: "hunter2" }
+                body: .Form { fields: [vectra.FormField { name: "title", value: .Text { text: "Notes" } }] }
+                settings: vectra.RequestSettings { verify_tls: .Some(false) }
+            })
+            e.section = section
+            state.tabs.list[state.tabs.active].request = move e
+            save_screen(move state, "editor-${name}", 1280.0, 800.0)?
+        }
+        let picking = with_url(url, .Idle)
+        picking.tabs.list[picking.tabs.active].request.methods_open = true
+        save_screen(move picking, "editor-methods", 1280.0, 800.0)?
     }
 }

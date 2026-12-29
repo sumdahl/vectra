@@ -1,0 +1,183 @@
+namespace vectra_app
+
+priv const LABEL_WIDTH: f32 = 120.0
+priv const METHOD_WIDTH: f32 = 120.0
+
+/// The method and the URL. The caller puts Send beside it.
+fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let p = Palette.of(look.theme)
+    let label = if e.custom_method { "Custom" } else { e.method.value.clone() }
+    // A fixed height, so that the open menu lies over the page instead of pushing it down.
+    v.col("method_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH }, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1 }) { mut v =>
+        let button = v.style(ui.Style {
+            pad: ui.Insets.xy(SPACING_2, SPACING_1), radius: RADIUS, focus_for: v.scope_id().child("method")
+            bg: .Some(p.base.bg), hover_bg: .Some(p.hover), color: .Some(p.method(label)), border_w: 1.0, border: .Some(p.base.border)
+            font: ui.Font { align: .Left, ..code_font(look.code_face) }
+        })
+        v.button_box("method", "${label} ▾", .Fill, .Fixed { pt: FIELD_HEIGHT }, button, .OpenMethods)
+        v.describe(if e.methods_open { ui.EXPANDED } else { 0u8 }, "")
+        if e.methods_open {
+            v.key(.Escape, ui.Mods {}, .OpenMethods)
+            let options: Vec<str> = [m.clone() for m in METHODS]
+            options.push("Custom...")
+            ui.kit.menu(mut v, "menu", options, look.theme, |i| .PickMethod { index: i })
+        }
+    }
+    if e.custom_method {
+        v.row("custom_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH } }) { mut v =>
+            text_input(mut v, "custom", "METHOD", e.method, look.theme, |move change| .Method(move change))
+        }
+    }
+    v.row("url_box", ui.Box {}) { mut v =>
+        text_input(mut v, "url", "Enter a URL or paste a cURL command", e.url, look.theme, |move change| .Url(move change))
+    }
+}
+
+/// The tabs of the request, and the one that is open.
+fn draw_editor(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let open = SECTIONS.find_index({ s => s == e.section }) ?? 0
+    v.row("sections", ui.Box { pad: ui.Insets.xy(SPACING_3, 0.0) }) { mut v =>
+        ui.kit.tabs(mut v, "tabs", [section_label(e, s) for s in SECTIONS], open, .Underline, look.theme, |i| .Show(SECTIONS[i]))
+    }
+    v.scroll("section", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        match e.section {
+            .Params => v.scope("params", |move m| .Params(move m)) { mut v => draw_table(e.params, "Param", look, mut v) }
+            .Headers => {
+                v.scope("headers", |move m| .Headers(move m)) { mut v => draw_table(e.headers, "Header", look, mut v) }
+                generated_headers(e, look, mut v)
+            }
+            .Authorization => draw_auth(e.auth, look, mut v)
+            .Body => draw_body(e.body, look, mut v)
+            .Settings => draw_settings(e, look, mut v)
+        }
+    }
+}
+
+/// The name of a section, with how many rows it has, or a dot when it isn't empty.
+fn section_label(e: RequestEditor, section: Section) -> str {
+    match section {
+        .Params => counted("Params", e.params)
+        .Headers => counted("Headers", e.headers)
+        .Authorization => if e.auth.kind is .Inherit || e.auth.kind is .NoAuth { "Authorization" } else { "Authorization •" }
+        .Body => if e.body.kind is .Empty { "Body" } else { "Body •" }
+        .Settings => if e.verify_tls && e.follow_redirects && e.timeout.value.is_empty() { "Settings" } else { "Settings •" }
+    }
+}
+
+priv fn counted(name: str, t: Table) -> str {
+    let on = [r.id for r in t.filled() if r.enabled].len()
+    if on == 0 { name.clone() } else { "${name} (${on})" }
+}
+
+/// The headers that sending adds, by name, with where each comes from. Values stay out, because one may be a secret.
+priv fn generated_headers(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let lines: Vec<str> = []
+    if !has_row(e.headers, "Host") { lines.push("Host, from the URL") }
+    if !has_row(e.headers, "Accept-Encoding") { lines.push("Accept-Encoding, so that the response can be compressed") }
+    if !(e.body.kind is .Empty) {
+        if !has_row(e.headers, "Content-Length") { lines.push("Content-Length, from the body") }
+        if !has_row(e.headers, "Content-Type") { lines.push("Content-Type, from the body") }
+    }
+    match e.auth.kind {
+        .Basic | .Bearer => if !has_row(e.headers, "Authorization") { lines.push("Authorization, from the Authorization tab") }
+        .ApiKey => {
+            let name = std.text.trim(e.auth.key_name.value)
+            if e.auth.place is .Header && !name.is_empty() && !has_row(e.headers, name) { lines.push("${name}, from the Authorization tab") }
+        }
+        .Inherit | .NoAuth => ()
+    }
+    quiet(look, mut v, "generated", "Added when it is sent, unless you add a header with the same name:\n${std.text.join(lines, "\n")}")
+}
+
+priv fn has_row(headers: Table, name: str) -> bool {
+    headers.filled().find_index({ r => r.enabled && std.text.eq_ignore_ascii_case(std.text.trim(r.key.value), name) }).is_some()
+}
+
+priv fn draw_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let kinds: [AuthKind; 5] = [.Inherit, .NoAuth, .Basic, .Bearer, .ApiKey]
+    let labels = ["Inherit", "No auth", "Basic", "Bearer token", "API key"]
+    ui.kit.segments(mut v, "kind", labels, kinds.find_index({ k => k == a.kind }) ?? 0, 520.0, look.theme, |i| .PickAuth(kinds[i]))
+    match a.kind {
+        .Inherit => quiet(look, mut v, "help", "Uses the authorization of the folder that the request is in. Without one, nothing is sent.")
+        .NoAuth => quiet(look, mut v, "help", "Nothing is sent.")
+        .Basic => {
+            auth_line("Username", a.username, .Username, false, a.reveal, look, mut v)
+            auth_line("Password", a.password, .Password, true, a.reveal, look, mut v)
+            quiet(look, mut v, "help", "Sent as an Authorization header. Anyone who can read the request can read the password, so use https.")
+        }
+        .Bearer => {
+            auth_line("Token", a.token, .Token, true, a.reveal, look, mut v)
+            quiet(look, mut v, "help", "Sent as the header Authorization: Bearer, then the token.")
+        }
+        .ApiKey => {
+            auth_line("Name", a.key_name, .KeyName, false, a.reveal, look, mut v)
+            auth_line("Value", a.key_value, .KeyValue, true, a.reveal, look, mut v)
+            let place: u64 = if a.place is .Header { 0 } else { 1 }
+            ui.kit.segments(mut v, "place", ["Header", "Query param"], place, 240.0, look.theme, |i| .PickPlace(if i == 0 { .Header } else { .Query }))
+            quiet(look, mut v, "help", if a.place is .Header { "Sent as a header with this name." } else { "Added to the URL. Servers often keep URLs in their logs, so a header is safer." })
+        }
+    }
+}
+
+priv fn auth_line(label: str, text: ui.TextField, field: AuthField, secret: bool, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {
+    labelled(label, look, mut v) { mut v =>
+        if secret && !reveal && !text.value.is_empty() {
+            let p = Palette.of(look.theme)
+            // Always the same length, so that it says nothing about the secret.
+            v.text_box("hidden", "••••••••", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: body_font() }))
+        } else {
+            text_input(mut v, "field", label, text, look.theme, |move change| .Auth { field, change: move change })
+        }
+        if secret && !text.value.is_empty() {
+            ui.kit.button(mut v, "reveal", if reveal { "Hide" } else { "Show" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
+        }
+    }
+}
+
+priv fn draw_body(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let kinds: Vec<BodyKind> = [.Empty, .Form, .UrlEncoded, .Raw]
+    let labels: Vec<str> = ["none", "form-data", "x-www-form-urlencoded", "raw"]
+    if b.kind is .Kept {
+        kinds.push(.Kept)
+        labels.push("as saved")
+    }
+    ui.kit.segments(mut v, "kind", labels, kinds.find_index({ k => k == b.kind }) ?? 0, 620.0, look.theme, |i| .PickBody(kinds[i]))
+    match b.kind {
+        .Empty => quiet(look, mut v, "help", "This request has no body.")
+        .Kept => quiet(look, mut v, "help", "This body has a file or is GraphQL, which can't be edited here yet. It is kept as it was saved.")
+        .Form => v.scope("form", |move m| .BodyForm(move m)) { mut v => draw_table(b.form, "Field", look, mut v) }
+        .UrlEncoded => v.scope("fields", |move m| .BodyFields(move m)) { mut v => draw_table(b.fields, "Field", look, mut v) }
+        .Raw => {
+            let labels = ["JSON", "Text", "JavaScript", "XML", "HTML"]
+            ui.kit.segments(mut v, "format", labels, FORMATS.find_index({ f => f == b.format }) ?? 0, 420.0, look.theme, |i| .PickFormat(FORMATS[i]))
+            text_input(mut v, "text", "Body", b.text, look.theme, |move change| .BodyText(move change))
+        }
+    }
+}
+
+priv fn draw_settings(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    labelled("Timeout (ms)", look, mut v) { mut v =>
+        text_input(mut v, "timeout", "30000", e.timeout, look.theme, |move change| .Timeout(move change))
+    }
+    if !std.text.trim(e.timeout.value).is_empty() && e.timeout_ms().is_none() {
+        ui.kit.callout(mut v, "bad_timeout", .Warn, "Type a whole number above 0", "Until then, the request may take 30 seconds.", look.theme)
+    }
+    v.col("switches", ui.Box { max_w: 640.0, gap: SPACING_1 }) { mut v =>
+        ui.kit.switch(mut v, "redirects", "Follow redirects", e.follow_redirects, .ToggleRedirects, look.theme)
+        quiet(look, mut v, "redirects_help", "Up to 10. Credentials aren't sent on to another host.")
+        ui.kit.switch(mut v, "verify", "Verify the server's certificate", e.verify_tls, .ToggleVerify, look.theme)
+        quiet(look, mut v, "verify_help", "Turn it off only for a server that you trust, such as one on your own computer.")
+    }
+}
+
+priv fn labelled(label: str, look: Look, mut v: ui.View<EditorMsg>, body: |mut ui.View<EditorMsg>| -> ()) {
+    let p = Palette.of(look.theme)
+    v.row(label, ui.Box { gap: SPACING_2, align: .Center, max_w: 640.0 }) { mut v =>
+        v.text_box("label", label, .Fixed { pt: LABEL_WIDTH }, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+        body(mut v)
+    }
+}
+
+priv fn quiet(look: Look, mut v: ui.View<EditorMsg>, key: str, text: str) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
+}

@@ -49,6 +49,51 @@ test "closing the window during stalled sends takes less than a second" {
     }
 }
 
+@tag("network")
+test "each kind of request arrives at the server as it was edited" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.curl.Transport.Curl("") } { provide { Sender.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                defer { SendWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                let row = vectra.Row { name: "k", value: "a b&é" }
+                let base = vectra.SavedRequest { method: "POST", url: "${http}/anything" }
+                let form = echo_of(mut d, vectra.SavedRequest { body: .Form { fields: [vectra.FormField { name: "k", value: .Text { text: "a b&é" } }] }, ..base.clone() })
+                assert form.contains("multipart/form-data") && form.contains("a b") && form.contains("é")
+                let fields = echo_of(mut d, vectra.SavedRequest { body: .UrlEncoded { fields: [row.clone()] }, ..base.clone() })
+                assert fields.contains("application/x-www-form-urlencoded") && fields.contains("k=a+b%26%C3%A9")
+                let raw = echo_of(mut d, vectra.SavedRequest { method: "PUT", body: .Raw { format: .Json, text: "{\"n\":1.50}" }, ..base.clone() })
+                assert raw.contains("\"PUT\"") && raw.contains("application/json") && raw.contains("1.50")
+                let params = echo_of(mut d, vectra.SavedRequest { params: [row.clone()], ..base.clone() })
+                assert params.contains("k=a%20b%26%C3%A9")
+                let key = echo_of(mut d, vectra.SavedRequest { auth: .ApiKey { name: "X-Key", value: "k3y", place: .Header }, ..base.clone() })
+                assert key.contains("X-Key") && key.contains("k3y")
+
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/basic-auth/sam/pw", auth: .Basic { username: "sam", password: "pw" } })
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 200
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/redirect/1" })
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 200
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/redirect/1", settings: vectra.RequestSettings { follow_redirects: .Some(false) } })
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 302
+            }
+        } }
+    }
+}
+
+priv fn open_and_send(mut d: Driver, saved: vectra.SavedRequest) needs { Sender, std.sys.Clock, std.tasks.Tasks } {
+    d.state.tabs.open_request(saved)
+    tell(mut d, .Send)
+    wait_until_done(mut d)
+}
+
+/// Sends a request to an address that answers with what it received.
+priv fn echo_of(mut d: Driver, saved: vectra.SavedRequest) -> str needs { Sender, std.sys.Clock, std.tasks.Tasks } {
+    open_and_send(mut d, saved)
+    if d.state.tabs.current().exchange is .Done { response } { response.text.clone() } else { "" }
+}
+
 /// `scripts/budgets/send.py` reads these times.
 @tag("budget")
 test "time from Send to the result in the window" {
@@ -60,7 +105,7 @@ test "time from Send to the result in the window" {
                 let worker = fork { SendWorkers.work() }
                 defer { SendWorkers.stop(); worker.join_ok() }
                 let d = open_driver()
-                for i in 0..19 { d.state.tabs.open_request("GET", "${http}/anything/${i}") }
+                for i in 0..19 { d.state.tabs.open_request(vectra.SavedRequest { url: "${http}/anything/${i}" }) }
                 let never = std.tasks.CancelSource.new()
                 defer std.tasks.CancelSource.close(move never)
                 for _ in 0..runs {

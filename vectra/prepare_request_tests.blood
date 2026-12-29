@@ -18,6 +18,7 @@ test "only the rows that are switched on are sent, in order and with repeats" {
     }
     let prepared = saved.prepare(Variables {}, .NoAuth)
     assert prepared == PreparedRequest { request: Request {
+        follow_redirects: true
         method: "POST"
         url: "https://a.test/x?a=1&a=3"
         headers: [
@@ -58,7 +59,7 @@ test "variables are filled before anything is encoded" {
     let prepared = saved.prepare(variables, .NoAuth)
     assert prepared.has_secret
     assert prepared.request == Request {
-        method: "PUT", url: "http://a.test/x?key=a%20b", body: b"{\"v\":\"a b\"}"
+        follow_redirects: true, method: "PUT", url: "http://a.test/x?key=a%20b", body: b"{\"v\":\"a b\"}"
         headers: [
             Header { name: "X-key", value: "a b" }, Header { name: "Content-Type", value: "application/json" }
             Header { name: "Authorization", value: "Basic a2V5OnB3" }
@@ -88,9 +89,10 @@ test "each kind of auth is applied, and inherited only when the request asks for
     assert SavedRequest { auth: .NoAuth, ..saved.clone() }.prepare(Variables {}, bearer).request.headers.is_empty()
     assert saved.prepare(Variables {}, .Inherit).request.headers.is_empty()
     let in_query = Auth.ApiKey { name: "api key", value: "a&b", place: .Query }
-    assert saved.prepare(Variables {}, in_query).request == Request { url: "a.test?x=1&api%20key=a%26b" }
+    assert saved.prepare(Variables {}, in_query).request.url == "a.test?x=1&api%20key=a%26b"
     let in_header = Auth.ApiKey { name: "X-Key", value: "k", place: .Header }
     assert saved.prepare(Variables {}, in_header).request.headers == [Header { name: "X-Key", value: "k" }]
+    assert saved.prepare(Variables {}, in_header).request.credentials == ["X-Key"]
 }
 
 test "a header that the request sets wins over one from its body or auth" {
@@ -109,7 +111,7 @@ priv fn body_of(move body: Body) -> PreparedRequest {
 }
 
 test "each kind of body is written" {
-    assert body_of(.Raw { format: .Text, text: "" }).request == Request { url: "a.test" }
+    assert body_of(.Raw { format: .Text, text: "" }).request == Request { url: "a.test", follow_redirects: true }
     let graph = body_of(.GraphQl { query: "{ a(x: \"1\") }", variables: "{\"n\": 1}" })
     assert graph.request.body == b"{\"query\":\"{ a(x: \\\"1\\\") }\",\"variables\":{\"n\": 1}}"
     let broken = body_of(.GraphQl { query: "{a}", variables: "{}, \"x\": 1" })

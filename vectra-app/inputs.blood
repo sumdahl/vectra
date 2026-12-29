@@ -2,7 +2,7 @@
 namespace vectra_app
 
 priv const TICK_SIZE: f32 = 16.0
-priv const FIELD_HEIGHT: f32 = 32.0
+const FIELD_HEIGHT: f32 = 32.0
 
 /// A text field like `ui.kit.field`, but with a muted hint while it is empty. `ui.kit` draws the hint like typed text.
 fn text_input<Msg>(mut v: ui.View<Msg>, key: str, hint: str, field: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg) {

@@ -9,6 +9,12 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Sending](sending.md) | #3, #4, #6 | Not yet |
 | [Theme and controls](theme.md) | #5 | Not yet |
 | [Tabs, history and headers](tabs.md) | #21 | Not yet |
+| [Request editor](request-editor.md) | #22 | Not yet |
+| [Variables](variables.md) | #15 | Not yet |
+| [cURL](curl.md) | #15 | Not yet |
+| [Saved requests](requests.md) | #16 | Not yet |
+| [Collections](collections.md) | #16 | Not yet |
+| [Postman import](postman-import.md) | #16 | Not yet |
 | [Budgets](budgets.md) | #8 | Not yet |
 
 ## Template

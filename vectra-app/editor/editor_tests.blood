@@ -1,0 +1,104 @@
+namespace vectra_app
+
+priv fn param(name: str, value: str) -> vectra.Row { vectra.Row { name: name.clone(), value: value.clone() } }
+
+/// What typing `text` over the whole field does.
+priv fn typed_over(field: ui.TextField, text: str) -> ui.FieldChange {
+    ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: field.value.len() }, text: text.clone() }
+}
+
+priv fn type_url(mut e: RequestEditor, url: str) { assert e.apply(.Url(typed_over(e.url, url))) }
+
+priv fn params(e: RequestEditor) -> Vec<str> {
+    ["${if r.enabled { "" } else { "off " }}${r.key.value}=${r.value.value}" for r in e.params.filled()]
+}
+
+test "typing a URL fills the table, and the table changes the URL" {
+    let e = RequestEditor.new()
+    type_url(mut e, "http://a.test/x?a=1&b=2&a=3#top")
+    assert params(e) == ["a=1", "b=2", "a=3"]
+    let b = e.params.rows[1].id
+    assert e.apply(.Params(.Toggle { row: b }))
+    assert e.url.value == "http://a.test/x?a=1&a=3#top"
+    assert params(e) == ["a=1", "off b=2", "a=3"]
+    type_url(mut e, "http://a.test/x?a=1&c=9#top")
+    assert params(e) == ["a=1", "off b=2", "c=9"]
+    type_url(mut e, "http://a.test/x")
+    assert params(e) == ["off b=2"]
+}
+
+test "a description stays when its param doesn't change" {
+    let e = RequestEditor.open(vectra.SavedRequest { url: "a.test", params: [vectra.Row { name: "q", value: "a&b", description: "why" }] })
+    assert e.url.value == "a.test?q=a%26b"
+    type_url(mut e, "a.test/new?q=a%26b")
+    assert e.params.rows[0].note.value == "why" && e.params.rows[0].value.value == "a&b"
+}
+
+test "a param is sent once, and encoded once" {
+    let e = RequestEditor.new()
+    type_url(mut e, "http://a.test/?q=a b%20c&d=%26")
+    let sent = e.saved().prepare(vectra.Variables {}, .NoAuth).request
+    assert sent.url == "http://a.test/?q=a%20b%20c&d=%26"
+}
+
+test "a saved request comes back the same after it was open" {
+    let saved = vectra.SavedRequest {
+        name: "n", description: "d", method: "PURGE", url: "http://a.test/:id", path_variables: [param("id", "7")]
+        params: [param("a", "1"), vectra.Row { enabled: false, ..param("b", "2") }], headers: [param("X", "1"), param("X", "2")]
+        auth: .ApiKey { name: "k", value: "v", place: .Query }, body: .UrlEncoded { fields: [param("p", "é &")] }
+        scripts: vectra.Scripts { pre_request: "x()" }
+        settings: vectra.RequestSettings { timeout: vectra.TimeoutMs.check(1500), verify_tls: .Some(false), cookies: .Some(true) }
+    }
+    let e = RequestEditor.open(saved)
+    assert e.custom_method
+    assert e.saved() == saved
+    for body in [vectra.Body.File { path: "/f" }, .GraphQl { query: "{a}", variables: "" }, .Raw { format: .Xml, text: "<a/>" }] {
+        let other = vectra.SavedRequest { body: body.clone(), ..saved.clone() }
+        assert RequestEditor.open(other).saved() == other
+    }
+}
+
+test "switching the body type loses nothing" {
+    let e = RequestEditor.open(vectra.SavedRequest { body: .Raw { format: .Json, text: "{}" } })
+    assert e.apply(.PickBody(.Form)) && !e.apply(.PickBody(.Form))
+    assert e.saved().body == .Form { fields: [] }
+    assert e.apply(.PickBody(.Raw))
+    assert e.saved().body == .Raw { format: .Json, text: "{}" }
+}
+
+test "a secret is shown while it is typed, and hidden again after leaving" {
+    let e = RequestEditor.open(vectra.SavedRequest { auth: .Bearer { token: "abc" } })
+    assert !e.auth.reveal
+    assert e.apply(.Auth { field: .Token, change: typed_over(e.auth.token, "new") })
+    assert e.auth.reveal && e.saved().auth == .Bearer { token: "new" }
+    assert !e.apply(.Show(.Headers))
+    assert !e.auth.reveal
+}
+
+test "a timeout that isn't a number above zero isn't used" {
+    let e = RequestEditor.new()
+    for (text, ok) in [("250", true), ("0", false), ("-1", false), ("abc", false), ("99999999999", false), ("", false)] {
+        e.timeout.set(text)
+        assert e.timeout_ms().is_some() == ok
+    }
+}
+
+test "a cURL command in the URL field becomes its request" {
+    let t = Tabs.new()
+    let change = typed_over(t.current().request.url, "curl -X PUT 'http://a.test/x?q=1' -H 'Content-Type: application/json' -d '{\"a\":1}'")
+    t.edit(.Url(move change))
+    let saved = t.current().request.saved()
+    assert saved.method == "PUT" && saved.url == "http://a.test/x" && saved.params == [param("q", "1")]
+    assert saved.body == .Raw { format: .Json, text: "{\"a\":1}" }
+}
+
+test "a variable without a value stops the send, and is named" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        let t = Tabs.new()
+        t.edit(.Url(typed_over(t.current().request.url, "http://{{host}}/")))
+        t.send()
+        assert t.current().exchange is .Failed { problem } && problem.title == "The variable host has no value"
+        assert vectra.TransportControl.sent().is_empty()
+        SendWorkers.stop()
+    }
+}
