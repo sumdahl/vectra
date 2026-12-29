@@ -182,3 +182,23 @@ test "the sidebar, its dialogs and its problems are drawn" {
         save_screen(with_library(), "library-narrow", 640.0, 480.0)?
     }
 }
+
+@tag("screens")
+test "the screens for variables are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let env = vectra.Environment { name: "Staging", variables: [
+            vectra.Variable { name: "host", value: "https://staging.example.com", description: "Without a slash at the end" }
+            vectra.Variable { name: "token", value: "hunter2", secret: true }
+            vectra.Variable { name: "old", value: "1", enabled: false }
+        ] }
+        let state = with_library()
+        state.area = .Environments
+        state.library.settings = .Some(Settings.of_environment(env, .Some(0)))
+        save_screen(move state, "variables", 1280.0, 800.0)?
+        let folder = with_library()
+        let id = folder.library.collections[0].root.id
+        folder.library.menu = .Some(id)
+        folder.library.settings = .Some(Settings.of_folder(vectra.Folder { name: "Shop API", auth: .Bearer { token: "t" }, variables: env.variables.clone() }, id))
+        save_screen(move folder, "variables-folder", 1280.0, 800.0)?
+    }
+}

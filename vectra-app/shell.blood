@@ -38,7 +38,7 @@ pub enum Msg {
 
 /// What the sidebar shows.
 @derive(Copy, Eq)
-pub enum Area { Collections, History }
+pub enum Area { Collections, Environments, History }
 
 pub struct State {
     pub look: Look = Look {},
@@ -46,6 +46,8 @@ pub struct State {
     pub history: History = History {},
     pub library: Library = Library {},
     pub area: Area = .Collections,
+    /// Whether the user chose to quit without saving.
+    pub quitting: bool = false,
     /// The folder to suggest for a new workspace.
     pub home: str = "",
     pub sidebar: bool = true,
@@ -75,7 +77,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 divider(mut v, "sidebar_edge", true, s.sidebar_width, s.look.theme, |x, at| .SidebarWidth(if x is .Some(e) { e.x - RAIL_WIDTH } else { at }))
             }
             v.col("workspace", ui.Box { h: .Fill }) { mut v =>
-                v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+                if s.library.settings is .Some(settings) {
+                if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, mut v) }
+                return
+            }
+            v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
                     v.scope("tabs", |move m| .Tabs(move m)) { mut v => draw_tabs(s.tabs, workspace - ENVIRONMENT_WIDTH, s.look.theme, mut v) }
                     v.scope("library", |move m| .Library(move m)) { mut v => draw_environment(s.library, s.look, mut v) }
                 }
@@ -106,7 +113,7 @@ priv fn workspace_width(s: State, window: f32) -> f32 {
 priv fn rail(s: State, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
     v.col("rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Fill, pad: ui.Insets.all(SPACING_1), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
-        for (area, name) in [(Area.Collections, "Collections"), (Area.History, "History")] {
+        for (area, name) in [(Area.Collections, "Collections"), (Area.Environments, "Environments"), (Area.History, "History")] {
             let kind: ui.kit.ButtonKind = if s.sidebar && s.area == area { .Secondary } else { .Ghost }
             ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ShowArea(area))
         }
@@ -120,6 +127,10 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
             .Collections => {
                 ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
                 v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, s.look, mut v) }
+            }
+            .Environments => {
+                ui.kit.section_heading(mut v, "heading", "Environments", s.look.theme)
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_environments(s.library, s.look, mut v) }
             }
             .History => {
                 ui.kit.section_heading(mut v, "heading", "History", s.look.theme)
@@ -249,6 +260,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
         .Library(m) => {
             let asked = s.library.dialog.is_some()
             on_library(mut s, move m)
+            if s.quitting { cmds.quit() }
             s.tabs.stop_closed()
             if !asked && s.library.dialog.is_some() { cmds.focus(dialog_field()) }
             look_again(mut s, mut cmds)
@@ -260,7 +272,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
         }
         .Viewer(m) => vectra_app.viewer.update(mut s.tabs.list[s.tabs.active].viewer, move m)
         .Editor(m) => s.tabs.edit(move m)
-        .Send => send(mut s, mut cmds)
+        .Send => if s.library.settings.is_none() { send(mut s, mut cmds) }
         .Cancel => s.tabs.cancel()
         .Look => {
             s.looking = false
@@ -268,7 +280,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             collect_library(mut s)
             look_again(mut s, mut cmds)
         }
-        .Reopen { index } => if index < s.history.all().len() {
+        .Reopen { index } => if index < s.history.all().len() && leave_settings(mut s) {
             let sent = s.history.all()[index]
             s.tabs.open_request(vectra.SavedRequest { method: sent.method.clone(), url: sent.url.clone() })
         }
@@ -279,7 +291,10 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
         }
         .SidebarWidth(width) => s.sidebar_width = std.f32.clamp(width, SIDEBAR_MIN, SIDEBAR_MAX)
         .RequestHeight(height) => s.request_height = std.f32.max(height, REQUEST_MIN)
-        .Quit => cmds.quit()
+        .Quit => {
+            let unsaved = unsaved_count(s)
+            if unsaved == 0 { cmds.quit() } else { ask(mut s, .Quit { unsaved }) }
+        }
     }
 }
 

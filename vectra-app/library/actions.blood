@@ -15,19 +15,23 @@ pub enum LibraryMsg {
     /// 0 is no environment.
     PickEnvironment { index: u64 },
     HideTrouble,
+    OpenSettings(SettingsTarget),
+    Settings(SettingsMsg),
+    SaveSettings,
+    CloseSettings,
 }
 
 fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
     if !(msg is .ToggleMenu { .. }) { s.library.menu = .None }
     match move msg {
-        .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else { show_request(mut s, id) }
+        .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else if leave_settings(mut s) { show_request(mut s, id) }
         .ToggleMenu { id } => s.library.menu = if s.library.menu == .Some(id) { .None } else { .Some(id) }
-        .Ask(kind) => ask(mut s, kind)
+        .Ask(kind) => if !(kind is .Workspace) || leave_settings(mut s) { ask(mut s, kind) }
         .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
         .PickParent { id } => pick_parent(mut s.library.dialog, id)
         .Confirm => confirm(mut s)
         .Dismiss => s.library.dialog = .None
-        .AddRequest { parent } => {
+        .AddRequest { parent } => if leave_settings(mut s) {
             let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: "New request" } })
             show_request(mut s, id)
         }
@@ -37,6 +41,10 @@ fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
             s.library.active = if index == 0 { .None } else { .Some(index - 1) }
         }
         .HideTrouble => s.library.trouble = .None
+        .OpenSettings(target) => if leave_settings(mut s) { open_settings(mut s, target) }
+        .Settings(m) => edit_settings(mut s.library.settings, move m)
+        .SaveSettings => save_settings(mut s)
+        .CloseSettings => { let _ = leave_settings(mut s) }
     }
 }
 
@@ -88,7 +96,7 @@ fn ask(mut s: State, kind: DialogKind) {
 /// Whether the dialog has what it needs.
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
-        .Delete { .. } | .CloseTab { .. } | .LeftOut { .. } => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .Quit { .. } | .LeftOut { .. } => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -116,6 +124,9 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         }
         .SaveAs { tab } => save_as(mut s, tab, text, d.parent)
         .CloseTab { tab } => s.tabs.close(tab)
+        .DeleteEnvironment { index } => s.library.delete_environment(index)
+        .LeaveSettings => s.library.settings = .None
+        .Quit { .. } => s.quitting = true
         .LeftOut { .. } => ()
     }
 }
@@ -135,6 +146,10 @@ priv fn save_as(mut s: State, tab: TabId, name: str, parent: Option<NodeId>) nee
 
 /// Saves the active tab where it belongs, or asks where that is.
 fn save_tab(mut s: State) needs { Keeper } {
+    if s.library.settings.is_some() {
+        save_settings(mut s)
+        return
+    }
     if !s.library.is_open() {
         ask(mut s, .Workspace)
         return
@@ -173,6 +188,7 @@ priv fn detach_tabs(mut s: State, unsaved: bool) {
 fn collect_library(mut s: State) needs { Keeper } {
     let written = s.library.collect()
     detach_tabs(mut s, false)
+    settle_settings(mut s.library)
     if !written { return }
     for i in 0..s.tabs.list.len() {
         if !s.tabs.list[i].edited { continue }
