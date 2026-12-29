@@ -79,8 +79,9 @@ Compared with `wrk` 4 on a computer with 12 processors, which also ran the serve
 
 - **On Windows there can be far fewer users than you ask for**, because each request that waits there keeps a place, about one for each processor.
   Vectra measures how many fit before each test, and shows the number in the window, on the command line and as `users` in JSON.
-- When a server closes a connection at the moment when the next request is sent, libcurl sends that request again. So a server can get one twice, also
-  a POST.
+- When a server closes a kept connection without an answer, a GET, PUT, DELETE or another request that may be repeated is sent again on a new one, and
+  counts once. A POST or PATCH is never sent again, because the server may have got it. It counts as "No connection".
+  When the server had closed the connection before the request was sent, a new one is used, for a POST too.
 - A server that changes its cookies with each answer gets a new connection each time.
 - Requests that still wait when the time is up count nowhere. The result says how many there were.
 - A data file, a graph, and a file with the results aren't there.

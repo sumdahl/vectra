@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 const maxJSONSize = 100 << 20
@@ -23,6 +25,8 @@ func addFaults(mux *http.ServeMux) {
 		<-r.Context().Done()
 	})
 	mux.HandleFunc("GET /vectra/close", sendRaw(""))
+	mux.HandleFunc("/vectra/close/second", closeSecond())
+	mux.HandleFunc("/vectra/close/idle", closeIdle)
 	mux.HandleFunc("GET /vectra/cut", sendRaw("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial"))
 	mux.HandleFunc("GET /vectra/malformed", sendRaw("this is not HTTP\r\n\r\n"))
 	mux.HandleFunc("GET /vectra/duplicate-headers", func(w http.ResponseWriter, _ *http.Request) {
@@ -44,6 +48,46 @@ func sendRaw(response string) http.HandlerFunc {
 		defer conn.Close()
 		io.WriteString(conn, response)
 	}
+}
+
+// closeSecond answers the first request on each connection with how many
+// requests came for ?name=, and closes at the second one without an answer.
+func closeSecond() http.HandlerFunc {
+	var lock sync.Mutex
+	counts, answered := map[string]int{}, map[string]bool{}
+	closeNow := sendRaw("")
+	return func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		lock.Lock()
+		name := r.URL.Query().Get("name")
+		counts[name]++
+		count, second := counts[name], answered[r.RemoteAddr]
+		if second {
+			delete(answered, r.RemoteAddr) // A later connection can have the same port.
+		} else {
+			answered[r.RemoteAddr] = true
+		}
+		lock.Unlock()
+		if second {
+			closeNow(w, r)
+			return
+		}
+		fmt.Fprint(w, count)
+	}
+}
+
+// closeIdle answers, and closes the connection a moment later without having
+// said so, as servers do with connections that nobody uses.
+func closeIdle(w http.ResponseWriter, r *http.Request) {
+	io.Copy(io.Discard, r.Body)
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		http.Error(w, "this endpoint needs HTTP/1.1", http.StatusHTTPVersionNotSupported)
+		return
+	}
+	defer conn.Close()
+	io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	time.Sleep(20 * time.Millisecond)
 }
 
 // sendJSON sends a valid JSON document of exactly ?size= bytes. It has many

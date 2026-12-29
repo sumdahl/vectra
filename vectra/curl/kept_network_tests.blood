@@ -127,3 +127,69 @@ test "whoever sends with another check of the server, or another way to connect,
     assert who_sends(plain, "a=1") != who_sends(plain, "a=2")
     assert Who { certificate: "a", ..who_sends(plain, "") } != who_sends(plain, "") && Who { user: "a:b", ..who_sends(plain, "") } != who_sends(plain, "")
 }
+
+@tag("network")
+test "a request that may do something twice isn't sent again when the server closes a kept connection, and others are" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Keeping("") } {
+            // The server says how many requests came. It answers the first one on each connection, and closes at the second one.
+            let get = vectra.Request { url: "${at.http}/vectra/close/second?name=kept" }
+            let post = vectra.Request { method: "POST", body: b"pay".to_vec(), ..get.clone() }
+            assert send(post)?.body == b"1"
+            let .Err(.ConnectionFailed { message }) = try send(post) else { assert false; return }
+            assert message.contains("POST") && message.contains("isn't sent again")
+            assert send(post)?.body == b"3"
+            assert send(get)?.body == b"5"
+            // A new connection isn't a second try.
+            assert (try send(vectra.Request { method: "PATCH", ..post })) is .Err(.ConnectionFailed { .. })
+        } }
+    }
+}
+
+@tag("network")
+test "after a redirect, only the same site gets the connection of the login, and a cancelled HTTP/2 request spoils nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Keeping(at.ca.clone()) } {
+            let plain = vectra.Request { url: "${at.https}/vectra/client" }
+            let login = with(plain, "Authorization", "Bearer a")
+            let (nobody, mine) = (came(plain)?, came(login)?)
+            assert nobody != mine
+            assert came(vectra.Request { url: "${at.https}/redirect-to?url=${at.https}/vectra/client", follow_redirects: true, ..login.clone() })? == mine
+            // The other site has another port, so the login stays behind.
+            assert came(vectra.Request { url: "${at.http}/redirect-to?url=${at.https}/vectra/client", follow_redirects: true, ..login.clone() })? == nobody
+
+            for path in ["/vectra/stall/headers", "/vectra/stall/body"] {
+                let cancel = std.tasks.CancelSource.new()
+                scope {
+                    let stalled = fork { try vectra.Transport.send(vectra.Request { url: "${at.https}${path}", ..login.clone() }, cancel) }
+                    let never = std.tasks.CancelSource.new()
+                    let _ = never.token().wait_timeout(200_000_000)
+                    std.tasks.CancelSource.close(move never)
+                    cancel.cancel()
+                    assert stalled.join_ok() == .Err(.Cancelled)
+                }
+                std.tasks.CancelSource.close(move cancel)
+                let after = send(login)?
+                assert after.status == 200 && !std.text.from_utf8_lossy(after.body).contains(nobody)
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a POST gets a new connection when the server closed the kept one long before" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Keeping("") } {
+            let post = vectra.Request { method: "POST", url: "${at.http}/vectra/close/idle", body: b"pay".to_vec() }
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            for _ in 0..5 {
+                assert send(post)?.body == b"ok"
+                let _ = never.token().wait_timeout(100_000_000)
+            }
+        } }
+    }
+}

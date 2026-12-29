@@ -412,6 +412,8 @@ priv fn error_of(code: i32, m: Measured, request: vectra.Request, move detail: s
         // Older versions, and Windows, can lose that alert when the server closes the connection while they still send.
         52 | 55 | 56 if m.status == 0 && request.url.starts_with("https:") && request.certificates.for_url(request.url).is_none() => .ConnectionFailed { message: "${message}. Perhaps the server needs a client certificate for ${vectra.secret_site(request.url)}, and none is set up" }
         7 | 52 | 55 | 56 => .ConnectionFailed { message }
+        // Only `on_connected` in `shim.c` ends an exchange like this.
+        42 => .ConnectionFailed { message: "the server closed the connection without an answer. It may have got the ${request.method}, so it isn't sent again" }
         23 if m.too_large => .BodyTooLarge { limit: request.max_body }
         28 => .TimedOut { phase: phase_of(m, request.url) }
         // libcurl 8.23 also gives 43 for a key that it can't read, when it only connects.
