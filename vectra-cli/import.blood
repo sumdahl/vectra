@@ -13,25 +13,25 @@ priv fn import_files(workspace: str, files: [str], json: bool) -> u8 needs { std
     if files.is_empty() { return refuse("name at least one file to import", json) }
     let results: Vec<ImportJson> = []
     for file in files {
-        results.push(import_one(workspace, file) catch { Refused { message } => ImportJson { file: file.clone(), error: .Some(message) } })
+        results.push(import_one(workspace, file) catch { vectra.agent.Refused { message } => ImportJson { file: file.clone(), error: .Some(message) } })
     }
     let failed = results.any({ r => r.error.is_some() })
     if json { print("${std.json.encode(ImportsJson { files: results })}\n") } else {
         for r in results {
-            if r.error is .Some(why) { std.sys.Stdio.eprintln("vectra-cli: ${one_line(r.file)}: ${one_line(why)}") } else {
-                print(if r.kind == "globals" { "Imported the globals\n" } else { "Imported the ${r.kind} ${one_line(r.name)}\n" })
-                for item in r.left_out { std.sys.Stdio.eprintln("  left out: ${one_line(item)}") }
+            if r.error is .Some(why) { std.sys.Stdio.eprintln("vectra-cli: ${vectra.agent.one_line(r.file)}: ${vectra.agent.one_line(why)}") } else {
+                print(if r.kind == "globals" { "Imported the globals\n" } else { "Imported the ${r.kind} ${vectra.agent.one_line(r.name)}\n" })
+                for item in r.left_out { std.sys.Stdio.eprintln("  left out: ${vectra.agent.one_line(item)}") }
             }
         }
     }
     if failed { FAILED } else { SENT }
 }
 
-priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, vectra.Collections } fails { Refused } {
-    let text = std.sys.Fs.read_text(file) catch { _ => fail Refused { message: "it can't be read as text" } }
-    let found = vectra.import_file(text) catch { e => fail Refused { message: e.message.clone() } }
+priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, vectra.Collections } fails { vectra.agent.Refused } {
+    let text = std.sys.Fs.read_text(file) catch { _ => fail vectra.agent.Refused { message: "it can't be read as text" } }
+    let found = vectra.import_file(text) catch { e => fail vectra.agent.Refused { message: e.message.clone() } }
     // Read again for each file, so that two files with the same name are noticed too.
-    let saved = load_workspace(workspace)?
+    let saved = vectra.agent.load_workspace(workspace)?
     match found {
         .Collection { found } => {
             let name = found.collection.name.clone()
@@ -57,6 +57,6 @@ priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, 
     }
 }
 
-priv fn taken(kind: str, name: str) -> Refused { Refused { message: "the workspace already has the ${kind} ${name}. Rename or delete that one first" } }
+priv fn taken(kind: str, name: str) -> vectra.agent.Refused { vectra.agent.Refused { message: "the workspace already has the ${kind} ${name}. Rename or delete that one first" } }
 
-priv fn not_saved(e: vectra.StoreError) -> Refused { Refused { message: "${e.path} can't be saved: ${e.reason}" } }
+priv fn not_saved(e: vectra.StoreError) -> vectra.agent.Refused { vectra.agent.Refused { message: "${e.path} can't be saved: ${e.reason}" } }

@@ -1,0 +1,8 @@
+/// `vectra.agent`: what an AI agent or a model can do with Vectra. It has no network or disk access of its own.
+Package {
+    name: "vectra.agent"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Clock, .Scheduler]
+    deps: [Dep { name: "vectra", caps: [] }, Dep { name: "vectra.grpc", caps: [] }]
+}

@@ -1,0 +1,107 @@
+/// What commands give back as JSON, for agents and for the command line.
+namespace vectra.agent
+
+/// Why this program can't do what was asked.
+pub struct Refused { pub message: str }
+
+@derive(std.Json)
+pub struct HeaderJson { pub name: str, pub value: str }
+
+/// A response as JSON. `text` may be a part of the body, which has `size` bytes.
+@derive(std.Json)
+pub struct ResponseJson {
+    pub status: u16,
+    pub headers: Vec<HeaderJson>,
+    pub time_ms: i64,
+    pub size: u64,
+    /// Whether the body is text. Other bodies have an empty `text`.
+    pub is_text: bool,
+    pub text: str,
+    pub notes: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct TextJson { pub text: str, pub notes: Vec<str> }
+
+pub fn ResponseJson.of(r: vectra.Response, notes: [str]) -> ResponseJson {
+    let t = r.timings
+    let body = (try r.body.to_str()).ok()
+    ResponseJson {
+        status: r.status
+        headers: [HeaderJson { name: h.name.clone(), value: h.value.clone() } for h in r.headers]
+        time_ms: (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+        size: r.body.len()
+        is_text: body.is_some()
+        text: match body { .Some(text) => text.clone(), .None => "" }
+        notes: [n.clone() for n in notes]
+    }
+}
+
+/// For an agent, which must not see secrets.
+pub fn ResponseJson.hide(move r: ResponseJson, mask: vectra.SecretMask) -> ResponseJson {
+    let out = move r
+    out.headers = [HeaderJson { name: mask.hide(h.name), value: mask.hide(h.value) } for h in out.headers]
+    out.text = mask.hide(out.text)
+    out.notes = [mask.hide(n) for n in out.notes]
+    out
+}
+
+/// The same for a run.
+pub fn RunJson.hide(move r: RunJson, mask: vectra.SecretMask) -> RunJson {
+    let out = move r
+    for i in 0..out.steps.len() {
+        out.steps[i].problems = [mask.hide(p) for p in out.steps[i].problems]
+        out.steps[i].notes = [mask.hide(n) for n in out.steps[i].notes]
+        out.steps[i].logs = [vectra.ScriptLog { level: l.level.clone(), text: mask.hide(l.text) } for l in out.steps[i].logs]
+        out.steps[i].tests = [vectra.ScriptTest { name: mask.hide(t.name), passed: t.passed, skipped: t.skipped, message: mask.hide(t.message) } for t in out.steps[i].tests]
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct StepJson {
+    pub path: str,
+    pub iteration: u32,
+    pub passed: bool,
+    pub status: Option<u16>,
+    pub time_ms: i64,
+    pub size: u64,
+    pub problems: Vec<str>,
+    pub tests: Vec<vectra.ScriptTest>,
+    pub logs: Vec<vectra.ScriptLog>,
+    pub notes: Vec<str>,
+}
+
+/// `left` counts the requests that weren't sent, because the run stopped at a failure. `without_scripts` counts those with scripts that
+/// the user didn't allow, so their tests say nothing.
+@derive(std.Json)
+pub struct RunJson { pub passed: bool, pub requests: u64, pub left: u64, pub tests: u64, pub failed_tests: u64, pub without_scripts: u64, pub steps: Vec<StepJson> }
+
+pub fn RunJson.of(r: vectra.RunReport) -> RunJson {
+    let tests: u64 = 0
+    let failed: u64 = 0
+    let steps: Vec<StepJson> = []
+    for s in r.steps {
+        tests += s.tests.len()
+        for t in s.tests { if !t.passed { failed += 1 } }
+        steps.push(StepJson {
+            path: s.path.clone(), iteration: s.iteration, passed: s.passed(), status: s.status, time_ms: s.time_ms, size: s.size
+            problems: s.problems.clone(), tests: s.tests.clone(), logs: s.logs.clone(), notes: s.notes.clone()
+        })
+    }
+    RunJson { passed: r.passed(), requests: r.steps.len(), left: r.left, tests, failed_tests: failed, without_scripts: r.steps.count({ s => s.scripts_skipped }), steps }
+}
+
+/// Text from a server or a script, without what could move the terminal's cursor or change its colours.
+pub fn one_line(text: str) -> str { plain(text).replace("\n", " ").replace("\t", " ") }
+
+/// The same for text of several lines.
+pub fn plain(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if (c < ' ' && c != '\n' && c != '\t') || (c >= '\u{7F}' && c <= '\u{9F}') { out.push(" ") } else { out.push_char(c) } }
+    out
+}
+
+pub fn load_workspace(path: str) -> vectra.Workspace needs { vectra.Collections } fails { Refused } {
+    vectra.Collections.load(path) catch { e => fail Refused { message: "the workspace ${path} can't be read: ${e.reason}" } }
+}
