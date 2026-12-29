@@ -216,6 +216,15 @@ test "only a limited number of connections can be open" {
     }
 }
 
+test "text can be pasted into the message, and typing it doesn't change the request" {
+    let t = Tabs.new()
+    let grid = vectra_app.viewer.Grid { cols: 80, cell: 8.0, gutter: 20.0 }
+    let event = ui.InputEvent { kind: .Key { key: .Char { ch: 'v' }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 400.0, 100.0), mods: ui.Mods { cmd: true }, time_ns: 0 }
+    let _ = vectra_app.code_editor.update(mut t.list[0].socket.composer, .Input { event, grid })
+    assert t.serve_clipboard_with({ => .Some("pasted") }, { _ => true })
+    assert t.current().socket.composer.text() == "pasted" && !t.current().edited
+}
+
 test "hex and base64 become bytes, and mistakes send nothing" {
     let bytes: vectra.SocketMessage = .Binary { bytes: [0, 0xFF, 0x10] }
     assert message_of("00 ff\n10", .Hex) == .Some(bytes.clone()) && message_of("AP8Q", .Base64) == .Some(bytes)
