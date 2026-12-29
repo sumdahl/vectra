@@ -44,8 +44,30 @@ pub enum LibraryMsg {
 }
 
 fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
+    // The focus was in something that is about to go away.
+    let row: Option<NodeId> = match msg {
+        .Confirm | .Dismiss => if s.library.dialog is .Some(d) { d.kind.row() } else { Option<NodeId>.None }
+        .ToggleMenu { id } if s.library.menu == .Some(id) => .Some(id)
+        .Duplicate { id } => .Some(id)
+        _ => .None
+    }
+    let rows = if row.is_some() { s.library.rows() } else { [] }
     apply_library(mut s, move msg)
     s.library.forget_cookies()
+    if row is .Some(id) && s.library.dialog.is_none() && rows.find_index({ r => r.id == id }) is .Some(i) {
+        let left = s.library.rows()
+        // The next row takes the place of one that was deleted.
+        if left.any({ r => r.id == id }) { s.library.walked = row } else if !left.is_empty() { s.library.walked = .Some(left[std.num.min(i, left.len() - 1)].id) }
+    }
+}
+
+/// The row of the sidebar that a dialog is about.
+priv fn DialogKind.row(kind: DialogKind) -> Option<NodeId> {
+    match kind {
+        .Rename { id } | .Delete { id } | .Move { id } | .Export { what: .Collection { id } } | .Export { what: .Docs { id, .. } } => .Some(id)
+        .NewFolder { parent } => .Some(parent)
+        _ => .None
+    }
 }
 
 priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {

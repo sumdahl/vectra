@@ -88,6 +88,7 @@ An import can't show each example, so it cleans them in the same way, but only l
 - A login header stays empty, also when it only had a `{{name}}`.
 - When Git changes line ends, it changes a body in a file of its own too. `*.example.* -text` in `.gitattributes` stops that.
 - When a crash leaves such a file behind, and it has another content, the next save of an example with that name says that another program changed it. Delete the file then.
+- When a row of the sidebar has the focus and you scroll it away with the mouse, the focus is lost. Tab starts at the top of the window then. The arrow keys, Page Up and Page Down keep it.
 - An older Vectra can't open a request that has examples.
 
 ## Where it lives
