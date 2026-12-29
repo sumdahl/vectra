@@ -7,11 +7,11 @@ priv fn uploading(url: str, files: [vectra.BodyFile], folder: str, picked: [vect
 
 priv fn one(path: str, folder: str, picked: [vectra.PickedFile] = []) -> vectra.Request { uploading("https://a.test/up", [vectra.BodyFile { path: path.clone(), at: 0 }], folder, picked) }
 
-/// Why the file can't be sent, or an empty text.
+/// Why the file can't be sent, or an empty text. Paths have `/`, also on Windows.
 priv fn why_not(request: vectra.Request) -> str needs { std.sys.Fs } {
     match try check_files(request) {
         .Ok(_) => ""
-        .Err(.FilesNotPicked { files }) => "ask ${files[0].file.real} ${files[0].changed}"
+        .Err(.FilesNotPicked { files }) => "ask ${files[0].file.real.replace("\\", "/")} ${files[0].changed}"
         .Err(.BadFile { problem, .. }) => problem.message()
         .Err(_) => "other"
     }
@@ -21,7 +21,7 @@ test "only a file that was picked for this host is read, and only while it is th
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
-        let top = std.sys.Fs.resolve(dir.path())?
+        let top = std.sys.Fs.resolve(dir.path())?.replace("\\", "/").clone()
         std.sys.Fs.make_dir_all("$top/work/in")?
         std.sys.Fs.make_dir_all("$top/work/home")?
         let work = "$top/work"
@@ -92,7 +92,7 @@ test "a file that changes after it was checked isn't read any further" {
             }
             assert (try read_from(file, 4, 4, mut out)).is_err()
         }
-        assert out.len() == 12
+        assert out.len() == if std.os.windows() { 4 } else { 12 }
     }
 }
 
