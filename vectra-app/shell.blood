@@ -4,10 +4,12 @@ namespace vectra_app
 /// How often the window looks for a result while a send is running.
 priv const LOOK_EVERY: std.time.Duration = std.time.millis(4)
 
-priv const RAIL_WIDTH: f32 = 72.0
+priv const RAIL_WIDTH: f32 = 96.0
 priv const SIDEBAR_MIN: f32 = 200.0
 priv const SIDEBAR_MAX: f32 = 480.0
 priv const REQUEST_MIN: f32 = 96.0
+/// How thick a divider is.
+priv const DIVIDER: f32 = 5.0
 /// How far an arrow key moves a divider.
 priv const NUDGE: f32 = 16.0
 /// Below this window width the sidebar is hidden.
@@ -18,20 +20,34 @@ pub enum Msg {
     Editor(EditorMsg),
     Send,
     Cancel,
-    /// Time to look for finished sends.
+    /// Something in the sidebar, the environment menu or a dialog.
+    Library(LibraryMsg),
+    /// Saves the active tab.
+    Save,
+    /// Time to look for finished sends, prepared bodies and disk jobs.
     Look,
     /// Opens a request from the history in a new tab.
     Reopen { index: u64 },
+    Viewer(vectra_app.viewer.Msg),
     ToggleSidebar,
+    ShowArea(Area),
     SidebarWidth(f32),
     RequestHeight(f32),
     Quit,
 }
 
+/// What the sidebar shows.
+@derive(Copy, Eq)
+pub enum Area { Collections, History }
+
 pub struct State {
     pub look: Look = Look {},
     pub tabs: Tabs = Tabs.new(),
     pub history: History = History {},
+    pub library: Library = Library {},
+    pub area: Area = .Collections,
+    /// The folder to suggest for a new workspace.
+    pub home: str = "",
     pub sidebar: bool = true,
     pub sidebar_width: f32 = 260.0,
     pub request_height: f32 = 260.0,
@@ -47,46 +63,72 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, cmd, .Quit)
     v.key(.Char { ch: 'b' }, cmd, .ToggleSidebar)
     v.key(.Enter, cmd, .Send)
+    v.key(.Char { ch: 's' }, cmd, .Save)
     v.key(.Char { ch: '.' }, cmd, .Cancel)
-    let sidebar_shown = s.sidebar && v.width() >= WIDE
-    let workspace = v.width() - RAIL_WIDTH - (if sidebar_shown { s.sidebar_width } else { 0.0 })
-    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
-        rail(s, mut v)
-        if sidebar_shown {
-            sidebar(s, mut v)
-            divider(mut v, "sidebar_edge", true, s.sidebar_width, s.look.theme, |x, at| .SidebarWidth(if x is .Some(e) { e.x - RAIL_WIDTH } else { at }))
-        }
-        v.col("workspace", ui.Box { h: .Fill }) { mut v =>
-            v.scope("tabs", |move m| .Tabs(move m)) { mut v => draw_tabs(s.tabs, workspace, s.look.theme, mut v) }
-            let tab = s.tabs.current()
-            v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
-                v.col("request_area", ui.Box { h: .Fixed { pt: s.request_height } }) { mut v =>
-                    request_line(tab, s.look, mut v)
-                    v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, mut v) }
+    let sidebar_shown = shows_sidebar(s, v.width())
+    let workspace = workspace_width(s, v.width())
+    v.stack("window", ui.Box.fill()) { mut v =>
+        v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
+            rail(s, mut v)
+            if sidebar_shown {
+                sidebar(s, mut v)
+                divider(mut v, "sidebar_edge", true, s.sidebar_width, s.look.theme, |x, at| .SidebarWidth(if x is .Some(e) { e.x - RAIL_WIDTH } else { at }))
+            }
+            v.col("workspace", ui.Box { h: .Fill }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+                    v.scope("tabs", |move m| .Tabs(move m)) { mut v => draw_tabs(s.tabs, workspace - ENVIRONMENT_WIDTH, s.look.theme, mut v) }
+                    v.scope("library", |move m| .Library(move m)) { mut v => draw_environment(s.library, s.look, mut v) }
                 }
-                divider(mut v, "request_edge", false, s.request_height, s.look.theme, |e, at| .RequestHeight(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }))
-                response_area(tab, s, mut v)
+                if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                let tab = s.tabs.current()
+                v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
+                    v.col("request_area", ui.Box { h: .Fixed { pt: s.request_height } }) { mut v =>
+                        request_line(tab, s.look, mut v)
+                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, mut v) }
+                    }
+                    divider(mut v, "request_edge", false, s.request_height, s.look.theme, |e, at| .RequestHeight(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }))
+                    response_area(tab, s, mut v)
+                }
             }
         }
+        v.scope("dialog", |move m| .Library(move m)) { mut v => draw_dialog(s.library, s.look, mut v) }
     }
+}
+
+priv fn shows_sidebar(s: State, window: f32) -> bool { s.sidebar && window >= WIDE }
+
+/// The width beside the rail and the sidebar.
+priv fn workspace_width(s: State, window: f32) -> f32 {
+    window - RAIL_WIDTH - (if shows_sidebar(s, window) { s.sidebar_width + DIVIDER } else { 0.0 })
 }
 
 /// The areas that work today. Each has a word, because Blood's symbols differ between platforms.
 priv fn rail(s: State, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
     v.col("rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Fill, pad: ui.Insets.all(SPACING_1), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
-        ui.kit.button(mut v, "history", "History", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, s.look.theme, .ToggleSidebar)
+        for (area, name) in [(Area.Collections, "Collections"), (Area.History, "History")] {
+            let kind: ui.kit.ButtonKind = if s.sidebar && s.area == area { .Secondary } else { .Ghost }
+            ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ShowArea(area))
+        }
     }
 }
 
 priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
     v.col("sidebar", ui.Box { w: .Fixed { pt: s.sidebar_width }, h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_2), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
-        ui.kit.section_heading(mut v, "heading", "History", s.look.theme)
-        let sent = s.history.all()
-        if sent.is_empty() { note(s.look, mut v, "Nothing sent yet", "Requests you send appear here.") }
-        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
-            for i in 0..sent.len() { row(mut v, "sent${i}", "${sent[i].method}  ${sent[i].url}", .Normal, s.look.theme, .Reopen { index: i }) }
+        match s.area {
+            .Collections => {
+                ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, s.look, mut v) }
+            }
+            .History => {
+                ui.kit.section_heading(mut v, "heading", "History", s.look.theme)
+                let sent = s.history.all()
+                if sent.is_empty() { note(s.look, mut v, "Nothing sent yet", "Requests you send appear here.") }
+                v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                    for i in 0..sent.len() { row(mut v, "sent${i}", "${sent[i].method}  ${sent[i].url}", .Normal, s.look.theme, .Reopen { index: i }) }
+                }
+            }
         }
     }
 }
@@ -96,7 +138,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
 priv fn divider(mut v: ui.View<Msg>, key: str, upright: bool, size: f32, theme: ui.tokens.Theme, send: |Option<ui.DragEvent>, f32| -> Msg) {
     let p = Palette.of(theme)
     let grab = v.style(ui.Style { bg: .Some(p.base.surface), hover_bg: .Some(p.pressed), focus_for: v.scope_id().child(key) })
-    let (w, h): (ui.Sizing, ui.Sizing) = if upright { (.Fixed { pt: 5.0 }, .Fill) } else { (.Fill, .Fixed { pt: 5.0 }) }
+    let (w, h): (ui.Sizing, ui.Sizing) = if upright { (.Fixed { pt: DIVIDER }, .Fill) } else { (.Fill, .Fixed { pt: DIVIDER }) }
     v.button_box(key, "", w, h, grab, send(.None, size))
     v.on_drag { event => if event.kind is .Move { .Some(send(.Some(event), size)) } else { .None } }
     let (less, more): (ui.KeyIn, ui.KeyIn) = if upright { (.Left, .Right) } else { (.Up, .Down) }
@@ -132,11 +174,11 @@ priv fn response_area(tab: Tab, s: State, mut v: ui.View<Msg>) {
                 if previous is .Some(response) {
                     v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v =>
                         note(s.look, mut v, "Previous response", "")
-                        show_response(s.look, response, mut v)
+                        show_response(tab, response, s.look, workspace_width(s, v.width()), mut v)
                     }
                 }
             }
-            .Done { response } => show_response(s.look, response, mut v)
+            .Done { response } => show_response(tab, response, s.look, workspace_width(s, v.width()), mut v)
             .Failed { problem } => ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), s.look.theme)
             .Cancelled { after } => note(s.look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
         }
@@ -159,7 +201,8 @@ priv fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
     }
 }
 
-priv fn show_response(look: Look, response: Completed, mut v: ui.View<Msg>) {
+/// `width` is the width of the response area.
+priv fn show_response(tab: Tab, response: Completed, look: Look, width: f32, mut v: ui.View<Msg>) {
     let p = Palette.of(look.theme)
     v.row("summary", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
         ui.kit.badge(mut v, "status", status_text(response), tone_of(response.status), look.theme)
@@ -171,10 +214,8 @@ priv fn show_response(look: Look, response: Completed, mut v: ui.View<Msg>) {
         note(look, mut v, "The response has no body", "")
         return
     }
-    if response.cut { note(look, mut v, "Showing the first ${size_text(SHOWN)} of ${size_text(response.size)}", "") }
-    v.scroll("body", ui.Box { h: .Fill }) { mut v =>
-        let code = v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) })
-        v.text_box("text", response.text, .Fill, .Hug, code)
+    v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v =>
+        vectra_app.viewer.draw(tab.viewer, look, width - 2.0 * SPACING_3, mut v)
     }
 }
 
@@ -192,15 +233,39 @@ priv fn tone_of(status: u16) -> ui.kit.BadgeTone {
     }
 }
 
-fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     match move msg {
-        .Tabs(m) => s.tabs.apply(move m)
+        .Tabs(m) => {
+            match move m {
+                .Close { id } => close_tab(mut s, id)
+                .CloseActive => {
+                    let id = s.tabs.current().id
+                    close_tab(mut s, id)
+                }
+                other => s.tabs.apply(move other)
+            }
+            s.tabs.stop_closed()
+        }
+        .Library(m) => {
+            let asked = s.library.dialog.is_some()
+            on_library(mut s, move m)
+            s.tabs.stop_closed()
+            if !asked && s.library.dialog.is_some() { cmds.focus(dialog_field()) }
+            look_again(mut s, mut cmds)
+        }
+        .Save => {
+            save_tab(mut s)
+            if s.library.dialog.is_some() { cmds.focus(dialog_field()) }
+            look_again(mut s, mut cmds)
+        }
+        .Viewer(m) => vectra_app.viewer.update(mut s.tabs.list[s.tabs.active].viewer, move m)
         .Editor(m) => s.tabs.edit(move m)
         .Send => send(mut s, mut cmds)
         .Cancel => s.tabs.cancel()
         .Look => {
             s.looking = false
             s.tabs.collect()
+            collect_library(mut s)
             look_again(mut s, mut cmds)
         }
         .Reopen { index } => if index < s.history.all().len() {
@@ -208,6 +273,10 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, std.s
             s.tabs.open_request(vectra.SavedRequest { method: sent.method.clone(), url: sent.url.clone() })
         }
         .ToggleSidebar => s.sidebar = !s.sidebar
+        .ShowArea(area) => {
+            s.sidebar = !s.sidebar || s.area != area
+            s.area = area
+        }
         .SidebarWidth(width) => s.sidebar_width = std.f32.clamp(width, SIDEBAR_MIN, SIDEBAR_MAX)
         .RequestHeight(height) => s.request_height = std.f32.max(height, REQUEST_MIN)
         .Quit => cmds.quit()
@@ -216,7 +285,8 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, std.s
 
 priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
     let already = s.tabs.current().exchange is .Sending { .. }
-    s.tabs.send()
+    let (variables, inherited) = s.library.context(s.tabs.current().node)
+    s.tabs.send(variables, inherited)
     if !already && s.tabs.current().exchange is .Sending { .. } {
         s.history.add(s.tabs.current().request.method.value, std.text.trim(s.tabs.current().request.url.value))
     }
@@ -224,7 +294,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock
 }
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
-    if s.looking || !s.tabs.is_sending() { return }
+    if s.looking || !(s.tabs.is_waiting() || s.library.is_waiting()) { return }
     s.now = std.sys.Clock.now()
     s.looking = true
     cmds.after(LOOK_EVERY, .Look)

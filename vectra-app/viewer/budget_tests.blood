@@ -1,0 +1,83 @@
+/// Times the viewer with 10 MB bodies. `scripts/budgets/viewer.py` runs these and judges the times.
+namespace vectra_app.viewer
+
+priv const SIZE: u64 = 10_485_760
+
+/// About `SIZE` bytes of JSON records on one line, as most servers send them.
+priv fn records() -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(SIZE + 200)
+    out.push_str("[")
+    let i: u64 = 0
+    while out.len() < SIZE {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"id\":${i},\"name\":\"item \\\"${i}\\\"\",\"price\":12.50,\"live\":true,\"tags\":[\"a\",\"b\"],\"place\":\"नेपाल\"}")
+        i += 1
+    }
+    out.push_str("]")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// One string of `SIZE` bytes, which stays one line when it is formatted.
+priv fn one_string() -> Vec<u8> {
+    let out = Vec.filled<u8>(SIZE, 'x')
+    out[0] = '"'
+    out[SIZE - 1] = '"'
+    out
+}
+
+/// Draws a frame with the real renderer, and prints how long `input` and the frame took.
+priv fn timed(name: str, mut b: Bench, input: ui.Input) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    let started = std.sys.Clock.now()
+    b.scene.input_with(mut b.viewer, input, show, hear)
+    let kind = b.scene.step_host_with(b.viewer, mut b.shell, show)
+    let _ = b.shell.present_offscreen(mut b.scene, kind, false)
+    std.sys.Stdio.eprintln("${name}-ns ${std.sys.Clock.now() - started}")
+}
+
+@tag("budget")
+test "time to show and scroll 10 MB" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Preparer.Threads } {
+        scope {
+            let worker = fork { PrepareWorkers.work() }
+            defer { PrepareWorkers.stop(); worker.join_ok() }
+            for name in ["records", "string"] {
+                let body = if name == "records" { records() } else { one_string() }
+                let shell = ui.Window.open(1280.0, 800.0, "Vectra", .Dark, .Headless {})
+                assert shell.is_open()
+                let b = Bench { viewer: Viewer {}, scene: ui.Scene.open<Msg>(256, 1280.0, 800.0), shell: move shell }
+                b.scene.prefer(.Instant)
+                timed("warm", mut b, .Tick { now_ns: 0 })
+                let started = std.sys.Clock.now()
+                b.viewer.open(move body, true)
+                let first = false
+                // The window keeps drawing and handling input while the body is prepared.
+                while b.viewer.is_waiting() {
+                    while move Preparer.next_part() is .Some(part) { b.viewer.accept(move part) }
+                    timed("${name}-busy", mut b, .Move { x: 100.0, y: 400.0 })
+                    if !first && b.viewer.document().text.len() > 0 {
+                        first = true
+                        std.sys.Stdio.eprintln("${name}-first-ns ${std.sys.Clock.now() - started}")
+                    }
+                }
+                std.sys.Stdio.eprintln("${name}-ready-ns ${std.sys.Clock.now() - started}")
+                assert b.viewer.error.is_none() && b.viewer.pretty.is_some()
+                for mode in [Mode.Pretty, .Raw] {
+                    update(mut b.viewer, .Show(mode))
+                    timed("${name}-switch", mut b, .Focus { id: area() })
+                    for _ in 0..100 { timed("${name}-scroll", mut b, .Wheel { x: 400.0, y: 400.0, dy: 130.0 }) }
+                    let end = ui.Mods { cmd: true }
+                    for _ in 0..20 {
+                        timed("${name}-jump", mut b, .Key { key: .End, mods: end })
+                        for _ in 0..10 { timed("${name}-scroll", mut b, .Wheel { x: 400.0, y: 400.0, dy: -130.0 }) }
+                        timed("${name}-jump", mut b, .Key { key: .Home, mods: end })
+                    }
+                    let bar = ui.Input.Down { x: 1276.0, y: 400.0 }
+                    timed("${name}-jump", mut b, bar)
+                    for i in 0..50u64 { timed("${name}-scroll", mut b, .Move { x: 1276.0, y: 100.0 + i.to_f32() * 12.0 }) }
+                    timed("${name}-jump", mut b, .Up { x: 1276.0, y: 700.0 })
+                }
+                b.shell.close()
+            }
+        }
+    }
+}

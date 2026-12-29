@@ -93,7 +93,7 @@ test "a cURL command in the URL field becomes its request" {
 }
 
 test "a variable without a value stops the send, and is named" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let t = Tabs.new()
         t.edit(.Url(typed_over(t.current().request.url, "http://{{host}}/")))
         t.send()

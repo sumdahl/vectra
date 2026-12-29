@@ -1,0 +1,57 @@
+/// A development program that shows a file in the viewer. It isn't part of the app.
+/// Run it with `blood run vectra_app.viewer.program.main -- <file>`.
+namespace vectra_app.viewer.program
+
+const TITLE: str = "Vectra viewer"
+
+enum Msg { Quit, SwitchTheme, Viewer(vectra_app.viewer.Msg) }
+
+struct State { look: vectra_app.Look = vectra_app.Look {}, viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {} }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = vectra_app.Palette.of(s.look.theme)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, .SwitchTheme)
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
+        let width = v.width()
+        v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v =>
+            vectra_app.viewer.draw(s.viewer, s.look, width, mut v)
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Quit => cmds.quit()
+        .SwitchTheme => s.look.theme = match s.look.theme { .Dark => .Light, .Light => .Dark }
+        .Viewer(m) => vectra_app.viewer.update(mut s.viewer, move m)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let path = std.sys.Env.arg(0) ?? ""
+        let body = try { std.sys.Fs.read(path)? } catch { _ => {
+            std.sys.Stdio.eprintln("Couldn't read the file \"${path}\".")
+            return 1
+        } }
+        let state = State { viewer: vectra_app.viewer.Viewer.prepared(move body, path.ends_with(".json")) }
+        let runner = vectra_app.open_window<Msg>(TITLE, mut state.look)
+        defer runner.close()
+        if !runner.is_open(ui.app.MAIN) {
+            std.sys.Stdio.eprintln(vectra_app.NO_WINDOW_HELP)
+            return vectra_app.NO_WINDOW
+        }
+        while runner.next(
+            mut state,
+            { s, mut shell => vectra_app.declare_window(mut shell, TITLE, s.look.theme) },
+            { _, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
+        ) {
+            let copied = false
+            runner.with_window(ui.app.MAIN) { mut window => copied = vectra_app.write_copied(window, mut state.viewer) }
+            if copied { runner.invalidate(ui.app.MAIN) }
+        }
+        0
+    }
+}

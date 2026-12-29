@@ -33,10 +33,10 @@ pub shareable service SendWorkers {
 
 priv struct Job { id: SendId, request: vectra.Request, cancel: std.tasks.CancelSource }
 
-/// A send that hasn't finished, and the handle that cancels it.
-priv struct Pending { n: u64, cancel: std.tasks.CancelSource }
+/// Work that hasn't finished, and the handle that cancels it.
+struct Pending { n: u64, cancel: std.tasks.CancelSource }
 
-priv struct Running { last: u64, sends: Vec<Pending> }
+struct Running { last: u64, sends: Vec<Pending> }
 
 pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport } {
     let jobs: std.sync.Channel<Job> = new_jobs()
@@ -93,7 +93,7 @@ priv fn new_jobs() -> std.sync.Channel<Job> { std.sync.Channel.new<Job>(QUEUE) }
 
 priv fn new_finished() -> std.sync.Channel<Finished> { std.sync.Channel.new<Finished>(0) }
 
-priv fn new_running() -> std.sync.Mutex<Running> {
+fn new_running() -> std.sync.Mutex<Running> {
     std.sync.Mutex.new<Running>(Running { last: 0, sends: Vec.new_linear<Pending>() })
 }
 
@@ -106,17 +106,17 @@ priv fn close_job(move job: Job) {
 
 priv fn drop_jobs(move jobs: std.sync.Channel<Job>) { std.sync.Channel.close_drain(move jobs) { move job => close_job(move job) } }
 
-priv fn drop_running(move running: std.sync.Mutex<Running>) {
+fn drop_running(move running: std.sync.Mutex<Running>) {
     let Running { sends, .. } = std.sync.Mutex.into_inner(move running)
     Vec.drain_with(move sends) { move send => close_pending(move send) }
 }
 
-priv fn close_pending(move send: Pending) {
+fn close_pending(move send: Pending) {
     let Pending { cancel, .. } = move send
     std.tasks.CancelSource.close(move cancel)
 }
 
-priv fn forget(running: std.sync.Mutex<Running>, n: u64) {
+fn forget(running: std.sync.Mutex<Running>, n: u64) {
     running.with { mut r =>
         for i in 0..r.sends.len() {
             if r.sends[i].n == n {
