@@ -1,6 +1,6 @@
 # Command line and AI agents
 
-Use Vectra without its window: from a shell, in CI, or as tools for an AI agent. Issue: #31.
+Use Vectra without its window: from a shell, in CI, or as tools for an AI agent. Issues: #31, #44, #51.
 
 ## Use it
 
@@ -21,6 +21,20 @@ The body goes to standard output, and everything about it to standard error. It 
 | 1 | There is no response, or the request can't be read |
 | 2 | The command line is wrong |
 | 3 | With `--fail`: the status is 400 or higher |
+| 4 | With `run`: a test failed, a script failed, or a request had no response |
+
+## Run a collection, also in CI
+
+```sh
+build/vectra-cli run FOLDER "Shop" --env Local --allow-scripts --junit results.xml
+```
+
+This sends every request of the collection `Shop` in order. For each one, the scripts of the collection run first, then those of its folders, then its
+own, both before and after sending. What a script sets with `pm.environment.set` and the like counts for the rest of the run, and is never saved.
+
+- `--allow-scripts` lets scripts run. **Read scripts from other people first.** Without it, no test is checked, and the last line says so.
+- `--bail` stops after the first failure, `--repeat N` repeats the run, and `--delay MS` waits between requests.
+- A 404 or 500 isn't a failure unless a test says so.
 
 ## Connect an AI agent
 
@@ -40,6 +54,7 @@ agents take a configuration like this one:
 | `read_response` | Reads the next part, without sending again | Works |
 | `list` | Names the saved requests and environments, without values or URLs | Works |
 | `send-saved` | Sends a saved request with its environment, folder variables and authorization | Refused |
+| `run` | Sends a whole collection or folder, and reports its tests. Scripts need `--allow-scripts` when you start the server | Refused |
 | `from-curl`, `to-curl` | Convert, and send nothing | Work |
 
 **Share your saved requests.** Add `"--workspace", "/path/to/workspace"` to let the agent use `list` and `send-saved`. It can't name another
@@ -66,6 +81,9 @@ front of your server acts on them, don't rely on the list alone.
 | 7. Run `vectra-cli list FOLDER` on a workspace made in the window | Its requests and environments, and no values |
 | 8. Run `vectra-cli send-saved FOLDER "Shop/Get" --env Local` | The same answer as in the window |
 | 9. Connect an agent with `--workspace FOLDER --allow-send` and ask it to send a saved request | It lists the requests and sends the right one |
+| 10. Give a saved request the script `pm.test("ok", () => pm.response.to.have.status(200))` in its file, and use `run` with `--allow-scripts` | `ok   ok`, and exit code 0 |
+| 11. Change 200 to 201 and run it again | `FAIL`, with both numbers, and exit code 4 |
+| 12. Run it without `--allow-scripts` | The last line says that the scripts didn't run |
 
 It passes when every step matches.
 
@@ -79,7 +97,10 @@ Not checked: a real AI agent, macOS and Windows.
 
 ## Known problems
 
-- `send-saved` sends one request at a time. Running a whole folder comes later.
+- `send-saved` never runs scripts. Use `run` with the path of the request.
+- `run` prints everything at the end, not while it goes on. Requests are sent one after another. There are no data files yet.
+- When a script changes the request, a value that is then filled into the URL is encoded only where a URL can't hold it. A `&` in it stays.
+- An agent gets at most 20,000 bytes of a run: failures first, and the counts of the whole run.
 - Two requests with the same path can't be told apart. Vectra says so.
 - An agent can't save or change requests.
 - Values given with `--var` can be seen by other programs on the computer while it runs. Don't put secrets there.
@@ -91,4 +112,4 @@ Not checked: a real AI agent, macOS and Windows.
 
 ## Where it lives
 
-`vectra/command.blood` and `vectra/saved_commands.blood` have the commands and the rules for sending. `vectra-cli/main.blood` is the command line, and `server.blood` the MCP server.
+`vectra/command.blood`, `vectra/saved_commands.blood` and `vectra/run.blood` have the commands and the rules for sending. `vectra-cli/main.blood` is the command line, and `server.blood` the MCP server.

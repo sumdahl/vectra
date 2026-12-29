@@ -13,10 +13,12 @@ pub enum Command {
     List { workspace: Workspace },
     /// Sends the saved request at `path`, such as `Shop/Users/Add`.
     SendSaved { workspace: Workspace, path: str, environment: Option<str>, variables: Vec<Variable> },
+    /// Sends every request at `path`, which is a collection, a folder or a request, and runs their scripts and tests.
+    Run { workspace: Workspace, path: str, environment: Option<str>, variables: Vec<Variable>, options: RunOptions },
 }
 
 /// The name of every command, for checking that each program offers them all.
-pub const COMMAND_NAMES: [str; 5] = ["send", "from-curl", "to-curl", "list", "send-saved"]
+pub const COMMAND_NAMES: [str; 6] = ["send", "from-curl", "to-curl", "list", "send-saved", "run"]
 
 pub fn Command.name(c: Command) -> str {
     match c {
@@ -25,6 +27,7 @@ pub fn Command.name(c: Command) -> str {
         .ToCurl { .. } => "to-curl"
         .List { .. } => "list"
         .SendSaved { .. } => "send-saved"
+        .Run { .. } => "run"
     }
 }
 
@@ -33,6 +36,7 @@ pub fn Command.name(c: Command) -> str {
 pub enum Outcome {
     Sent { response: Response, notes: Vec<str> },
     Text { text: str, notes: Vec<str> },
+    Ran { report: RunReport },
 }
 
 @derive(std.Eq, std.Show)
@@ -60,9 +64,11 @@ pub struct SendPolicy {
     pub hosts: Vec<str> = [],
     /// The caller's variables can't change where a saved request goes. For agents.
     pub keep_host: bool = false,
+    /// Whether the user allows the scripts of saved requests to run.
+    pub scripts: ScriptTrust = .NotTrusted,
 }
 
-pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport } fails { CommandError } {
+pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
     match c {
         .FromCurl { command } => {
             let import = read_curl(command)?
@@ -90,6 +96,10 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
             let (prepared, notes) = prepare_saved(workspace, path, environment, variables, policy.keep_host)?
             send_prepared(move prepared, move notes, policy, cancel)?
         }
+        .Run { workspace, path, environment, variables, options } => {
+            check_allowed(policy)?
+            .Ran { report: run_saved(workspace, path, environment, variables, options, policy, cancel)? }
+        }
     }
 }
 
@@ -106,6 +116,8 @@ priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: Send
     if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
     .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
 }
+
+priv const HOST_MOVED: str = "these variables would change the host that this request goes to"
 
 priv fn read_curl(command: str) -> CurlImport fails { CommandError } {
     parse_curl(command) catch { e => fail .BadInput { message: "the cURL command can't be read: ${e}" } }

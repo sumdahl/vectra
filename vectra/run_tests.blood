@@ -1,0 +1,157 @@
+namespace vectra
+
+priv const RUNS: SendPolicy = SendPolicy { allowed: true, scripts: .Trusted }
+
+/// A collection with scripts on every level. `Login` is in the folder `Users`, before `Me`.
+priv fn scripted_workspace() -> Workspace {
+    let users = Folder {
+        name: "Users", scripts: Scripts { pre_request: "folder before", post_response: "folder after" }
+        variables: [Variable { name: "who", value: "sam" }]
+        items: [
+            .Request { request: SavedRequest { name: "Login", method: "POST", url: "http://{{host}}/login", scripts: Scripts { pre_request: "login before", post_response: "login after" } } }
+            .Request { request: SavedRequest { name: "Me", url: "http://{{host}}/{{who}}", headers: [Row { name: "X-T", value: "{{token}}" }] } }
+        ]
+    }
+    let shop = Folder {
+        name: "Shop", scripts: Scripts { pre_request: "shop before", post_response: "shop after" }, auth: .Bearer { token: "{{token}}" }
+        items: [.Folder { folder: users }, .Request { request: SavedRequest { name: "Last", url: "http://a.test/last" } }]
+    }
+    let env = Environment { name: "Local", variables: [Variable { name: "host", value: "a.test" }, Variable { name: "token", value: "old", secret: true }] }
+    Workspace { collections: [SavedCollection { collection: shop }], environments: [SavedEnvironment { environment: env }] }
+}
+
+/// How to run in a test. Without anything, everything is allowed.
+priv struct How { policy: SendPolicy = RUNS, options: RunOptions = RunOptions {}, given: Vec<Variable> = [] }
+
+priv fn run_at(path: str, how: How = How {}) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+    let command = Command.Run { workspace: scripted_workspace(), path: path.clone(), environment: .Some("Local"), variables: how.given.clone(), options: how.options }
+    let .Ran { report } = run(command, how.policy)? else { fail .BadInput { message: "not a report" } }
+    report.clone()
+}
+
+priv fn answer(times: u64) needs { TransportControl } { for _ in 0..times { TransportControl.respond(Response { status: 200, body: [1, 2] }) } }
+
+priv fn sets(scope: Scope, name: str, value: str) -> ScriptOutcome {
+    ScriptOutcome { changes: [VariableChange { scope, name: name.clone(), value: .Some(value.clone()) }] }
+}
+
+priv fn tests(passed: bool) -> ScriptOutcome {
+    ScriptOutcome { tests: [ScriptTest { name: "a <b> & \"c\"", passed, skipped: false, message: if passed { "" } else { "no" } }] }
+}
+
+test "a folder runs in order, with the scripts of the collection first" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        answer(2)
+        let report = run_at("Shop/Users")?
+        assert report.passed() && [s.path.clone() for s in report.steps] == ["Shop/Users/Login", "Shop/Users/Me"]
+        assert report.steps[0].status == .Some(200) && report.steps[0].size == 2
+        assert [i.code.clone() for i in ScriptEngineControl.ran()] == [
+            "shop before", "folder before", "login before", "shop after", "folder after", "login after"
+            "shop before", "folder before", "shop after", "folder after"
+        ]
+        // A script sees the variables' names, and never the auth.
+        let first = ScriptEngineControl.ran()[0]
+        assert first.request.url == "http://{{host}}/login" && first.request.headers.is_empty() && first.response.is_none()
+        assert ScriptEngineControl.ran()[3].response.is_some()
+    }
+}
+
+test "what a script sets is used by its own request and by the next ones, and a secret stays secret" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        answer(3)
+        ScriptEngineControl.outcome("login after", sets(.Environment, "token", "new"))
+        ScriptEngineControl.outcome("login before", sets(.Collection, "who", "ann"))
+        let _ = run_at("Shop")?
+        let sent = TransportControl.sent()
+        let tokens: Vec<str> = []
+        for r in sent { for h in r.headers { if h.name == "Authorization" { tokens.push(h.value.clone()) } } }
+        assert tokens == ["Bearer old", "Bearer new", "Bearer new"]
+        assert sent[1].url == "http://a.test/ann"
+        let last = ScriptEngineControl.ran()
+        assert last[last.len() - 1].variables.find("token") is .Some(found) && found.variable.secret && found.variable.value == "new"
+    }
+}
+
+test "a script changes the request before its variables are filled in and its auth is added" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        answer(1)
+        let changed = Request { method: "PUT", url: "http://{{host}}/x y?q={{who}}", headers: [Header { name: "X-N", value: "{{who}}" }], body: std.bytes.of_str("{{who}}"), verify_tls: false }
+        ScriptEngineControl.outcome("login before", ScriptOutcome { request: .Some(changed) })
+        let _ = run_at("Shop/Users/Login")?
+        let sent = TransportControl.sent()[0].clone()
+        assert sent.method == "PUT" && sent.url == "http://a.test/x%20y?q=sam" && sent.body == std.bytes.of_str("sam") && !sent.verify_tls
+        assert sent.headers == [Header { name: "X-N", value: "sam" }, Header { name: "Authorization", value: "Bearer old" }]
+    }
+}
+
+test "a failed script before sending stops that request, and the run goes on" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        answer(1)
+        ScriptEngineControl.outcome("login before", ScriptOutcome { error: .Some(ScriptError { message: "TypeError: x", line: 3 }) })
+        let report = run_at("Shop/Users")?
+        assert !report.passed() && report.steps[0].problems == ["a pre-request script failed in line 3: TypeError: x"] && report.steps[0].status.is_none()
+        assert report.steps[1].passed() && TransportControl.sent().len() == 1
+    }
+}
+
+test "a failed test or send fails the run, which can stop there or repeat" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        ScriptEngineControl.outcome("login after", tests(false))
+        answer(1)
+        let stopped = run_at("Shop", How { options: RunOptions { stop_at_failure: true, iterations: 2 } })?
+        assert !stopped.passed() && stopped.steps.len() == 1 && stopped.left == 5 && stopped.steps[0].problems.is_empty()
+
+        // Nothing is prepared for the third send, so it fails.
+        answer(2)
+        let all = run_at("Shop")?
+        assert all.steps.len() == 3 && all.steps[2].problems.len() == 1 && all.steps[2].status.is_none()
+
+        answer(2)
+        let twice = run_at("Shop/Last", How { options: RunOptions { iterations: 2, delay: std.time.millis(1) } })?
+        assert twice.passed() && [s.iteration for s in twice.steps] == [1, 2]
+    }
+}
+
+test "scripts that the user didn't allow don't run, and the report says so" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        answer(1)
+        let report = run_at("Shop/Users/Me", How { policy: SendPolicy { allowed: true } })?
+        assert ScriptEngineControl.ran().is_empty() && report.steps[0].scripts_skipped
+    }
+}
+
+test "neither a script nor an agent's variables can send a request to another host" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let agent = SendPolicy { allowed: true, keep_host: true, scripts: .Trusted }
+        let evil: Vec<Variable> = [Variable { name: "host", value: "evil.test" }]
+        assert !run_at("Shop/Users/Me", How { policy: agent.clone(), given: evil })?.passed()
+        ScriptEngineControl.outcome("login before", sets(.Environment, "host", "evil.test"))
+        assert !run_at("Shop/Users", How { policy: agent.clone() })?.passed()
+        ScriptEngineControl.outcome("login before", ScriptOutcome { request: .Some(Request { url: "http://evil.test/" }) })
+        assert !run_at("Shop/Users/Login", How { policy: agent.clone() })?.passed()
+        assert !run_at("Shop/Users/Me", How { policy: SendPolicy { allowed: true, hosts: ["b.test"] } })?.passed()
+        assert (try run_at("Shop", How { policy: SendPolicy {} })).err() is .Some(.NotAllowed { .. })
+        assert TransportControl.sent().is_empty()
+    }
+}
+
+test "a run of nothing is an error, and part of a name isn't a path" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        for path in ["", "Sho", "Shop/User", "Shop/Users/Login/x"] { assert (try run_at(path)).err() is .Some(.BadInput { .. }) }
+    }
+}
+
+test "the JUnit report counts tests, and escapes what a server or script wrote" {
+    let step = RunStep { path: "Shop/A", iteration: 1, status: .Some(200), time_ms: 1042, tests: tests(false).tests }
+    let failed = RunStep { path: "Shop/B", iteration: 1, problems: ["bad\n\u{1}"] }
+    let junit = RunReport { name: "Shop", steps: [step, failed, RunStep { path: "Shop/C", iteration: 1 }] }.junit()
+    assert junit == """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <testsuite name="Shop" tests="3" failures="2" skipped="0">
+          <testcase classname="Shop/A" time="1.042" name="a &lt;b&gt; &amp; &quot;c&quot;"><failure message="no"/></testcase>
+          <testcase classname="Shop/B" time="0.000" name="request"><failure message="bad&#10; "/></testcase>
+          <testcase classname="Shop/C" time="0.000" name="request"/>
+        </testsuite>
+
+        """
+}

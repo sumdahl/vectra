@@ -1,0 +1,240 @@
+/// Runs saved requests one after another, with their scripts and tests.
+namespace vectra
+
+@derive(Copy)
+pub struct RunOptions {
+    pub iterations: u32 = 1,
+    /// Whether to stop after the first request that fails.
+    pub stop_at_failure: bool = false,
+    /// How long to wait between two requests.
+    pub delay: std.time.Duration = std.time.Duration { ns: 0 },
+}
+
+impl std.Eq for RunOptions {
+    fn eq(a: RunOptions, b: RunOptions) -> bool {
+        a.iterations == b.iterations && a.stop_at_failure == b.stop_at_failure && a.delay.ns == b.delay.ns
+    }
+}
+
+/// What happened to one request. It has no body, so that a long run stays small.
+@derive(std.Eq)
+pub struct RunStep {
+    pub path: str,
+    /// Counts from 1.
+    pub iteration: u32,
+    /// `.None` when there was no response.
+    pub status: Option<u16> = .None,
+    pub time_ms: i64 = 0,
+    pub size: u64 = 0,
+    /// Why the request wasn't sent, had no response, or had a script that failed.
+    pub problems: Vec<str> = [],
+    pub tests: Vec<ScriptTest> = [],
+    pub logs: Vec<ScriptLog> = [],
+    pub notes: Vec<str> = [],
+    /// Whether it has scripts that the user didn't allow.
+    pub scripts_skipped: bool = false,
+}
+
+@derive(std.Eq)
+pub struct RunReport {
+    pub name: str,
+    pub steps: Vec<RunStep> = [],
+    /// How many requests weren't sent because the run stopped early.
+    pub left: u64 = 0,
+}
+
+pub fn RunStep.passed(s: RunStep) -> bool { s.problems.is_empty() && s.tests.all({ t => t.passed }) }
+
+pub fn RunReport.passed(r: RunReport) -> bool { r.steps.all({ s => s.passed() }) }
+
+/// The variables that scripts changed. They count for the rest of the run, and are never saved.
+priv struct RunVariables { local: Vec<Variable>, environment: Vec<Variable>, global: Vec<Variable> = [], collection: Vec<VariableChange> = [] }
+
+/// One request of a run, with everything that applies to it.
+priv struct RunItem { path: str, saved: SavedRequest, around: FolderContext }
+
+priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], options: RunOptions, policy: SendPolicy, cancel: std.tasks.CancelSource) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+    let items = find_run(w, path)?
+    let saved_environment: Vec<Variable> = []
+    if environment is .Some(name) { saved_environment = find_environment(w, name)? }
+    let variables = RunVariables { local: [v.clone() for v in given], environment: saved_environment.clone() }
+    let report = RunReport { name: std.text.trim(path) }
+    let total = items.len() * options.iterations.to_u64()
+    for iteration in 1..options.iterations + 1 {
+        for item in items {
+            if !report.steps.is_empty() && cancel.token().wait_timeout(options.delay.ns.to_u64()) { fail .NoResponse { error: .Cancelled } }
+            let step = RunStep { path: item.path.clone(), iteration }
+            // The step has what happened before the problem, so it is kept.
+            run_item(item, saved_environment, mut variables, mut step, policy, cancel) catch { e => step.problems.push(e.message()) }
+            if cancel.is_cancelled() { fail .NoResponse { error: .Cancelled } }
+            let stop = options.stop_at_failure && !step.passed()
+            report.steps.push(move step)
+            if stop {
+                report.left = total - report.steps.len()
+                return report
+            }
+        }
+    }
+    report
+}
+
+/// The requests at `path` or inside it, in the user's order.
+priv fn find_run(w: Workspace, path: str) -> Vec<RunItem> fails { CommandError } {
+    let wanted = std.text.trim(path)
+    let items: Vec<RunItem> = []
+    let collections: u64 = 0
+    for c in w.collections {
+        let before = items.len()
+        for (name, at) in saved_places(c.collection) {
+            if name != wanted && !name.starts_with("${wanted}/") { continue }
+            if request_at(c.collection, at) is .Some(saved) {
+                items.push(RunItem { path: name.clone(), saved, around: c.collection.context_at(at) })
+            }
+        }
+        if items.len() > before { collections += 1 }
+    }
+    if collections > 1 { fail .BadInput { message: "${collections} collections have the path ${wanted}. Rename one" } }
+    if items.is_empty() { fail .BadInput { message: "there is no saved request in ${wanted}. Use list to see them" } }
+    items
+}
+
+priv fn run_item(item: RunItem, saved_environment: Vec<Variable>, mut v: RunVariables, mut step: RunStep, policy: SendPolicy, cancel: std.tasks.CancelSource) needs { Transport, ScriptEngine } fails { CommandError } {
+    let scripts = [s.clone() for s in item.around.scripts]
+    scripts.push(item.saved.scripts.clone())
+    if policy.scripts != .Trusted && scripts.any({ s => !std.text.trim(s.pre_request).is_empty() || !std.text.trim(s.post_response).is_empty() }) {
+        step.scripts_skipped = true
+        scripts = []
+    }
+
+    let template = item.saved.for_script()
+    let changed = false
+    for s in scripts {
+        let input = ScriptInput {
+            phase: .PreRequest, code: s.pre_request.clone(), trust: policy.scripts, name: item.saved.name.clone()
+            variables: v.at(item.around), request: template.clone()
+        }
+        if run_script(input, mut v, mut step, cancel)? is .Some(request) {
+            template = request
+            changed = true
+        }
+    }
+
+    let prepared = if changed { item.saved.prepare_changed(template, v.at(item.around), item.around.auth) } else { item.saved.prepare(v.at(item.around), item.around.auth) }
+    step.notes.append_cloned(problem_notes(prepared.problems)?)
+    if policy.keep_host {
+        // What the user saved decides, without the caller's variables and without scripts.
+        let plain = item.saved.prepare(Variables { environment: saved_environment.clone(), collection: item.around.variables.clone() }, item.around.auth)
+        let target = url_target(plain.request.url)
+        if target.contains("{{") { fail .NotAllowed { message: "the host of this request needs a variable from an environment" } }
+        if target != url_target(prepared.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }
+    }
+    let sent = prepared.request.clone()
+    let .Sent { response, notes } = send_prepared(prepared.request.clone(), step.notes.clone(), policy, cancel)? else { return }
+    step.notes = notes.clone()
+    let t = response.timings
+    step.status = .Some(response.status)
+    step.time_ms = (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+    step.size = response.body.len()
+
+    for s in scripts {
+        let input = ScriptInput {
+            phase: .PostResponse, code: s.post_response.clone(), trust: policy.scripts, name: item.saved.name.clone()
+            variables: v.at(item.around), request: sent.clone(), response: .Some(response.clone())
+        }
+        let _ = run_script(input, mut v, mut step, cancel)?
+    }
+}
+
+/// Runs one script, and returns the request if it changed that. An error in the script ends the step.
+priv fn run_script(input: ScriptInput, mut v: RunVariables, mut step: RunStep, cancel: std.tasks.CancelSource) -> Option<Request> needs { ScriptEngine } fails { CommandError } {
+    if std.text.trim(input.code).is_empty() { return .None }
+    let outcome = ScriptEngine.run(input, ScriptLimits {}, cancel) catch {
+        ScriptFailure.Cancelled => fail .NoResponse { error: .Cancelled }
+        ScriptFailure.NotTrusted => fail .NotAllowed { message: "its scripts aren't trusted" }
+        ScriptFailure.NoResult => fail .BadInput { message: "a script used too much memory, or broke its own results" }
+    }
+    step.tests.append_cloned(outcome.tests)
+    step.logs.append_cloned(outcome.logs)
+    for c in outcome.changes { v.apply(c) }
+    if outcome.error is .Some(e) {
+        let place = if input.phase == .PreRequest { "pre-request" } else { "post-response" }
+        let line = if e.line > 0 { " in line ${e.line}" } else { "" }
+        fail .BadInput { message: "a ${place} script failed${line}: ${e.message}" }
+    }
+    outcome.request.clone()
+}
+
+priv fn RunVariables.at(v: RunVariables, around: FolderContext) -> Variables {
+    let collection = around.variables.clone()
+    for c in v.collection { change_rows(mut collection, c.name, c.value) }
+    Variables { local: v.local.clone(), environment: v.environment.clone(), collection, global: v.global.clone() }
+}
+
+priv fn RunVariables.apply(mut v: RunVariables, c: VariableChange) {
+    match c.scope {
+        .Local | .Data => change_rows(mut v.local, c.name, c.value)
+        .Environment => change_rows(mut v.environment, c.name, c.value)
+        .Global => change_rows(mut v.global, c.name, c.value)
+        // A folder's own variables change from request to request, so these are applied on top of them each time.
+        .Collection => {
+            if v.collection.find_index({ old => old.name == c.name }) is .Some(i) { v.collection[i] = c.clone() } else { v.collection.push(c.clone()) }
+        }
+    }
+}
+
+/// Sets a variable, or removes it when `value` is `.None`. A secret one stays secret.
+priv fn change_rows(mut rows: Vec<Variable>, name: str, value: Option<str>) {
+    let secret = rows.any({ r => r.name == name && r.secret })
+    rows.retain({ r => r.name != name })
+    if value is .Some(text) { rows.push(Variable { name: name.clone(), value: text.clone(), secret }) }
+}
+
+/// The report in the format of JUnit, which most CI services can show. A request without tests counts as one test.
+pub fn RunReport.junit(r: RunReport) -> str {
+    let cases = ""
+    let count: u64 = 0
+    let failed: u64 = 0
+    let skipped: u64 = 0
+    for s in r.steps {
+        let group = if r.steps.any({ other => other.iteration > 1 }) { "${s.path} (${s.iteration})" } else { s.path.clone() }
+        let open = "  <testcase classname=\"${xml(group)}\" time=\"${s.time_ms / 1000}.${three_digits(s.time_ms % 1000)}\" name="
+        for t in s.tests {
+            count += 1
+            if t.skipped {
+                skipped += 1
+                cases.push("${open}\"${xml(t.name)}\"><skipped/></testcase>\n")
+            } else if t.passed { cases.push("${open}\"${xml(t.name)}\"/>\n") } else {
+                failed += 1
+                cases.push("${open}\"${xml(t.name)}\"><failure message=\"${xml(t.message)}\"/></testcase>\n")
+            }
+        }
+        for p in s.problems {
+            count += 1
+            failed += 1
+            cases.push("${open}\"request\"><failure message=\"${xml(p)}\"/></testcase>\n")
+        }
+        if s.tests.is_empty() && s.problems.is_empty() {
+            count += 1
+            cases.push("${open}\"request\"/>\n")
+        }
+    }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"${xml(r.name)}\" tests=\"${count}\" failures=\"${failed}\" skipped=\"${skipped}\">\n${cases}</testsuite>\n"
+}
+
+priv fn three_digits(n: i64) -> str { if n < 10 { "00${n}" } else if n < 100 { "0${n}" } else { "${n}" } }
+
+/// Text for an XML attribute. XML can't hold most control characters, not even escaped.
+priv fn xml(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        match c {
+            '&' => out.push("&amp;")
+            '<' => out.push("&lt;")
+            '>' => out.push("&gt;")
+            '"' => out.push("&quot;")
+            '\n' => out.push("&#10;")
+            _ => if c < ' ' || c == '\u{FFFE}' || c == '\u{FFFF}' { out.push(" ") } else { out.push_char(c) }
+        }
+    }
+    out
+}

@@ -46,6 +46,7 @@ pub fn tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
     let sends = mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(true), open_world_hint: .Some(true) }
     let limit = if !policy.allowed { " Sending is off: the user has to start the server with --allow-send." }
         else if policy.hosts.is_empty() { "" } else { " Only these hosts are allowed, and redirects aren't followed: ${std.text.join(policy.hosts, ", ")}." }
+    let scripts = if policy.scripts == .Trusted { "" } else { " Scripts and tests are off: the user has to start the server with --allow-scripts." }
     let request = "\"request\":{\"type\":\"string\",\"description\":\"A cURL command, a URL, or the text of a Vectra request file\"},\"variables\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Values for {{names}} in the request\"}"
     [
         mcp.Tool.new("send", "Send an HTTP request and get the response. ${UNTRUSTED}${limit}", mcp.Schema.parse(
@@ -53,7 +54,9 @@ pub fn tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
         mcp.Tool.new("list", "List the user's saved requests and environments. Values and URLs aren't shown.", mcp.Schema.parse(
             "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}")?).with_annotations(reads.clone()),
         mcp.Tool.new("send-saved", "Send one of the user's saved requests, with its environment and authorization. ${UNTRUSTED}${limit}", mcp.Schema.parse(
-            "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"As list shows it, such as Shop/Users/Add\"},\"environment\":{\"type\":\"string\",\"description\":\"The name of an environment\"},\"variables\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Values for {{names}} in the request. They can't change its host\"}},\"required\":[\"path\"],\"additionalProperties\":false}")?).with_annotations(sends),
+            "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"As list shows it, such as Shop/Users/Add\"},\"environment\":{\"type\":\"string\",\"description\":\"The name of an environment\"},\"variables\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Values for {{names}} in the request. They can't change its host\"}},\"required\":[\"path\"],\"additionalProperties\":false}")?).with_annotations(sends.clone()),
+        mcp.Tool.new("run", "Send every saved request of a collection or folder in order, and run its tests. ${UNTRUSTED}${limit}${scripts}", mcp.Schema.parse(
+            "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"A collection, a folder or a request, such as Shop/Users\"},\"environment\":{\"type\":\"string\",\"description\":\"The name of an environment\"},\"variables\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Values for {{names}} in the requests. They can't change a host\"}},\"required\":[\"path\"],\"additionalProperties\":false}")?).with_annotations(sends.clone()),
         mcp.Tool.new("read_response", "Read more of a response that was too long for one answer, without sending again. ${UNTRUSTED}", mcp.Schema.parse(
             "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"from\":{\"type\":\"integer\",\"description\":\"The byte to start at: next in the last answer\"}},\"required\":[\"id\",\"from\"],\"additionalProperties\":false}")?).with_annotations(reads.clone()),
         mcp.Tool.new("from-curl", "Turn a cURL command into the text of a Vectra request file. Nothing is sent.", mcp.Schema.parse(
@@ -63,7 +66,7 @@ pub fn tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
     ]
 }
 
-pub fn Server.call(mut s: Server, call: mcp.Tool.Call) -> mcp.Tool.Result needs { vectra.Transport, vectra.Collections } {
+pub fn Server.call(mut s: Server, call: mcp.Tool.Call) -> mcp.Tool.Result needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
     try {
         match call.name {
             "send" => {
@@ -78,6 +81,14 @@ pub fn Server.call(mut s: Server, call: mcp.Tool.Call) -> mcp.Tool.Result needs 
                 let args = read_args<SavedArgs>(call)?
                 let command = vectra.Command.SendSaved {
                     workspace: s.saved_work()?, path: args.path.clone(), environment: args.environment.clone(), variables: variables_of(args.variables)
+                }
+                s.run(command)?
+            }
+            "run" => {
+                let args = read_args<SavedArgs>(call)?
+                let command = vectra.Command.Run {
+                    workspace: s.saved_work()?, path: args.path.clone(), environment: args.environment.clone(), variables: variables_of(args.variables)
+                    options: vectra.RunOptions {}
                 }
                 s.run(command)?
             }
@@ -119,11 +130,12 @@ priv fn structured<T: std.Json>(value: T) -> mcp.Tool.Result fails { Refused } {
     mcp.Tool.Result.structured(value) catch { e => fail Refused { message: e.message.clone() } }
 }
 
-priv fn Server.run(mut s: Server, command: vectra.Command) -> mcp.Tool.Result needs { vectra.Transport } fails { Refused } {
+priv fn Server.run(mut s: Server, command: vectra.Command) -> mcp.Tool.Result needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } fails { Refused } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     match (command.run(s.policy, cancel) catch { e => fail Refused { message: e.message() } }) {
         .Text { text, notes } => structured(TextJson { text: text.clone(), notes: notes.clone() })?
+        .Ran { report } => structured(shorten(RunJson.of(report)))?
         .Sent { response, notes } => {
             let shown = ResponseJson.of(response, notes)
             let id = s.next
@@ -137,6 +149,34 @@ priv fn Server.run(mut s: Server, command: vectra.Command) -> mcp.Tool.Result ne
             structured(SentJson { id, response: shown, next })?
         }
     }
+}
+
+/// A run that fits in one answer: failed requests first, then the others, while there is room. The counts are always of the whole run.
+fn shorten(run: RunJson) -> RunJson {
+    let short = run.clone()
+    short.steps = []
+    let size: u64 = 0
+    for wanted in [false, true] {
+        for s in run.steps {
+            if s.passed != wanted { continue }
+            let step = s.clone()
+            // What failed says more than what passed or was printed.
+            if std.json.encode(step).len() > PART / 4 {
+                step.tests = [t.clone() for t in s.tests if !t.passed]
+                step.logs = []
+                step.notes.push("output and passed tests are left out here")
+            }
+            if std.json.encode(step).len() > PART / 2 {
+                step.notes.push("only the first of ${step.tests.len()} failed tests is shown")
+                step.tests.truncate(1)
+            }
+            let length = std.json.encode(step).len()
+            if size + length > PART { return short }
+            size += length
+            short.steps.push(move step)
+        }
+    }
+    short
 }
 
 /// At most `PART` bytes of `text` from `from`, never cutting a character, and where the next part starts.
@@ -154,7 +194,7 @@ priv fn character_start(text: str, at: u64) -> u64 {
 }
 
 /// Answers an agent until standard input ends. Nothing else may write to standard output meanwhile.
-priv fn serve(policy: vectra.SendPolicy, workspace: Option<str>) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.Collections } {
+priv fn serve(policy: vectra.SendPolicy, workspace: Option<str>) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
     try {
         let catalog = mcp.Catalog.new(tools: tools(policy)?)?
         let session = mcp.Session.new(mcp.Session.Config.new("vectra", vectra.VERSION.clone()), move catalog)?

@@ -2,7 +2,7 @@
 
 Runs a Postman-style script with the common `pm.*` API, and returns its tests, output and changes. Issue: #49.
 
-**The window and the command line don't run scripts yet.** This is only the engine.
+The command line runs them with [`run`](cli.md). **The window doesn't run scripts yet.**
 
 ## Try it
 

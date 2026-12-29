@@ -17,7 +17,7 @@ priv fn saved_send(path: str, given: [Variable], environment: Option<str> = .Som
 }
 
 test "list names everything and shows no secret or URL" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         let .Text { text, .. } = run(.List { workspace: shop_workspace() }, SendPolicy {})? else { assert false; return }
         assert text.contains("request POST Shop/Users/Add\n") && text.contains("environment Local: host, token (secret)\n")
         assert !text.contains("hunter2") && !text.contains("http")
@@ -25,7 +25,7 @@ test "list names everything and shows no secret or URL" {
 }
 
 test "a saved request is sent with its environment, folder variables and inherited auth" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         TransportControl.respond(Response { status: 200 })
         let _ = run(saved_send("Shop/Users/Add", [Variable { name: "id", value: "7" }]), SendPolicy { allowed: true, keep_host: true })?
         let sent = TransportControl.sent()
@@ -35,7 +35,7 @@ test "a saved request is sent with its environment, folder variables and inherit
 }
 
 test "an agent's variables can't change where a saved request goes" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         let agent = SendPolicy { allowed: true, keep_host: true }
         let id = Variable { name: "id", value: "7" }
         for host in ["evil.test", "a.test@evil.test", "a.test:81", "evil.test/a.test", "evil.test\\a.test", "a.test.evil.test"] {
@@ -53,13 +53,13 @@ test "an agent's variables can't change where a saved request goes" {
 }
 
 test "a request that an agent writes gets no saved values" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         assert (try run(send("http://a.test/{{token}}"), SendPolicy { allowed: true })).err() is .Some(.BadInput { .. })
     }
 }
 
 test "wrong names are explained, and the rules for sending still count" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         let allowed = SendPolicy { allowed: true }
         assert (try run(saved_send("Shop/Nothing", []), allowed)).err() is .Some(.BadInput { message }) && message.contains("no saved request")
         assert (try run(saved_send("Shop/Users/Twice", []), allowed)).err() is .Some(.BadInput { message }) && message.contains("2 saved")
