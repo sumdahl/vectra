@@ -23,7 +23,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Scripts](scripts.md) | #49, #64 | Not yet |
 | [Response details](response.md) | #23 | Not yet |
 | [GraphQL](graphql.md) | #48 | Not yet |
-| [gRPC](grpc.md) | #73 | Not yet |
+| [gRPC](grpc.md) | #73, #77 | Not yet |
 | [WebSocket](websocket.md) | #43 | Not yet |
 | [Ask an AI model](ask.md) | #61 | Not yet |
 | [Budgets](budgets.md) | #8 | Not yet |

@@ -54,6 +54,34 @@ assert "certificate" in run(at["grpcs"], code=1)[1]
 assert SERVICE in run(at["grpcs"], "--insecure")[0]
 assert "gRPC sets grpc-timeout itself" in run(at["grpc"], "--metadata", "grpc-timeout=1S", code=1)[1]
 
+
+
+def agent(flags, *calls):
+    """What an AI agent gets from the tool, as (is error, content)."""
+    messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}]
+    messages += [{"jsonrpc": "2.0", "id": i + 2, "method": "tools/call", "params": {"name": n, "arguments": a}} for i, (n, a) in enumerate(calls)]
+    done = subprocess.run([program, "mcp", *flags], input="".join(json.dumps(m) + "\n" for m in messages).encode(), capture_output=True, timeout=30)
+    answers = {m["id"]: m["result"] for m in map(json.loads, done.stdout.splitlines()) if "id" in m}
+    return [(r.get("isError", False), r["structuredContent"] if "structuredContent" in r else r["content"][0]["text"]) for r in (answers[i + 2] for i in range(len(calls)))]
+
+
+tool = {"url": at["grpc"], "method": f"{SERVICE}/UnaryCall"}
+((refused, why),) = agent([], ("grpc", {"url": at["grpc"]}))
+assert refused and "--allow-send" in why, why
+((refused, why),) = agent(["--allow-send", "--allow-host", "example.com"], ("grpc", {"url": at["grpc"]}))
+assert refused and "--allow-host" in why, why
+host = at["grpc"][len("http://"):]
+listed, example, sent, long, rest, smuggled = agent(
+    ["--allow-send", "--allow-host", host], ("grpc", {"url": at["grpc"]}), ("grpc", {**tool, "example": True}),
+    ("grpc", {**tool, "data": '{"responseSize": 3}', "metadata": {"x-grpc-test-echo-initial": "hi"}}),
+    ("grpc", {**tool, "data": '{"responseSize": 30000}'}), ("read_response", {"id": 4, "from": 20000}),
+    ("grpc", {**tool, "metadata": {"Host": "example.com"}}))
+assert f"{SERVICE}/UnaryCall" in listed[1]["text"] and "responseSize" in example[1]["text"], (listed, example)
+assert sent[1]["status_name"] == "OK" and json.loads(sent[1]["text"]) == [{"payload": {"body": "AAAA"}}], sent
+assert long[1]["size"] > 40000 and len(long[1]["text"]) == 20000 and long[1]["next"] == 20000 and len(rest[1]["text"]) == 20000, long
+assert smuggled[0], smuggled
+
 # An example can be sent as it is.
 example = run(at["grpc"], f"{SERVICE}/StreamingOutputCall", "--example")[0]
 assert "responseParameters" in example

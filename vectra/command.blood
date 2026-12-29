@@ -111,16 +111,21 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
     }
 }
 
+/// Whether the policy lets `request` be sent. Its URL and headers have to be the ones that are sent.
+pub fn SendPolicy.check(policy: SendPolicy, request: Request) fails { CommandError } {
+    check_allowed(policy)?
+    if policy.hosts.is_empty() { return }
+    if !allows(policy.hosts, request.url) { fail .NotAllowed { message: "this host isn't in the list given with --allow-host" } }
+    if escape_in(request) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
+}
+
 priv fn check_allowed(policy: SendPolicy) fails { CommandError } {
     if !policy.allowed { fail .NotAllowed { message: "sending is off. Start the server with --allow-send to turn it on" } }
 }
 
 priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport } fails { CommandError } {
-    if !policy.hosts.is_empty() {
-        if !allows(policy.hosts, prepared.url) { fail .NotAllowed { message: "this host isn't in the list given with --allow-host" } }
-        if escape_in(prepared) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
-        prepared.follow_redirects = false
-    }
+    policy.check(prepared)?
+    if !policy.hosts.is_empty() { prepared.follow_redirects = false }
     prepared.cookies = prepared.cookies && policy.cookies == .Keep
     if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
     .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
