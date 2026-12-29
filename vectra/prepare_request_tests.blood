@@ -133,3 +133,11 @@ test "the timeout is used, and settings that a request can't carry yet are repor
     assert prepared.request.follow_redirects && !prepared.request.verify_tls
     assert prepared.problems == [.SettingNotUsed { setting: .Cookies }]
 }
+
+test "a query split from its URL is sent the same" {
+    let (url, params) = split_url_query("http://a.test/x?a=1%20b&b=c=d&&flag=&a={{v}}#top?no=1")
+    assert url == "http://a.test/x#top?no=1"
+    assert params == [row("a", "1%20b"), row("b", "c=d"), row("flag", ""), row("a", "{{v}}")]
+    assert url_of(url, params) == "http://a.test/x?a=1%20b&b=c=d&flag=&a={{v}}#top?no=1"
+    assert split_url_query("a.test#x?y=1") == ("a.test#x?y=1", [])
+}
