@@ -12,7 +12,10 @@ priv fn grpc(server: vectra.grpc.Server, from: SchemaSource, method: str, data: 
     defer std.tasks.CancelSource.close(move cancel)
     let schema = match from {
         .Server => vectra.agent.server_schema(server, method, cancel)?
-        .Proto { file, root } => proto_schema(file, root)?
+        .Proto { file, root } => {
+            let windows = std.os.windows()
+            proto_schema(with_slashes(file, windows), match root { .Some(r) => .Some(with_slashes(r, windows)), .None => .None })?
+        }
         .Descriptors { file } => {
             let found = vectra.grpc.Schema.new()
             let bytes = std.sys.Fs.read_regular_bounded(file, MAX_SCHEMA_FILE) catch { _ => fail vectra.agent.Refused { message: "the file ${file} can't be read" } }
@@ -60,6 +63,9 @@ priv fn read_data(data: Option<str>) -> str needs { std.sys.Fs, std.sys.Stdio } 
     }
     text.clone()
 }
+
+/// `path` as `std.path` reads it, which only knows `/`. Windows takes both.
+priv fn with_slashes(path: str, windows: bool) -> str { if windows { path.replace("\\", "/") } else { path.clone() } }
 
 /// The path of `file` inside `folder`, as an import writes it. Anything else stays as it is.
 priv fn below(file: str, folder: str) -> str {
