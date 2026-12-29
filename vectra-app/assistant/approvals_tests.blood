@@ -41,7 +41,7 @@ test "nothing in the box can hide the rest of the request" {
 }
 
 test "a site can't be allowed for a request that logs in at another one" {
-    for (at, same) in [("https://a.test/token", true), ("https://login.test/token", false), ("https://a.test@evil.test/", false)] {
+    for (at, same) in [("https://a.test/token", true), ("https://login.test/token", false), ("https://a.test@evil.test/", false), ("http://a.test/token", false), ("https://a.test:8443/token", false)] {
         let send = AskedSend.of(vectra.Request { url: "https://a.test/x", login: .OAuth { settings: vectra.OAuthSettings { token_url: at.clone() } } })
         assert send.can_allow_site == same && send.headers.contains("a token from")
     }

@@ -47,9 +47,9 @@ pub struct ScriptTest { pub name: str, pub passed: bool, pub skipped: bool, pub 
 @derive(std.Eq, std.Json)
 pub struct ScriptLog { pub level: str, pub text: str }
 
-/// A variable that a script set, or removed when `value` is `.None`.
+/// A variable that a script set, or removed when `value` is `.None`. `secret` is whether the value has one of a secret variable in it.
 @derive(std.Eq)
-pub struct VariableChange { pub scope: Scope, pub name: str, pub value: Option<str> }
+pub struct VariableChange { pub scope: Scope, pub name: str, pub value: Option<str>, pub secret: bool = false }
 
 /// Why a script ended early. `line` is zero when it isn't known.
 @derive(std.Eq, std.Json)

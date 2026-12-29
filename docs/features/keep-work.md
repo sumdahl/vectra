@@ -85,7 +85,8 @@ Not checked: the steps above by hand, a loss of power, a real export of globals 
 - Signing out or shutting down can count as a crash. Then the tabs come back.
 - On Windows, the files have the rights of their folder.
 - More than 16 windows at once: the others can't keep their tabs, and say so.
-- History has no search or filter, doesn't show the status, and its limits can't be changed. DESIGN.md asks for all three.
+- The limits of the history can't be changed. DESIGN.md asks for that.
+- A history file that is damaged or can't be read starts empty, and the next send replaces it.
 - WebSocket connections are in the history as `GET`.
 - Nothing shows which value of a variable wins.
 

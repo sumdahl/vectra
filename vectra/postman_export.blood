@@ -116,24 +116,30 @@ priv fn row_fields(r: Row) -> Vec<(str, str)> {
 
 priv fn row_json(r: Row) -> str { object(row_fields(r)) }
 
-/// Postman writes `null` as `?flag`, like Vectra does, and an empty text as `?flag=`.
-priv fn param_json(p: Row) -> str {
+/// Postman writes `null` as `?flag`, and an empty text as `?flag=`, which is what Vectra sends for a row.
+priv fn param_json(p: Row, bare: bool) -> str {
     let fields = row_fields(p)
-    if p.value.is_empty() { fields[1] = ("value", "null") }
+    if bare { fields[1] = ("value", "null") }
     object(fields)
 }
 
 /// Postman ignores `raw` when it reads a URL, and puts one together from its parts.
 priv fn export_url(r: SavedRequest) -> str {
     let (base, params) = split_url_query(r.url)
-    params.append_cloned(r.params)
+    // Whether each one has no `=`, which only the URL can say.
+    let bare = [p.value.is_empty() && !r.url.contains("?${p.name}=") && !r.url.contains("&${p.name}=") for p in params]
+    for p in r.params {
+        params.push(p.clone())
+        bare.push(false)
+    }
     let cut = base.find("#") ?? base.len()
     let (hash, rest) = (if cut < base.len() { base[cut + 1..].clone() } else { "" }, base[..cut].clone())
     let raw = rest.clone()
     let sent: Vec<str> = []
-    for p in params {
+    for i in 0..params.len() {
+        let p = params[i]
         // These would end the param or the query.
-        let pair = "${p.name}${if p.value.is_empty() { "" } else { "=${p.value.replace("&", "%26")}" }}".replace("#", "%23")
+        let pair = "${p.name}${if bare[i] { "" } else { "=${p.value.replace("&", "%26")}" }}".replace("#", "%23")
         if p.enabled { sent.push(pair) }
     }
     if !sent.is_empty() { raw.push("?${std.text.join(sent, "&")}") }
@@ -153,7 +159,7 @@ priv fn export_url(r: SavedRequest) -> str {
     object([
         text_field("raw", raw), filled("protocol", protocol), ("host", if host.is_empty() { "" } else { list([std.json.encode(h) for h in host.split(".")]) }), filled("port", port)
         ("path", if slash < after.len() { list([std.json.encode(p) for p in after[slash + 1..].clone().split("/")]) } else { "" }), filled("hash", hash)
-        ("query", if params.is_empty() { "" } else { list([param_json(p) for p in params]) })
+        ("query", if params.is_empty() { "" } else { list([param_json(params[i], bare[i]) for i in 0..params.len()]) })
         ("variable", if r.path_variables.is_empty() { "" } else { list([row_json(p) for p in r.path_variables]) })
     ])
 }

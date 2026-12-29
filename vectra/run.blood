@@ -278,7 +278,8 @@ priv fn run_script(input: ScriptInput, mut r: ScriptedResult, cancel: std.tasks.
     }
     r.step.tests.append_cloned(outcome.tests)
     r.step.logs.append_cloned(outcome.logs)
-    for c in outcome.changes { remember_change(mut r.changes, c) }
+    // Only now is it known what the script could read. A later request can have another environment.
+    for c in outcome.changes { remember_change(mut r.changes, c, c.value is .Some(text) && input.variables.has_secret(text)) }
     if outcome.error is .Some(e) {
         let place = if input.phase == .PreRequest { "pre-request" } else { "post-response" }
         let line = if e.line > 0 { " in line ${e.line}" } else { "" }
@@ -296,8 +297,8 @@ priv fn ScriptedRequest.variables_after(item: ScriptedRequest, changes: [Variabl
 }
 
 /// Keeps `c` instead of an older change of the same variable. A script can't tell iteration data from its local variables.
-priv fn remember_change(mut changes: Vec<VariableChange>, c: VariableChange) {
-    let new = VariableChange { scope: if c.scope is .Data { .Local } else { c.scope }, name: c.name.clone(), value: c.value.clone() }
+priv fn remember_change(mut changes: Vec<VariableChange>, c: VariableChange, secret: bool) {
+    let new = VariableChange { scope: if c.scope is .Data { .Local } else { c.scope }, name: c.name.clone(), value: c.value.clone(), secret }
     changes.retain({ old => old.scope != new.scope || old.name != new.name })
     changes.push(new)
 }
@@ -307,7 +308,7 @@ pub fn Variables.apply(mut v: Variables, changes: [VariableChange]) {
     if changes.len() == 0 { return }
     let secrets = [r.value.clone() for r in v.secret_rows() if r.value.len() >= MIN_COPIED]
     for c in changes {
-        let copied = c.value is .Some(value) && secrets.any({ s => value.contains(s) })
+        let copied = c.secret || (c.value is .Some(value) && secrets.any({ s => value.contains(s) }))
         match c.scope {
             .Local | .Data => change_rows(mut v.local, c.name, c.value, copied)
             .Environment => change_rows(mut v.environment, c.name, c.value, copied)

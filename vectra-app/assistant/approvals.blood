@@ -34,7 +34,7 @@ pub enum Decision { Once, Site, Refuse }
 fn AskedSend.of(r: vectra.Request, secrets: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {})) -> AskedSend {
     let site = vectra.site_of(r.url)
     let host: Vec<str> = if site is .Some(s) { [s[(s.find("//") ?? 0) + 2..s.len()].clone()] } else { [] }
-    let plain = (try vectra.SendPolicy { allowed: true, hosts: host }.check(r)).is_ok()
+    let plain = (try vectra.SendPolicy { allowed: true, hosts: host }.check(r)).is_ok() && (if r.login is .OAuth { settings } { vectra.site_of(settings.token_url) == site } else { true })
     let lines = [if is_login(h.name) { "${h.name}: ${size_text(h.value.len())}, not shown" } else { "${h.name}: ${h.value}" } for h in r.headers]
     let count = if r.headers.len() == 1 { "1 header" } else { "${r.headers.len()} headers" }
     if r.login is .OAuth { settings } { lines.push("Authorization: a token from ${vectra.site_of(settings.token_url) ?? "an unknown server"}") }
