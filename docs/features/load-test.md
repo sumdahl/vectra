@@ -43,6 +43,8 @@ build/vectra-cli load FOLDER "Shop" --allow-host api.example.com --users 20 --se
 - No AI agent can start one: it isn't a tool of the MCP server or the assistant. A collection or a script has no way to ask for one.
 - The rules for [secrets](secrets-and-hosts.md), files, certificates and scripts are those of the [runner](runner.md), for each request.
 - A status from 400 on counts as an error, unless the request has tests. Then only they decide.
+- A request that still waits when the time is up counts in the times if it waited longer than the middle, as if its answer had come then. So a server
+  that stops answering can't look fast.
 - A user whose request got no answer waits 100 ms before the next one.
 - Times are counted in a table of a fixed size, so they are up to 0.4 % off, and no body is kept.
 
@@ -70,6 +72,7 @@ Compared with `wrk` 4 on a computer with 12 processors, which also ran the serve
 
 - Automated tests: the question, the limits, hosts that weren't confirmed, redirects, kinds of errors, and the numbers of the table.
 - Against the Go test server: 100 users really wait at the same time, Cancel takes less than 200 ms, and a request is sent meanwhile.
+- A server that hangs, one that closes kept connections, and the end of the time during the TLS handshake, connecting and the body: over within 30 ms.
 - Memory: 39 MB after 3 seconds and after 15, with 54,000 and 297,000 requests.
 - The window: the slowest of 600 frames took 4 ms during a test at full speed, laid out and drawn without a graphics card.
 - Pictures in both themes, also in a small window.
@@ -83,7 +86,9 @@ Compared with `wrk` 4 on a computer with 12 processors, which also ran the serve
   counts once. A POST or PATCH is never sent again, because the server may have got it. It counts as "No connection".
   When the server had closed the connection before the request was sent, a new one is used, for a POST too.
 - A server that changes its cookies with each answer gets a new connection each time.
-- Requests that still wait when the time is up count nowhere. The result says how many there were.
+- Requests that still wait when the time is up aren't in the number of requests. The result says how many there were.
+- While a test runs, the times don't have the requests that still wait, so a server that hangs looks fast until the end.
+- Each user keeps its own copy of the requests. 100 users with a collection of 3,000 small requests need about 440 MB.
 - A data file, a graph, and a file with the results aren't there.
 
 ## Where it lives

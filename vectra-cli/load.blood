@@ -71,7 +71,7 @@ priv fn show_load(r: vectra.load.LoadReport, asked: u32, limits: LoadLimits, jso
         if r.answered > 0 { print("middle ${vectra.load.ms_text(r.middle_us)}, 95 % ${vectra.load.ms_text(r.p95_us)}, 99 % ${vectra.load.ms_text(r.p99_us)}, longest ${vectra.load.ms_text(r.max_us)}\n") }
         for e in r.errors { print("${e.count} errors: ${e.kind}\n") }
         if !r.example.is_empty() { print("the first one: ${vectra.agent.one_line(r.example)}\n") }
-        if r.unfinished > 0 { print("${r.unfinished} still waited at the end, and count nowhere\n") }
+        if r.unfinished > 0 { print("${r.unfinished} still waited at the end. Only their times count, as if the answer had come then\n") }
         for m in missed { print("MISSED: ${m}\n") }
         print_notes(notes)
     }

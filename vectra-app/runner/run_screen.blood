@@ -510,7 +510,7 @@ priv fn draw_load(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
         v.col("errors", ui.Box { h: .Hug, gap: SPACING_1 }) { mut v => for i in 0..now.errors.len() { draw_number(i, now.errors[i].kind, "${now.errors[i].count}", look, mut v) } }
         if !now.example.is_empty() { v.text_box("example", "The first one: ${one_line(now.example)}", .Fill, .Hug, quiet) }
     }
-    if !r.is_running() && now.unfinished > 0 { v.text_box("unfinished", "${now.unfinished} requests still waited at the end. They count nowhere.", .Fill, .Hug, quiet) }
+    if !r.is_running() && now.unfinished > 0 { v.text_box("unfinished", "${now.unfinished} requests still waited at the end. Only their times count, as if the answer had come then.", .Fill, .Hug, quiet) }
     if now.users > 0 && (try std.num.parse_u32(std.text.trim(r.users.value))).ok() is .Some(asked) && now.users < asked { v.text_box("fewer", vectra.load.fewer_users(now.users), .Fill, .Hug, quiet) }
 }
 
