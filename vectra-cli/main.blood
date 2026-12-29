@@ -1,0 +1,79 @@
+/// Use Vectra without its window. `docs/features/cli.md` has the exit codes.
+namespace vectra_cli
+
+const SENT: u8 = 0
+/// There is no response, or the command isn't possible.
+const FAILED: u8 = 1
+const BAD_USAGE: u8 = 2
+/// With `--fail`: the status is 400 or higher.
+const BAD_STATUS: u8 = 3
+
+@derive(cli.Command)
+@cli.Command(name: "vectra-cli", about: "Send HTTP requests, from a shell or for an AI agent")
+pub enum Args {
+    @cli.Command(help: "Send a request and print the response body")
+    Send {
+        @cli.Command(positional: true, help: "A cURL command in quotes, a URL, a request file, or - for standard input")
+        request: str,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(help: "Print the status, headers and body as JSON")
+        json: bool,
+        @cli.Command(help: "Exit with 3 when the status is 400 or higher")
+        fail: bool,
+    },
+    @cli.Command(help: "Turn a cURL command into a request file")
+    FromCurl {
+        @cli.Command(positional: true, help: "A cURL command in quotes, or - for standard input")
+        command: str,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Turn a request into a cURL command, without sending it")
+    ToCurl {
+        @cli.Command(positional: true, help: "A URL, a request file, or - for standard input")
+        request: str,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Serve these commands to an AI agent over standard input and output")
+    Mcp {
+        @cli.Command(help: "Let the agent send requests. Without it, it can only read and convert")
+        allow_send: bool,
+        @cli.Command(value_name: "HOST", help: "Limit sending to this host. Can be repeated")
+        allow_host: Vec<str>,
+    },
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, vectra.curl.Sys } {
+        provide { vectra.curl.Transport.Curl("") } {
+            let args = try { cli.parse<Args>(std.os.args())? } catch {
+                cli.Usage { kind, message, .. } => {
+                    if kind is .Error { .. } {
+                        std.sys.Stdio.eprintln(message)
+                        return BAD_USAGE
+                    }
+                    print(message)
+                    return SENT
+                }
+            }
+            match args {
+                .Mcp { allow_send, allow_host } => serve(vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone() })
+                .Send { request, var, json, fail } => {
+                    let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
+                    let text = read_source(request) catch { Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.Send { request: text, variables }, json, fail)
+                }
+                .FromCurl { command, json } => {
+                    let text = read_source(command) catch { Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.FromCurl { command: text }, json, false)
+                }
+                .ToCurl { request, json } => {
+                    let text = read_source(request) catch { Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.ToCurl { request: text }, json, false)
+                }
+            }
+        }
+    }
+}

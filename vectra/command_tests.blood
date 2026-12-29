@@ -1,0 +1,55 @@
+namespace vectra
+
+priv fn run(c: Command, policy: SendPolicy) -> Outcome needs { Transport } fails { CommandError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    c.run(policy, cancel)?
+}
+
+priv fn send(request: str) -> Command { .Send { request: request.clone(), variables: [Variable { name: "host", value: "a.test" }] } }
+
+test "sending is refused unless it is allowed, and then nothing reaches the network" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        assert (try run(send("http://a.test/"), SendPolicy {})).err() is .Some(.NotAllowed { .. })
+        assert TransportControl.sent().is_empty()
+    }
+}
+
+test "a URL, a cURL command and a request file are all sent, with variables" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let policy = SendPolicy { allowed: true }
+        for text in ["http://{{host}}/x", "curl http://{{host}}/x", "method = \"GET\"\nurl = \"http://{{host}}/x\"\n"] {
+            TransportControl.respond(Response { status: 204 })
+            assert run(send(text), policy)? is .Sent { response, .. } && response.status == 204
+        }
+        assert [r.url.clone() for r in TransportControl.sent()] == ["http://a.test/x", "http://a.test/x", "http://a.test/x"]
+        assert (try run(send("http://{{nobody}}/"), policy)).err() is .Some(.BadInput { .. })
+        assert (try run(send("curl http://a.test -d @/etc/passwd"), policy)).err() is .Some(.BadInput { .. })
+    }
+}
+
+test "a list of hosts can't be left by a redirect or by a trick in the URL" {
+    let hosts = ["a.test", "[::1]", "b.test:8080"]
+    for url in ["http://a.test", "https://A.test:99/x?y#z", "http://[::1]:80/", "http://b.test:8080/"] { assert allows(hosts, url) }
+    for url in [
+        "http://b.test/", "http://a.test.evil.test/", "http://a.test@evil.test/", "http://evil.test\\@a.test/", "http://evil.test#@a.test",
+        "http://a.test%2eevil.test/", "a.test/", "http:/a.test/", "http:///a.test/", "http://a.test evil/", "ftp://a.test/", "http://", "http://[::1/",
+    ] { assert !allows(hosts, url) }
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        TransportControl.respond(Response { status: 302 })
+        let policy = SendPolicy { allowed: true, hosts: ["a.test"] }
+        let _ = run(send("http://a.test/"), policy)?
+        assert !TransportControl.sent()[0].follow_redirects
+        assert (try run(send("http://c.test/"), policy)).err() is .Some(.NotAllowed { .. })
+        assert TransportControl.sent().len() == 1
+    }
+}
+
+test "cURL becomes a request file and comes back" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let .Text { text, .. } = run(.FromCurl { command: "curl -X PUT http://a.test/x -H 'X-A: 1' -d hi" }, SendPolicy {})? else { assert false; return }
+        assert text.contains("url = \"http://a.test/x\"")
+        let .Text { text: curl, .. } = run(.ToCurl { request: text }, SendPolicy {})? else { assert false; return }
+        assert curl.contains("PUT") && curl.contains("X-A: 1") && curl.contains("http://a.test/x")
+    }
+}

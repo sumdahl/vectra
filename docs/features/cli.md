@@ -1,0 +1,77 @@
+# Command line and AI agents
+
+Use Vectra without its window: from a shell, in CI, or as tools for an AI agent. Issue: #31.
+
+## Use it
+
+```sh
+mkdir -p build && blood build vectra_cli.main --release -o build/vectra-cli
+build/vectra-cli send https://example.com
+build/vectra-cli send "curl -X POST https://example.com -d 'hi {{name}}'" --var name=Sam --json
+build/vectra-cli from-curl "curl https://example.com -H 'X-A: 1'" > request.toml
+build/vectra-cli send request.toml
+build/vectra-cli to-curl request.toml
+```
+
+The body goes to standard output, and everything about it to standard error. It never asks a question.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | It worked. Any response counts, also a 500 |
+| 1 | There is no response, or the request can't be read |
+| 2 | The command line is wrong |
+| 3 | With `--fail`: the status is 400 or higher |
+
+## Connect an AI agent
+
+`vectra-cli mcp` is an MCP server over standard input and output. It works with any agent that supports MCP, and opens no port. Most
+agents take a configuration like this one:
+
+```json
+{ "mcpServers": { "vectra": {
+  "command": "/full/path/to/build/vectra-cli",
+  "args": ["mcp", "--allow-send", "--allow-host", "localhost:8080"]
+} } }
+```
+
+| Tool | What it does | Without `--allow-send` |
+|---|---|---|
+| `send` | Sends a request. A long body comes in parts of 20,000 bytes | Refused |
+| `read_response` | Reads the next part, without sending again | Works |
+| `from-curl`, `to-curl` | Convert, and send nothing | Work |
+
+**Choose what an agent may reach.** `--allow-send` alone allows every host, including this computer and your local network. Name the
+hosts with `--allow-host`. Redirects aren't followed then, because one could leave the list.
+
+## Try it
+
+| Step | What you should see |
+|---|---|
+| 1. Run the first `send` above | HTML, and a line such as `200, 180 ms, 1256 bytes` |
+| 2. Send `http://127.0.0.1:1/` and print `$?` | "couldn't connect", and 1 |
+| 3. Make `request.toml` as above and open it | A short, readable file |
+| 4. Connect an agent without `--allow-send` and ask it to send a request | It says that sending is off |
+| 5. Connect it with `--allow-send --allow-host example.com` and ask for `https://example.com` | It reports the status and the page |
+| 6. Ask it for another host | It is refused |
+
+It passes when every step matches.
+
+## Checked
+
+On Linux, `scripts/test_cli.py` runs the real program against the Go test server: exit codes, JSON, variables, standard input, and an
+MCP session with a refused send, a refused host, a redirect and a body in parts. Unit tests cover tricks in URLs that try to get around the list
+of hosts, and check that every command is in both the command line and the MCP server.
+
+Not checked: a real AI agent, macOS and Windows.
+
+## Known problems
+
+- It works with one request at a time. Collections, environments and folders of tests come later.
+- Values given with `--var` can be seen by other programs on the computer while it runs. Don't put secrets there.
+- The agent sees whatever the server answers, including secrets in it.
+- A send over MCP can't be cancelled. It ends at the request's timeout, which is 30 seconds unless the request sets another.
+- A request can turn off certificate checks for itself, also when an agent wrote it.
+
+## Where it lives
+
+`vectra/command.blood` has the commands and the rules for sending. `vectra-cli/main.blood` is the command line, and `server.blood` the MCP server.
