@@ -38,6 +38,8 @@ pub enum Msg {
     ToggleRunner,
     /// Something in the log or the message of a WebSocket connection.
     Socket(SocketMsg),
+    /// Something in the list of an event stream.
+    Event { event: ui.InputEvent },
     /// Something in the answer of a gRPC call.
     Call(CallMsg),
     /// Saves the active tab.
@@ -105,7 +107,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, cmd, .Quit)
     v.key(.Char { ch: 'b' }, cmd, .ToggleSidebar)
     // With a connection open, there is nothing else to send.
-    v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else { .Send })
+    v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else if s.tabs.current().call.speaking is .Open { .Call(.Say) } else { .Send })
     v.key(.Char { ch: 's' }, cmd, .Save)
     v.key(.Char { ch: 'i' }, cmd, .ToggleAssistant)
     v.key(.Char { ch: '.' }, cmd, if s.runner_shown { .Run(.Cancel) } else { .Cancel })
@@ -227,7 +229,7 @@ priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
             if tab.socket.link is .Open || tab.socket.link is .Leaving {
                 let off = tab.socket.link is .Leaving
                 ui.kit.button(mut v, "disconnect", "Disconnect", ui.kit.ButtonStyle { kind: .Secondary, fill: true, disabled: off }, look.theme, .Cancel)
-            } else if tab.exchange is .Sending { .. } || tab.socket.is_alive() || tab.call.is_alive() {
+            } else if tab.exchange.running().is_some() || tab.socket.is_alive() || tab.call.is_alive() {
                 ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Cancel)
             } else {
                 let empty = tab.request.url.value.is_empty()
@@ -254,7 +256,7 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
             return
         }
         // A response has its own first line.
-        if !(tab.exchange is .Done { .. }) { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
+        if tab.exchange.response().is_none() { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
         match tab.exchange {
             .Idle => if tab.request.is_grpc() { note(s.look, mut v, "Call a method to see its answer", "Type the server, fetch its methods and pick one. Then press Send.") }
                 else { note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.") }
@@ -271,6 +273,11 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
                         show_response(tab, response, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
                     }
                 }
+            }
+            .Streaming { response, started, .. } => {
+                let now = response.clone()
+                now.time = std.time.Duration { ns: s.now.saturating_sub(started).to_i64() }
+                show_response(tab, now, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
             }
             .Done { response } => show_response(tab, response, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
             .Failed { problem } => {
@@ -292,7 +299,8 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
 priv fn response_id(tab: Tab) -> ui.Id { ui.key("window").child("root").child("workspace").index(tab.id.n).child("response") }
 
 priv fn search_field(tab: Tab) -> ui.Id {
-    let around = if tab.call.is_shown() && tab.call.part is .Messages && tab.call.has_list() { response_id(tab).child("messages").child("picked") } else { response_id(tab) }
+    let events = tab.events.shown && tab.response.part is .Body && !tab.call.is_shown() && !tab.socket.is_shown()
+    let around = if events || (tab.call.is_shown() && tab.call.part is .Messages && tab.call.has_list()) { response_id(tab).child("messages").child("picked") } else { response_id(tab) }
     around.child("body").child("viewer").child("search").child("field")
 }
 
@@ -419,8 +427,13 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             look_again(mut s, mut cmds)
         }
         .Socket(m) => if s.shows_tabs() { on_socket(mut s, move m) }
+        .Event { event } => if s.shows_tabs() {
+            apply_events(mut s.tabs.list[s.tabs.active], event)
+            look_again(mut s, mut cmds)
+        }
         .Call(m) => if s.shows_tabs() {
-            apply_call(mut s.tabs.list[s.tabs.active], move m)
+            let (variables, _) = s.library.context(s.tabs.current().node)
+            apply_call(mut s.tabs.list[s.tabs.active], move m, variables)
             look_again(mut s, mut cmds)
         }
         .Cancel => s.tabs.cancel()

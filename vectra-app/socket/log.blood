@@ -1,4 +1,4 @@
-/// The messages of a WebSocket connection, newest first. The oldest are dropped when there are too many.
+/// The messages of a WebSocket connection, a gRPC call or an event stream, newest first. The oldest are dropped when there are too many.
 namespace vectra_app
 
 priv const MAX_LOG_COUNT: u64 = 10_000
@@ -12,6 +12,9 @@ priv const MAX_HEX_BYTES: u64 = 262_144
 @derive(Copy, Eq, Show)
 pub enum EntryKind { Sent, Received, Note }
 
+/// What a server-sent event has besides its data.
+pub struct EventName { pub kind: str, pub id: str }
+
 pub struct LogEntry {
     pub n: u64,
     pub kind: EntryKind,
@@ -19,7 +22,11 @@ pub struct LogEntry {
     /// Of the message that was on the network, in bytes.
     pub size: u64,
     pub message: vectra.SocketMessage,
+    pub event: Option<EventName> = .None,
 }
+
+/// What the log counts for it.
+priv fn LogEntry.weight(e: LogEntry) -> u64 { e.message.len() + (match e.event { .Some(name) => name.kind.len() + name.id.len(), .None => 0 }) }
 
 pub struct SocketLog {
     /// Oldest first.
@@ -45,14 +52,14 @@ pub fn SocketLog.row(l: SocketLog, i: u64) -> Option<LogEntry> {
 fn SocketLog.add(mut l: SocketLog, move entries: Vec<LogEntry>) {
     let count = entries.len()
     for e in entries {
-        l.bytes += e.message.len()
+        l.bytes += e.weight()
         l.next += 1
         l.entries.push(LogEntry { n: l.next, ..e.clone() })
     }
     if l.top > 0 { l.top += count }
     let old: u64 = 0
     while l.entries.len() - old > MAX_LOG_COUNT || (l.bytes > MAX_LOG_BYTES && l.entries.len() - old > 1) {
-        l.bytes -= l.entries[old].message.len()
+        l.bytes -= l.entries[old].weight()
         old += 1
     }
     l.entries.drop_front(old)
@@ -78,6 +85,13 @@ fn SocketLog.picked_row(l: SocketLog) -> Option<u64> {
     let n = l.picked?
     let i = l.entries.find_index({ e => e.n == n })?
     .Some(l.entries.len() - 1 - i)
+}
+
+/// The type and id of the picked event, and when it arrived.
+fn SocketLog.picked_event(l: SocketLog) -> Option<(EventName, str)> {
+    let row = l.picked_row()?
+    let e = l.row(row)?
+    .Some((e.event?, e.at.clone()))
 }
 
 /// The picked message as the viewer shows it, and whether it looks like JSON.

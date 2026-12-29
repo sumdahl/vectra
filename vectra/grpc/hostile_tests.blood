@@ -94,5 +94,6 @@ test "a schema from a server has an end, in files and in time" {
         assert late is .Err(.Call { error: .Send { error: .TimedOut { .. } } }) && vectra.TransportControl.sent().len() == 3
     }
     let empty = std.bytes.of_str("\0".repeat(5 * (MAX_MESSAGES + 1)))
-    assert (try read_messages(empty)) is .Err(.Broken { .. })
+    let reader = MessageReader { largest: 1, most: MAX_MESSAGES }
+    assert reader.read(empty).len() == MAX_MESSAGES && (try reader.finish()) is .Err(.Broken { .. })
 }

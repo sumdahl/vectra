@@ -1,0 +1,137 @@
+/// The events of a response that is an event stream: what arrived, and how it ended. They are in the log that WebSocket messages have too.
+namespace vectra_app
+
+/// How much of an event's type or id its row shows.
+priv const MAX_ABOUT: u64 = 24
+
+/// What a worker tells about a stream.
+pub enum Streamed {
+    Began { response: Completed },
+    /// `end` is how many bytes of the stream there were after it.
+    Arrived { entries: Vec<LogEntry>, end: u64 },
+}
+
+pub enum EventEnd { ByServer, ByUser, Failed { problem: Problem } }
+
+pub struct EventSession {
+    /// Whether the response is an event stream.
+    pub shown: bool = false,
+    pub log: SocketLog = SocketLog {},
+    /// `.None` while more can arrive.
+    pub end: Option<EventEnd> = .None,
+}
+
+fn event_entry(e: vectra.ServerEvent, at: str) -> LogEntry {
+    LogEntry { n: 0, kind: .Received, at: at.clone(), size: e.data.len(), message: .Text { text: e.data.clone() }, event: .Some(EventName { kind: e.kind.clone(), id: e.id.clone() }) }
+}
+
+/// Takes the news of a stream. The tab still waits for its send.
+fn take_streamed(mut tab: Tab, news: Streamed) needs { vectra_app.viewer.Preparer } {
+    match news {
+        .Began { response } => if tab.exchange is .Sending { id, started, url, .. } {
+            tab.exchange = .Streaming { id, started, url: url.clone(), response: response.clone() }
+            tab.events = EventSession { shown: true }
+            tab.response.show(response, tab.sent_url)
+            tab.viewer.close()
+            tab.viewer = vectra_app.viewer.Viewer {}
+        }
+        .Arrived { entries, end } => {
+            tab.events.log.add(entries.clone())
+            if tab.exchange is .Streaming { id, started, url, response } {
+                let more = response.clone()
+                more.size = end
+                tab.exchange = .Streaming { id, started, url: url.clone(), response: more }
+            }
+        }
+    }
+}
+
+/// `result` came after everything that arrived.
+fn end_stream(mut tab: Tab, result: Result<vectra.Response, vectra.SendError>) {
+    let .Streaming { url, response, .. } = tab.exchange else { return }
+    let last = response.clone()
+    let written = url.clone()
+    tab.events.end = .Some(.ByServer)
+    match result {
+        .Ok(r) => {
+            // The log knows the size better: only the start of a long stream is in the body.
+            last = Completed { size: last.size, ..completed(r) }
+            if r.broke_off is .Some(why) { tab.events.end = .Some(.Failed { problem: broken_off(why, written) }) }
+        }
+        .Err(why) => tab.events.end = .Some(.Failed { problem: broken_off(why, written) })
+    }
+    tab.exchange = .Done { response: last }
+}
+
+/// Stops the stream, and keeps what arrived.
+fn stop_stream(mut tab: Tab, now: u64) {
+    let .Streaming { response, started, .. } = tab.exchange else { return }
+    let last = response.clone()
+    last.time = std.time.Duration { ns: now.saturating_sub(started).to_i64() }
+    tab.events.end = .Some(.ByUser)
+    tab.exchange = .Done { response: last }
+}
+
+fn apply_events(mut tab: Tab, event: ui.InputEvent) needs { vectra_app.viewer.Preparer } {
+    if tab.events.log.input(event) {
+        let (body, json) = tab.events.log.picked_body()
+        tab.viewer.open(move body, if json { "application/json" } else { "text/plain" })
+    }
+}
+
+/// The newest events as a server sends them, with at most about `most` bytes.
+fn EventSession.newest(s: EventSession, most: u64) -> str {
+    let events: Vec<vectra.ServerEvent> = []
+    let size: u64 = 0
+    let row: u64 = 0
+    while s.log.row(row) is .Some(e) {
+        size += e.message.len()
+        if size > most && row > 0 { break }
+        if e.message is .Text { text } && e.event is .Some(name) { events.push(vectra.ServerEvent { kind: name.kind.clone(), id: name.id.clone(), data: text.clone(), end: 0 }) }
+        row += 1
+    }
+    events.reverse()
+    vectra.event_text(events)
+}
+
+/// `tick · 7`, for the row of an event.
+fn EventName.label(e: EventName) -> str {
+    let kind = short_name(e.kind)
+    if e.id.is_empty() { kind } else { "${kind} · ${short_name(e.id)}" }
+}
+
+priv fn short_name(text: str) -> str {
+    let end = text.floor_char_boundary(std.num.min(MAX_ABOUT, text.len()))
+    one_line(if end < text.len() { "${text[..end]}..." } else { text.clone() })
+}
+
+/// Draws the list of events, and the picked one beside it. `width` is the room for both.
+fn draw_events(tab: Tab, look: Look, width: f32, mut v: ui.View<Msg>) {
+    let s = tab.events
+    let quiet = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
+    v.row("link", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
+        let (label, tone): (str, ui.kit.BadgeTone) = match s.end {
+            .None => ("Receiving", .Ok)
+            .Some(.ByServer) => ("Ended by the server", .Neutral)
+            .Some(.ByUser) => ("Stopped by you", .Neutral)
+            .Some(.Failed { .. }) => ("Broke off", .Danger)
+        }
+        ui.kit.badge(mut v, "state", label, tone, look.theme)
+        v.describe_live_polite()
+        let all = s.log.len() + s.log.dropped
+        v.text_box("count", if all == 1 { "1 event" } else { "${all} events" }, .Fill, .Hug, quiet)
+        if s.log.dropped > 0 { v.text("dropped", "${s.log.dropped} older events were dropped", quiet) }
+    }
+    if s.end is .Some(.Failed { problem }) { ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme) }
+    if s.log.len() == 0 { return }
+    let half = std.f32.floor((width - SPACING_3) / 2.0)
+    v.row("messages", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_log(s.log, look, mut v, |move event| .Event { event: move event }) }
+        v.col("picked", ui.Box { w: .Fixed { pt: half }, h: .Fill, gap: SPACING_1 }) { mut v =>
+            if s.log.picked_event() is .Some((name, at)) {
+                v.text_box("about", "Type ${one_line(name.kind)}, ${if name.id.is_empty() { "without an id" } else { "id ${one_line(name.id)}" }}, at ${at}", .Fill, .Hug, quiet)
+                v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(tab.viewer, look, half, mut v) }
+            } else { v.text_box("hint", "Pick an event to see all of it.", .Fill, .Hug, quiet) }
+        }
+    }
+}

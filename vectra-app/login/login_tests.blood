@@ -115,7 +115,7 @@ test "a token that a server repeats doesn't go to an AI provider" {
             d.state.learn_secrets()
             let mask = vectra.SecretMask.of(vectra.Workspace {})
             mask.add(d.state.assistant.known_secrets())
-            let shown = mask.hide(d.state.attachment())
+            let shown = mask.hide(d.state.attachment().text)
             assert shown.contains("you sent {{token}}") && shown.contains("Bearer {{token}}") && !shown.contains("t0ken")
         }
     }

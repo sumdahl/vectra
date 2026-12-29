@@ -18,8 +18,9 @@ only on this computer, on free ports.
 | `tls12`, `tls13` | Only that TLS version |
 | `expired`, `untrusted`, `wrong_host` | A bad certificate, for the reason in its name |
 | `grpc`, `grpcs` | gRPC's own `grpc.testing.TestService`, without and with TLS. It answers reflection. The paths below aren't there |
+| `streams` | HTTP/2 without TLS. Answers gRPC calls to `/vectra.test.Streams/`: `Endless`, `Cut` in the middle of the second message, and `Broken`, whose second message says that it is compressed. Every message is `message Item { string text = 1; }`. It has none of the paths below |
 
-Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) endpoints, and these:
+Every other address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) endpoints, and these:
 
 | Path | Response |
 |---|---|
@@ -30,6 +31,11 @@ Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) en
 | `/vectra/malformed` | Sends something that isn't HTTP. HTTP/1.1 only |
 | `/vectra/duplicate-headers` | Sends `X-Twice` two times |
 | `/vectra/json?size=10485760` | Valid JSON of exactly that many bytes, up to 100 MB. Add `&line=single` for one line |
+| `/vectra/events?count=3` | Server-sent events. `count=0` never ends. `every=100` waits that many ms after each, `size=1000` makes them longer, `end=cr` or `end=crlf` changes the ends of lines, and `bytes=1` sends each byte alone |
+| `/vectra/events/cut` | Two events, and a part of the third |
+| `/vectra/events/broken` | One event, and then something that isn't HTTP. HTTP/1.1 only |
+| `/vectra/events/split?value=x` | Sends the value, or else the token it got, with one half in each of two events. With `&open=1` it doesn't end |
+| `/vectra/events/open?name=x` | How many streams of `/vectra/events` with the same `?name=` are open now |
 | `/vectra/ws/headers` | WebSocket. Its first message holds the request it got, as JSON |
 | `/vectra/ws/flood?count=10000` | WebSocket. Sends that many messages as fast as it can |
 | `/vectra/ws/large?size=1000` | WebSocket. Sends one binary message of that many bytes, up to 64 MB |

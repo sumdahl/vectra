@@ -36,6 +36,9 @@ pub struct Request {
     /// Whether to speak HTTP/2 from the first byte over plain `http`, as gRPC does. A server without HTTP/2 then can't be reached.
     /// With TLS, both sides always agree on the version.
     pub plain_http2: bool = false,
+    /// Whether more of the body follows while the request runs, through `.Say`. Only for `Transport.converse`. `timeout` then counts only
+    /// for connecting, because nobody knows how long the caller needs. Such a body can't be sent twice, so no redirect is followed and no question for a digest login is answered.
+    pub more_body: bool = false,
 }
 
 /// A login that `headers` can't hold, because the server has a part in it. Variables are filled.
@@ -77,6 +80,8 @@ pub struct Response {
     pub received: u64 = 0,
     /// Tokens that were added while sending. The server can repeat them, so an agent has to get the answer without them.
     pub tokens: Vec<str> = [],
+    /// Why an event stream ended early. The body has what arrived before.
+    pub broke_off: Option<SendError> = .None,
 }
 
 /// What a send was doing.
@@ -106,10 +111,38 @@ pub enum SendError {
     Other { message: str },
 }
 
+/// What happens while a request runs.
+pub enum ExchangeNews {
+    /// The status and the headers are there. It isn't told for a redirect that is followed, or for a server's question for a login.
+    /// For `tokens` see `Response.tokens`.
+    Began { status: u16, headers: Vec<Header>, tokens: Vec<str> },
+    /// More of the body, after `.InPieces`. A piece can end anywhere.
+    Piece { bytes: Vec<u8> },
+    /// Nothing new. It comes many times a second after `.InPieces`, and from the start with `more_body`.
+    Quiet,
+}
+
+/// What to do after some `ExchangeNews`.
+pub enum ExchangeReply {
+    Go,
+    /// Only as the answer to `.Began`: tell each piece of the body, and leave `Response.body` empty. `max_body` doesn't count then.
+    /// `limit` counts from the start of the request and replaces its `timeout`. Without one, only the server or the caller ends it.
+    InPieces { limit: Option<std.time.Duration> },
+    /// There is no room for more. No piece follows until the answer to a `.Quiet` is another one, and the server has to wait.
+    Wait,
+    /// Sends more of the body. Nothing can follow the `last` part. Only with `more_body`.
+    Say { bytes: Vec<u8>, last: bool },
+    /// Ends the exchange. `converse` returns what is known of the response.
+    Stop,
+}
+
 /// Sends requests.
 pub shareable service Transport {
     /// Sends `request` and waits for the whole response. Cancelling `cancel` from another thread ends the wait.
     fn send(request: Request, cancel: std.tasks.CancelSource) -> Response fails { SendError };
+    /// Like `send`, for a response that has to be seen while it arrives. Until `tell` answers `.InPieces`, both do the same. Every piece that
+    /// arrived is told before it fails, except after a cancel. `tell` runs on the caller's thread, and nothing moves while it does.
+    fn converse(request: Request, cancel: std.tasks.CancelSource, tell: |ExchangeNews| -> ExchangeReply) -> Response fails { SendError };
     /// Fails if `send` would fail because of a file. For what has to happen before a send, such as its scripts.
     fn check_files(request: Request) fails { SendError };
 }

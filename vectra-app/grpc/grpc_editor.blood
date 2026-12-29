@@ -254,8 +254,8 @@ priv fn about_grpc(g: GrpcEditor) -> (str, bool) {
         let how = match (m.sends_stream, m.gets_stream) {
             (false, false) => "One message, one answer."
             (false, true) => "One message, many answers."
-            (true, false) => "Many messages, one answer. Write them as an array: [{}, {}]."
-            (true, true) => "Many messages, many answers. Write them as an array: [{}, {}]. All are sent at once."
+            (true, false) => "Many messages, one answer. Write them as an array: [{}, {}]. You can send more while the call goes on."
+            (true, true) => "Many messages, many answers. Write them as an array: [{}, {}]. You can send more while the call goes on."
         }
         return ("${how} ${one_line(m.input)} to ${one_line(m.output)}.", false)
     }

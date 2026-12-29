@@ -94,7 +94,8 @@ priv fn draw_entry(e: LogEntry, picked: bool, look: Look, mut v: ui.View<Msg>) {
         let (mark, ink) = match e.kind { .Sent => ("↑ Out", p.warning), .Received => ("↓ In", p.success), .Note => ("", p.base.muted) }
         let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
         v.text_box("mark", mark, .Fixed { pt: 40.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(11.0, look.code_face) }))
-        v.text_box("text", preview(e.message), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(if e.kind is .Note { p.base.muted } else { p.base.text }), font: body_font() }))
+        let text = if e.event is .Some(name) { "${name.label()}   ${preview(e.message)}" } else { preview(e.message) }
+        v.text_box("text", text, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(if e.kind is .Note { p.base.muted } else { p.base.text }), font: body_font() }))
         if !(e.kind is .Note) { v.text("size", size_text(e.size), quiet) }
         v.text("at", e.at, quiet)
     }

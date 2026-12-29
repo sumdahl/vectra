@@ -1,0 +1,270 @@
+/// Server-sent events, read as the HTML standard says.
+namespace vectra
+
+/// The largest event to accept, in bytes.
+pub const MAX_EVENT: u64 = 16_777_216
+
+/// The longest id to accept, in bytes. The standard has no limit. But every later event has the id too, so a server could fill the memory with
+/// one long id and many tiny events.
+pub const MAX_EVENT_ID: u64 = 1_024
+
+/// How many bytes of the stream are read into events at once.
+priv const READ_AT_ONCE: u64 = 16_384
+
+@derive(std.Eq, std.Show)
+pub struct ServerEvent {
+    /// `message` when the server gave none.
+    pub kind: str,
+    /// The last id that the server gave, which can be the one of an earlier event.
+    pub id: str,
+    pub data: str,
+    /// How many bytes of the stream there were when it was complete.
+    pub end: u64,
+}
+
+/// Reads a stream that arrives in pieces, which can be cut anywhere. `retry` is left out, because Vectra doesn't connect again.
+pub struct EventReader {
+    /// The start of a line whose end hasn't arrived.
+    priv line: Vec<u8> = [],
+    /// Whether the last byte was `\r`, so that a `\n` now belongs to it.
+    priv after_return: bool = false,
+    priv first_line: bool = true,
+    priv count: u64 = 0,
+    priv kind: str = "",
+    priv id: str = "",
+    /// Each line of data with a `\n` after it.
+    priv data: str = "",
+    /// Whether an event had more than `MAX_EVENT` bytes, or an id more than `MAX_EVENT_ID`. Nothing after it is read.
+    pub too_large: bool = false,
+}
+
+/// Whether these headers announce an event stream.
+pub fn is_event_stream(headers: [Header]) -> bool {
+    for h in headers {
+        if std.text.eq_ignore_ascii_case(h.name, "Content-Type") { return std.text.eq_ignore_ascii_case(std.text.trim(h.value.split(";")[0]), "text/event-stream") }
+    }
+    false
+}
+
+/// The events that are complete now. An event that the stream ends in never is, as the standard says.
+pub fn EventReader.read(mut r: EventReader, bytes: [u8]) -> Vec<ServerEvent> {
+    let out: Vec<ServerEvent> = []
+    let at: u64 = 0
+    while at < bytes.len && !r.too_large {
+        if r.after_return {
+            r.after_return = false
+            if bytes[at] == '\n' {
+                at += 1
+                r.count += 1
+                continue
+            }
+        }
+        let end = at
+        while end < bytes.len && bytes[end] != '\n' && bytes[end] != '\r' { end += 1 }
+        if r.line.len() + r.data.len() + (end - at) > MAX_EVENT {
+            r.too_large = true
+            break
+        }
+        r.line.append_copy(bytes[at..end].to_vec())
+        r.count += end - at
+        at = end
+        if at == bytes.len { break }
+        r.after_return = bytes[at] == '\r'
+        at += 1
+        r.count += 1
+        let line = std.mem.replace(mut r.line, [])
+        if r.first_line {
+            r.first_line = false
+            // One byte order mark at the start doesn't count.
+            if line.len() >= 3 && line[0] == 0xEF && line[1] == 0xBB && line[2] == 0xBF { line.drop_front(3) }
+        }
+        if r.take_line(std.text.from_utf8_lossy(line)) is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// An empty line ends an event.
+priv fn EventReader.take_line(mut r: EventReader, line: str) -> Option<ServerEvent> {
+    if line.is_empty() {
+        let kind = std.mem.replace(mut r.kind, "")
+        let data = std.mem.replace(mut r.data, "")
+        if data.is_empty() { return .None }
+        return .Some(ServerEvent { kind: if kind.is_empty() { "message" } else { kind }, id: r.id.clone(), data: data[0..data.len() - 1].clone(), end: r.count })
+    }
+    let colon = line.find(":") ?? line.len()
+    let value = if colon + 1 < line.len() { line[(if line.byte(colon + 1) == ' ' { colon + 2 } else { colon + 1 })..line.len()].clone() } else { "" }
+    match line[0..colon].clone() {
+        "event" => r.kind = value
+        "data" => {
+            r.data.push(value)
+            r.data.push("\n")
+        }
+        "id" => if value.len() > MAX_EVENT_ID { r.too_large = true } else if !value.contains("\0") { r.id = value }
+        // A comment starts with the colon. Other fields don't count either.
+        _ => ()
+    }
+    .None
+}
+
+/// Writes events as a server sends them, without what no reader would see, such as comments.
+pub fn event_text(events: [ServerEvent]) -> str {
+    let out = ""
+    let id = ""
+    for e in events {
+        if e.kind != "message" { out.push("event: ${e.kind}\n") }
+        if e.id != id { out.push("id: ${e.id}\n") }
+        id = e.id.clone()
+        for line in e.data.split("\n") { out.push("data: ${line}\n") }
+        out.push("\n")
+    }
+    out
+}
+
+/// How much of an event stream a send takes, when nobody watches it.
+@derive(Copy)
+pub struct StreamLimit {
+    /// Without one, any number.
+    pub events: Option<u64> = .Some(1_000),
+    /// How long the whole request may take. Without one, the request's own time limit counts until the stream begins, and nothing after it.
+    pub time: Option<std.time.Duration> = .Some(std.time.seconds(30)),
+    /// How many bytes to keep as the body of the response.
+    pub keep: u64 = 104_857_600,
+}
+
+impl std.Eq for StreamLimit {
+    fn eq(a: StreamLimit, b: StreamLimit) -> bool {
+        a.events == b.events && a.keep == b.keep && (if a.time is .Some(x) && b.time is .Some(y) { x.ns == y.ns } else { a.time.is_none() && b.time.is_none() })
+    }
+}
+
+/// Why an event stream is over.
+@derive(std.Eq, std.Show)
+pub enum StreamEnd {
+    ByServer,
+    /// `StreamLimit.events` arrived.
+    AtCount { events: u64 },
+    /// `StreamLimit.time` is over.
+    AtTime,
+    /// What arrived before is kept.
+    Failed { error: SendError },
+    /// Whoever watches it asked for the end.
+    ByWatcher,
+}
+
+/// What a send that is watched tells.
+pub enum StreamNews { Began { status: u16, headers: Vec<Header>, tokens: Vec<str> }, Arrived { event: ServerEvent }, Quiet }
+
+/// What whoever watches a stream wants.
+@derive(Copy, std.Eq, std.Show)
+pub enum Watching { More, Wait, Stop }
+
+/// A response, with `end` when it was an event stream. Then the body has the whole events that arrived and fit.
+@derive(std.Eq)
+pub struct Followed { pub response: Response, pub end: Option<StreamEnd> = .None, pub left_out: bool = false }
+
+priv struct Following {
+    limit: StreamLimit,
+    reader: EventReader = EventReader {},
+    /// What arrived. From `at` on, it isn't read yet.
+    piece: Vec<u8> = [],
+    at: u64 = 0,
+    /// Events that arrived and weren't told, because there was no room, from `next` on.
+    kept: Vec<ServerEvent> = [],
+    next: u64 = 0,
+    count: u64 = 0,
+    body: Vec<u8> = [],
+    /// How much of `body` is whole events that were told.
+    whole: u64 = 0,
+    left_out: bool = false,
+    stopped: Option<StreamEnd> = .None,
+}
+
+/// Tells what waits, until there is no room. Returns whether something is left. With `all`, it tells everything.
+priv fn Following.tell_kept(mut f: Following, all: bool, watch: |StreamNews| -> Watching) -> bool {
+    while f.stopped.is_none() {
+        if f.next == f.kept.len() {
+            f.next = 0
+            if f.at == f.piece.len() || f.reader.too_large { break }
+            let to = std.num.min(f.at + READ_AT_ONCE, f.piece.len())
+            f.kept = f.reader.read(f.piece[f.at..to])
+            f.at = to
+            continue
+        }
+        let event = f.kept[f.next].clone()
+        f.next += 1
+        f.count += 1
+        if !f.left_out && event.end <= f.limit.keep { f.whole = event.end } else { f.left_out = true }
+        let wanted = watch(.Arrived { event })
+        if f.limit.events is .Some(most) && f.count >= most { f.stopped = .Some(.AtCount { events: f.count }) }
+        if wanted is .Stop { f.stopped = .Some(.ByWatcher) }
+        if wanted is .Wait && !all && f.stopped.is_none() { return true }
+    }
+    f.kept.clear()
+    f.next = 0
+    f.piece.clear()
+    f.at = 0
+    if f.reader.too_large && f.stopped.is_none() { f.stopped = .Some(.Failed { error: .Other { message: "an event is larger than ${MAX_EVENT} bytes, or its id is longer than ${MAX_EVENT_ID}" } }) }
+    false
+}
+
+/// Sends `request`. If the answer is an event stream, it tells `watch` each event when it arrives, and stops at `limit`. Any other response is
+/// the same as from `Transport.send`, and `watch` hears nothing.
+pub fn follow_events(request: Request, limit: StreamLimit, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) -> Followed needs { Transport } fails { SendError } {
+    let head: Option<Response> = .None
+    let f = Following { limit }
+    let sent = try Transport.converse(request, cancel) { news =>
+        match news {
+            .Began { status, headers, tokens } => {
+                if !is_event_stream(headers) { return ExchangeReply.Go }
+                head = .Some(Response { status, headers: headers.clone(), tokens: tokens.clone() })
+                if watch(.Began { status, headers: headers.clone(), tokens: tokens.clone() }) is .Stop { f.stopped = .Some(.ByWatcher) }
+                return if f.stopped.is_some() { ExchangeReply.Stop } else { ExchangeReply.InPieces { limit: limit.time } }
+            }
+            .Quiet => ()
+            .Piece { bytes } => {
+                if !f.left_out { f.body.append_cloned(bytes) }
+                f.piece.append_cloned(bytes)
+            }
+        }
+        if f.tell_kept(false, watch) { return .Wait }
+        if f.stopped.is_some() { return .Stop }
+        match watch(.Quiet) {
+            .More => .Go
+            .Wait => .Wait
+            .Stop => {
+                f.stopped = .Some(.ByWatcher)
+                .Stop
+            }
+        }
+    }
+    // The end came while there was no room.
+    let _ = f.tell_kept(true, watch)
+    // A normal response isn't copied, because it can be large.
+    let .Some(begun) = head else { return Followed { response: move sent? } }
+    let Following { body, whole, left_out, stopped, .. } = f
+    body.truncate(whole)
+    match sent {
+        .Ok(response) => {
+            let broke_off: Option<SendError> = if stopped is .Some(.Failed { error }) { .Some(error.clone()) } else { .None }
+            Followed { response: Response { body, broke_off, ..response.clone() }, end: .Some(stopped ?? .ByServer), left_out }
+        }
+        .Err(.Cancelled) => fail .Cancelled
+        .Err(error) => {
+            let end: StreamEnd = if error is .TimedOut { .. } && limit.time.is_some() { .AtTime } else { .Failed { error: error.clone() } }
+            let timings = if end is .AtTime && limit.time is .Some(time) { Timings { download: time } } else { Timings {} }
+            Followed { response: Response { body, timings, broke_off: if end is .AtTime { Option<SendError>.None } else { .Some(error.clone()) }, ..begun.clone() }, end: .Some(end), left_out }
+        }
+    }
+}
+
+/// What to tell about how a stream ended, for whoever can't watch it. `.None` when the server ended it.
+pub fn Followed.note(f: Followed) -> Option<str> {
+    let end = match f.end ?? return .None {
+        .ByServer | .ByWatcher => ""
+        .AtCount { events } => "it stopped after ${events} events. The server may have more"
+        .AtTime => "it stopped at the time limit. The server may have more"
+        .Failed { error } => "the event stream broke off: ${send_error_text(error)}. This is what arrived before"
+    }
+    let kept = if f.left_out { "only the first events are kept, because there are too many" } else { "" }
+    if end.is_empty() && kept.is_empty() { .None } else if end.is_empty() { .Some(kept) } else if kept.is_empty() { .Some(end) } else { .Some("${end}. ${kept}") }
+}
