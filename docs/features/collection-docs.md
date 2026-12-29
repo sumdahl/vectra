@@ -25,8 +25,9 @@ It passes when every step matches.
 - For each request: name, method, address, path values, params, headers, body, kind of login and description. A row that is switched off says "(off)".
 - GraphQL has its query and variables, gRPC its method, metadata and message, MCP its tool and arguments. A WebSocket request says so in place of a method.
 - **Not in it:** scripts, settings, certificates and the values of variables.
-- **Secret values are never in it.** This is stricter than the [Postman export](postman-export.md): a login only has its kind, also when a token was typed in full.
-  Values of `Authorization`, `Proxy-Authorization` and `Cookie` headers, and a password in an address, are left out unless they are a variable. The dialog lists them.
+- **Secret values that Vectra knows are never in it.** This is stricter than the [Postman export](postman-export.md): a login only has its kind, also when a token was typed in full.
+  Values of `Authorization`, `Proxy-Authorization` and `Cookie` headers, of headers, params, path values and form fields with names such as `api_key`, and a login or a token in an address
+  are left out unless they are a variable. In a JSON body, `{{name}}` takes the place of a text whose field has such a name. The dialog lists all of them.
   The value of a secret variable that was typed somewhere else becomes `{{name}}`.
 
 ## How it stays safe
@@ -36,7 +37,7 @@ Collections come from strangers, so every text in one could be an attack.
 - In HTML, a text is only ever between tags, and escaped. The only links are to places in the page.
 - The page has a content security policy that allows nothing but its own style, by its hash: no scripts, no pictures and no network.
 - In Markdown, characters with a meaning are escaped, and a block of code ends with more backticks than its text has.
-- Characters that are invisible or turn text around are replaced by `U+FFFD`.
+- Characters that are invisible or turn text around are replaced by `U+FFFD`. Two stay, because emoji and some languages need them: `U+200C` and `U+200D`.
 
 ## Checked
 
@@ -51,7 +52,7 @@ Collections come from strangers, so every text in one could be an attack.
 ## Known problems
 
 - Markdown in a description is shown as it was typed, because it could have links and pictures.
-- A secret that isn't a secret variable and was typed in a param, a body or another header is in the file, as in the Postman export.
+- A secret that isn't a secret variable is in the file when nothing says what it is, such as in a field called `id`, in a description, or in a body that isn't JSON. Look at the page before you share it.
 - The words of the page are English.
 
 ## Where it lives
