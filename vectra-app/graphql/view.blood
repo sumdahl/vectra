@@ -1,0 +1,169 @@
+/// Draws the query, its variables and the server's schema.
+namespace vectra_app
+
+/// The height that the request area needs for GraphQL.
+const GRAPHQL_HEIGHT: f32 = 420.0
+/// From this width on, everything is side by side.
+priv const SIDE_BY_SIDE: f32 = 760.0
+priv const SCHEMA_WIDTH: f32 = 290.0
+priv const MAX_DESCRIPTION: u64 = 300
+
+/// Draws `g`, `width` points wide, in the height that is left.
+fn draw_graphql(g: GraphQlEditor, look: Look, width: f32, mut v: ui.View<GraphQlMsg>) {
+    v.row("tools", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+        let waiting = g.state is .Sending { .. }
+        ui.kit.button(mut v, "fetch", if waiting { "Cancel" } else if g.schema.is_some() { "Fetch schema again" } else { "Fetch schema" }, small, look.theme, .Fetch)
+        if g.schema.is_some() { ui.kit.button(mut v, "browse", if g.browsing { "Hide schema" } else { "Show schema" }, small, look.theme, .Browse) }
+        let (text, warn) = about_schema(g)
+        let p = Palette.of(look.theme)
+        v.text_box("state", text, .Fill, .Hug, v.style(ui.Style { color: .Some(if warn { p.warning } else { p.base.muted }), font: small_font() }))
+        v.describe_live_polite()
+    }
+    let shown = g.browsing && g.schema.is_some()
+    if width >= SIDE_BY_SIDE {
+        let room = width - (if shown { SCHEMA_WIDTH + SPACING_3 } else { 0.0 }) - SPACING_3
+        let query = std.f32.floor(room * 0.6)
+        v.row("parts", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+            v.col("query_part", ui.Box { w: .Fixed { pt: query }, h: .Fill }) { mut v => draw_query(g, look, query, mut v) }
+            v.col("variables_part", ui.Box { w: .Fixed { pt: room - query }, h: .Fill }) { mut v => draw_graphql_variables(g, look, room - query, mut v) }
+            if shown { v.col("schema", ui.Box { w: .Fixed { pt: SCHEMA_WIDTH }, h: .Fill, gap: SPACING_1 }) { mut v => draw_schema(g, look, mut v) } }
+        }
+    } else if shown {
+        // There isn't room for both. The line above says how to go back.
+        v.col("schema", ui.Box { h: .Fill, gap: SPACING_1 }) { mut v => draw_schema(g, look, mut v) }
+    } else {
+        v.col("query_part", ui.Box { h: .Fill }) { mut v => draw_query(g, look, width, mut v) }
+        v.col("variables_part", ui.Box { h: .Fill }) { mut v => draw_graphql_variables(g, look, width, mut v) }
+    }
+}
+
+/// What to say about the schema, and whether it is a problem.
+priv fn about_schema(g: GraphQlEditor) -> (str, bool) {
+    if !g.note.is_empty() { return (g.note.clone(), true) }
+    match g.state {
+        .Nothing | .Ready => if g.schema is .Some(schema) { ("${schema.types.len()} types", false) } else { ("Sent with POST. The schema helps to write the query.", false) }
+        .Sending { .. } => ("Asking the server for its schema...", false)
+        .Reading { .. } => ("Reading the schema...", false)
+        .Failed { problem } => (std.text.join([part.clone() for part in [problem.title.clone(), problem.detail.clone(), problem.help.clone()] if !part.is_empty()], ". "), true)
+    }
+}
+
+priv fn part_title(text: str, look: Look, mut v: ui.View<GraphQlMsg>) {
+    v.text_box("title", text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: label_font() }))
+}
+
+priv fn draw_query(g: GraphQlEditor, look: Look, width: f32, mut v: ui.View<GraphQlMsg>) {
+    part_title("Query", look, mut v)
+    v.scope("query", |move m: vectra_app.code_editor.Msg| -> GraphQlMsg { .Query(move m) }) { mut v =>
+        vectra_app.code_editor.draw(g.query, look, width, mut v, "GraphQL query")
+    }
+}
+
+priv fn draw_graphql_variables(g: GraphQlEditor, look: Look, width: f32, mut v: ui.View<GraphQlMsg>) {
+    part_title("Variables, as JSON", look, mut v)
+    v.scope("variables", |move m: vectra_app.code_editor.Msg| -> GraphQlMsg { .Variables(move m) }) { mut v =>
+        vectra_app.code_editor.draw(g.variables, look, width, mut v, "GraphQL variables")
+    }
+}
+
+priv fn draw_schema(g: GraphQlEditor, look: Look, mut v: ui.View<GraphQlMsg>) {
+    let .Some(schema) = g.schema else { return }
+    let p = Palette.of(look.theme)
+    let searching = !std.text.trim(g.search.value).is_empty()
+    v.row("search", ui.Box { gap: SPACING_1 }) { mut v =>
+        text_input(mut v, "field", "Search types and fields", g.search, look.theme, |move change| .Search(move change))
+        v.on_key(.Escape, ui.Mods {}, .ClearSearch)
+    }
+    let opened: Option<u64> = if searching || g.visited.is_empty() { .None } else { .Some(g.visited[g.visited.len() - 1]) }
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        if opened is .Some(at) {
+            let kind = schema.types[at]
+            v.row("open_type", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+                ui.kit.button(mut v, "back", "Back", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Back)
+                v.text_box("name", "${kind.name}, ${kind_name(kind.kind)}", .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: strong_font(), clip_children: true }))
+            }
+            if !kind.description.is_empty() { schema_note("about", first_part(kind.description), look, mut v) }
+        }
+        for place in g.places() {
+            match place.field {
+                .Some(f) => field_row(schema, place.type_at, f, searching, look, mut v)
+                .None => type_row(schema, place.type_at, look, mut v)
+            }
+        }
+        if opened is .Some(at) {
+            for name in schema.types[at].possible {
+                if schema.place_of(name) is .Some(i) { type_row(schema, i, look, mut v) }
+            }
+        }
+        let (all, shown) = (g.place_count(), g.rows)
+        if all > shown { ui.kit.button(mut v, "more", "Show more (${all - shown})", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .More) }
+        if all == 0 && searching { schema_note("none", "Nothing matches.", look, mut v) }
+    }
+}
+
+priv fn schema_note(key: str, text: str, look: Look, mut v: ui.View<GraphQlMsg>) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
+}
+
+priv fn first_part(text: str) -> str {
+    if text.len() <= MAX_DESCRIPTION { return text.clone() }
+    "${text[..text.floor_char_boundary(MAX_DESCRIPTION)]}..."
+}
+
+priv fn kind_name(kind: vectra.GraphQlKind) -> str {
+    match kind {
+        .Scalar => "scalar"
+        .Object => "object"
+        .Interface => "interface"
+        .Union => "union"
+        .Enum => "enum"
+        .Input => "input"
+    }
+}
+
+/// Keys that belong to one row, whatever else is listed.
+priv fn row_key(type_at: u64, field: u64) -> u64 { type_at * 100_000 + std.num.min(field, 99_999) }
+
+priv fn type_row(schema: vectra.GraphQlSchema, at: u64, look: Look, mut v: ui.View<GraphQlMsg>) {
+    let kind = schema.types[at]
+    let p = Palette.of(look.theme)
+    v.row_at("type", at, schema_line()) { mut v =>
+        schema_button("open", kind.name, p.base.text, .Fill, kind.description, .OpenType { type_at: at }, look, mut v)
+        v.text("kind", kind_name(kind.kind), v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+    }
+}
+
+priv fn schema_line() -> ui.Box { ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_1, align: .Center } }
+
+/// A field, which a click puts in the query, and its type, which a click opens. A match of the search names its owner too.
+priv fn field_row(schema: vectra.GraphQlSchema, type_at: u64, at: u64, searching: bool, look: Look, mut v: ui.View<GraphQlMsg>) {
+    let owner = schema.types[type_at]
+    let field = owner.fields[at]
+    let p = Palette.of(look.theme)
+    let name = if searching { "${owner.name}.${field.name}" } else { field.name.clone() }
+    if !field.args.is_empty() { name.push("(${std.text.join([a.name.clone() for a in field.args], ", ")})") }
+    if field.deprecated { name.push(", deprecated") }
+    v.row_at("field", row_key(type_at, at), schema_line()) { mut v =>
+        // The fields of an input and the values of an enum aren't selected in a query.
+        if owner.kind is .Object | .Interface {
+            schema_button("add", name, if field.deprecated { p.base.muted } else { p.base.text }, .Fill, field.description, .Add { type_at, field: at }, look, mut v)
+        } else {
+            v.text_box("name", name, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font(), clip_children: true, pad: ui.Insets.xy(SPACING_2, 0.0) }))
+        }
+        if schema.place_of(field.type_name) is .Some(i) {
+            schema_button("type", field.type_text, p.code(.Key), .Fixed { pt: 110.0 }, "Open the type", .OpenType { type_at: i }, look, mut v)
+        }
+    }
+}
+
+/// `help` is for screen readers.
+priv fn schema_button(key: str, label: str, color: ui.Color, width: ui.Sizing, help: str, move msg: GraphQlMsg, look: Look, mut v: ui.View<GraphQlMsg>) {
+    let p = Palette.of(look.theme)
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(SPACING_2, 2.0), radius: RADIUS, clip_children: true, hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed)
+        color: .Some(color), font: ui.Font { align: .Left, ..body_font() }, focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, label, width, .Fixed { pt: 24.0 }, style, move msg)
+    if !help.is_empty() { v.describe(0u8, first_part(help)) }
+}

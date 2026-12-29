@@ -221,3 +221,59 @@ func TestPrintsAddressesThenStopsWhenInputCloses(t *testing.T) {
 		t.Error("still answering after it stopped")
 	}
 }
+
+func postGraphQL(t *testing.T, client *http.Client, url, token, query string) (int, string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"query": query})
+	req, _ := http.NewRequest("POST", url, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	answer, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.StatusCode, string(answer)
+}
+
+func TestGraphQL(t *testing.T) {
+	at, client := startTest(t)
+	for _, test := range []struct {
+		path, token, query string
+		status             int
+		want               string
+	}{
+		{"", "", `{ user(id: "1") { name posts { title } } }`, 200, `{"data":{"user":{"name":"Ada","posts":[{"title":"Notes"}]}}}`},
+		{"", "", `{ search(text: "x") { ... on Post { title } ... on User { name } } }`, 200, `{"title":"x"}`},
+		{"", "", `mutation { addPost(input: {title: "New"}) { title } }`, 200, `"title":"New"`},
+		{"", "", `{ broken }`, 200, `"errors":[`},
+		{"/private", "", `{ broken }`, 401, "a token is needed"},
+		{"/private", graphQLToken, `{ user(id: "1") { name } }`, 200, "Ada"},
+	} {
+		status, answer := postGraphQL(t, client, at.HTTP+"/graphql"+test.path, test.token, test.query)
+		if status != test.status || !strings.Contains(answer, test.want) {
+			t.Errorf("%s %s: %d %s", test.path, test.query, status, answer)
+		}
+	}
+	if _, answer := postGraphQL(t, client, at.HTTP+"/graphql/hidden", "", `{ __schema { queryType { name } } }`); strings.Contains(answer, "Query") {
+		t.Errorf("the hidden schema was sent: %s", answer)
+	}
+	_, answer := postGraphQL(t, client, at.HTTP+"/graphql/large", "", "")
+	var large struct {
+		Data struct {
+			Schema struct {
+				Types []struct{ Name string }
+			} `json:"__schema"`
+		}
+	}
+	if err := json.Unmarshal([]byte(answer), &large); err != nil || len(large.Data.Schema.Types) < 5000 {
+		t.Errorf("large: %d types, %v", len(large.Data.Schema.Types), err)
+	}
+	t.Logf("the large schema has %d bytes", len(answer))
+}

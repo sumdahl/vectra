@@ -112,11 +112,19 @@ priv fn body_of(move body: Body) -> PreparedRequest {
 
 test "each kind of body is written" {
     assert body_of(.Raw { format: .Text, text: "" }).request == Request { url: "a.test", follow_redirects: true }
+    for method in ["GET", "POST", "PUT"] {
+        let saved = SavedRequest { method: method.clone(), url: "a.test", body: .GraphQl { query: "{a}", variables: "" } }
+        assert saved.prepare(Variables {}, .NoAuth).request.method == "POST"
+    }
     let graph = body_of(.GraphQl { query: "{ a(x: \"1\") }", variables: "{\"n\": 1}" })
     assert graph.request.body == b"{\"query\":\"{ a(x: \\\"1\\\") }\",\"variables\":{\"n\": 1}}"
     let broken = body_of(.GraphQl { query: "{a}", variables: "{}, \"x\": 1" })
     assert broken.request.body == b"{\"query\":\"{a}\"}"
     assert broken.problems == [.InvalidGraphQlVariables]
+    for variables in ["[1]", "7", "{\"n\": }", "{\"n\": {{missing}}}"] {
+        assert body_of(.GraphQl { query: "{a}", variables: variables.clone() }).problems[0] == .InvalidGraphQlVariables
+    }
+    assert body_of(.GraphQl { query: "{a}", variables: " \n" }).problems == []
     let form = body_of(.Form { fields: [
         FormField { name: "a\"\r\n", value: .Text { text: "1" }, content_type: "text/x\r\nY: 1" }
         FormField { name: "off", enabled: false }

@@ -76,7 +76,7 @@ priv fn shown_response(mut d: Driver, response: vectra.Response, url: str) needs
 priv fn settle_response(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
-    for _ in 0..2000 {
+    for _ in 0..20_000 {
         tell(mut d, .Look)
         if !d.state.tabs.is_waiting() { break }
         let _ = never.token().wait_timeout(1_000_000)

@@ -16,7 +16,7 @@ pub enum PrepareProblem {
     Variable { problem: VariableProblem },
     /// This package can't read files, so the file's content is missing.
     FileNotRead { path: str },
-    /// The variables of a GraphQL request aren't valid JSON.
+    /// The variables of a GraphQL request aren't a JSON object.
     InvalidGraphQlVariables,
     /// `Request` can't carry this setting yet.
     SettingNotUsed { setting: Setting },
@@ -62,8 +62,10 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
         }
     }
 
+    // GraphQL has its query in the body, which a GET doesn't have.
+    let method = if saved.body is .GraphQl { .. } { "POST" } else { preparing.fill(saved.method) }
     let request = Request {
-        method: preparing.fill(saved.method), url, headers, body, credentials,
+        method, url, headers, body, credentials,
         follow_redirects: saved.settings.follow_redirects ?? true, verify_tls: saved.settings.verify_tls ?? true,
     }
     if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
@@ -166,7 +168,8 @@ priv fn prepare_body(body: Body, mut p: Preparing) -> (str, Vec<u8>) {
             let out = "{\"query\":${std.json.encode(p.fill(query))}"
             let filled = p.fill(variables)
             if !filled.trim().is_empty() {
-                if (try std.json.Value.parse(filled)).is_ok() {
+                // A server takes no other kind of JSON here.
+                if filled.trim().starts_with("{") && (try std.json.Value.parse(filled)).is_ok() {
                     out.push(",\"variables\":$filled")
                 } else {
                     p.problems.push(.InvalidGraphQlVariables)

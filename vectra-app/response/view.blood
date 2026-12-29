@@ -13,6 +13,8 @@ fn show_response(tab: Tab, response: Completed, look: Look, width: f32, height: 
         v.row("summary", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
             part_tabs(tab.response, response, look, mut v)
             ui.kit.badge(mut v, "status", status_text(response), tone_of(response.status), look.theme)
+            let errors = tab.viewer.errors
+            if errors > 0 { ui.kit.badge(mut v, "errors", if errors == 1 { "1 GraphQL error" } else { "${errors} GraphQL errors" }, .Danger, look.theme) }
             if width >= ONE_LINE { measures_and_actions(tab, response, look, mut v) }
         }
         if width < ONE_LINE { v.row("more", ui.Box { gap: SPACING_2 }) { mut v => measures_and_actions(tab, response, look, mut v) } }

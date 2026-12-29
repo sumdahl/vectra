@@ -29,6 +29,8 @@ struct Area {
     /// Where matches start that may be visible, in order, and how long each is.
     marks: Vec<u64> = [],
     mark_len: u64 = 0,
+    /// Parts to underline as wrong, in order.
+    wrong: Vec<(u64, u64)> = [],
 }
 
 /// Draws `doc` in the height that is left. `send` answers its input.
@@ -176,6 +178,14 @@ priv fn paint_rows<M>(
             }
         } else {
             paint_text(doc, line, from, to, p.code(.Plain), mut v)
+        }
+        for (start, end) in area.wrong {
+            if start >= to { break }
+            if end <= from { continue }
+            let x = grid.gutter + doc.count_cells(from, std.num.max(start, from)).to_f32() * grid.cell
+            let cells = doc.count_cells(std.num.max(start, from), std.num.min(end, to))
+            let at = ui.Rect.new(x, y + vectra_app.CODE_LINE - 3.0, cells.to_f32() * grid.cell, 2.0)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: p.warning })
         }
         if s.focused && s.cursor >= from && s.cursor <= to && doc.row_of(s.cursor, grid.cols) == row {
             let x = grid.gutter + doc.count_cells(from, s.cursor).to_f32() * grid.cell

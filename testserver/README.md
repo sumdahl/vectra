@@ -29,5 +29,9 @@ Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) en
 | `/vectra/malformed` | Sends something that isn't HTTP. HTTP/1.1 only |
 | `/vectra/duplicate-headers` | Sends `X-Twice` two times |
 | `/vectra/json?size=10485760` | Valid JSON of exactly that many bytes, up to 100 MB. Add `&line=single` for one line |
+| `POST /graphql` | A small GraphQL API with users and posts. `{ broken }` fails with status 200 |
+| `POST /graphql/private` | The same, with the header `Authorization: Bearer graphql-token` |
+| `POST /graphql/hidden` | The same, but it doesn't tell its schema |
+| `POST /graphql/large` | Answers every query with a schema of 5,000 types |
 
 Run the tests with `go test ./...`.
