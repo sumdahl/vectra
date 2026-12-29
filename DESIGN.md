@@ -74,8 +74,8 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 | No system light or dark reporting found for Linux | System mode needs our own reader for the XDG desktop portal. See D1 |
 | Custom fonts go in extra font slots, which `ui.kit` doesn't use | The interface uses the system font. Only the code font is ours, shipped as a file |
 | Icons are named after Apple's symbols. On Windows, a name Blood doesn't map becomes a dot | Check every icon on every platform. See D4 |
-| The editor slows with size: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB | Use it for request bodies. Responses use a separate read-only viewer |
-| No syntax colouring found in the editor | Body and script colouring is unproven. See D2 |
+| The editor slows with size: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB | Vectra has its own code editor for bodies, GraphQL and scripts, and a read-only viewer for responses. See `docs/features/code-editor.md` |
+| No syntax colouring found in the editor | Vectra's own editor colours JSON. See D2 |
 | No web page renderer found | HTML preview is unproven. See D3 |
 | On Linux: no horizontal scrolling | Wrap long lines by default. Never put content where only sideways scrolling reaches it |
 | On Linux: no screen reader support, and no input method on Wayland | Known accessibility gaps. State them in the release notes |
@@ -512,7 +512,7 @@ why the native one can't do the job. Never restyle or copy a `ui.kit` control.
 |---|---|
 | Button, icon button | `ui.kit.button`, `ui.kit.icon_button` |
 | Single-line input | `ui.kit.field` |
-| Multi-line editor | `v.editor` |
+| Multi-line editor | Vectra's `code_editor`, not `v.editor` |
 | Choice in a form | `ui.kit.select` |
 | Dropdown and context menu | `ui.kit.menu_with` with `MenuState`, opened by a button or `v.on_right_click` |
 | Checkbox, radio, switch | `ui.kit.checkbox`, `ui.kit.radio_group`, `ui.kit.switch_compact` |
@@ -773,12 +773,12 @@ Create these when their content outgrows this file, then move the section and le
 
 ## 17. Decisions
 
-Approved by the maintainer on 2026-12-29, including Blood's native UI on all three platforms. D1, D2 and D4 still need a test before they are final.
+Approved by the maintainer on 2026-12-29, including Blood's native UI on all three platforms. D1 and D4 still need a test before they are final.
 
 | | Question | Decision |
 |---|---|---|
 | D1 | How does System mode work on Linux? | Read the XDG portal's colour setting in a small native package. Prove it before showing the option |
-| D2 | Can the request editor colour syntax? | Test in M0. If it can't, ship plain text first and say so. Don't write a second editor yet |
+| D2 | Can the request editor colour syntax? | Settled in #29: Blood's editor can't, and is too slow for large bodies, so Vectra has its own. It colours JSON |
 | D3 | How is HTML previewed? | Offer "Open in browser" with a warning that the page can run scripts. Don't embed a browser engine |
 | D4 | Are Blood's symbols good enough on all platforms? | Test the symbols Vectra needs on each one. Use text labels where one is missing |
 | D5 | When do OAuth 1.0, JWT, APIs and Monitoring arrive? | OAuth 1.0 and JWT in M3. APIs and Monitoring in M7, where monitoring means scheduled runs on this computer |
