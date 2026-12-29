@@ -15,6 +15,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Saved requests](requests.md) | #16 | Not yet |
 | [Collections](collections.md) | #16 | Not yet |
 | [Storage](storage.md) | #28 | Not yet |
+| [Collections in the window](workspace.md) | #34 | Not yet |
 | [Postman import](postman-import.md) | #16 | Not yet |
 | [Command line and AI agents](cli.md) | #31 | Not yet |
 | [Response viewer](viewer.md) | #7 | Not yet |

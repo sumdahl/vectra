@@ -1,0 +1,218 @@
+/// The open workspace: its collections and environments, and the dialog that is asking about them.
+namespace vectra_app
+
+/// A collection in the sidebar, and what is on the disk for it.
+pub struct OpenCollection {
+    pub root: Node,
+    priv on_disk: vectra.OnDisk = vectra.OnDisk {},
+    /// Whether a save is on its way. The next one waits for it, because it needs what this one wrote.
+    priv saving: bool = false,
+    /// Whether something changed that the last save didn't include.
+    priv changed: bool = false,
+}
+
+pub enum DialogKind {
+    /// Asks for the folder of the workspace.
+    Workspace,
+    Import,
+    NewCollection,
+    NewFolder { parent: NodeId },
+    Rename { id: NodeId },
+    Delete { id: NodeId },
+    /// Asks for a name and a folder for a tab that was never saved.
+    SaveAs { tab: TabId },
+    /// Asks before unsaved changes are lost.
+    CloseTab { tab: TabId },
+    /// Says what an import left out.
+    LeftOut { lines: Vec<str> },
+}
+
+pub struct Dialog { pub kind: DialogKind, pub text: ui.TextField = ui.TextField {}, pub parent: Option<NodeId> = .None }
+
+pub struct Trouble { pub title: str, pub reason: str }
+
+pub struct Library {
+    /// The workspace's folder. Empty while none is open.
+    pub path: str = "",
+    pub collections: Vec<OpenCollection> = [],
+    pub environments: Vec<vectra.SavedEnvironment> = [],
+    /// Which environment is used when sending.
+    pub active: Option<u64> = .None,
+    pub environments_open: bool = false,
+    pub dialog: Option<Dialog> = .None,
+    /// The row whose actions are shown.
+    pub menu: Option<NodeId> = .None,
+    pub trouble: Option<Trouble> = .None,
+    /// How many disk jobs haven't answered yet.
+    priv waiting: u64 = 0,
+    priv ids: NodeIds = NodeIds {},
+}
+
+pub fn Library.is_waiting(l: Library) -> bool { l.waiting > 0 }
+
+pub fn Library.is_open(l: Library) -> bool { !l.path.is_empty() }
+
+pub fn Library.give(mut l: Library, job: DiskJob) needs { Keeper } {
+    Keeper.give(job)
+    l.waiting += 1
+}
+
+/// How many requests all collections hold.
+pub fn Library.count(l: Library) -> u64 {
+    let total: u64 = 0
+    for c in l.collections { total += c.root.count() }
+    total
+}
+
+pub fn Library.has(l: Library, id: NodeId) -> bool { l.home_of(id).is_some() }
+
+priv fn Library.home_of(l: Library, id: NodeId) -> Option<u64> { l.collections.find_index({ c => c.root.has(id) }) }
+
+pub fn Library.request(l: Library, id: NodeId) -> Option<vectra.SavedRequest> {
+    let i = l.home_of(id)?
+    l.collections[i].root.request(id)
+}
+
+/// The name of a folder, request or collection, and how many requests it holds.
+pub fn Library.about(l: Library, id: NodeId) -> (str, u64) {
+    for c in l.collections { if about_node(c.root, id) is .Some(found) { return found.clone() } }
+    ("", 0)
+}
+
+priv fn about_node(n: Node, id: NodeId) -> Option<(str, u64)> {
+    if n.id == id { return .Some((n.name(), n.count())) }
+    for child in n.children { if about_node(child, id) is .Some(found) { return .Some(found.clone()) } }
+    .None
+}
+
+/// The variables and the inherited auth for a request. A tab that was never saved gets only the environment.
+pub fn Library.context(l: Library, node: Option<NodeId>) -> (vectra.Variables, vectra.Auth) {
+    let variables = vectra.Variables {}
+    if l.active is .Some(i) && i < l.environments.len() { variables.environment = l.environments[i].environment.variables.clone() }
+    if node is .Some(id) && l.home_of(id) is .Some(i) && l.collections[i].root.path_to(id) is .Some(path) {
+        let zeros: Vec<u64> = [0 for _ in path]
+        let around = l.collections[i].root.only(path).context_at(zeros)
+        variables.collection = around.variables.clone()
+        return (variables, around.auth.clone())
+    }
+    (variables, .NoAuth)
+}
+
+/// Changes a node and saves its collection.
+pub fn Library.change(mut l: Library, id: NodeId, change: NodeChange) needs { Keeper } {
+    let .Some(i) = l.home_of(id) else { return }
+    if !l.collections[i].root.change(id, change) { return }
+    // Only the window shows which folders are open.
+    if !(change is .Toggle) && !(change is .Open) { l.save(i) }
+}
+
+/// Adds a new item to a folder. Its id.
+pub fn Library.add_item(mut l: Library, parent: NodeId, kind: NodeKind) -> NodeId needs { Keeper } {
+    let id = l.ids.take()
+    l.change(parent, .Add { node: Node { id, kind: kind.clone() } })
+    id
+}
+
+pub fn Library.add_collection(mut l: Library, folder: vectra.Folder) -> NodeId needs { Keeper } {
+    let root = Node.of_folder(folder, mut l.ids)
+    root.open = true
+    let id = root.id
+    l.collections.push(OpenCollection { root })
+    l.save(l.collections.len() - 1)
+    id
+}
+
+/// Removes a node. A whole collection is deleted from the disk too.
+pub fn Library.delete(mut l: Library, id: NodeId) needs { Keeper } {
+    let .Some(i) = l.home_of(id) else { return }
+    if l.collections[i].root.id != id {
+        l.change(id, .Remove)
+        return
+    }
+    if l.collections[i].saving {
+        l.trouble = .Some(Trouble { title: "This collection is still being saved", reason: "Try again in a moment." })
+        return
+    }
+    let on_disk = l.collections[i].on_disk.clone()
+    let _ = l.collections.try_remove(i)
+    if !on_disk.path.is_empty() { l.give(.Delete { workspace: l.path.clone(), on_disk }) }
+}
+
+priv fn Library.save(mut l: Library, i: u64) needs { Keeper } {
+    if l.collections[i].saving {
+        l.collections[i].changed = true
+        return
+    }
+    l.collections[i].saving = true
+    l.collections[i].changed = false
+    let saved = vectra.SavedCollection { collection: l.collections[i].root.to_folder(), on_disk: l.collections[i].on_disk.clone() }
+    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, saved })
+}
+
+/// Takes finished disk jobs. Returns whether a collection was written, so that tabs can drop their unsaved dot.
+pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
+    let written = false
+    while move Keeper.next_result() is .Some(result) {
+        l.waiting = l.waiting.saturating_sub(1)
+        if l.take_result(result) { written = true }
+    }
+    written
+}
+
+priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { Keeper } {
+    match result {
+        .NoWorkspace | .Deleted => ()
+        .Failed { title, reason } => l.trouble = .Some(Trouble { title: title.clone(), reason: reason.clone() })
+        .Loaded { path, workspace } => l.show(path, workspace)
+        .CollectionSaved { id, on_disk, error } => {
+            let .Some(i) = l.collections.find_index({ c => c.root.id == id }) else { return false }
+            // This is kept also after a failure: it says what was written.
+            l.collections[i].on_disk = on_disk.clone()
+            l.collections[i].saving = false
+            if error is .Some(reason) {
+                l.collections[i].changed = true
+                l.trouble = .Some(Trouble { title: "Couldn't save ${l.collections[i].root.name()}", reason: reason.clone() })
+                return false
+            }
+            if l.collections[i].changed { l.save(i) }
+            return true
+        }
+        .EnvironmentSaved { saved, error } => {
+            if error is .Some(reason) { l.trouble = .Some(Trouble { title: "Couldn't save ${saved.environment.name}", reason: reason.clone() }) }
+            l.environments.push(saved.clone())
+            l.active = .Some(l.environments.len() - 1)
+        }
+        .CollectionImported { collection, left_out } => {
+            let _ = l.add_collection(collection)
+            l.tell_left_out(left_out)
+        }
+        .EnvironmentImported { environment, left_out } => {
+            l.give(.SaveEnvironment { workspace: l.path.clone(), saved: vectra.SavedEnvironment { environment: environment.clone() } })
+            l.tell_left_out(left_out)
+        }
+    }
+    false
+}
+
+priv fn Library.tell_left_out(mut l: Library, lines: [str]) {
+    if !lines.is_empty() { l.dialog = .Some(Dialog { kind: .LeftOut { lines: [x.clone() for x in lines] } }) }
+}
+
+priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace) {
+    l.path = path.clone()
+    l.collections = []
+    for saved in workspace.collections {
+        l.collections.push(OpenCollection { root: Node.of_folder(saved.collection, mut l.ids), on_disk: saved.on_disk.clone() })
+    }
+    l.environments = workspace.environments.clone()
+    l.active = .None
+    l.trouble = if workspace.problems.is_empty() { .None } else {
+        .Some(Trouble { title: "Some files couldn't be loaded", reason: std.text.join([store_text(e) for e in workspace.problems], "\n") })
+    }
+}
+
+/// Whether everything in this node's collection is on the disk.
+fn Library.is_written(l: Library, id: NodeId) -> bool {
+    let .Some(i) = l.home_of(id) else { return false }
+    !l.collections[i].saving && !l.collections[i].changed
+}

@@ -7,14 +7,17 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.curl.Sys } {
         let started = std.sys.Clock.now()
         provide { vectra.curl.Transport.Curl("") } {
-            provide { Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            provide { vectra.Secrets.Files, vectra.Collections.Files, Keeper.Thread(remembered_file()), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
                 report_startup(started)
                 let status = scope {
                     let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
                     let preparing = [fork { vectra_app.viewer.PrepareWorkers.work() } for _ in 0..vectra_app.viewer.WORKERS]
+                    let keeping = fork { KeeperWork.work() }
                     let status = run_window()
+                    KeeperWork.finish()
                     SendWorkers.stop()
                     vectra_app.viewer.PrepareWorkers.stop()
+                    keeping.join_ok()
                     Vec.drain_with(move preparing) { move worker => worker.join_ok() }
                     Vec.drain_with(move workers) { move worker => worker.join_ok() }
                     status
@@ -27,17 +30,25 @@ pub fn main() -> u8 {
 }
 
 /// Shows the window until it closes. The program's exit status.
-priv fn run_window() -> u8 needs { ui.WindowHost, Sender, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    let state = State {}
+priv fn run_window() -> u8 needs { ui.WindowHost, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let state = State { home: "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""}/vectra" }
     let runner = open_window<Msg>(TITLE, mut state.look)
     defer runner.close()
     if !runner.is_open(ui.app.MAIN) { return NO_WINDOW }
+    let reporting = std.sys.Env.var("VECTRA_STARTUP").is_some()
+    state.library.give(.Resume)
+    let _ = runner.send(mut state, ui.app.MAIN, .Look, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
     while runner.next(
         mut state,
         { s, mut shell => declare_window(mut shell, TITLE, s.look.theme) },
         { _, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
     ) {
+        if reporting && state.library.is_open() {
+            // `scripts/budgets.py` measures with saved requests, and this proves that they were loaded.
+            std.sys.Stdio.eprintln("saved-requests ${state.library.count()}")
+            reporting = false
+        }
         let copied = false
         runner.with_window(ui.app.MAIN) { mut window => copied = write_copied(window, mut state.tabs.list[state.tabs.active].viewer) }
         if copied { runner.invalidate(ui.app.MAIN) }

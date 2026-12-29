@@ -10,18 +10,18 @@ priv fn open_driver() -> Driver {
     driver
 }
 
-priv fn tell(mut d: Driver, move msg: Msg) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn tell(mut d: Driver, move msg: Msg) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     let cmds = ui.Cmds.new<Msg>()
     on(mut d.state, move msg, mut cmds)
 }
 
-priv fn send_to(mut d: Driver, url: str) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn send_to(mut d: Driver, url: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, url)))
     tell(mut d, .Send)
 }
 
 /// Looks for results until the send ends.
-priv fn wait_until_done(mut d: Driver) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn wait_until_done(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..2000 {
@@ -33,14 +33,14 @@ priv fn wait_until_done(mut d: Driver) needs { Sender, vectra_app.viewer.Prepare
 
 test "the window fills its size and shows where to type" {
     let d = open_driver()
-    let .Some(root) = d.scene.rect_of(ui.key("root")) else { assert false; return }
+    let .Some(root) = d.scene.rect_of(ui.key("window").child("root")) else { assert false; return }
     assert root.w == WIDTH && root.h == HEIGHT
-    let .Some(send) = d.scene.rect_of(ui.key("root").child("workspace").index(0).child("request_area").child("request").child("action")) else { assert false; return }
+    let .Some(send) = d.scene.rect_of(ui.key("window").child("root").child("workspace").index(0).child("request_area").child("request").child("action")) else { assert false; return }
     assert send.w == 88.0
 }
 
 test "a 500 is shown as a response, and an unknown host as a problem" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.respond(vectra.Response { status: 500, body: b"broken".to_vec() })
         vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
         scope {
@@ -58,7 +58,7 @@ test "a 500 is shown as a response, and an unknown host as a problem" {
 }
 
 test "the window still handles input while a send is stalled" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.delay(std.time.seconds(20))
         scope {
             let worker = fork { SendWorkers.work() }
@@ -78,7 +78,7 @@ test "the window still handles input while a send is stalled" {
 }
 
 test "the result of a cancelled send never replaces a newer one" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let d = open_driver()
             send_to(mut d, "http://old.test/")
@@ -96,7 +96,7 @@ test "the result of a cancelled send never replaces a newer one" {
 }
 
 test "an empty URL sends nothing" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         send_to(mut d, "   ")
         assert d.state.tabs.current().exchange is .Idle
@@ -150,7 +150,7 @@ priv fn collect_message(mut p: Pressed, move msg: Msg, move cmds: ui.Cmds<Msg>) 
 }
 
 /// Gives the window an input, then handles what it asks for with the real `on`.
-priv fn give(mut d: Driver, input: ui.Input) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn give(mut d: Driver, input: ui.Input) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     let pressed = Pressed { state: std.mem.replace(mut d.state, State {}) }
     d.scene.input_with(mut pressed, input, show_pressed, collect_message)
     let Pressed { state, messages } = move pressed
@@ -160,10 +160,10 @@ priv fn give(mut d: Driver, input: ui.Input) needs { Sender, vectra_app.viewer.P
     let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
 }
 
-priv fn press(mut d: Driver, key: ui.KeyIn, mods: ui.Mods) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } { give(mut d, .Key { key, mods }) }
+priv fn press(mut d: Driver, key: ui.KeyIn, mods: ui.Mods) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } { give(mut d, .Key { key, mods }) }
 
 test "tab shortcuts open, step and close, and Ctrl+B hides the sidebar" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         let cmd = ui.Mods { cmd: true }
         press(mut d, .Char { ch: 't' }, cmd)
@@ -186,7 +186,7 @@ test "tab shortcuts open, step and close, and Ctrl+B hides the sidebar" {
 }
 
 test "a send is remembered in the history, and opens again in a new tab" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         send_to(mut d, "http://a.test/one")
         assert d.state.history.all().len() == 1
@@ -199,7 +199,7 @@ test "a send is remembered in the history, and opens again in a new tab" {
 }
 
 test "headers that are switched on are sent, in order" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.respond(vectra.Response { status: 200 })
         scope {
             let worker = fork { SendWorkers.work() }
@@ -216,7 +216,7 @@ test "headers that are switched on are sent, in order" {
 }
 
 test "sizes stay within their limits" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         tell(mut d, .SidebarWidth(5.0))
         tell(mut d, .RequestHeight(-3.0))
@@ -228,14 +228,14 @@ test "sizes stay within their limits" {
 }
 
 test "dragging the edges resizes the sidebar and the request area" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
-        let .Some(edge) = d.scene.rect_of(ui.key("root").child("sidebar_edge")) else { assert false; return }
+        let .Some(edge) = d.scene.rect_of(ui.key("window").child("root").child("sidebar_edge")) else { assert false; return }
         give(mut d, .Down { x: edge.x + 2.0, y: 400.0 })
         give(mut d, .Move { x: RAIL_WIDTH + 300.0, y: 400.0 })
         give(mut d, .Up { x: RAIL_WIDTH + 300.0, y: 400.0 })
         assert d.state.sidebar_width == 300.0
-        let .Some(line) = d.scene.rect_of(ui.key("root").child("workspace").index(0).child("request_edge")) else { assert false; return }
+        let .Some(line) = d.scene.rect_of(ui.key("window").child("root").child("workspace").index(0).child("request_edge")) else { assert false; return }
         give(mut d, .Down { x: 800.0, y: line.y + 2.0 })
         give(mut d, .Move { x: 800.0, y: TAB_BAR_HEIGHT + 400.0 })
         give(mut d, .Up { x: 800.0, y: TAB_BAR_HEIGHT + 400.0 })
