@@ -2,9 +2,9 @@
 namespace vectra_app
 
 @derive(Copy, Eq, Show)
-pub enum ResponsePart { Body, Cookies, Headers }
+pub enum ResponsePart { Body, Cookies, Headers, Tests }
 
-const RESPONSE_PARTS: [ResponsePart; 3] = [.Body, .Cookies, .Headers]
+const RESPONSE_PARTS: [ResponsePart; 4] = [.Body, .Cookies, .Headers, .Tests]
 
 /// What the summary line explains.
 @derive(Copy, Eq, Show)
@@ -20,6 +20,9 @@ pub struct ResponseView {
     pub headers: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
     pub cookies: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
     pub cookie_count: u64 = 0,
+    /// What the scripts did, and `tests` shows its text. Without a response it is shown below the problem.
+    pub report: ScriptReport = ScriptReport {},
+    pub tests: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
     pub save: SaveForm = SaveForm {},
     /// The file name to suggest.
     pub name: str = "",
@@ -48,6 +51,11 @@ fn ResponseView.show(mut r: ResponseView, response: Completed, url: str) {
     }
 }
 
+fn ResponseView.show_report(mut r: ResponseView, move report: ScriptReport) {
+    r.tests = vectra_app.viewer.Viewer.of_text(report.text, "Test results")
+    r.report = move report
+}
+
 fn ResponseView.is_saving(r: ResponseView) -> bool { r.save.state is .Saving(_) }
 
 fn ResponseView.waits_for(r: ResponseView, id: vectra_app.viewer.BodyId) -> bool {
@@ -66,7 +74,9 @@ fn ResponseView.accept(mut r: ResponseView, move done: vectra_app.viewer.Prepare
 
 /// The viewer of the part that is open.
 fn update_viewer(mut tab: Tab, move msg: vectra_app.viewer.Msg) {
-    match tab.response.part {
+    // Without a response there are only the results of scripts.
+    match (if tab.exchange is .Failed { .. } { ResponsePart.Tests } else { tab.response.part }) {
+        .Tests => vectra_app.viewer.update(mut tab.response.tests, move msg)
         .Body => vectra_app.viewer.update(mut tab.viewer, move msg)
         .Cookies => vectra_app.viewer.update(mut tab.response.cookies, move msg)
         .Headers => vectra_app.viewer.update(mut tab.response.headers, move msg)
@@ -74,13 +84,14 @@ fn update_viewer(mut tab: Tab, move msg: vectra_app.viewer.Msg) {
 }
 
 fn Tab.is_searching(tab: Tab) -> bool {
-    tab.viewer.is_searching() || tab.response.cookies.is_searching() || tab.response.headers.is_searching()
+    tab.viewer.is_searching() || tab.response.cookies.is_searching() || tab.response.headers.is_searching() || tab.response.tests.is_searching()
 }
 
 fn Tab.search_more(mut tab: Tab) {
     tab.viewer.search_more()
     tab.response.cookies.search_more()
     tab.response.headers.search_more()
+    tab.response.tests.search_more()
 }
 
 /// `folder` is the one to suggest for saving. It becomes the one that was used last.

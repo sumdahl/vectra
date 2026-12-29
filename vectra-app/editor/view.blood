@@ -35,8 +35,8 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
     }
 }
 
-/// The tabs of the request, and the one that is open, `width` points wide.
-fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>) {
+/// The tabs of the request, and the one that is open, `width` points wide. `choice` is whether its scripts may run.
+fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>, choice: ScriptChoice = .Trusted) {
     let open = SECTIONS.find_index({ s => s == e.section }) ?? 0
     v.row("sections", ui.Box { pad: ui.Insets.xy(SPACING_3, 0.0) }) { mut v =>
         ui.kit.tabs(mut v, "tabs", [section_label(e, s) for s in SECTIONS], open, .Underline, look.theme, |i| .Show(SECTIONS[i]))
@@ -52,6 +52,10 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
         }
         return
     }
+    if e.section is .Scripts {
+        draw_scripts(e.scripts, choice, look, width - 2.0 * SPACING_3, mut v)
+        return
+    }
     v.scroll("section", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
         match e.section {
             .Params => v.scope("params", |move m| .Params(move m)) { mut v => draw_table(e.params, "Param", look, mut v) }
@@ -61,6 +65,7 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
             }
             .Authorization => draw_auth(e.auth, look, mut v)
             .Body => draw_body(e.body, look, mut v)
+            .Scripts => {}
             .Settings => draw_settings(e, look, mut v)
         }
     }
@@ -73,6 +78,7 @@ fn section_label(e: RequestEditor, section: Section) -> str {
         .Headers => counted("Headers", e.headers)
         .Authorization => if e.auth.kind is .Inherit || e.auth.kind is .NoAuth { "Authorization" } else { "Authorization •" }
         .Body => if e.body.kind is .Empty { "Body" } else { "Body •" }
+        .Scripts => if is_unwritten(e.scripts.pre_request) && is_unwritten(e.scripts.post_response) { "Scripts" } else { "Scripts •" }
         .Settings => if e.verify_tls && e.follow_redirects && e.timeout.value.is_empty() { "Settings" } else { "Settings •" }
     }
 }
@@ -210,6 +216,6 @@ priv fn labelled(label: str, look: Look, mut v: ui.View<EditorMsg>, body: |mut u
     }
 }
 
-priv fn quiet(look: Look, mut v: ui.View<EditorMsg>, key: str, text: str) {
+fn quiet(look: Look, mut v: ui.View<EditorMsg>, key: str, text: str) {
     v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
 }

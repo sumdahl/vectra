@@ -29,9 +29,7 @@ An environment is a name and its variables. A secret variable is there without i
 ## Trusted scripts
 
 Whether a script is trusted is **not** in the workspace, not even in `.vectra`. A repository can contain a `.vectra` folder, so
-someone could send a collection that trusts its own scripts. It belongs in the user's own data folder, outside every workspace, as
-a hash of the script's text, so that a changed script loses its trust. That comes with scripts. Until then, every loaded script is
-untrusted.
+someone could send a collection that trusts its own scripts. Vectra's own settings folder has it. [Scripts](scripts.md) says how.
 
 ## Try it
 

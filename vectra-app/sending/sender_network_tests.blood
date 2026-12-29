@@ -6,7 +6,7 @@ test "closing the window during slow DNS lookups takes less than a second" {
         // Only scripts/test-network.sh on Linux can make a lookup slow.
         if std.sys.Env.var("VECTRA_SLOW_DNS") is .None { return }
         let started = std.sys.Clock.now()
-        provide { vectra.curl.Transport.Curl("") } { provide { Sender.Threads } {
+        provide { vectra.curl.Transport.Curl("") } { provide { vectra.ScriptEngine.Memory, Sender.Threads } {
             scope {
                 let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
                 for _ in 0..WORKERS { assert Sender.start(vectra.Request { url: "http://slow.test/" }).is_some() }

@@ -83,7 +83,7 @@ priv fn settle_response(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer
 }
 
 test "a response is looked at, searched, copied and saved with the keyboard alone" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { SendWorkers.work() }
             let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }

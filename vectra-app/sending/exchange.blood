@@ -112,15 +112,17 @@ pub fn Exchange.into_completed(move e: Exchange) -> Option<Completed> {
 
 /// Why a request can't be sent as it is. Names only, never values.
 fn problem_before_sending(prepared: vectra.PreparedRequest) -> Option<Problem> {
-    for problem in prepared.problems {
-        match problem {
-            .Variable { problem: v } => return .Some(variable_problem(v))
-            .FileNotRead { path } => return .Some(Problem { title: "Sending files isn't supported yet", help: path.clone() })
-            .InvalidGraphQlVariables => return .Some(Problem { title: "The GraphQL variables aren't a JSON object", help: "Below the variables in the Body tab it says where the mistake is. An example is {\"id\": 1}." })
-            .SettingNotUsed { .. } => ()
-        }
-    }
+    for problem in prepared.problems { if problem_with(problem) is .Some(found) { return .Some(found) } }
     .None
+}
+
+fn problem_with(problem: vectra.PrepareProblem) -> Option<Problem> {
+    match problem {
+        .Variable { problem: v } => .Some(variable_problem(v))
+        .FileNotRead { path } => .Some(Problem { title: "Sending files isn't supported yet", help: path.clone() })
+        .InvalidGraphQlVariables => .Some(Problem { title: "The GraphQL variables aren't a JSON object", help: "Below the variables in the Body tab it says where the mistake is. An example is {\"id\": 1}." })
+        .SettingNotUsed { .. } => .None
+    }
 }
 
 fn variable_problem(problem: vectra.VariableProblem) -> Problem {

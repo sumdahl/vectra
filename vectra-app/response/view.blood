@@ -17,7 +17,7 @@ fn show_response(tab: Tab, response: Completed, look: Look, width: f32, height: 
             if errors > 0 { ui.kit.badge(mut v, "errors", if errors == 1 { "1 GraphQL error" } else { "${errors} GraphQL errors" }, .Danger, look.theme) }
             if width >= ONE_LINE { measures_and_actions(tab, response, look, mut v) }
         }
-        if width < ONE_LINE { v.row("more", ui.Box { gap: SPACING_2 }) { mut v => measures_and_actions(tab, response, look, mut v) } }
+        if width < ONE_LINE { v.row("more", ui.Box { gap: SPACING_2, align: .Center }) { mut v => measures_and_actions(tab, response, look, mut v) } }
     }
     if tab.response.save.open {
         v.scope("save_form", |move m| .Response(move m)) { mut v =>
@@ -32,6 +32,8 @@ fn show_response(tab: Tab, response: Completed, look: Look, width: f32, height: 
                 else { vectra_app.viewer.draw(tab.response.cookies, look, width, mut v) }
             .Headers => if response.headers.is_empty() { nothing("The response has no headers", look, mut v) }
                 else { vectra_app.viewer.draw(tab.response.headers, look, width, mut v) }
+            .Tests => if tab.response.report.text.is_empty() { nothing("No script ran. Write tests in the Scripts tab of the request", look, mut v) }
+                else { vectra_app.viewer.draw(tab.response.tests, look, width, mut v) }
         }
     }
 }
@@ -41,7 +43,7 @@ priv fn nothing(text: str, look: Look, mut v: ui.View<vectra_app.viewer.Msg>) {
 }
 
 priv fn part_tabs(r: ResponseView, response: Completed, look: Look, mut v: ui.View<ResponseMsg>) {
-    let labels = ["Body", with_count("Cookies", r.cookie_count), with_count("Headers", response.headers.len())]
+    let labels = ["Body", with_count("Cookies", r.cookie_count), with_count("Headers", response.headers.len()), r.report.label.clone()]
     let open = RESPONSE_PARTS.find_index({ part => part == r.part }) ?? 0
     v.row("parts", ui.Box {}) { mut v => ui.kit.tabs(mut v, "tabs", labels, open, .Pill, look.theme, |i| .Show(RESPONSE_PARTS[i])) }
 }
@@ -49,6 +51,8 @@ priv fn part_tabs(r: ResponseView, response: Completed, look: Look, mut v: ui.Vi
 priv fn with_count(name: str, count: u64) -> str { if count == 0 { name.clone() } else { "${name} (${count})" } }
 
 priv fn measures_and_actions(tab: Tab, response: Completed, look: Look, mut v: ui.View<ResponseMsg>) {
+    let report = tab.response.report
+    if !report.badge.is_empty() { ui.kit.badge(mut v, "scripts", report.badge, if report.failed { .Danger } else { .Warn }, look.theme) }
     explained("time", time_text(response.time), time_details(response.timings), .Time, tab.response.detail, look, mut v)
     explained("size", size_text(response.size), size_details(response), .Size, tab.response.detail, look, mut v)
     let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: !tab.viewer.is_ready() }

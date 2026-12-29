@@ -11,13 +11,20 @@ priv const QUEUE: u64 = 64
 @derive(Copy, Eq, Show)
 pub struct SendId { priv n: u64 }
 
-pub struct Finished { pub id: SendId, pub result: Result<vectra.Response, vectra.SendError> }
+pub struct Finished {
+    pub id: SendId,
+    pub result: Result<vectra.Response, vectra.SendError>,
+    /// For a send from `start_scripted`.
+    pub scripts: Option<ScriptsDone> = .None,
+}
 
 /// Starts and cancels sends without waiting for them.
 pub shareable service Sender {
     /// Queues `request`. `.None` means that too many sends are already waiting.
     fn start(request: vectra.Request) -> Option<SendId>;
-    /// Stops a send soon. It still finishes, with `.Cancelled`. A send that has finished is left alone.
+    /// Like `start`, with the scripts of the request and of what is around it. The caller has checked that the user trusts them.
+    fn start_scripted(item: vectra.ScriptedRequest) -> Option<SendId>;
+    /// Stops a send and its scripts soon. It still finishes, with `.Cancelled`. A send that has finished is left alone.
     fn cancel(id: SendId);
     /// The sends that no worker has started yet.
     fn waiting() -> Vec<SendId>;
@@ -33,14 +40,16 @@ pub shareable service SendWorkers {
     fn stop();
 }
 
-priv struct Job { id: SendId, request: vectra.Request, cancel: std.tasks.CancelSource }
+priv enum Work { Plain(vectra.Request), Scripted(vectra.ScriptedRequest) }
+
+priv struct Job { id: SendId, work: Work, cancel: std.tasks.CancelSource }
 
 /// A send that hasn't finished, and the handle that cancels it.
 struct Pending { n: u64, started: bool = false, cancel: std.tasks.CancelSource }
 
 struct Running { last: u64, sends: Vec<Pending> }
 
-pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport } {
+pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport, vectra.ScriptEngine } {
     let jobs: std.sync.Channel<Job> = new_jobs()
     defer drop_jobs(move jobs)
     // It has no limit, so that a worker never waits here when the window is closing.
@@ -49,23 +58,8 @@ pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport } {
     let running: std.sync.Mutex<Running> = new_running()
     defer drop_running(move running)
 
-    fn start(request: vectra.Request) -> Option<SendId> {
-        let cancel = std.tasks.CancelSource.new()
-        let handle = cancel.share()
-        let n = running.with { mut r =>
-            r.last += 1
-            r.sends.push(Pending { n: r.last, cancel: move handle })
-            r.last
-        }
-        match jobs.try_send(Job { id: SendId { n }, request: request.clone(), cancel: move cancel }) {
-            .Ok(_) => .Some(SendId { n })
-            .Err(.Full { item } | .Closed { item }) => {
-                close_job(move item)
-                forget(running, n)
-                .None
-            }
-        }
-    }
+    fn start(request: vectra.Request) -> Option<SendId> { queue_work(jobs, running, .Plain(request.clone())) }
+    fn start_scripted(item: vectra.ScriptedRequest) -> Option<SendId> { queue_work(jobs, running, .Scripted(item.clone())) }
     fn cancel(id: SendId) {
         running.with { mut r => for send in r.sends { if send.n == id.n { send.cancel.cancel() } } }
     }
@@ -80,16 +74,44 @@ pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport } {
         loop {
             let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
             running.with { mut r => for i in 0..r.sends.len() { if r.sends[i].n == job.id.n { r.sends[i].started = true } } }
-            let result = try vectra.Transport.send(job.request, job.cancel)
+            let (result, scripts) = do_work(job)
             let id = job.id
             close_job(move job)
             forget(running, id.n)
-            let _ = finished.send(Finished { id, result: move result })
+            let _ = finished.send(Finished { id, result: move result, scripts: move scripts })
         }
     }
     fn stop() {
         running.with { mut r => for send in r.sends { send.cancel.cancel() } }
         jobs.close()
+    }
+}
+
+priv fn queue_work(jobs: std.sync.Channel<Job>, running: std.sync.Mutex<Running>, move work: Work) -> Option<SendId> {
+    let cancel = std.tasks.CancelSource.new()
+    let handle = cancel.share()
+    let n = running.with { mut r =>
+        r.last += 1
+        r.sends.push(Pending { n: r.last, cancel: move handle })
+        r.last
+    }
+    match jobs.try_send(Job { id: SendId { n }, work: move work, cancel: move cancel }) {
+        .Ok(_) => .Some(SendId { n })
+        .Err(.Full { item } | .Closed { item }) => {
+            close_job(move item)
+            forget(running, n)
+            .None
+        }
+    }
+}
+
+priv fn do_work(job: Job) -> (Result<vectra.Response, vectra.SendError>, Option<ScriptsDone>) needs { vectra.Transport, vectra.ScriptEngine } {
+    match job.work {
+        .Plain(request) => (try vectra.Transport.send(request, job.cancel), .None)
+        .Scripted(item) => {
+            let (result, scripts) = split_result(item.send([], vectra.SendPolicy { allowed: true, scripts: .Trusted }, job.cancel))
+            (move result, .Some(move scripts))
+        }
     }
 }
 
