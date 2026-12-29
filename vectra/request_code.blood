@@ -30,8 +30,9 @@ pub struct CodeError { pub message: str }
 /// Writes `prepared` as code. Values are written in full: to share it, first fill the request with `secrets: .KeepName`.
 pub fn PreparedRequest.to_code(prepared: PreparedRequest, language: CodeLanguage) -> RequestCode fails { CodeError } {
     if prepared.problems.any({ p => p is .GrpcRequest }) { fail CodeError { message: "a gRPC call can't be written as code yet" } }
-    let r = prepared.request
+    let r = prepared.request.clone()
     let notes = ["${p}" for p in prepared.problems]
+    note_login(mut r, mut notes)
     let text = if language is .Curl {
         r.to_curl() catch { e => fail CodeError { message: "it can't be written as cURL: ${e}" } }
     } else { write_code(r, language, mut notes)? }
@@ -40,6 +41,15 @@ pub fn PreparedRequest.to_code(prepared: PreparedRequest, language: CodeLanguage
     }
     if hides_name_in_basic(r) { notes.push("The Authorization header holds the name of a secret variable in base64. Replace it by the base64 of the real user:password") }
     RequestCode { text, notes }
+}
+
+/// Code can't log in like Vectra, so it gets a place for a token. The kept token is never in it.
+fn note_login(mut r: Request, mut notes: Vec<str>) {
+    if r.login is .OAuth { .. } {
+        r.headers.push(Header { name: "Authorization", value: "Bearer YOUR_ACCESS_TOKEN" })
+        r.login = .Nothing
+        notes.push("Put a token in place of YOUR_ACCESS_TOKEN. Vectra gets one by itself with OAuth 2.0")
+    }
 }
 
 /// Whether the header for basic auth was made from the name of a variable, and not from its value.
@@ -56,6 +66,7 @@ priv fn write_code(r: Request, language: CodeLanguage, mut notes: Vec<str>) -> s
     if !is_token(r.method) { fail CodeError { message: "the method isn't valid" } }
     for h in r.headers { if !is_token(h.name) || has_control(h.value) { fail CodeError { message: "the header ${h.name} isn't valid" } } }
     let body = (try r.body.to_str()).ok() ?? fail CodeError { message: "the body isn't text" }
+    if r.login is .Digest { .. } { notes.push("This code doesn't log in. Vectra uses digest authorization") }
     match language {
         .JavaScript => write_javascript(r, body, mut notes)
         .Python => write_python(r, body, mut notes)

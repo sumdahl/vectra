@@ -44,5 +44,10 @@ Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) en
 | `POST /graphql/private` | The same, with the header `Authorization: Bearer graphql-token` |
 | `POST /graphql/hidden` | The same, but it doesn't tell its schema |
 | `POST /graphql/large` | Answers every query with a schema of 5,000 types |
+| `POST /vectra/oauth/token?seconds=3600` | OAuth 2.0 tokens that live that long. The client is `vectra app` with `s:e+c%ret`, and the user is `ann` with `p&w ü`. A refresh token works once |
+| `/vectra/oauth/authorize` | A login page where the user has already said yes, or no with `?deny=1` |
+| `/vectra/oauth/api` | Needs a token, and repeats it in its answer |
+| `/vectra/oauth/given?scope=x` | How many tokens were given for this scope |
+| `/vectra/seen/{name}` | Asks for a digest login each time. With `?to=URL` it redirects those that log in. `/vectra/seen/{name}/all` tells every `Authorization` and body it got |
 
 Run the tests with `go test ./...`.

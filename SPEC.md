@@ -60,6 +60,7 @@ A package exists only for a new permission, C code or an optional part. Everythi
 |---|---|---|
 | `vectra` | Request model, variables, auth, import, export, and the service definitions | None (`caps: []`) |
 | `vectra.curl` | `Transport.Curl`, the libcurl shim | C code, network, files that the user allowed |
+| `vectra.oauth` | `Transport.SignedIn` and `Tokens`: gets, keeps and refreshes OAuth 2.0 tokens | Listens on this computer, opens the browser |
 | `vectra.script` | `ScriptEngine.QuickJs`, the quickjs-ng shim | C code only |
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |

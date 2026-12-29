@@ -254,7 +254,7 @@ test "a Postman file is imported, saved and reported" {
                 defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
                 let d = open_driver()
                 open_demo(mut d)?
-                let text = "{\"info\":{\"name\":\"Old\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"auth\":{\"type\":\"oauth2\"},\"item\":[{\"name\":\"One\",\"request\":{\"method\":\"GET\",\"url\":\"http://a.test/1\"}}]}"
+                let text = "{\"info\":{\"name\":\"Old\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"auth\":{\"type\":\"hawk\"},\"item\":[{\"name\":\"One\",\"request\":{\"method\":\"GET\",\"url\":\"http://a.test/1\"}}]}"
                 std.sys.Fs.write("/old.json", std.bytes.of_str(text))?
                 click(mut d, .Ask(.Import))
                 answer(mut d, "/old.json")
@@ -1324,7 +1324,7 @@ test "quitting during an import still shows what was left out" {
                 defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
                 let d = open_driver()
                 open_demo(mut d)?
-                let text = "{\"info\":{\"name\":\"Old\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"auth\":{\"type\":\"oauth2\"},\"item\":[]}"
+                let text = "{\"info\":{\"name\":\"Old\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"auth\":{\"type\":\"hawk\"},\"item\":[]}"
                 std.sys.Fs.write("/old.json", std.bytes.of_str(text))?
                 click(mut d, .Ask(.Import))
                 answer(mut d, "/old.json")

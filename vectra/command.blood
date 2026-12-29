@@ -96,6 +96,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
             if prepared.follow_redirects {
                 for name in prepared.credentials { notes.push("cURL sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }
             }
+            note_login(mut prepared, mut notes)
             .Text { text: (prepared.to_curl() catch { e => fail .BadInput { message: "it can't be written as cURL: ${e}" } }), notes }
         }
         .ToCode { request, variables, language } => {
@@ -111,6 +112,10 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
         .Send { request, variables } => {
             check_allowed(policy)?
             let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
+            // It could name a login of the user, and get the token that is kept for that.
+            if policy.keep_host && prepared.login is .OAuth { .. } {
+                fail .NotAllowed { message: "only a saved request can log in with OAuth 2.0. Ask the user to save one, and use send-saved" }
+            }
             send_prepared(move prepared, move notes, policy, cancel)?
         }
         .List { workspace } => {
@@ -133,6 +138,9 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
 pub fn SendPolicy.check(policy: SendPolicy, request: Request) fails { CommandError } {
     check_allowed(policy)?
     if policy.hosts.is_empty() { return }
+    if request.login is .OAuth { settings } && !allows(policy.hosts, settings.token_url) {
+        fail .NotAllowed { message: "the server that gives the token isn't in the list given with --allow-host" }
+    }
     if !allows(policy.hosts, request.url) { fail .NotAllowed { message: "this host isn't in the list given with --allow-host" } }
     if escape_in(request) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
 }
@@ -156,6 +164,8 @@ priv fn use_files(mut request: Request, policy: SendPolicy) fails { CommandError
     if policy.files is .Refused { fail .NotAllowed { message: "this request sends a file of the user's computer, and only the user can do that" } }
     request.file_use = policy.files.clone()
 }
+
+priv const LOGIN_CHANGED: str = "these variables or a script would change how this request logs in"
 
 priv const HOST_MOVED: str = "these variables would change the host that this request goes to"
 
@@ -248,6 +258,8 @@ pub fn send_error_text(error: SendError) -> str {
         .Cancelled => "it was cancelled"
         .FilesNotPicked { files } => "it would send ${std.text.join([f.file.real.clone() for f in files], " and ")}. Add --allow-file with the path if you want that"
         .BadFile { path, problem } => "the file ${path} can't be sent: ${problem.message()}"
+        .LoginNeeded => "this request needs a login in a browser. Get its token in the Authorization tab of Vectra's window. Another program can't use that token"
+        .LoginFailed { message } => message.clone()
         .Other { message } => message.clone()
     }
 }

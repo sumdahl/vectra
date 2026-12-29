@@ -105,14 +105,24 @@ fn State.attachable(s: State) -> Option<str> {
 }
 
 /// The response as text for a model. Cookies that it sets stay here.
-priv fn State.attachment(s: State) -> str {
+fn State.attachment(s: State) -> str {
     let tab = s.tabs.current()
     if !(tab.exchange is .Done { .. }) || !tab.viewer.is_ready() { return "" }
     let (body, whole) = tab.viewer.body_start(MAX_ATTACHED)
-    let shown = if whole { body.clone() } else { "${body}\n[The rest is left out]" }
     if tab.exchange is .Done { response } {
+        // A server can repeat the token that it got, and a provider must not get one.
+        let mask = vectra.SecretMask.of(vectra.Workspace {})
+        let longest: u64 = 0
+        let tokens = response.tokens.clone()
+        for t in tokens {
+            mask.add("token", t)
+            longest = std.num.max(longest, t.len())
+        }
+        // The end can have the first part of a token, which the mask doesn't know.
+        let sure = if whole { body.len() } else { body.floor_char_boundary(body.len().saturating_sub(longest)) }
+        let shown = mask.hide(if whole { body.clone() } else { "${body[..sure]}\n[The rest is left out]" })
         let headers = ["${h.name}: ${h.value}" for h in response.headers if !std.text.eq_ignore_ascii_case(h.name, "Set-Cookie")]
-        return "Status: ${response.status} ${response.reason}\n${std.text.join(headers, "\n")}\n\n${shown}"
+        return "Status: ${response.status} ${response.reason}\n${mask.hide(std.text.join(headers, "\n"))}\n\n${shown}"
     }
     ""
 }

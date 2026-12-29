@@ -29,6 +29,8 @@ fn AskedSend.of(r: vectra.Request) -> AskedSend {
     let host: Vec<str> = if site is .Some(s) { [s[(s.find("//") ?? 0) + 2..s.len()].clone()] } else { [] }
     let plain = (try vectra.SendPolicy { allowed: true, hosts: host }.check(r)).is_ok()
     let names = [if std.text.eq_ignore_ascii_case(h.name, "Host") { "Host: ${h.value}" } else { h.name.clone() } for h in r.headers]
+    if r.login is .OAuth { settings } { names.push("Authorization, with a token from ${vectra.site_of(settings.token_url) ?? "an unknown server"}") }
+    if r.login is .Digest { .. } { names.push("Authorization, with a digest login") }
     AskedSend {
         method: r.method.clone(), url: r.url.clone(), verify_tls: r.verify_tls
         can_allow_site: site.is_some() && plain && !std.text.eq_ignore_ascii_case(std.text.trim(r.method), "DELETE")

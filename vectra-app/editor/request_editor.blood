@@ -16,10 +16,10 @@ pub enum BodyKind { Empty, Form, UrlEncoded, Raw, File, GraphQl, Kept, Grpc }
 const FORMATS: [vectra.RawFormat; 5] = [.Json, .Text, .JavaScript, .Xml, .Html]
 
 @derive(Copy, Eq, Show)
-pub enum AuthKind { Inherit, NoAuth, Basic, Bearer, ApiKey }
+pub enum AuthKind { Inherit, NoAuth, Basic, Bearer, ApiKey, Digest, OAuth2 }
 
 @derive(Copy, Eq, Show)
-pub enum AuthField { Username, Password, Token, KeyName, KeyValue }
+pub enum AuthField { Username, Password, Token, KeyName, KeyValue, TokenUrl, ClientId, ClientSecret, Scope, Audience, AuthUrl, RedirectUri }
 
 pub struct AuthEditor {
     pub kind: AuthKind = .Inherit,
@@ -29,6 +29,15 @@ pub struct AuthEditor {
     pub key_name: ui.TextField = ui.TextField {},
     pub key_value: ui.TextField = ui.TextField {},
     pub place: vectra.ApiKeyPlace = .Header,
+    pub grant: vectra.OAuthGrant = .ClientCredentials,
+    pub secret_in: vectra.ClientSecretPlace = .Header,
+    pub token_url: ui.TextField = ui.TextField {},
+    pub client_id: ui.TextField = ui.TextField {},
+    pub client_secret: ui.TextField = ui.TextField {},
+    pub scope: ui.TextField = ui.TextField {},
+    pub audience: ui.TextField = ui.TextField {},
+    pub auth_url: ui.TextField = ui.TextField {},
+    pub redirect_uri: ui.TextField = ui.TextField {},
     /// Whether secrets are shown. It ends when the user looks at something else.
     pub reveal: bool = false,
 }
@@ -96,6 +105,10 @@ pub enum EditorMsg {
     PickAuth(AuthKind),
     Auth { field: AuthField, change: ui.FieldChange },
     PickPlace(vectra.ApiKeyPlace),
+    PickGrant(vectra.OAuthGrant),
+    PickSecretPlace(vectra.ClientSecretPlace),
+    /// Something about the token. The window handles it.
+    Login(LoginMsg),
     Reveal,
     PickBody(BodyKind),
     PickFormat(vectra.RawFormat),
@@ -167,6 +180,25 @@ priv fn open_auth(mut a: AuthEditor, auth: vectra.Auth) {
             a.key_name.set(name)
             a.key_value.set(value)
             a.place = place
+        }
+        .Digest { username, password } => {
+            a.kind = .Digest
+            a.username.set(username)
+            a.password.set(password)
+        }
+        .OAuth2 { settings } => {
+            a.kind = .OAuth2
+            a.grant = settings.grant
+            a.secret_in = settings.client_secret_in
+            a.token_url.set(settings.token_url)
+            a.client_id.set(settings.client_id)
+            a.client_secret.set(settings.client_secret)
+            a.scope.set(settings.scope)
+            a.audience.set(settings.audience)
+            a.username.set(settings.username)
+            a.password.set(settings.password)
+            a.auth_url.set(settings.auth_url)
+            a.redirect_uri.set(settings.redirect_uri)
         }
     }
 }
@@ -288,6 +320,22 @@ priv fn saved_auth(a: AuthEditor, from: vectra.Auth) -> vectra.Auth {
             let (name, value) = if from is .ApiKey { name, value, .. } { (name.clone(), value.clone()) } else { ("", "") }
             .ApiKey { name: kept_text(a.key_name, name), value: kept_text(a.key_value, value), place: a.place }
         }
+        .Digest => {
+            let (name, password) = if from is .Digest { username, password } { (username.clone(), password.clone()) } else { ("", "") }
+            .Digest { username: kept_text(a.username, name), password: kept_text(a.password, password) }
+        }
+        .OAuth2 => {
+            let old = if from is .OAuth2 { settings } { settings.clone() } else { vectra.OAuthSettings { token_url: "", client_id: "" } }
+            // The fields for the user are shared with other kinds, so a password of those must not get in here unseen.
+            let (username, password) = if a.grant is .Password { (kept_text(a.username, old.username), kept_text(a.password, old.password)) }
+                else if a.grant == old.grant { (old.username.clone(), old.password.clone()) } else { ("", "") }
+            .OAuth2 { settings: vectra.OAuthSettings {
+                grant: a.grant, client_secret_in: a.secret_in, username, password
+                token_url: kept_text(a.token_url, old.token_url), client_id: kept_text(a.client_id, old.client_id), client_secret: kept_text(a.client_secret, old.client_secret)
+                scope: kept_text(a.scope, old.scope), audience: kept_text(a.audience, old.audience)
+                auth_url: kept_text(a.auth_url, old.auth_url), redirect_uri: kept_text(a.redirect_uri, old.redirect_uri)
+            } }
+        }
     }
 }
 
@@ -342,7 +390,7 @@ pub fn RequestEditor.timeout_ms(e: RequestEditor) -> Option<vectra.TimeoutMs> {
 /// Applies one edit. Returns whether the request changed, not only what is shown.
 pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
     match move msg {
-        .Submit | .ReviewScripts | .StopTrusting => false
+        .Submit | .ReviewScripts | .StopTrusting | .Login(_) => false
         .OpenMethods => {
             e.methods_open = !e.methods_open
             false
@@ -390,16 +438,28 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         }
         .Auth { field, change } => {
             // A secret stays readable while it is typed.
-            if !(field is .Username) && !(field is .KeyName) { e.auth.reveal = true }
+            if field is .Password || field is .Token || field is .KeyValue || field is .ClientSecret { e.auth.reveal = true }
             match field {
                 .Username => edit_field(mut e.auth.username, change)
                 .Password => edit_field(mut e.auth.password, change)
                 .Token => edit_field(mut e.auth.token, change)
                 .KeyName => edit_field(mut e.auth.key_name, change)
                 .KeyValue => edit_field(mut e.auth.key_value, change)
+                .TokenUrl => edit_field(mut e.auth.token_url, change)
+                .ClientId => edit_field(mut e.auth.client_id, change)
+                .ClientSecret => edit_field(mut e.auth.client_secret, change)
+                .Scope => edit_field(mut e.auth.scope, change)
+                .Audience => edit_field(mut e.auth.audience, change)
+                .AuthUrl => edit_field(mut e.auth.auth_url, change)
+                .RedirectUri => edit_field(mut e.auth.redirect_uri, change)
             }
         }
         .PickPlace(place) => set_to(mut e.auth.place, place)
+        .PickGrant(grant) => {
+            e.auth.reveal = false
+            set_to(mut e.auth.grant, grant)
+        }
+        .PickSecretPlace(place) => set_to(mut e.auth.secret_in, place)
         .Reveal => {
             e.auth.reveal = !e.auth.reveal
             false

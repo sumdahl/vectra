@@ -87,7 +87,8 @@ test "short options can share a dash and carry their value" {
 test "a password for another auth scheme is never sent as basic auth" {
     let import = parse_curl("curl --digest -u asha:s3cret a.test")?
     assert import.request.headers.is_empty()
-    assert import.notes == [.Unsupported { option: "--digest" }, .Unsupported { option: "--user" }]
+    assert import.notes.is_empty() && import.request.login == .Digest { username: "asha", password: "s3cret" }
+    assert import.saved().auth == .Digest { username: "asha", password: "s3cret" }
 }
 
 test "headers can be empty or removed as cURL allows" {

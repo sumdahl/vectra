@@ -24,6 +24,7 @@ pub layer Sockets.Curl(ca_pem: str): vectra.Sockets needs { Sys, std.sys.Clock, 
     fn open(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Socket fails { vectra.SocketError } {
         if ready != 0 { fail failed(.Other { message: "libcurl couldn't start" }) }
         let url = vectra.http_url_of(request.url) ?? fail failed(.InvalidUrl { url: request.url.clone() })
+        if !(request.login is .Nothing) { fail failed(.LoginFailed { message: "a WebSocket connection can't use this kind of login" }) }
         let plain = vectra.Request { url, headers: vectra.socket_headers(request), timeout: request.timeout, verify_tls: request.verify_tls }
         let x = connect(plain, ca_pem, cancel) catch {
             vectra.SendError.InvalidUrl { .. } => fail failed(.InvalidUrl { url: request.url.clone() })

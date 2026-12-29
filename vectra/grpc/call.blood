@@ -18,6 +18,7 @@ pub struct Server {
     pub verify_tls: bool = true,
     /// The most bytes that all messages of an answer may have.
     pub max_answer: u64 = 104_857_600,
+    pub login: vectra.Login = .Nothing,
 }
 
 /// What the server answered. A `status` other than 0 is a failure that the server explains in `message`.
@@ -61,7 +62,7 @@ pub fn Call.send(c: Call, cancel: std.tasks.CancelSource) -> Answer needs { vect
     }
     let request = vectra.Request {
         method: "POST", url: "${if c.server.url.ends_with("/") { c.server.url[0..c.server.url.len() - 1] } else { c.server.url[0..c.server.url.len()] }}/${c.path}", headers, body, timeout: c.server.timeout
-        max_body: c.server.max_answer, verify_tls: c.server.verify_tls, cookies: false, plain_http2: true
+        max_body: c.server.max_answer, verify_tls: c.server.verify_tls, cookies: false, plain_http2: true, login: c.server.login.clone()
     }
     let response = vectra.Transport.send(request, cancel) catch { error => fail .Send { error } }
     read_answer(response)?

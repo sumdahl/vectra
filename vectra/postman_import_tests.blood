@@ -116,11 +116,19 @@ test "each kind of auth is imported, and one that isn't supported never falls ba
         (r#"{"type":"basic","basic":[{"key":"password","value":"p"},{"key":"showPassword","value":false},{"key":"username","value":"u"}]}"#, .Basic { username: "u", password: "p" })
         (r#"{"type":"apikey","apikey":[{"key":"key","value":"k"},{"key":"value","value":"v"},{"key":"in","value":"query"}]}"#,
             .ApiKey { name: "k", value: "v", place: .Query })
-        (r#"{"type":"oauth2","oauth2":[{"key":"accessToken","value":"s3cret"}]}"#, .NoAuth)
+        (r#"{"type":"hawk","hawk":[{"key":"authKey","value":"s3cret"}]}"#, .NoAuth)
+        (r#"{"type":"digest","digest":[{"key":"username","value":"u"},{"key":"password","value":"{{p}}"},{"key":"algorithm","value":"MD5"}]}"#, .Digest { username: "u", password: "{{p}}" })
+        (r#"{"type":"oauth2","oauth2":[{"key":"grant_type","value":"client_credentials"},{"key":"accessTokenUrl","value":"https://a.test/token"},{"key":"clientId","value":"i"},{"key":"clientSecret","value":"{{s}}"},{"key":"client_authentication","value":"body"},{"key":"scope","value":"a b"},{"key":"useBrowser","value":true}]}"#,
+            .OAuth2 { settings: OAuthSettings { grant: .ClientCredentials, token_url: "https://a.test/token", client_id: "i", client_secret: "{{s}}", client_secret_in: .Body, scope: "a b" } })
+        (r#"{"type":"oauth2","oauth2":[{"key":"grant_type","value":"authorization_code_with_pkce"},{"key":"authUrl","value":"https://a.test/login"},{"key":"redirect_uri","value":"http://localhost:8080/cb"}]}"#,
+            .OAuth2 { settings: OAuthSettings { grant: .AuthorizationCode, auth_url: "https://a.test/login", redirect_uri: "http://localhost:8080/cb" } })
+        (r#"{"type":"oauth2","oauth2":[{"key":"grant_type","value":"implicit"}]}"#, .NoAuth)
     ]
     for (json, auth) in cases { assert import_one(auth_of.replace("AUTH", json))?.auth == auth }
-    let notes = notes_of("[{\"name\":\"R\",\"request\":{\"auth\":{\"type\":\"oauth2\",\"oauth2\":[{\"key\":\"accessToken\",\"value\":\"s3cret\"}]}}}]")?
-    assert notes == ["R: auth oauth2"]
+    let notes = notes_of("[{\"name\":\"R\",\"request\":{\"auth\":{\"type\":\"hawk\",\"hawk\":[{\"key\":\"authKey\",\"value\":\"s3cret\"}]}}}]")?
+    assert notes == ["R: auth hawk"]
+    let oauth = notes_of(r#"[{"name":"R","request":{"auth":{"type":"oauth2","oauth2":[{"key":"accessToken","value":"s3cret"},{"key":"addTokenTo","value":"queryParams"},{"key":"redirect_uri","value":"https://oauth.pstmn.io/v1/callback"}]}}}]"#)?
+    assert oauth == ["R: auth oauth2 accessToken", "R: auth oauth2 token in the URL. It goes into a header", "R: auth oauth2 redirect_uri, which isn't on this computer"]
     let others = notes_of(r#"[{"request":{"auth":{"type":"bearer","basic":[],"bearer":[{"key":"token","value":"t"},{"key":"new","value":"s3cret"},5]}}}]"#)?
     assert others == [": auth field basic", ": auth bearer new", ": auth bearer 3, which isn't an object"]
 }

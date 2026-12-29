@@ -1,0 +1,128 @@
+/// Digest authorization (RFC 7616): the answer to a server's question, which proves that the user knows the password without telling it.
+/// It is written here instead of asking libcurl, so that every platform has the same algorithms, SHA-256 always wins over MD5, and the rule
+/// for redirects can be seen and tested.
+namespace vectra
+
+priv struct Challenge { sha256: bool, session: bool, realm: str, nonce: str, opaque: Option<str>, algorithm: Option<str>, auth: bool, utf8: bool, stale: bool }
+
+/// What to send again after a 401.
+pub struct DigestAnswer {
+    pub header: str,
+    /// The server knew the password, but its question was too old. It may be answered once more.
+    pub stale: bool,
+}
+
+/// Who logs in, and to what. `target` is the path and query as they are sent, and `cnonce` a random text of letters and digits.
+pub struct DigestLogin { pub username: str, pub password: str, pub method: str, pub target: str, pub cnonce: str }
+
+/// The `Authorization` header for the question in `headers`, or `.None` when there is none that Vectra can answer.
+pub fn answer_digest(headers: [Header], login: DigestLogin) -> Option<DigestAnswer> {
+    let DigestLogin { username, password, method, target, cnonce } = login
+    let c = best_challenge(headers)?
+    if has_control(username) { return .None }
+    let secret = digest_hash(c.sha256, "${username}:${c.realm}:${password}")
+    if c.session { secret = digest_hash(c.sha256, "${secret}:${c.nonce}:${cnonce}") }
+    let request = digest_hash(c.sha256, "${method}:${target}")
+    let between = if c.auth { "${c.nonce}:00000001:${cnonce}:auth" } else { c.nonce.clone() }
+    let response = digest_hash(c.sha256, "${secret}:${between}:${request}")
+    // Only a server that says UTF-8 is sure to know the form for other letters.
+    let plain = std.text.skip_bytes(username, 0, { b => b < 0x80 }) == username.len()
+    let name = if plain || !c.utf8 { "username=${quoted(username)}" } else {
+        let encoded = ""
+        std.enc.push_percent(mut encoded, username, .Component)
+        "username*=UTF-8''${encoded}"
+    }
+    let out = "Digest ${name}, realm=${quoted(c.realm)}, nonce=${quoted(c.nonce)}, uri=${quoted(target)}, response=\"${response}\""
+    if c.algorithm is .Some(a) { out.push(", algorithm=${a}") }
+    if c.opaque is .Some(o) { out.push(", opaque=${quoted(o)}") }
+    if c.auth { out.push(", qop=auth, nc=00000001, cnonce=\"${cnonce}\"") }
+    .Some(DigestAnswer { header: out, stale: c.stale })
+}
+
+priv fn digest_hash(sha256: bool, text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    if sha256 { std.enc.hex_str(std.crypto.sha256(bytes)) } else { std.enc.hex_str(std.crypto.md5(bytes)) }
+}
+
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// The first question with SHA-256, or else the first with MD5.
+priv fn best_challenge(headers: [Header]) -> Option<Challenge> {
+    let found: Option<Challenge> = .None
+    for h in headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "WWW-Authenticate") { continue }
+        for (scheme, params) in read_challenges(h.value) {
+            if scheme != "digest" { continue }
+            if challenge_of(params) is .Some(c) { if found is .Some(old) && (old.sha256 || !c.sha256) { continue } else { found = .Some(c) } }
+        }
+    }
+    found
+}
+
+priv fn challenge_of(params: [(str, str)]) -> Option<Challenge> {
+    let algorithm = param_of(params, "algorithm")
+    let (sha256, session) = match (algorithm ?? "MD5").upper() {
+        "MD5" => (false, false)
+        "MD5-SESS" => (false, true)
+        "SHA-256" => (true, false)
+        "SHA-256-SESS" => (true, true)
+        _ => return .None
+    }
+    let qop = param_of(params, "qop")
+    let offered = [q.trim().lower() for q in (qop ?? "").split(",")]
+    // Servers from before 1999 have no `qop`. `auth-int` alone isn't supported.
+    if qop.is_some() && !offered.contains("auth") { return .None }
+    let nonce = param_of(params, "nonce")?
+    let c = Challenge {
+        sha256, session, realm: param_of(params, "realm")?, nonce, opaque: param_of(params, "opaque"), algorithm, auth: qop.is_some()
+        utf8: (param_of(params, "charset") ?? "").lower() == "utf-8", stale: (param_of(params, "stale") ?? "").lower() == "true"
+    }
+    if has_control(c.realm) || has_control(c.nonce) || has_control(c.opaque ?? "") { .None } else { .Some(c) }
+}
+
+priv fn param_of(params: [(str, str)], name: str) -> Option<str> {
+    for (n, v) in params { if n == name { return .Some(v.clone()) } }
+    .None
+}
+
+/// Every question in one header, each with its scheme in small letters and its parameters. One header can hold several.
+priv fn read_challenges(text: str) -> Vec<(str, Vec<(str, str)>)> {
+    let out: Vec<(str, Vec<(str, str)>)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        at = std.text.skip_bytes(text, at, { b => b == ' ' || b == '\t' || b == ',' })
+        let end = std.text.skip_bytes(text, at, { b => b != ' ' && b != '\t' && b != ',' && b != '=' && b != '"' })
+        if end == at {
+            // Not something that belongs here.
+            at += 1
+            continue
+        }
+        let word = text[at..end].lower()
+        let next = std.text.skip_bytes(text, end, { b => b == ' ' || b == '\t' })
+        if next >= text.len() || text.byte(next) != '=' {
+            out.push((word, []))
+            at = next
+            continue
+        }
+        let (value, after) = read_param(text, std.text.skip_bytes(text, next + 1, { b => b == ' ' || b == '\t' }))
+        if out.len() > 0 { out[out.len() - 1].1.push((word, value)) }
+        at = after
+    }
+    out
+}
+
+/// A value, with or without quotes, that starts at `from`, and where it ends.
+priv fn read_param(text: str, from: u64) -> (str, u64) {
+    if from >= text.len() || text.byte(from) != '"' {
+        let end = std.text.skip_bytes(text, from, { b => b != ',' && b != ' ' && b != '\t' })
+        return (text[from..end].clone(), end)
+    }
+    let out: Vec<u8> = []
+    let at = from + 1
+    while at < text.len() && text.byte(at) != '"' {
+        if text.byte(at) == '\\' && at + 1 < text.len() { at += 1 }
+        out.push(text.byte(at))
+        at += 1
+    }
+    (std.text.from_utf8_lossy(out), std.num.min(at + 1, text.len()))
+}

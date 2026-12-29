@@ -76,6 +76,8 @@ pub struct State {
     pub runner: Option<RunScreen> = .None,
     pub runner_shown: bool = false,
     pub assistant: AssistantPanel = AssistantPanel {},
+    /// The token of the open tab's request.
+    pub login: LoginPanel = LoginPanel {},
     /// Whether the user chose to quit without saving.
     pub quitting: bool = false,
     /// Whether to quit as soon as every save has finished.
@@ -144,7 +146,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
                     v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
                         request_line(tab, s.look, mut v)
-                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v, s.choice_of(tab)) }
+                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v, s.choice_of(tab), s.login) }
                     }
                     divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
                     response_area(tab, s, tallest + RESPONSE_MIN - request_height, mut v)
@@ -386,6 +388,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
                 s.choose(tab, .NotAsked)
                 look_again(mut s, mut cmds)
             }
+            .Login(m) => {
+                s.login.to_do.push(m)
+                look_again(mut s, mut cmds)
+            }
             other => s.tabs.edit(move other)
         }
         .Send => if s.shows_tabs() { send(mut s, mut cmds) }
@@ -499,7 +505,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.s
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.quiet_jobs > 0
-    if s.looking || !(soon || s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy()) { return }
+    if s.looking || !(soon || s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy() || s.login.is_busy()) { return }
     s.now = std.sys.Clock.now()
     s.looking = true
     cmds.after(if soon { LOOK_EVERY } else { SOCKET_LOOK_EVERY }, .Look)

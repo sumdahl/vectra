@@ -37,6 +37,8 @@ pub struct RunStep {
     pub scripts_skipped: bool = false,
     /// Whether it wasn't sent because it has a file that the user didn't allow.
     pub files_refused: bool = false,
+    /// See `Response.tokens`.
+    pub tokens: Vec<str> = [],
 }
 
 @derive(std.Eq)
@@ -229,12 +231,14 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
         let target = url_target(plain.request.url)
         if target.contains("{{") { fail .NotAllowed { message: "the host of this request needs a variable from an environment" } }
         if target != url_target(prepared.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }
+        if changes_login(plain.request, prepared.request) { fail .NotAllowed { message: LOGIN_CHANGED.clone() } }
     }
     let sent = prepared.request.clone()
     let .Sent { response, notes } = send_prepared(prepared.request.clone(), r.step.notes.clone(), policy, cancel)? else { return }
     r.step.notes = notes.clone()
     let t = response.timings
     r.step.status = .Some(response.status)
+    r.step.tokens = response.tokens.clone()
     r.step.time_ms = (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
     r.step.size = response.body.len()
     r.response = .Some(response.clone())

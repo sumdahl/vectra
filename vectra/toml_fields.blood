@@ -148,10 +148,32 @@ fn Fields.take_auth(mut f: Fields) -> Auth fails { CollectionError } {
             };
             .ApiKey { name, value, place }
         }
+        "digest" => .Digest { username: t.take_text("username")? ?? "", password: t.take_text("password")? ?? "" }
+        "oauth2" => .OAuth2 { settings: take_oauth(mut t)? }
         _ => fail t.invalid("auth.type")
     }
     t.finish()?
     auth
+}
+
+priv fn take_oauth(mut t: Fields) -> OAuthSettings fails { CollectionError } {
+    let grant: OAuthGrant = match t.take_text("grant")? ?? "" {
+        "client-credentials" => .ClientCredentials
+        "password" => .Password
+        "authorization-code" => .AuthorizationCode
+        _ => fail t.invalid("auth.grant")
+    }
+    let client_secret_in: ClientSecretPlace = match t.take_text("client_secret_in")? ?? "header" {
+        "header" => .Header
+        "body" => .Body
+        _ => fail t.invalid("auth.client_secret_in")
+    }
+    OAuthSettings {
+        grant, client_secret_in, token_url: t.take_text("token_url")? ?? "", client_id: t.take_text("client_id")? ?? ""
+        client_secret: t.take_text("client_secret")? ?? "", scope: t.take_text("scope")? ?? "", audience: t.take_text("audience")? ?? ""
+        username: t.take_text("username")? ?? "", password: t.take_text("password")? ?? ""
+        auth_url: t.take_text("auth_url")? ?? "", redirect_uri: t.take_text("redirect_uri")? ?? ""
+    }
 }
 
 fn Fields.take_scripts(mut f: Fields) -> Scripts fails { CollectionError } {
@@ -244,6 +266,25 @@ priv fn write_auth(mut out: str, auth: Auth) {
             write_field(mut out, "name", name)
             write_field(mut out, "value", value)
             write_field(mut out, "place", match place { .Header => "header", .Query => "query" })
+        }
+        .Digest { username, password } => {
+            write_field(mut out, "type", "digest")
+            write_field(mut out, "username", username)
+            write_optional_field(mut out, "password", password)
+        }
+        .OAuth2 { settings: s } => {
+            write_field(mut out, "type", "oauth2")
+            write_field(mut out, "grant", match s.grant { .ClientCredentials => "client-credentials", .Password => "password", .AuthorizationCode => "authorization-code" })
+            write_optional_field(mut out, "auth_url", s.auth_url)
+            write_optional_field(mut out, "token_url", s.token_url)
+            write_optional_field(mut out, "redirect_uri", s.redirect_uri)
+            write_optional_field(mut out, "client_id", s.client_id)
+            write_optional_field(mut out, "client_secret", s.client_secret)
+            if s.client_secret_in is .Body { write_field(mut out, "client_secret_in", "body") }
+            write_optional_field(mut out, "username", s.username)
+            write_optional_field(mut out, "password", s.password)
+            write_optional_field(mut out, "scope", s.scope)
+            write_optional_field(mut out, "audience", s.audience)
         }
     }
 }

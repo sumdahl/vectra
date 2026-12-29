@@ -75,7 +75,37 @@ pub enum Auth {
     Basic { username: str, password: str },
     Bearer { token: str },
     ApiKey { name: str, value: str, place: ApiKeyPlace },
+    /// The server asks for proof of the password, and never gets the password itself.
+    Digest { username: str, password: str },
+    OAuth2 { settings: OAuthSettings },
 }
+
+/// How to get a token from an authorization server (RFC 6749).
+@derive(std.Eq)
+pub struct OAuthSettings {
+    pub grant: OAuthGrant = .ClientCredentials,
+    pub token_url: str = "",
+    pub client_id: str = "",
+    /// Empty for a client that has none.
+    pub client_secret: str = "",
+    pub client_secret_in: ClientSecretPlace = .Header,
+    pub scope: str = "",
+    /// Which API the token is for. Only some servers want it.
+    pub audience: str = "",
+    /// Only for `Password`.
+    pub username: str = "",
+    pub password: str = "",
+    /// Only for `AuthorizationCode`: the page where the user logs in, and where its answer goes. That has to be on this computer. When it
+    /// is empty, Vectra picks a free port.
+    pub auth_url: str = "",
+    pub redirect_uri: str = "",
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum OAuthGrant { ClientCredentials, Password, AuthorizationCode }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ClientSecretPlace { Header, Body }
 
 @derive(Copy, std.Eq, std.Show)
 pub enum ApiKeyPlace { Header, Query }
@@ -122,6 +152,7 @@ pub fn SavedRequest.of(request: Request) -> SavedRequest {
         method: request.method.clone(), url, params
         headers: [Row { name: h.name.clone(), value: h.value.clone() } for h in request.headers]
     }
+    if request.login is .Digest { username, password } { saved.auth = .Digest { username: username.clone(), password: password.clone() } }
     // A setting with its usual value isn't written, so that the file stays short.
     if !request.follow_redirects { saved.settings.follow_redirects = .Some(false) }
     if !request.verify_tls { saved.settings.verify_tls = .Some(false) }

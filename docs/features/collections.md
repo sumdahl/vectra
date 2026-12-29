@@ -34,7 +34,7 @@ There is nothing to see yet. Run `blood test vectra/collection_files_tests.blood
 - A field that Vectra doesn't know is an error, so that saving never loses it. An older Vectra can't open files with newer fields.
 - Comments in a file are lost when it is saved.
 - The value of a secret variable is returned apart from the files, by folder path and name. Renaming the folder by hand loses it.
-- A password or token typed straight into the auth fields is saved in the file. The window must warn about that.
+- A password or token typed straight into the auth fields is saved in the file, except for [OAuth 2.0 and digest](oauth.md). The window must warn about that.
 - Whether a script is trusted isn't saved. [Storage](storage.md) says where it belongs.
 
 ## Where it lives

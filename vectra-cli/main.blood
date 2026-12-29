@@ -176,7 +176,7 @@ pub enum Args {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
-        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.Secrets.Files, vectra.Collections.Files } {
+        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.oauth.Tokens.InMemory, vectra.Secrets.Files, vectra.Collections.Files } { provide { vectra.oauth.Transport.SignedIn } {
             let args = try { cli.parse<Args>(std.os.args())? } catch {
                 cli.Usage { kind, message, .. } => {
                     if kind is .Error { .. } {
@@ -248,6 +248,6 @@ pub fn main() -> u8 {
                     show(vectra.Command.ToCurl { request: text, variables }, vectra.SendPolicy {}, json, false)
                 }
             }
-        }
+        } }
     }
 }
