@@ -66,7 +66,7 @@ Not checked: the steps above by hand, using it with only the keyboard, a screen 
 ## Known problems
 
 - The raw body has the limits of the [code editor](code-editor.md), such as `{{variables}}` outside quotes being shown as a mistake.
-- Files, scripts, path variables, HTTP version and cookies can't be edited yet. What a saved request has is kept.
+- Files, path variables, HTTP version and cookies can't be edited yet. What a saved request has is kept.
 - A credential typed in the Headers table under a name other than `Authorization` or `Cookie` is sent on when a redirect goes to another host. The API key type is safe.
 - A field shows one line. A text with line breaks is kept while it isn't edited, and becomes one line once it is. Raw bodies don't
   have this limit.

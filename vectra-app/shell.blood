@@ -56,6 +56,8 @@ pub struct State {
     pub quitting: bool = false,
     /// Whether to quit as soon as every save has finished.
     pub closing: bool = false,
+    /// Whether to send the active tab now, because the user decided about its scripts.
+    pub send_now: bool = false,
     /// The user's home folder.
     pub home: str = "",
     pub sidebar: bool = true,
@@ -107,7 +109,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
                     v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
                         request_line(tab, s.look, mut v)
-                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v) }
+                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v, s.choice_of(tab)) }
                     }
                     divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
                     response_area(tab, s, tallest + RESPONSE_MIN - request_height, mut v)
@@ -219,7 +221,15 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
                 }
             }
             .Done { response } => show_response(tab, response, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
-            .Failed { problem } => ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), s.look.theme)
+            .Failed { problem } => {
+                ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), s.look.theme)
+                // What its scripts did can explain it.
+                if !tab.response.report.text.is_empty() {
+                    v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v =>
+                        vectra_app.viewer.draw(tab.response.tests, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, mut v)
+                    }
+                }
+            }
             .Cancelled { after } => note(s.look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
         }
     }
@@ -269,6 +279,10 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             if s.quitting { cmds.quit() }
             s.tabs.stop_closed()
             if !asked && s.library.dialog.is_some() { cmds.focus(dialog_field()) }
+            if s.send_now {
+                s.send_now = false
+                send(mut s, mut cmds)
+            }
             look_again(mut s, mut cmds)
         }
         .Save => {
@@ -296,6 +310,15 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
                 s.tabs.fetch_schema(variables, inherited)
                 look_again(mut s, mut cmds)
             }
+            .ReviewScripts => {
+                ask_trust(mut s, false)
+                cmds.focus(dialog_cancel())
+            }
+            .StopTrusting => {
+                let tab = s.tabs.current().id
+                s.choose(tab, .NotAsked)
+                look_again(mut s, mut cmds)
+            }
             other => s.tabs.edit(move other)
         }
         .Send => if s.library.settings.is_none() { send(mut s, mut cmds) }
@@ -304,6 +327,8 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
         .Look => {
             s.looking = false
             s.tabs.collect()
+            let changes = std.mem.replace(mut s.tabs.changes, [])
+            s.library.keep(changes)
             collect_library(mut s)
             if s.closing && !s.library.is_waiting() {
                 request_quit(mut s)
@@ -332,9 +357,23 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
 }
 
 priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
-    let already = s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.is_alive()
-    let (variables, inherited) = s.library.context(s.tabs.current().node)
-    s.tabs.send(variables, inherited)
+    let already = !s.tabs.current().can_send()
+    let (around, variables) = s.library.around(s.tabs.current().node)
+    variables.collection = around.variables.clone()
+    let scripts: ScriptUse = .Nothing
+    if !already && !s.tabs.current().is_for_socket(variables) && (!s.tabs.current().request.saved_scripts().is_empty() || around.scripts.any({ x => !x.is_empty() })) {
+        match s.choice_of(s.tabs.current()) {
+            .Trusted => scripts = .Run { around: around.clone(), sent_with: s.library.sent_with(s.tabs.current().node) }
+            .Without => scripts = .Refused
+            .NotAsked => {
+                ask_trust(mut s, true)
+                // Enter must not allow scripts by accident.
+                cmds.focus(dialog_cancel())
+                return
+            }
+        }
+    }
+    s.tabs.send(variables, around.auth, scripts)
     if !already && (s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
         s.history.add(s.tabs.current().request.method.value, std.text.trim(s.tabs.current().request.url.value))
     }

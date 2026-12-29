@@ -123,6 +123,7 @@ fn save_settings(mut s: State) needs { Keeper } {
         .Folder { id } => {
             let change = NodeChange.Settings { variables: settings.saved_variables(), auth: settings.saved_auth() }
             s.library.change(id, change)
+            if s.library.collection_of(.Some(id)) is .Some(collection) { s.library.forget_changes(.Collection { id: collection }) }
         }
         .Environment { index } => {
             let environment = settings.environment()

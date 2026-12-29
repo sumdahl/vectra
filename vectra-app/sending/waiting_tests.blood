@@ -10,7 +10,7 @@ priv fn explains_wait(mut d: Driver) -> bool needs { Sender, Keeper, vectra_app.
 }
 
 test "a send says that it waits until a worker starts it" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.delay(std.time.seconds(20))
         let d = open_driver()
         send_to(mut d, "http://a.test/")

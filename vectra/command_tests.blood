@@ -23,7 +23,7 @@ test "a URL, a cURL command and a request file are all sent, with variables" {
             assert run(send(text), policy)? is .Sent { response, .. } && response.status == 204
         }
         assert [r.url.clone() for r in TransportControl.sent()] == ["http://a.test/x", "http://a.test/x", "http://a.test/x"]
-        assert (try run(send("http://{{nobody}}/"), policy)).err() is .Some(.BadInput { .. })
+        assert (try run(send("http://{{nobody}}/"), policy)).err() is .Some(.Incomplete { .. })
         assert (try run(send("curl http://a.test -d @/etc/passwd"), policy)).err() is .Some(.BadInput { .. })
     }
 }
@@ -74,7 +74,7 @@ test "to-curl keeps the settings, and fills in variables" {
         assert text == "curl http://a.test/x \\\n  --location \\\n  --insecure \\\n  --max-time 1.5"
         assert notes.is_empty()
         let missing = (try run(.ToCurl { request: file, variables: [] }, SendPolicy {})).err()
-        assert missing is .Some(.BadInput { message }) && message.contains("host")
+        assert missing is .Some(e) && e is .Incomplete { .. } && e.message().contains("host")
 
         let key = "url = \"http://a.test/\"\n[auth]\ntype = \"api-key\"\nname = \"X-Key\"\nvalue = \"s3cret\"\n"
         let .Text { notes: warned, .. } = run(.ToCurl { request: key, variables: [] }, SendPolicy {})? else { assert false; return }

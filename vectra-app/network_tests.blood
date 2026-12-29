@@ -12,7 +12,7 @@ priv fn test_server() -> str needs { std.sys.Env } fails { std.json.Bad } {
 test "a URL typed in the window is sent, and the answer is shown" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 defer { SendWorkers.stop(); worker.join_ok() }
@@ -32,7 +32,7 @@ test "a URL typed in the window is sent, and the answer is shown" {
 test "closing the window during stalled sends takes less than a second" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             let started = scope {
                 let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
                 for _ in 0..WORKERS * 2 { assert Sender.start(vectra.Request { url: "${http}/vectra/stall/headers" }).is_some() }
@@ -53,7 +53,7 @@ test "closing the window during stalled sends takes less than a second" {
 test "each kind of request arrives at the server as it was edited" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -108,7 +108,7 @@ test "time from Send to the result in the window" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
         let runs = std.num.parse_u64(std.sys.Env.var("VECTRA_RUNS") ?? "10")?
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 defer { SendWorkers.stop(); worker.join_ok() }
@@ -136,7 +136,7 @@ test "time from Send to the result in the window" {
 test "an image, cookies and a compressed body from a real server are shown" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -161,7 +161,7 @@ test "an image, cookies and a compressed body from a real server are shown" {
 test "a GraphQL API gives its schema, a query made from it is answered, and errors are counted" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let http = test_server()?
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -202,6 +202,30 @@ test "a GraphQL API gives its schema, a query made from it is answered, and erro
                 tell(mut d, .Editor(.GraphQl(.Fetch)))
                 settle_response(mut d)
                 assert d.state.tabs.current().request.body.graphql.schema is .Some(schema) && schema.types.len() > 5000
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "scripts change what is sent, and check the answer of a real server" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let scripts = vectra.Scripts {
+                    pre_request: "pm.globals.set('id', '7'); pm.request.headers.add({ key: 'X-Script', value: 'hello {{id}}' })"
+                    post_response: "pm.test('echoed', () => pm.expect(pm.response.text()).to.include('hello 7')); pm.test('teapot', () => pm.response.to.have.status(418))"
+                }
+                open_and_send(mut d, vectra.SavedRequest { method: "POST", url: "${http}/anything?q={{id}}", scripts })
+                let tab = d.state.tabs.current()
+                assert tab.exchange is .Done { response } && response.status == 200
+                assert tab.response.report.label == "Test Results (1/2)" && tab.response.report.text.contains("FAIL  teapot") && tab.response.report.text.contains("PASS  echoed")
+                assert d.state.library.context(.None).0.find("id") is .Some(found) && found.variable.value == "7"
             }
         } }
     }

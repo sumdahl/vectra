@@ -54,7 +54,7 @@ test "an agent's variables can't change where a saved request goes" {
 
 test "a request that an agent writes gets no saved values" {
     provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
-        assert (try run(send("http://a.test/{{token}}"), SendPolicy { allowed: true })).err() is .Some(.BadInput { .. })
+        assert (try run(send("http://a.test/{{token}}"), SendPolicy { allowed: true })).err() is .Some(.Incomplete { .. })
     }
 }
 
@@ -64,7 +64,7 @@ test "wrong names are explained, and the rules for sending still count" {
         assert (try run(saved_send("Shop/Nothing", []), allowed)).err() is .Some(.BadInput { message }) && message.contains("no saved request")
         assert (try run(saved_send("Shop/Users/Twice", []), allowed)).err() is .Some(.BadInput { message }) && message.contains("2 saved")
         assert (try run(saved_send("Shop/Users/Add", [], .Some("Nope")), allowed)).err() is .Some(.BadInput { message }) && message.contains("no environment")
-        assert (try run(saved_send("Shop/Users/Add", []), allowed)).err() is .Some(.BadInput { message }) && !message.contains("hunter2")
+        assert (try run(saved_send("Shop/Users/Add", []), allowed)).err() is .Some(.Incomplete { problem }) && !"${problem}".contains("hunter2")
         let id = [Variable { name: "id", value: "7" }]
         assert (try run(saved_send("Shop/Users/Add", id), SendPolicy {})).err() is .Some(.NotAllowed { .. })
         assert (try run(saved_send("Shop/Users/Add", id), SendPolicy { allowed: true, hosts: ["b.test"] })).err() is .Some(.NotAllowed { .. })

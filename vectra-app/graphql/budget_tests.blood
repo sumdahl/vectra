@@ -28,7 +28,7 @@ priv fn time_input(name: str, mut state: State, mut scene: ui.Scene<Msg>, mut sh
 
 @tag("budget")
 test "time to type a query with 5,000 types" {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         defer SendWorkers.stop()
         let state = State {}
         // About 100 KB, which is much longer than a query that people write.

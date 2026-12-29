@@ -20,7 +20,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Postman import](postman-import.md) | #16 | Not yet |
 | [Command line and AI agents](cli.md) | #31, #44, #51 | Not yet |
 | [Response viewer](viewer.md) | #7 | Not yet |
-| [Scripts](scripts.md) | #49 | Not yet |
+| [Scripts](scripts.md) | #49, #64 | Not yet |
 | [Response details](response.md) | #23 | Not yet |
 | [GraphQL](graphql.md) | #48 | Not yet |
 | [WebSocket](websocket.md) | #43 | Not yet |

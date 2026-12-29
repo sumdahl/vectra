@@ -4,9 +4,9 @@ namespace vectra_app
 const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 @derive(Copy, Eq, Show)
-pub enum Section { Params, Authorization, Headers, Body, Settings }
+pub enum Section { Params, Authorization, Headers, Body, Scripts, Settings }
 
-const SECTIONS: [Section; 5] = [.Params, .Authorization, .Headers, .Body, .Settings]
+const SECTIONS: [Section; 6] = [.Params, .Authorization, .Headers, .Body, .Scripts, .Settings]
 
 /// `Kept` is a body that can't be edited here yet. It is sent and saved as it was.
 @derive(Copy, Eq, Show)
@@ -42,6 +42,13 @@ pub struct BodyEditor {
     pub graphql: GraphQlEditor = GraphQlEditor {},
 }
 
+/// `phase` is the script that is shown.
+pub struct ScriptsEditor {
+    pub phase: vectra.ScriptPhase = .PreRequest,
+    pub pre_request: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
+    pub post_response: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
+}
+
 pub struct RequestEditor {
     /// What the editor was opened with. It keeps the parts that can't be edited here yet.
     priv from: vectra.SavedRequest = vectra.SavedRequest {},
@@ -58,6 +65,7 @@ pub struct RequestEditor {
     pub headers: Table = Table.new(),
     pub auth: AuthEditor = AuthEditor {},
     pub body: BodyEditor = BodyEditor {},
+    pub scripts: ScriptsEditor = ScriptsEditor {},
     pub timeout: ui.TextField = ui.TextField {},
     pub follow_redirects: bool = true,
     pub verify_tls: bool = true,
@@ -83,6 +91,12 @@ pub enum EditorMsg {
     BodyFields(TableMsg),
     BodyForm(TableMsg),
     GraphQl(GraphQlMsg),
+    ShowScript(vectra.ScriptPhase),
+    /// For the script that is shown.
+    ScriptText(vectra_app.code_editor.Msg),
+    /// Asks whether the scripts may run. The window handles it, and the next one.
+    ReviewScripts,
+    StopTrusting,
     Timeout(ui.FieldChange),
     ToggleRedirects,
     ToggleVerify,
@@ -103,6 +117,8 @@ pub fn RequestEditor.open(saved: vectra.SavedRequest) -> RequestEditor {
     for row in saved.headers { add_row(mut e.headers, row) }
     open_auth(mut e.auth, saved.auth)
     open_body(mut e.body, saved.body)
+    e.scripts.pre_request = vectra_app.code_editor.CodeEditor.new(saved.scripts.pre_request, false)
+    e.scripts.post_response = vectra_app.code_editor.CodeEditor.new(saved.scripts.post_response, false)
     if saved.settings.timeout is .Some(ms) { e.timeout.set("${ms.to_u64()}") }
     e.follow_redirects = saved.settings.follow_redirects ?? true
     e.verify_tls = saved.settings.verify_tls ?? true
@@ -167,7 +183,7 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
 /// Becomes the request of a cURL command. The name, description and scripts stay.
 fn RequestEditor.take_curl(mut e: RequestEditor, import: vectra.CurlImport) {
     e = RequestEditor.open(vectra.SavedRequest {
-        name: e.from.name.clone(), description: e.from.description.clone(), scripts: e.from.scripts.clone()
+        name: e.from.name.clone(), description: e.from.description.clone(), scripts: e.saved_scripts()
         ..vectra.SavedRequest.of(import.request)
     })
 }
@@ -179,10 +195,15 @@ pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
     saved.headers = rows_of(e.headers)
     saved.auth = saved_auth(e.auth, e.from.auth)
     if !(e.body.kind is .Kept) { saved.body = saved_body(e.body) }
+    saved.scripts = e.saved_scripts()
     saved.settings.timeout = e.timeout_ms()
     saved.settings.follow_redirects = kept_switch(e.follow_redirects, e.from.settings.follow_redirects)
     saved.settings.verify_tls = kept_switch(e.verify_tls, e.from.settings.verify_tls)
     saved
+}
+
+pub fn RequestEditor.saved_scripts(e: RequestEditor) -> vectra.Scripts {
+    vectra.Scripts { pre_request: e.scripts.pre_request.text(), post_response: e.scripts.post_response.text(), trust: e.from.scripts.trust }
 }
 
 /// A switch that is on by default. A saved `true` stays `true`.
@@ -258,7 +279,7 @@ pub fn RequestEditor.timeout_ms(e: RequestEditor) -> Option<vectra.TimeoutMs> {
 /// Applies one edit. Returns whether the request changed, not only what is shown.
 pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
     match move msg {
-        .Submit => false
+        .Submit | .ReviewScripts | .StopTrusting => false
         .OpenMethods => {
             e.methods_open = !e.methods_open
             false
@@ -322,6 +343,14 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         .BodyFields(m) => e.body.fields.apply(move m)
         .BodyForm(m) => e.body.form.apply(move m)
         .GraphQl(m) => e.body.graphql.apply(move m)
+        .ShowScript(phase) => {
+            e.scripts.phase = phase
+            false
+        }
+        .ScriptText(m) => match e.scripts.phase {
+            .PreRequest => vectra_app.code_editor.update(mut e.scripts.pre_request, move m)
+            .PostResponse => vectra_app.code_editor.update(mut e.scripts.post_response, move m)
+        }
         .Timeout(change) => edit_field(mut e.timeout, change)
         .ToggleRedirects => {
             e.follow_redirects = !e.follow_redirects
