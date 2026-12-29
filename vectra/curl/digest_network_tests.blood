@@ -1,0 +1,56 @@
+namespace vectra.curl
+
+priv fn digest(url: str, password: str = "p:w") -> vectra.Request { vectra.Request { url: url.clone(), login: .Digest { username: "u", password: password.clone() } } }
+
+/// Every login and body that came to this name.
+priv fn seen(http: str, name: str) -> str needs { vectra.Transport } fails { vectra.SendError } { std.text.from_utf8_lossy(send(vectra.Request { url: "${http}/vectra/seen/${name}/all" })?.body) }
+
+@tag("network")
+test "digest logs in with MD5 and SHA-256, and a wrong password is a 401" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            for algorithm in ["MD5", "SHA-256"] {
+                for base in [at.http.clone(), at.https.clone()] {
+                    assert send(digest("${base}/digest-auth/auth/u/p:w/${algorithm}?a=1&b=%20"))?.status == 200
+                    assert send(digest("${base}/digest-auth/auth/u/p:w/${algorithm}", "wrong"))?.status == 401
+                }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "digest never sends the password, sends the body again, and answers no other site" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            // The server refuses every login. It also offers Basic, which would give the password away.
+            let post = digest("${at.http}/vectra/seen/digest-kept")
+            post.method = "POST"
+            post.body = b"hello".to_vec()
+            assert send(post)?.status == 401
+            let kept = seen(at.http, "digest-kept")?
+            assert kept.split("\"body\":\"hello\"").len() == 3 && kept.split("Digest username").len() == 2
+            assert !kept.contains("Basic") && !kept.contains("p:w") && !kept.contains(std.enc.base64_str(b"u:p:w", .Standard))
+
+            // It logs in at the first site, and is sent on to another one, which asks too.
+            let other = at.http.replace("127.0.0.1", "localhost")
+            assert send(vectra.Request { follow_redirects: true, ..digest("${at.http}/vectra/seen/digest-first?to=${other}/vectra/seen/digest-away") })?.status == 401
+            assert seen(at.http, "digest-away")? == "[{\"authorization\":\"\",\"body\":\"\"}]\n"
+            // On the same site it logs in again.
+            assert send(vectra.Request { follow_redirects: true, ..digest("${at.http}/redirect-to?url=/digest-auth/auth/u/p:w/MD5") })?.status == 200
+        } }
+    }
+}
+
+@tag("network")
+test "a login that this layer can't do is refused before anything is sent" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let login: vectra.Login = .OAuth { settings: vectra.OAuthSettings { token_url: "x", client_id: "x" } }
+            assert (try send(vectra.Request { url: "${at.http}/get", login })) is .Err(.LoginFailed { .. })
+        } }
+    }
+}

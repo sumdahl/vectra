@@ -1,0 +1,57 @@
+namespace vectra_app
+
+/// The list of environments in the sidebar.
+fn draw_environments(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
+    if !l.is_open() {
+        draw_collections(l, .None, look, mut v)
+        return
+    }
+    let quiet = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    v.row("actions", ui.Box { gap: SPACING_1 }) { mut v =>
+        ui.kit.button(mut v, "new", "New", quiet, look.theme, .OpenSettings(.Environment { index: .None }))
+        ui.kit.button(mut v, "import", "Import", quiet, look.theme, .Ask(.Import))
+    }
+    row(mut v, "globals", "Globals", if l.settings is .Some(s) && s.target is .Globals { .Selected } else { .Normal }, look.theme, .OpenSettings(.Globals))
+    if l.environments.is_empty() { side_note("No environments yet. Each one is a set of variables, such as the address and token of a test server.", look, mut v) }
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..l.environments.len() {
+            let shown = l.settings is .Some(s) && s.target is .Environment { index } && index == .Some(i)
+            row(mut v, "environment${i}", l.environments[i].environment.name, if shown { .Selected } else { .Normal }, look.theme, .OpenSettings(.Environment { index: .Some(i) }))
+        }
+    }
+}
+
+/// The screen, in place of the tabs.
+fn draw_variables(l: Library, s: Settings, look: Look, mut v: ui.View<LibraryMsg>) {
+    v.key(.Escape, ui.Mods {}, .CloseSettings)
+    let p = Palette.of(look.theme)
+    let words = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    v.col("settings", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        v.row("head", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            v.row("title", ui.Box { w: .Fill }) { mut v =>
+                if s.target is .Environment { .. } {
+                    text_input(mut v, "name", "Name", s.name, look.theme, |move change| .Settings(.Name(move change)))
+                } else {
+                    ui.kit.section_heading(mut v, "name", s.name.value, look.theme)
+                }
+            }
+            if s.target is .Environment { index: .Some(index) } {
+                ui.kit.button(mut v, "delete", "Delete", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Ask(.DeleteEnvironment { index }))
+            }
+            ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary, disabled: !s.edited }, look.theme, .SaveSettings)
+            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .CloseSettings)
+        }
+        v.scroll("parts", ui.Box { h: .Fill }) { mut v =>
+            v.col("all", ui.Box { gap: SPACING_3 }) { mut v =>
+                if s.target is .Folder { .. } {
+                    ui.kit.section_heading(mut v, "auth_heading", "Authorization, for requests that inherit it", look.theme)
+                    v.text_box("auth_help", "What you type here goes into a file that Git sees. For a password or token, add a secret variable below and write {{its name}} here. Only client secrets, and the passwords of digest and OAuth 2.0, go to a private file.", .Fill, .Hug, words)
+                    v.scope("auth", |move m| .Settings(.Auth(move m))) { mut v => draw_auth(s.auth.auth, look, mut v) }
+                }
+                ui.kit.section_heading(mut v, "variables_heading", "Variables", look.theme)
+                v.text_box("help", "${if s.target is .Globals { "Every request in this workspace has these. A variable of the same name in the environment, a collection or a folder counts instead. " } else { "" }}Use one as {{name}}. A secret value stays in a private file that Git ignores.", .Fill, .Hug, words)
+                v.scope("variables", |move m| .Settings(.Variables(move m))) { mut v => draw_table(s.variables, "Variable", look, mut v) }
+            }
+        }
+    }
+}

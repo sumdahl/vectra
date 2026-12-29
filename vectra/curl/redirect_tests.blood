@@ -1,0 +1,138 @@
+namespace vectra.curl
+
+priv fn names(request: vectra.Request) -> Vec<str> { [h.name.clone() for h in request.headers] }
+
+priv fn posted(url: str) -> vectra.Request {
+    let headers = [vectra.Header { name: name.clone(), value: "1" } for name in ["authorization", "Cookie", "X-Key", "X-Other", "Content-Type"]]
+    vectra.Request { method: "POST", url: url.clone(), headers, body: b"hi".to_vec(), credentials: ["x-key"], follow_redirects: true }
+}
+
+test "credentials stay on the same scheme, host and port, and nowhere else" {
+    let from = posted("https://a.test/start")
+    for same in ["https://a.test/next", "https://A.test:443/next", "https://user@a.test"] {
+        assert names(redirected(from, 307, same)).len() == 5
+    }
+    for other in ["https://b.test/", "http://a.test/", "https://a.test:8443/", "https://a.test.b.test/", "https://a.test@b.test/"] {
+        assert names(redirected(from, 307, other)) == ["X-Other", "Content-Type"]
+    }
+    assert origin_of("http://[::1]/x") == "http://[::1]:80"
+}
+
+test "the method and body change as browsers change them" {
+    let from = posted("https://a.test/start")
+    for (status, method) in [(301u16, "GET"), (302u16, "GET"), (303u16, "GET"), (307u16, "POST"), (308u16, "POST")] {
+        let next = redirected(from, status, "https://a.test/next")
+        assert next.method == method
+        assert next.body.is_empty() == (method == "GET")
+        assert names(next).contains("Content-Type") == (method == "POST")
+    }
+    from.method = "PUT"
+    assert redirected(from, 302, "https://a.test/").method == "PUT"
+    assert redirected(from, 303, "https://a.test/").method == "GET"
+    from.method = "HEAD"
+    assert redirected(from, 303, "https://a.test/").method == "HEAD"
+}
+
+@tag("network")
+test "a redirect is followed only when asked, and drops credentials for another host" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let away = "${at.http}/headers"
+            let request = vectra.Request {
+                url: "${at.https}/redirect-to?url=$away"
+                headers: [
+                    vectra.Header { name: "Authorization", value: "Bearer s3cret" },
+                    vectra.Header { name: "X-Key", value: "k3y" },
+                    vectra.Header { name: "X-Other", value: "kept" },
+                ]
+                credentials: ["X-Key"]
+            }
+            assert send(request)?.status == 302
+            request.follow_redirects = true
+            let other = send(request)?
+            let echo = std.text.from_utf8_lossy(other.body)
+            assert other.status == 200 && echo.contains("kept")
+            assert !echo.contains("s3cret") && !echo.contains("k3y")
+
+            request.url = "${at.https}/relative-redirect/2"
+            assert std.text.from_utf8_lossy(send(request)?.body).contains("s3cret")
+
+            request.url = "${at.http}/redirect/11"
+            assert (try send(request)).err() is .Some(.Other { message }) && message.contains("more than 10")
+            request.url = "${at.http}/redirect-to?url=file:///etc/passwd"
+            assert (try send(request)).is_err()
+        } }
+    }
+}
+
+@tag("network")
+test "a bad certificate is accepted only when verification is off" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            for url in [at.expired, at.untrusted, at.wrong_host] {
+                assert (try send(vectra.Request { url: "${url}/get" })).err() is .Some(.CertificateRejected { .. })
+                assert send(vectra.Request { url: "${url}/get", verify_tls: false })?.status == 200
+            }
+        } }
+    }
+}
+
+test "a URL without a scheme isn't mistaken for the one in its query" {
+    assert origin_of("a.test/login?next=http://evil.test/") == "http://a.test:80"
+    assert origin_of("a.test?next=https://evil.test/") == "http://a.test:80"
+    assert origin_of("HTTPS://a.test/#http://evil.test") == "https://a.test:443"
+    let request = vectra.Request { url: "a.test/login?next=http://evil.test/", headers: [vectra.Header { name: "Authorization", value: "Bearer s3cret" }] }
+    assert redirected(request, 302, "http://evil.test/").headers.is_empty()
+    assert redirected(request, 302, "http://a.test/home").headers.len() == 1
+}
+
+test "a header name that libcurl could read differently is refused" {
+    for name in [" Host", "Host ", "Content-Length\t", "Content-Length;", "Host;", "A:B", "", "Caf\u{e9}"] {
+        let request = vectra.Request { url: "http://a.test/", headers: [vectra.Header { name: name.clone(), value: "x" }] }
+        assert (try check(request)).is_err()
+    }
+}
+
+test "a Host header stays on the host that it was written for" {
+    let request = vectra.Request { url: "http://a.test/", headers: [vectra.Header { name: "hOST", value: "shop.test" }, vectra.Header { name: "X", value: "1" }] }
+    assert names(redirected(request, 302, "http://a.test/next")) == ["hOST", "X"]
+    assert names(redirected(request, 302, "http://b.test/")) == ["X"]
+}
+
+@tag("network")
+test "cookies are kept, also from an answer that redirects, and go to their own site only" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.InMemory(public_suffixes()), Transport.Curl(at.ca.clone()) } {
+            // This answer sets a cookie and redirects to a page that shows the cookies it got.
+            let login = vectra.Request { url: "${at.https}/cookies/set?session=s3cret", follow_redirects: true }
+            assert std.text.from_utf8_lossy(send(login)?.body).contains("s3cret")
+            let shown = vectra.Request { url: "${at.https}/cookies" }
+            assert std.text.from_utf8_lossy(send(shown)?.body).contains("s3cret")
+
+            // Another host, directly and after a redirect. The test server has both names.
+            let away = at.https.replace("127.0.0.1", "localhost")
+            assert away != at.https
+            for url in ["${away}/cookies", "${at.https}/redirect-to?url=${away}/cookies"] {
+                let other = send(vectra.Request { url: url.clone(), follow_redirects: true, verify_tls: false })?
+                assert other.status == 200 && !std.text.from_utf8_lossy(other.body).contains("s3cret")
+            }
+
+            // The user's own header is sent instead, and the setting turns everything off.
+            let own = vectra.Request { url: shown.url.clone(), headers: [vectra.Header { name: "cookie", value: "session=mine" }] }
+            let echo = std.text.from_utf8_lossy(send(own)?.body)
+            assert echo.contains("mine") && !echo.contains("s3cret")
+            assert !std.text.from_utf8_lossy(send(vectra.Request { url: shown.url.clone(), cookies: false })?.body).contains("s3cret")
+        } }
+    }
+}
+
+@tag("network")
+test "the built-in list knows suffixes" {
+    provide { Sys } {
+        let list = public_suffixes()
+        assert list.contains("\nco.uk\n") && list.contains("\ngithub.io\n") && list.contains("Mozilla Public")
+    }
+}

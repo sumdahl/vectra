@@ -1,0 +1,211 @@
+/// These need the Go test server, whose authorization server shares no code with Vectra.
+namespace vectra_app
+
+@derive(std.Json)
+priv struct OAuthServer { http: str }
+
+priv fn server() -> str needs { std.sys.Env } fails { std.json.Bad } { std.json.decode<OAuthServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?.http }
+
+priv fn real(http: str, grant: vectra.OAuthGrant, scope: str, seconds: u64 = 3600) -> vectra.OAuthSettings {
+    vectra.OAuthSettings {
+        grant, token_url: "${http}/vectra/oauth/token?seconds=${seconds}", client_id: "vectra app", client_secret: "s:e+c%ret", scope: scope.clone()
+        username: "ann", password: "p&w ü", auth_url: "${http}/vectra/oauth/authorize"
+    }
+}
+
+priv fn given(http: str, scope: str) -> str needs { vectra.Transport } fails { vectra.SendError } { body_text(send_once(vectra.Request { url: "${http}/vectra/oauth/given?scope=${scope}" })?) }
+
+priv fn api_request(s: vectra.OAuthSettings, url: str) -> vectra.Request { vectra.Request { url: url.clone(), login: .OAuth { settings: s.clone() } } }
+
+priv fn send_once(r: vectra.Request) -> vectra.Response needs { vectra.Transport } fails { vectra.SendError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    vectra.Transport.send(r, cancel)?
+}
+
+priv fn failed_with(r: Result<vectra.Response, vectra.SendError>) -> str { match r { .Err(e) => vectra.send_error_text(e), .Ok(_) => "" } }
+
+priv fn body_text(r: vectra.Response) -> str { std.text.from_utf8_lossy(r.body).trim() }
+
+@tag("network")
+test "client credentials and a password get a token from a real server, once, in both places for the secret" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn } {
+            for grant in [vectra.OAuthGrant.ClientCredentials, .Password] {
+                for place in [vectra.ClientSecretPlace.Header, .Body] {
+                    let s = real(http, grant, "once-${grant is .Password}-${place is .Body}")
+                    s.client_secret_in = place
+                    for _ in 0..2 { assert send_once(api_request(s, "${http}/vectra/oauth/api"))?.status == 200 }
+                    assert given(http, s.scope)? == "1"
+                }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a token that ended is refreshed with a refresh token that changes each time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn } {
+            // It ends at once, so each request needs a new one.
+            let s = real(http, .Password, "refreshed", 0)
+            let seen: Vec<str> = []
+            for _ in 0..3 {
+                let r = send_once(api_request(s, "${http}/vectra/oauth/api"))?
+                assert r.tokens.len() == 1 && !seen.contains(r.tokens[0])
+                seen.push(r.tokens[0].clone())
+            }
+            assert given(http, "refreshed")? == "3"
+            let key = vectra.oauth.TokenKey.of(s, http)
+            assert key is .Some(k) && vectra.oauth.Tokens.status(k, 0) is .Some(t) && t.refreshes
+        } }
+    }
+}
+
+@tag("network")
+test "wrong answers of a real server say why, and no redirect takes the secret along" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn } {
+            let bad = real(http, .ClientCredentials, "bad")
+            bad.client_secret = "wrong"
+            assert failed_with(try send_once(api_request(bad, "${http}/vectra/oauth/api"))) == "The server says invalid_client: unknown client, or the {{client_secret}} secret"
+            let person = real(http, .Password, "bad")
+            person.password = "no"
+            assert failed_with(try send_once(api_request(person, "${http}/vectra/oauth/api"))).starts_with("The server says invalid_grant")
+            let cases: Vec<(str, str)> = [
+                ("/html", "isn't JSON"), ("/vectra/seen/token-page", "status 401"), ("/redirect-to?status_code=307&url=${http}/vectra/seen/token-thief", "status 307")
+            ]
+            let nobody = real(http, .ClientCredentials, "bad")
+            nobody.token_url = "http://127.0.0.1:1/token"
+            assert failed_with(try send_once(api_request(nobody, "${http}/vectra/oauth/api"))).starts_with("The authorization server: ")
+            for (path, message) in cases {
+                let s = real(http, .ClientCredentials, "bad")
+                s.token_url = "${http}${path}"
+                let said = failed_with(try send_once(api_request(s, "${http}/vectra/oauth/api")))
+                if !said.contains(message) { assert said == message }
+            }
+            assert body_text(send_once(vectra.Request { url: "${http}/vectra/seen/token-thief/all" })?) == "[]"
+        } }
+    }
+}
+
+@tag("network")
+test "a token doesn't go along with a redirect to another site" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn } {
+            let other = http.replace("127.0.0.1", "localhost")
+            // Both follow redirects.
+            let same = api_request(real(http, .ClientCredentials, "redirect"), "${http}/redirect-to?url=${http}/vectra/oauth/api")
+            same.follow_redirects = true
+            assert send_once(same)?.status == 200
+            let away = api_request(real(http, .ClientCredentials, "redirect"), "${http}/redirect-to?url=${other}/vectra/seen/oauth-away")
+            away.follow_redirects = true
+            assert send_once(away)?.status == 401
+            assert body_text(send_once(vectra.Request { url: "${http}/vectra/seen/oauth-away/all" })?) == "[{\"authorization\":\"\",\"body\":\"\"}]"
+        } }
+    }
+}
+
+@tag("network")
+test "Cancel ends a wait for the authorization server within 200 ms" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn } {
+            let s = real(http, .ClientCredentials, "stalled")
+            s.token_url = "${http}/vectra/upload/stall"
+            assert cancelled_in_time { cancel => (try vectra.Transport.send(api_request(s, http), cancel)) is .Err(.Cancelled) }
+            // The browser's answer never comes.
+            let key = vectra.oauth.TokenKey { settings: real(http, .AuthorizationCode, "stalled"), site: http.clone() }
+            assert cancelled_in_time { cancel => (try vectra.oauth.log_in(key, true, std.time.seconds(5), cancel, |_| ())) is .Err(.Cancelled) }
+        } }
+    }
+}
+
+/// Runs `work` on its own thread, cancels it after a while, and says whether it then ended soon with what it should.
+priv fn cancelled_in_time(work: |std.tasks.CancelSource| -> bool) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let handle = cancel.share()
+    defer std.tasks.CancelSource.close(move handle)
+    scope {
+        let running = fork { work(handle) }
+        let _ = handle.token().wait_timeout(150_000_000)
+        let started = std.sys.Clock.now()
+        cancel.cancel()
+        running.join_ok() && std.sys.Clock.now() - started < 200_000_000
+    }
+}
+
+/// What a browser does with the address.
+priv fn browse(url: str) -> str needs { vectra.Transport } {
+    match try send_once(vectra.Request { url: url.clone(), follow_redirects: true }) { .Ok(r) => body_text(r), .Err(e) => vectra.send_error_text(e) }
+}
+
+@tag("network")
+test "a login in the browser gets a token with PKCE, past visitors that don't belong to it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn } {
+            let s = real(http, .AuthorizationCode, "browser")
+            let request = api_request(s, "${http}/vectra/oauth/api")
+            let key = vectra.oauth.TokenKey.of(s, request.url) ?? vectra.oauth.TokenKey { settings: s.clone(), site: "" }
+            assert (try send_once(request)) is .Err(.LoginNeeded)
+            let addresses = std.sync.Channel.new<str>(0)
+            defer std.sync.Channel.release(move addresses)
+            let cancel = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move cancel)
+            scope {
+                let waiting = fork { (try vectra.oauth.log_in(key, true, std.time.seconds(5), cancel, |url| { let _ = addresses.send(url.clone()) })).is_ok() }
+                let url = addresses.recv() ?? ""
+                let callback = std.url.query_param(url[(url.find("?") ?? 0) + 1..], "redirect_uri") ?? ""
+                assert callback.starts_with("http://127.0.0.1:")
+                // None of these ends the login. Some only connect.
+                let port = std.num.parse_u16(callback.replace("http://127.0.0.1:", "").replace("/callback", "")) ?? 0
+                let idle: std.Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+                for _ in 0..5 { if move (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)).ok() is .Some(fd) { idle.push(move fd) } }
+                let connected = idle.len()
+                for query in ["?code=evil&state=wrong", "?code=evil", "?error=access_denied"] { assert browse("${callback}${query}").contains("nothing here") }
+                assert browse(url).contains("You can close this page")
+                assert waiting.join_ok()
+                Vec.drain_with(move idle) { move fd => std.sys.Net.close_quiet(move fd) }
+                // It listens to nobody any more.
+                let still = false
+                if move (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)).ok() is .Some(fd) {
+                    still = true
+                    std.sys.Net.close_quiet(move fd)
+                }
+                assert connected == 5 && !still
+            }
+            assert send_once(request)?.status == 200 && given(http, "browser")? == "1"
+        } }
+    }
+}
+
+@tag("network")
+test "a WebSocket connection and a gRPC call carry a token too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn, vectra.oauth.Sockets.SignedIn } {
+            let s = real(http, .ClientCredentials, "other-kinds")
+            let cancel = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move cancel)
+            let socket = vectra.Sockets.open(api_request(s, "${http.replace("http://", "ws://")}/vectra/ws/headers"), cancel)?
+            defer vectra.Sockets.close(move socket)
+            let heard = ""
+            for _ in 0..100 {
+                for e in vectra.Sockets.step(mut socket, 50, true) { if e is .Message { message: .Text { text } } { heard = text.clone() } }
+                if !heard.is_empty() { break }
+            }
+            assert heard.contains("\"Authorization\":[\"Bearer ")
+
+            // Plain HTTP isn't gRPC, but the server writes down what came.
+            let to = vectra.grpc.Server { url: http.clone(), login: .OAuth { settings: real(http, .ClientCredentials, "for-grpc") } }
+            let _ = try vectra.grpc.Call { server: to, path: "vectra/seen/grpc", messages: [[1]] }.send(cancel)
+            assert given(http, "other-kinds")? == "1" && given(http, "for-grpc")? == "1"
+        } }
+    }
+}

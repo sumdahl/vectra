@@ -1,0 +1,178 @@
+namespace vectra
+
+priv const SHOP: str = "openapi: 3.1.0
+info: {title: Shop, description: Sells pens}
+servers: [{url: 'https://{region}.shop.test/v1/', variables: {region: {default: eu}}}, {url: https://b.test}]
+security: [{key: []}]
+tags: [{name: orders, description: All orders}, {name: empty}]
+paths:
+  /orders/{id}/files/{name}.{ext}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, example: 7}}
+      - {name: ext, in: path, required: true, schema: {type: string, default: pdf}}
+    get:
+      tags: [orders]
+      summary: Get a file
+      security: []
+      parameters:
+        - {name: page, in: query, schema: {type: integer}, description: The page}
+        - {name: size, in: query, required: true, schema: {type: integer, minimum: 1}}
+        - $$ref: '#/components/parameters/Trace'
+        - {name: Accept, in: header, schema: {type: string}}
+  /orders:
+    post:
+      tags: [orders]
+      operationId: addOrder
+      requestBody:
+        content:
+          application/xml: {schema: {type: string}}
+          application/json: {schema: {$$ref: '#/components/schemas/Order'}}
+  /photos:
+    post:
+      security: [{login: []}]
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photo, title]
+              properties: {photo: {type: string, format: binary}, title: {type: string}, note: {type: string}}
+components:
+  parameters:
+    Trace: {name: X-Trace, in: header, required: true, schema: {type: string, format: uuid}}
+  securitySchemes:
+    key: {type: apiKey, name: X-Key, in: header}
+    login: {type: oauth2, flows: {}}
+  schemas:
+    Base: {type: object, properties: {id: {type: integer, readOnly: true}, at: {type: string, format: date-time}}}
+    Order:
+      allOf:
+        - $$ref: '#/components/schemas/Base'
+        - type: object
+          properties:
+            paid: {type: [boolean, 'null']}
+            lines: {type: array, items: {$$ref: '#/components/schemas/Line'}}
+            parent: {$$ref: '#/components/schemas/Order'}
+    Line: {type: object, properties: {name: {type: string, example: pen}, amount: {type: number, default: 1.50}, kind: {enum: [a, b]}}}
+"
+
+priv fn imported(text: str) -> CollectionImport fails { ImportError } {
+    let .Collection { found } = import_file(text)? else { fail ImportError { message: "not a collection" } }
+    found.clone()
+}
+
+/// The request in the folder `folder`, or outside of folders when it is empty.
+priv fn request_in(c: Folder, folder: str, at: u64) -> SavedRequest {
+    let items: Vec<Item> = []
+    for i in c.items {
+        match i { .Folder { folder: f } => if f.name == folder { items.append_cloned(f.items) }, .Request { .. } => if folder.is_empty() { items.push(i.clone()) } }
+    }
+    if at < items.len() && items[at] is .Request { request } { request.clone() } else { SavedRequest {} }
+}
+
+test "a description becomes folders and requests that are ready to fill in" {
+    let found = imported(SHOP)?
+    let c = found.collection
+    assert c.name == "Shop" && c.description == "Sells pens" && c.auth == .ApiKey { name: "X-Key", value: "{{apiKey}}", place: .Header }
+    assert c.items.len() == 2 && [v.name.clone() for v in c.variables] == ["baseUrl", "apiKey", "ext", "token"]
+    assert c.variables[0].value == "https://eu.shop.test/v1" && c.variables[1].secret && c.variables[2].value == "pdf"
+
+    let get = request_in(c, "orders", 0)
+    assert get.name == "Get a file" && get.method == "GET" && get.url == "{{baseUrl}}/orders/:id/files/{{name}}.{{ext}}" && get.auth == .NoAuth
+    assert get.path_variables == [Row { name: "id", value: "7" }]
+    assert get.params == [Row { name: "page", description: "The page", enabled: false }, Row { name: "size", value: "1" }]
+    assert get.headers == [Row { name: "X-Trace", value: "3fa85f64-5717-4562-b3fc-2c963f66afa6" }]
+
+    let add = request_in(c, "orders", 1)
+    assert add.name == "addOrder" && add.auth == .Inherit && add.body is .Raw { format: .Json, text }
+        && std.json.Value.parse(text)? == std.json.Value.parse("{\"at\":\"2026-01-31T10:00:00Z\",\"paid\":true,\"lines\":[{\"name\":\"pen\",\"amount\":1.50,\"kind\":\"a\"}]}")?
+
+    let photo = request_in(c, "", 0)
+    assert photo.name == "POST /photos" && photo.auth == .Bearer { token: "{{token}}" }
+    assert photo.body is .Form { fields } && fields.len() == 3 && fields[0].value == .File { path: "" } && fields[1].value == .Text { text: "string" } && !fields[2].enabled
+    assert left_out(found.notes, 0).any({ n => n.contains("1 other servers") }) && left_out(found.notes, 0).any({ n => n.contains("oauth2") })
+}
+
+test "JSON and YAML give the same collection" {
+    assert imported(std.json.encode(value_of_yaml(SHOP)?))? == imported(SHOP)?
+    assert value_of_yaml("a: &x [1, '1', yes, ~, 1e2, -0.5, 007, 2026-01-31]\nb: *x\n? c\n: |\n  two\n  lines\n")? == std.json.Value.parse(
+        "{\"a\":[1,\"1\",\"yes\",null,1e2,-0.5,\"007\",\"2026-01-31\"],\"b\":[1,\"1\",\"yes\",null,1e2,-0.5,\"007\",\"2026-01-31\"],\"c\":\"two\\nlines\\n\"}")?
+}
+
+priv fn refusal(text: str) -> str { match try import_file(text) { .Ok(_) => "", .Err(e) => e.message.clone() } }
+
+test "what can't be imported is refused with a reason" {
+    assert refusal("swagger: '2.0'").contains("Swagger 2.0") && refusal("openapi: 4.0.0").contains("version 3")
+    assert refusal("openapi: 3.0.0\npaths: {}") == "it describes no operations" && refusal("a: b").contains("isn't a Postman export")
+    assert refusal("a: [").contains("isn't valid YAML, at line") && refusal("{").contains("isn't valid JSON") && !refusal("").is_empty()
+}
+
+test "a hostile description can't use up memory or time, and nothing outside of it is read" {
+    // Each line repeats the one before it ten times.
+    let bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n"
+    for i in 1..12 { bomb.push("a${i}: &a${i} [${std.text.repeat("*a${i - 1}, ", 10)}]\n") }
+    assert refusal("openapi: 3.0.0\n${bomb}").contains("repeats its parts")
+
+    // Ten types that each have ten fields of the next one, and types that only point at each other.
+    let types = ""
+    for i in 0..30 { types.push("    T${i}: {type: object, properties: {${std.text.join(["f${k}: {$$ref: '#/components/schemas/T${(i + 1) % 30}'}" for k in 0..10], ", ")}}}\n") }
+    let paths = ""
+    for i in 0..300 { paths.push("  /p${i}: {post: {requestBody: {content: {application/json: {schema: {$$ref: '#/components/schemas/T0'}}}}}}\n") }
+    let more = "    L1: {$$ref: '#/components/schemas/L2'}\n    L2: {$$ref: '#/components/schemas/L1'}\n    Far: {$$ref: 'http://evil.test/x.yaml'}\n    File: {$$ref: '../../etc/passwd'}\n"
+    for name in ["L1", "Far", "File", "Missing"] { paths.push("  /${name}: {post: {requestBody: {content: {application/json: {schema: {$$ref: '#/components/schemas/${name}'}}}}}}\n") }
+    let found = imported("openapi: 3.0.0\npaths:\n${paths}components:\n  schemas:\n${types}${more}")?
+    assert found.collection.items.len() == 304
+    let notes = std.text.join(left_out(found.notes, found.unlisted), "\n")
+    assert notes.contains("http://evil.test/x.yaml, which is outside") && notes.contains("../../etc/passwd, which is outside") && notes.contains("Missing, which isn't in the file")
+}
+
+/// How much text the import wrote.
+priv fn import_size(text: str) -> u64 fails { ImportError } {
+    match import_file(text)? {
+        .Collection { found } => std.json.encode(found.collection.name).len() + text_of(found.collection)
+        .Environment { .. } => 0
+    }
+}
+
+priv fn text_of(f: Folder) -> u64 {
+    let size = f.name.len() + f.description.len()
+    for v in f.variables { size += v.value.len() }
+    for item in f.items {
+        size += match item {
+            .Folder { folder } => text_of(folder)
+            .Request { request } => request.name.len() + request.description.len() + request.url.len() + (if request.body is .Raw { text, .. } { text.len() } else { 0 }) + (if request.auth is .ApiKey { name, .. } { name.len() } else { 0 })
+        }
+    }
+    size
+}
+
+test "a small description can't grow without end" {
+    let long = "d".repeat(300_000)
+    let paths = std.text.join(["\"/p${i}\":{\"$$ref\":\"#/components/pathItems/x\"}" for i in 0..1_000u64], ",")
+    for shared in [
+        "\"description\":\"${long}\""
+        "\"operationId\":\"${long}\""
+        "\"security\":[{\"k\":[]}]"
+        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"properties\":{\"${long}\":{\"type\":\"string\"}}}}}}"
+        "\"requestBody\":{\"content\":{\"application/json\":{\"example\":\"${long}\"}}}"
+        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"type\":\"number\",\"minimum\":1${"0".repeat(300_000)}}}}}"
+    ] {
+        let size = import_size("{\"openapi\":\"3.1.0\",\"paths\":{${paths}},\"components\":{\"securitySchemes\":{\"k\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"${long}\"}},\"pathItems\":{\"x\":{\"get\":{${shared}}}}}}")?
+        assert size > 0 && size < 80_000_000
+    }
+}
+
+test "the variables of a server can't fill each other without end" {
+    let rows = std.text.join(["\"a${i}\":{\"default\":\"{a${i + 1}}{a${i + 1}}\"}" for i in 0..22u64], ",")
+    let size = import_size("{\"openapi\":\"3.1.0\",\"servers\":[{\"url\":\"https://{a0}\",\"variables\":{${rows}}}],\"paths\":{\"/a\":{\"get\":{}}}}")?
+    assert size > 0 && size < 100_000
+}
+
+test "YAML can't repeat a long text without end, or point to nothing" {
+    let many = "openapi: 3.1.0\nx: &a \"${"y".repeat(500_000)}\"\nz: [${"*a,".repeat(600)}]\npaths: {/a: {get: {}}}\n"
+    assert (try import_file(many)).err() is .Some(e) && e.message.contains("repeats")
+    let names = "openapi: 3.1.0\nx: &a \"${"y".repeat(500_000)}\"\nz: [${"{*a : 1},".repeat(600)}]\npaths: {/a: {get: {}}}\n"
+    assert (try import_file(names)).is_err()
+    assert (try import_file("openapi: 3.1.0\nx: *nope\npaths: {/a: {get: {}}}\n")).err() is .Some(e) && e.message.contains("alias")
+    assert (try import_file("openapi: 3.1.0\nx: &a [*a, *a]\npaths: {/a: {get: {}}}\n")).is_err()
+}

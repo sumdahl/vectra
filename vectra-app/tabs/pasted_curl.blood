@@ -1,0 +1,43 @@
+/// Turns a cURL command that is pasted into the URL field into a request.
+namespace vectra_app
+
+/// Makes `command` the request of `tab`, when it is a cURL command that can become one. Otherwise it stays in the URL field.
+priv fn take_curl(mut tab: Tab, command: str) {
+    let text = std.text.trim(command)
+    if !is_curl(text) { return }
+    tab.pasted_curl = .Some(ui.field_single_line(text))
+    if curl_problem(text) is .Some(problem) {
+        if !(tab.exchange is .Sending { .. }) { tab.exchange = .Failed { problem } }
+        return
+    }
+    if (try vectra.parse_curl(text)) is .Ok(import) && (try import.request.body.to_str()).is_ok() { tab.request.take_curl(import.saved()) }
+}
+
+/// Reads a command that was just pasted again, from the clipboard. The URL field turned its line breaks into spaces, also those
+/// inside the body.
+fn reread_curl(mut tab: Tab, clipboard: Option<str>) {
+    let .Some(shown) = std.mem.take(mut tab.pasted_curl) else { return }
+    let .Some(command) = clipboard else { return }
+    if ui.field_single_line(std.text.trim(command)) != shown { return }
+    take_curl(mut tab, command)
+    tab.pasted_curl = .None
+}
+
+priv fn is_curl(text: str) -> bool {
+    text.starts_with("curl") && text.len() > 4 && std.bytes.is_space(text.byte(4))
+}
+
+/// Why the command in the URL field can't be sent. Its request would miss what is in the file.
+fn curl_problem(text: str) -> Option<Problem> {
+    if !is_curl(std.text.trim(text)) { return .None }
+    let import = (try vectra.parse_curl(text)).ok()?
+    for note in import.notes {
+        if note is .FileNotRead { option } {
+            return .Some(Problem {
+                title: "The cURL command needs a file", help: "Vectra can send --data-binary @file, -F name=@file and -T file. For other options, put the content in the command and paste it again."
+                detail: "The option ${option} names the file."
+            })
+        }
+    }
+    .None
+}

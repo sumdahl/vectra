@@ -1,0 +1,251 @@
+/// Cookies that servers set, by the rules of RFC 6265 and its draft successor.
+namespace vectra
+
+/// The largest name and value together, and the most cookies to keep. RFC 6265 asks for at least these.
+priv const MAX_COOKIE_BYTES: u64 = 4096
+priv const MAX_COOKIES: u64 = 3000
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Cookie {
+    pub name: str,
+    pub value: str,
+    /// In lower case, without a dot in front.
+    pub domain: str,
+    pub path: str = "/",
+    /// Only for `domain` itself, not for the names below it.
+    pub host_only: bool = true,
+    /// Only over HTTPS.
+    pub secure: bool = false,
+    /// Browsers hide it from scripts.
+    pub http_only: bool = false,
+    /// When it ends, in seconds since 1970. Without it, it lasts as long as the jar.
+    pub expires: Option<i64> = .None,
+}
+
+pub struct CookieJar {
+    /// The oldest first.
+    priv cookies: Vec<Cookie> = [],
+    /// The public suffix list, as publicsuffix.org writes it.
+    priv suffixes: str,
+    /// Whether what belongs in the file changed since `take_changed`.
+    priv changed: bool = false,
+}
+
+pub fn CookieJar.new(move suffixes: str) -> CookieJar { CookieJar { suffixes } }
+
+pub fn CookieJar.all(jar: CookieJar) -> Vec<Cookie> { jar.cookies.clone() }
+
+/// The cookies that haven't ended, by domain.
+pub fn CookieJar.current(jar: CookieJar, now: i64) -> Vec<Cookie> {
+    let found = [c.clone() for c in jar.cookies if !is_over(c.expires, now)]
+    found.sort_by({ a, b => a.domain.cmp(b.domain) })
+    found
+}
+
+pub fn CookieJar.delete(mut jar: CookieJar, domain: str, path: str, name: str) {
+    if jar.cookies.find_index({ c => c.name == name && c.domain == domain && c.path == path }) is .Some(at) {
+        if jar.cookies[at].expires.is_some() { jar.changed = true }
+        let _ = jar.cookies.try_remove(at)
+    }
+}
+
+pub fn CookieJar.clear(mut jar: CookieJar) {
+    jar.cookies.clear()
+    jar.changed = true
+}
+
+/// The cookies that outlive the program, if any of them changed since the last call.
+pub fn CookieJar.take_changed(mut jar: CookieJar, now: i64) -> Option<Vec<Cookie>> {
+    if !jar.changed { return .None }
+    jar.changed = false
+    .Some([c.clone() for c in jar.cookies if c.expires is .Some(at) && at > now])
+}
+
+/// What the last `take_changed` gave couldn't be saved, so the next one gives it again.
+pub fn CookieJar.mark_changed(mut jar: CookieJar) { jar.changed = true }
+
+/// Adds the cookies of an earlier time. One that is in the jar already is newer, and stays. Their domains were checked against the public
+/// suffix list when they came from a server. What could break a request is left out.
+pub fn CookieJar.restore(mut jar: CookieJar, saved: [Cookie], now: i64) {
+    let all = [c.clone() for c in saved if c.expires is .Some(at) && at > now && is_sound(c)
+        && !jar.cookies.any({ new => new.name == c.name && new.domain == c.domain && new.path == c.path })]
+    for c in jar.cookies { all.push(c.clone()) }
+    let first = all.len().saturating_sub(MAX_COOKIES)
+    jar.cookies = [all[i].clone() for i in first..all.len()]
+}
+
+priv fn is_sound(c: Cookie) -> bool {
+    let plain = !"${c.name}${c.value}".contains(";") && !has_control("${c.name}${c.value}")
+    plain && !c.name.is_empty() && c.name.len() + c.value.len() <= MAX_COOKIE_BYTES && !c.domain.is_empty() && c.domain == c.domain.lower() && c.path.starts_with("/")
+}
+
+/// The `Cookie` header for a request to `url`, or an empty text. `now` is in seconds since 1970.
+pub fn CookieJar.header_for(jar: CookieJar, url: str, now: i64) -> str {
+    let .Some(to) = Place.of(url) else { return "" }
+    let found = [c.clone() for c in jar.cookies
+        if !is_over(c.expires, now) && (!c.secure || to.https) && (c.domain == to.host || (!c.host_only && is_below(to, c.domain))) && path_matches(to.path, c.path)]
+    // The longest path first. The order stays as it is among equal ones, so the oldest comes first there.
+    found.sort_by({ a, b => b.path.len().cmp(a.path.len()) })
+    std.text.join(["${c.name}=${c.value}" for c in found], "; ")
+}
+
+/// Keeps what a `Set-Cookie` header from `url` says. A cookie that breaks a rule is dropped, as browsers do.
+pub fn CookieJar.store(mut jar: CookieJar, url: str, header: str, now: i64) {
+    let .Some(from) = Place.of(url) else { return }
+    let .Some(cookie) = read_cookie(from, header, now, jar.suffixes) else { return }
+    if !from.https {
+        // An answer that anyone on the network could have written can't replace a secure cookie.
+        for c in jar.cookies {
+            if c.secure && c.name == cookie.name && (c.domain == cookie.domain || c.domain.ends_with(".${cookie.domain}") || cookie.domain.ends_with(".${c.domain}")) { return }
+        }
+    }
+    let same = jar.cookies.find_index({ c => c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path })
+    if cookie.expires.is_some() || (same is .Some(old) && jar.cookies[old].expires.is_some()) { jar.changed = true }
+    if is_over(cookie.expires, now) {
+        if same is .Some(at) { let _ = jar.cookies.try_remove(at) }
+        return
+    }
+    if same is .Some(at) { jar.cookies[at] = cookie } else {
+        jar.cookies = [c.clone() for c in jar.cookies if !is_over(c.expires, now)]
+        if jar.cookies.len() >= MAX_COOKIES { let _ = jar.cookies.try_remove(0) }
+        jar.cookies.push(cookie)
+    }
+}
+
+/// Where a request goes, as far as cookies care.
+priv struct Place { host: str, path: str, https: bool, is_address: bool }
+
+/// It is `.None` when the URL isn't written plainly. Then this and libcurl could read different hosts in it, and a cookie would go to the
+/// wrong one.
+priv fn Place.of(url: str) -> Option<Place> {
+    let lower = url.lower()
+    let https = lower.starts_with("https://")
+    let start: u64 = if https { 8 } else if lower.starts_with("http://") { 7 } else { 0 }
+    let end = std.text.skip_bytes(url, start, { b => b != '/' && b != '?' && b != '#' })
+    let authority = lower[start..end].clone()
+    let is_v6 = authority.starts_with("[")
+    let host_end = if is_v6 { (authority.find("]") ?? return .None) + 1 } else { authority.find(":") ?? authority.len() }
+    let host = authority[0..host_end].clone()
+    let port = authority[host_end..authority.len()].clone()
+    let plain = if is_v6 { std.text.skip_bytes(host, 1, { b => std.text.is_ascii_hexdigit(b) || b == ':' || b == '.' }) + 1 }
+        else { std.text.skip_bytes(host, 0, { b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' }) }
+    if host.is_empty() || plain != host.len() || host.starts_with(".") || host.ends_with(".") || host.contains("..") { return .None }
+    if !port.is_empty() && std.text.skip_bytes(port, 1, { b => b >= '0' && b <= '9' }) != port.len() { return .None }
+    let path_end = std.text.skip_bytes(url, end, { b => b != '?' && b != '#' })
+    let path = if path_end == end { "/" } else { url[end..path_end].clone() }
+    let labels = host.split(".")
+    let last = labels[labels.len() - 1].clone()
+    // A name can't end in a number, so this is an IPv4 address, also in its odd forms such as `0x7f.1`.
+    let is_address = is_v6 || (!last.is_empty() && last.byte(0) >= '0' && last.byte(0) <= '9')
+    .Some(Place { host, path, https, is_address })
+}
+
+/// Whether the host is a name below `domain`, such as `api.shop.test` below `shop.test`.
+priv fn is_below(p: Place, domain: str) -> bool { !p.is_address && p.host.ends_with(".${domain}") }
+
+priv fn is_over(expires: Option<i64>, now: i64) -> bool { expires is .Some(at) && at <= now }
+
+priv fn path_matches(path: str, wanted: str) -> bool {
+    path == wanted || (path.starts_with(wanted) && (wanted.ends_with("/") || path.byte(wanted.len()) == '/'))
+}
+
+priv fn read_cookie(from: Place, header: str, now: i64, suffixes: str) -> Option<Cookie> {
+    if has_control(header) { return .None }
+    let parts = header.split(";")
+    let (name, value) = split_once(parts[0], "=") ?? return .None
+    let last_slash = from.path.rfind("/") ?? 0
+    let cookie = Cookie {
+        name: std.text.trim(name), value: std.text.trim(value), domain: from.host.clone()
+        path: if last_slash == 0 { "/" } else { from.path[0..last_slash].clone() }
+    }
+    if cookie.name.is_empty() || cookie.name.len() + cookie.value.len() > MAX_COOKIE_BYTES { return .None }
+    let max_age: Option<i64> = .None
+    let domain = ""
+    let has_root_path = false
+    for i in 1..parts.len() {
+        let (raw_name, raw_value) = split_once(parts[i], "=") ?? (parts[i].clone(), "")
+        let text = std.text.trim(raw_value)
+        match std.text.trim(raw_name).lower() {
+            "domain" => domain = text.lower()
+            "path" => if text.starts_with("/") { cookie.path = text.clone(); has_root_path = text == "/" }
+            "secure" => cookie.secure = true
+            "httponly" => cookie.http_only = true
+            "expires" => if read_date(text) is .Some(at) { cookie.expires = .Some(at) }
+            "max-age" => if read_max_age(text, now) is .Some(at) { max_age = .Some(at) }
+            _ => ()
+        }
+    }
+    if max_age.is_some() { cookie.expires = max_age }
+    if domain.starts_with(".") { domain = domain[1..domain.len()].clone() }
+    let prefix = cookie.name.lower()
+    if cookie.secure && !from.https { return .None }
+    if prefix.starts_with("__secure-") && !cookie.secure { return .None }
+    if prefix.starts_with("__host-") && (!cookie.secure || !domain.is_empty() || !has_root_path) { return .None }
+    if domain.is_empty() || domain == from.host {
+        // A site can be a public suffix itself, such as `github.io`. Its cookies stay with it.
+        cookie.host_only = domain.is_empty() || from.is_address || is_public_suffix(suffixes, domain)
+        return .Some(cookie)
+    }
+    if !is_below(from, domain) || is_public_suffix(suffixes, domain) { return .None }
+    cookie.domain = domain
+    cookie.host_only = false
+    .Some(cookie)
+}
+
+/// Whether anyone can register names below `domain`, such as `co.uk`. Then a cookie for it would go to strangers.
+priv fn is_public_suffix(list: str, domain: str) -> bool {
+    if !domain.contains(".") { return true }
+    // The list has names in their own script, and a URL has them in ASCII.
+    let labels = [if l.starts_with("xn--") { std.url.punycode_decode(l[4..l.len()]) ?? l.clone() } else { l.clone() } for l in domain.split(".")]
+    let name = std.text.join(labels, ".")
+    let parent = name[(name.find(".") ?? 0) + 1..name.len()].clone()
+    if list.contains("\n!${name}\n") { return false }
+    list.contains("\n${name}\n") || list.contains("\n*.${parent}\n")
+}
+
+priv fn read_max_age(text: str, now: i64) -> Option<i64> {
+    let digits = if text.starts_with("-") { text[1..text.len()].clone() } else { text.clone() }
+    if digits.is_empty() || std.text.skip_bytes(digits, 0, { b => b >= '0' && b <= '9' }) != digits.len() { return .None }
+    if text.starts_with("-") { return .Some(now) }
+    // A number that is too large to read means "very long".
+    let seconds = std.num.min((try std.text.parse_u64(digits)).ok() ?? 1_000_000_000_000, 1_000_000_000_000)
+    .Some(now + seconds.to_i64())
+}
+
+/// A date in any of the forms that servers write, such as `Wed, 21 Oct 2026 07:28:00 GMT` and `Wednesday, 21-Oct-26 07:28:00 GMT`.
+priv fn read_date(text: str) -> Option<i64> {
+    let time: Option<i64> = .None
+    let day: Option<u64> = .None
+    let month: Option<u64> = .None
+    let year: Option<u64> = .None
+    let words = text.lower().replace("-", " ").replace(",", " ").replace("/", " ").split(" ")
+    for word in words {
+        if word.is_empty() { continue }
+        let parts = word.split(":")
+        if time.is_none() && parts.len() == 3 {
+            let (h, m, s) = (read_digits(parts[0], 2) ?? return .None, read_digits(parts[1], 2) ?? return .None, read_digits(parts[2], 2) ?? return .None)
+            if h > 23 || m > 59 || s > 59 { return .None }
+            time = .Some((h * 3600 + m * 60 + s).to_i64())
+        } else if day.is_none() && read_digits(word, 2) is .Some(n) { day = .Some(n) }
+        else if month.is_none() && month_number(word) is .Some(n) { month = .Some(n) }
+        else if year.is_none() && read_digits(word, 4) is .Some(n) { year = .Some(if n < 70 { n + 2000 } else if n < 100 { n + 1900 } else { n }) }
+    }
+    let (d, m, y) = (day ?? return .None, month ?? return .None, year ?? return .None)
+    if d < 1 || d > 31 || y < 1601 { return .None }
+    // Days since 1970, counting years from March so that a leap day is the last one.
+    let from_march = (m + 9) % 12
+    let shifted = if m <= 2 { y - 1 } else { y }
+    let days = shifted * 365 + shifted / 4 - shifted / 100 + shifted / 400 + (from_march * 153 + 2) / 5 + d - 1
+    .Some((days.to_i64() - 719_468) * 86_400 + (time ?? return .None))
+}
+
+priv fn read_digits(text: str, most: u64) -> Option<u64> {
+    if text.is_empty() || text.len() > most || std.text.skip_bytes(text, 0, { b => b >= '0' && b <= '9' }) != text.len() { return .None }
+    (try std.text.parse_u64(text)).ok()
+}
+
+priv fn month_number(word: str) -> Option<u64> {
+    if word.len() < 3 { return .None }
+    let at = "janfebmaraprmayjunjulaugsepoctnovdec".find(word[0..3]) ?? return .None
+    if at % 3 == 0 { .Some(at / 3 + 1) } else { .None }
+}

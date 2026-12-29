@@ -1,0 +1,47 @@
+/// Inputs that `ui.kit` can't draw the way Vectra needs.
+namespace vectra_app
+
+priv const TICK_SIZE: f32 = 16.0
+const FIELD_HEIGHT: f32 = 32.0
+
+/// A text field like `ui.kit.field`, but with a muted hint while it is empty. `ui.kit` draws the hint like typed text.
+fn text_input<Msg>(mut v: ui.View<Msg>, key: str, hint: str, field: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg) {
+    let p = Palette.of(theme)
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(SPACING_2, SPACING_1)
+        radius: RADIUS
+        focus_for: v.scope_id().child(key)
+        bg: .Some(p.base.bg)
+        color: .Some(if field.value.is_empty() { p.base.muted } else { p.base.text })
+        border_w: 1.0
+        border: .Some(p.base.border)
+    })
+    v.text_field(key, hint, field, ui.FieldSpec { h: .Fixed { pt: FIELD_HEIGHT }, style }, |move change| send(move change))
+}
+
+/// A box to tick, without visible text. `label` is for screen readers. The tick comes from Vectra's own font, because
+/// `ui.kit.checkbox` needs a system font that has one.
+fn tick_box<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, look: Look, move msg: Msg) {
+    let p = Palette.of(look.theme)
+    v.stack(key, ui.Box { w: .Fixed { pt: TICK_SIZE }, h: .Fixed { pt: TICK_SIZE } }) { mut v =>
+        let box = v.style(ui.Style {
+            radius: 4.0
+            focus_for: v.scope_id().child("action")
+            bg: .Some(if on { p.base.accent } else { p.base.bg })
+            // The label is only read aloud.
+            color: .Some(ui.Color.clear())
+            border_w: if on { 0.0 } else { 1.5 }
+            border: .Some(p.base.muted)
+            clip_children: true
+        })
+        v.button_box("action", label, .Fill, .Fill, box, move msg)
+        v.describe_switch(on)
+        if on {
+            v.row("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                let tick = ui.Font { align: .Center, ..ui.Font.sized(12.0, look.code_face) }
+                v.text_box("tick", "✓", .Fill, .Hug, v.style(ui.Style { font: tick, color: .Some(p.on_accent) }))
+            }
+        }
+    }
+}

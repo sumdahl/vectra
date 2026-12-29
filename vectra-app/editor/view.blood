@@ -1,0 +1,301 @@
+namespace vectra_app
+
+priv const LABEL_WIDTH: f32 = 120.0
+priv const METHOD_WIDTH: f32 = 120.0
+
+/// The method and the URL. The caller puts Send beside it.
+fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let p = Palette.of(look.theme)
+    let label = if e.is_grpc() { "gRPC" } else if e.custom_method { "Custom" } else { e.method.value.clone() }
+    // A fixed height, so that the open menu lies over the page instead of pushing it down.
+    v.col("method_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH }, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1 }) { mut v =>
+        let button = v.style(ui.Style {
+            pad: ui.Insets.xy(SPACING_2, SPACING_1), radius: RADIUS, focus_for: v.scope_id().child("method")
+            bg: .Some(p.base.bg), hover_bg: .Some(p.hover), color: .Some(p.method(label)), border_w: 1.0, border: .Some(p.base.border)
+            font: ui.Font { align: .Left, ..code_font(look.code_face) }
+        })
+        v.button_box("method", "${label} ▾", .Fill, .Fixed { pt: FIELD_HEIGHT }, button, .OpenMethods)
+        v.describe(if e.methods_open { ui.EXPANDED } else { 0u8 }, "")
+        if e.methods_open {
+            v.key(.Escape, ui.Mods {}, .OpenMethods)
+            let options: Vec<str> = [m.clone() for m in METHODS]
+            options.push("Custom...")
+            options.push("gRPC")
+            ui.kit.menu(mut v, "menu", options, look.theme, |i| .PickMethod { index: i })
+        }
+    }
+    if e.custom_method {
+        v.row("custom_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH } }) { mut v =>
+            text_input(mut v, "custom", "METHOD", e.method, look.theme, |move change| .Method(move change))
+            v.on_key(.Enter, ui.Mods {}, .Submit)
+        }
+    }
+    v.row("url_box", ui.Box {}) { mut v =>
+        text_input(mut v, "url", if e.is_grpc() { "https:// and the server, or http:// without TLS" } else { "Enter a URL or paste a cURL command" }, e.url, look.theme, |move change| .Url(move change))
+        v.on_key(.Enter, ui.Mods {}, .Submit)
+    }
+}
+
+/// The tabs of the request, and the one that is open, `width` points wide. `choice` is whether its scripts may run.
+fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>, choice: ScriptChoice = .Trusted, login: LoginPanel = LoginPanel {}) {
+    let sections = e.sections()
+    let open = sections.find_index({ s => s == e.section }) ?? 0
+    v.row("sections", ui.Box { pad: ui.Insets.xy(SPACING_3, 0.0) }) { mut v =>
+        ui.kit.tabs(mut v, "tabs", [section_label(e, s) for s in sections], open, .Underline, look.theme, |i| .Show(sections[i]))
+    }
+    if e.section is .Body && e.body.kind is .Raw {
+        draw_raw(e.body, look, width - 2.0 * SPACING_3, mut v)
+        return
+    }
+    if e.section is .Body && e.body.kind is .GraphQl {
+        v.col("graphql", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+            pick_kind(e.body, look, mut v)
+            v.scope("graphql", |move m| .GraphQl(move m)) { mut v => draw_graphql(e.body.graphql, look, width - 2.0 * SPACING_3, mut v) }
+        }
+        return
+    }
+    if e.section is .Body && e.is_grpc() {
+        v.col("grpc", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+            v.scope("grpc", |move m| .Grpc(move m)) { mut v => draw_grpc(e.body.grpc, look, width - 2.0 * SPACING_3, mut v) }
+        }
+        return
+    }
+    if e.section is .Scripts {
+        draw_scripts(e.scripts, choice, look, width - 2.0 * SPACING_3, mut v)
+        return
+    }
+    v.scroll("section", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        match e.section {
+            .Params => {
+                let in_path = !e.path.filled().is_empty()
+                if in_path {
+                    quiet(look, mut v, "path_title", "Path variables")
+                    v.scope("path", |move m| .Path(move m)) { mut v => draw_table(e.path, "Path variable", look, mut v, true) }
+                    quiet(look, mut v, "params_title", "Query params")
+                }
+                v.scope("params", |move m| .Params(move m)) { mut v => draw_table(e.params, "Param", look, mut v) }
+            }
+            .Headers => {
+                v.scope("headers", |move m| .Headers(move m)) { mut v => draw_table(e.headers, if e.is_grpc() { "Metadata" } else { "Header" }, look, mut v) }
+                generated_headers(e, look, mut v)
+            }
+            .Authorization => {
+                pick_auth(e.auth, look, mut v)
+                // Above the fields, because those can be higher than the window's part for them.
+                if e.auth.kind is .OAuth2 || e.auth.kind is .Inherit { v.scope("login", |move m| .Login(move m)) { mut v => draw_login(login, e.auth.kind is .OAuth2, look, mut v) } }
+                draw_auth_fields(e.auth, look, mut v)
+            }
+            .Body => draw_body(e.body, look, mut v)
+            .Scripts => {}
+            .Settings => draw_settings(e, look, mut v)
+        }
+    }
+}
+
+/// The name of a section, with how many rows it has, or a dot when it isn't empty.
+fn section_label(e: RequestEditor, section: Section) -> str {
+    match section {
+        .Params => with_count("Params", e.path.filled().len() + [r.id for r in e.params.filled() if r.enabled].len())
+        .Headers => counted(if e.is_grpc() { "Metadata" } else { "Headers" }, e.headers)
+        .Authorization => if e.auth.kind is .Inherit || e.auth.kind is .NoAuth { "Authorization" } else { "Authorization •" }
+        .Body => if e.is_grpc() { "Message" } else if e.body.kind is .Empty { "Body" } else { "Body •" }
+        .Scripts => if is_unwritten(e.scripts.pre_request) && is_unwritten(e.scripts.post_response) { "Scripts" } else { "Scripts •" }
+        .Settings => if e.verify_tls && e.follow_redirects && e.cookies && e.timeout.value.is_empty() { "Settings" } else { "Settings •" }
+    }
+}
+
+priv fn counted(name: str, t: Table) -> str {
+    let on = [r.id for r in t.filled() if r.enabled].len()
+    if on == 0 { name.clone() } else { "${name} (${on})" }
+}
+
+/// The headers that sending adds, by name, with where each comes from. Values stay out, because one may be a secret.
+priv fn generated_headers(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    if e.is_grpc() {
+        quiet(look, mut v, "generated", "Sent with the question for the methods too. The value of a name that ends in -bin has to be base64. The authorization is added when it is sent.")
+        return
+    }
+    let lines: Vec<str> = []
+    if !has_row(e.headers, "Host") { lines.push("Host, from the URL") }
+    if !has_row(e.headers, "Accept-Encoding") { lines.push("Accept-Encoding, so that the response can be compressed") }
+    if !(e.body.kind is .Empty) {
+        if !has_row(e.headers, "Content-Length") { lines.push("Content-Length, from the body") }
+        if !has_row(e.headers, "Content-Type") { lines.push("Content-Type, from the body") }
+    }
+    match e.auth.kind {
+        .Basic | .Bearer | .Digest | .OAuth2 => if !has_row(e.headers, "Authorization") { lines.push("Authorization, from the Authorization tab") }
+        .ApiKey => {
+            let name = std.text.trim(e.auth.key_name.value)
+            if e.auth.place is .Header && !name.is_empty() && !has_row(e.headers, name) { lines.push("${name}, from the Authorization tab") }
+        }
+        .Inherit | .NoAuth => ()
+    }
+    quiet(look, mut v, "generated", "Added when it is sent, unless you add a header with the same name:\n${std.text.join(lines, "\n")}")
+}
+
+priv fn has_row(headers: Table, name: str) -> bool {
+    headers.filled().find_index({ r => r.enabled && std.text.eq_ignore_ascii_case(std.text.trim(r.key.value), name) }).is_some()
+}
+
+fn draw_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    pick_auth(a, look, mut v)
+    draw_auth_fields(a, look, mut v)
+}
+
+priv fn pick_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let kinds: [AuthKind; 7] = [.Inherit, .NoAuth, .Basic, .Bearer, .ApiKey, .Digest, .OAuth2]
+    let labels = ["Inherit", "No auth", "Basic", "Bearer token", "API key", "Digest", "OAuth 2.0"]
+    // Each is as wide as its text, so that all of them fit in a narrow window.
+    v.row("kinds", ui.Box {}) { mut v => ui.kit.tabs(mut v, "kind", labels, kinds.find_index({ k => k == a.kind }) ?? 0, .Pill, look.theme, |i| .PickAuth(kinds[i])) }
+}
+
+priv fn draw_auth_fields(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    match a.kind {
+        .Inherit => quiet(look, mut v, "help", "Uses the authorization of the folder that the request is in. Without one, nothing is sent.")
+        .NoAuth => quiet(look, mut v, "help", "Nothing is sent.")
+        .Basic => {
+            auth_line("Username", a.username, .Username, false, a.reveal, look, mut v)
+            auth_line("Password", a.password, .Password, true, a.reveal, look, mut v)
+            quiet(look, mut v, "help", "Sent as an Authorization header. Anyone who can read the request can read the password, so use https.")
+        }
+        .Bearer => {
+            auth_line("Token", a.token, .Token, true, a.reveal, look, mut v)
+            quiet(look, mut v, "help", "Sent as the header Authorization: Bearer, then the token.")
+        }
+        .ApiKey => {
+            auth_line("Name", a.key_name, .KeyName, false, a.reveal, look, mut v)
+            auth_line("Value", a.key_value, .KeyValue, true, a.reveal, look, mut v)
+            let place: u64 = if a.place is .Header { 0 } else { 1 }
+            ui.kit.segments(mut v, "place", ["Header", "Query param"], place, 240.0, look.theme, |i| .PickPlace(if i == 0 { .Header } else { .Query }))
+            quiet(look, mut v, "help", if a.place is .Header { "Sent as a header with this name." } else { "Added to the URL. Servers often keep URLs in their logs, so a header is safer." })
+        }
+        .Digest => {
+            auth_line("Username", a.username, .Username, false, a.reveal, look, mut v)
+            auth_line("Password", a.password, .Password, true, a.reveal, look, mut v)
+            quiet(look, mut v, "help", "The server asks first, and gets a proof that you know the password, never the password. In a collection, a password that you type here goes to a private file.")
+        }
+        .OAuth2 => draw_oauth(a, look, mut v)
+    }
+}
+
+priv fn draw_oauth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let grants: [vectra.OAuthGrant; 3] = [.ClientCredentials, .Password, .AuthorizationCode]
+    v.row("grants", ui.Box {}) { mut v =>
+        ui.kit.tabs(mut v, "grant", ["Client credentials", "Password", "Authorization code (PKCE)"], grants.find_index({ g => g == a.grant }) ?? 0, .Pill, look.theme, |i| .PickGrant(grants[i]))
+    }
+    if a.grant is .AuthorizationCode { auth_line("Auth URL", a.auth_url, .AuthUrl, false, a.reveal, look, mut v) }
+    auth_line("Token URL", a.token_url, .TokenUrl, false, a.reveal, look, mut v)
+    auth_line("Client ID", a.client_id, .ClientId, false, a.reveal, look, mut v)
+    auth_line("Client secret", a.client_secret, .ClientSecret, true, a.reveal, look, mut v)
+    if a.grant is .Password {
+        auth_line("Username", a.username, .Username, false, a.reveal, look, mut v)
+        auth_line("Password", a.password, .Password, true, a.reveal, look, mut v)
+    }
+    auth_line("Scope", a.scope, .Scope, false, a.reveal, look, mut v)
+    auth_line("Audience", a.audience, .Audience, false, a.reveal, look, mut v)
+    if a.grant is .AuthorizationCode {
+        auth_line("Redirect URI", a.redirect_uri, .RedirectUri, false, a.reveal, look, mut v)
+        quiet(look, mut v, "redirect_help", "It has to be on this computer. Empty means http://127.0.0.1/callback with any free port. Type one with a port, such as http://127.0.0.1:8080/callback, if the server wants to know it.")
+    }
+    labelled("Send secret in", look, mut v) { mut v =>
+        ui.kit.segments(mut v, "secret_in", ["Header", "Body"], if a.secret_in is .Header { 0 } else { 1 }, 240.0, look.theme, |i| .PickSecretPlace(if i == 0 { .Header } else { .Body }))
+    }
+    quiet(look, mut v, "help", "The token goes into an Authorization header, only to this request's site. In a collection, a client secret or password that you type here goes to a private file. Tokens are kept until Vectra closes, and never in a file.")
+}
+
+priv fn auth_line(label: str, text: ui.TextField, field: AuthField, secret: bool, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {
+    labelled(label, look, mut v) { mut v =>
+        if secret && !reveal && !text.value.is_empty() {
+            let p = Palette.of(look.theme)
+            // Always the same length, so that it says nothing about the secret.
+            v.text_box("hidden", "••••••••", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: body_font() }))
+        } else {
+            text_input(mut v, "field", label, text, look.theme, |move change| .Auth { field, change: move change })
+        }
+        if secret && !text.value.is_empty() {
+            ui.kit.button(mut v, "reveal", if reveal { "Hide" } else { "Show" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
+        }
+    }
+}
+
+/// The code editor scrolls by itself, so it can't be inside the scrolling part that other sections have.
+priv fn draw_raw(b: BodyEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>) {
+    v.col("raw", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        pick_kind(b, look, mut v)
+        pick_format(b, look, mut v)
+        v.scope("text", |move m: vectra_app.code_editor.Msg| -> EditorMsg { .BodyText(move m) }) { mut v =>
+            vectra_app.code_editor.draw(b.text, look, width, mut v)
+        }
+    }
+}
+
+priv fn pick_format(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let labels = ["JSON", "Text", "JavaScript", "XML", "HTML"]
+    ui.kit.segments(mut v, "format", labels, FORMATS.find_index({ f => f == b.format }) ?? 0, 420.0, look.theme, |i| .PickFormat(FORMATS[i]))
+}
+
+priv fn pick_kind(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let kinds: Vec<BodyKind> = [.Empty, .Form, .UrlEncoded, .Raw, .File, .GraphQl]
+    let labels: Vec<str> = ["none", "form-data", "x-www-form-urlencoded", "raw", "binary", "GraphQL"]
+    if b.kind is .Kept {
+        kinds.push(.Kept)
+        labels.push("as saved")
+    }
+    // Each is as wide as its text, so that all of them fit in a narrow window.
+    v.row("kinds", ui.Box {}) { mut v =>
+        ui.kit.tabs(mut v, "kind", labels, kinds.find_index({ k => k == b.kind }) ?? 0, .Pill, look.theme, |i| .PickBody(kinds[i]))
+    }
+}
+
+priv const PATH_HELP: str = "A path starts with / or ~, or it starts at the workspace's folder. Vectra asks before it reads a file for the first time."
+
+priv fn draw_body(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    pick_kind(b, look, mut v)
+    match b.kind {
+        .Empty => quiet(look, mut v, "help", "This request has no body.")
+        .Kept => quiet(look, mut v, "help", "A field of this form has its own content type, which can't be edited here yet. The form is sent and kept as it was saved.")
+        .Form => {
+            v.scope("form", |move m| .BodyForm(move m)) { mut v => draw_table(b.form, "Field", look, mut v) }
+            if b.form.filled().any({ r => r.file }) { quiet(look, mut v, "paths", PATH_HELP) }
+        }
+        .File => {
+            labelled("File", look, mut v) { mut v => text_input(mut v, "file", "Path of the file", b.file, look.theme, |move change| .BodyFile(move change)) }
+            quiet(look, mut v, "paths", PATH_HELP)
+        }
+        .UrlEncoded => v.scope("fields", |move m| .BodyFields(move m)) { mut v => draw_table(b.fields, "Field", look, mut v) }
+        .Raw | .GraphQl | .Grpc => {}
+    }
+}
+
+priv fn draw_settings(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    labelled("Timeout (ms)", look, mut v) { mut v =>
+        text_input(mut v, "timeout", "30000", e.timeout, look.theme, |move change| .Timeout(move change))
+    }
+    if !std.text.trim(e.timeout.value).is_empty() && e.timeout_ms().is_none() {
+        ui.kit.callout(mut v, "bad_timeout", .Warn, "Type a whole number above 0", "Until then, the request may take 30 seconds.", look.theme)
+    }
+    v.col("switches", ui.Box { max_w: 640.0, gap: SPACING_1 }) { mut v =>
+        if !e.is_grpc() {
+            ui.kit.switch(mut v, "redirects", "Follow redirects", e.follow_redirects, .ToggleRedirects, look.theme)
+            quiet(look, mut v, "redirects_help", "Up to 10. Credentials aren't sent on to another host.")
+        }
+        ui.kit.switch(mut v, "verify", "Verify the server's certificate", e.verify_tls, .ToggleVerify, look.theme)
+        quiet(look, mut v, "verify_help", "Turn it off only for a server that you trust, such as one on your own computer.")
+        // gRPC has no redirects and no cookies.
+        if e.is_grpc() { return }
+        ui.kit.switch(mut v, "cookies", "Send and keep cookies", e.cookies, .ToggleCookies, look.theme)
+        quiet(look, mut v, "cookies_help", "A Cookie header that you write yourself is sent instead of the kept ones.")
+    }
+}
+
+priv fn labelled(label: str, look: Look, mut v: ui.View<EditorMsg>, body: |mut ui.View<EditorMsg>| -> ()) {
+    let p = Palette.of(look.theme)
+    v.row(label, ui.Box { gap: SPACING_2, align: .Center, max_w: 640.0 }) { mut v =>
+        v.text_box("label", label, .Fixed { pt: LABEL_WIDTH }, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+        body(mut v)
+    }
+}
+
+fn quiet(look: Look, mut v: ui.View<EditorMsg>, key: str, text: str) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
+}

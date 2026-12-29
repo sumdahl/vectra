@@ -1,0 +1,244 @@
+/// Keeps WebSocket connections on their own threads, so the window never waits for one.
+namespace vectra_app
+
+/// How many connections can be open at once.
+pub const SOCKETS: u64 = 8
+
+/// What one connection may keep for the window, in messages and bytes. When the window is behind, the connection stops reading,
+/// and the server has to wait.
+priv const NEWS_COUNT: u64 = 2000
+priv const NEWS_BYTES: u64 = 4_194_304
+
+/// How long to wait for the network before looking for something to send.
+priv const SOCKET_STEP_MS: u32 = 20
+/// How long the server gets to answer a goodbye.
+priv const GOODBYE_TIME: u64 = 2_000_000_000
+
+priv const NORMAL: u16 = 1000
+priv const GOING_AWAY: u16 = 1001
+
+@derive(Copy, Eq, Show)
+pub struct SocketId { priv n: u64 }
+
+/// A message to send, and how the log shows it: `shown` replaces a text that holds the value of a secret variable.
+pub struct Outgoing { pub message: vectra.SocketMessage, pub shown: vectra.SocketMessage }
+
+/// What happened on a connection. `at` is the local time of day.
+pub enum News {
+    Opened { at: str },
+    NotOpened { error: vectra.SocketError },
+    Received { message: vectra.SocketMessage, at: str },
+    Sent { shown: vectra.SocketMessage, size: u64, at: str },
+    /// Nothing comes after it.
+    Ended { end: vectra.SocketEnd, at: str },
+}
+
+/// Opens connections and talks on them, without waiting.
+pub shareable service Connector {
+    /// Starts to connect. `.None` means that `SOCKETS` connections are in use.
+    fn connect(request: vectra.Request) -> Option<SocketId>;
+    fn say(id: SocketId, message: Outgoing);
+    /// Says goodbye to the server. `.Ended` follows soon, also when it doesn't answer.
+    fn disconnect(id: SocketId);
+    /// Closes at once, or stops connecting. No news follows. Call it also after the last news, to free what is kept.
+    fn abandon(id: SocketId);
+    fn take_news(id: SocketId) -> Vec<News>;
+}
+
+/// The threads behind `Connector.Threads`. `main` runs `work` on `SOCKETS` threads.
+pub shareable service SocketWorkers {
+    /// Runs connections, one after another, until `stop` is called.
+    fn work();
+    /// Closes every connection and lets each `work` return.
+    fn stop();
+}
+
+priv struct Dial { n: u64, request: vectra.Request, cancel: std.tasks.CancelSource }
+
+/// One connection, as the window and its thread both see it.
+priv struct SharedLine {
+    n: u64,
+    /// Ends the connection at once.
+    cancel: std.tasks.CancelSource,
+    leaving: bool = false,
+    outgoing: Vec<Outgoing> = [],
+    news: Vec<News> = [],
+    news_bytes: u64 = 0,
+    /// Its thread has let go of it.
+    finished: bool = false,
+    abandoned: bool = false,
+}
+
+priv struct SharedLines { last: u64, lines: Vec<SharedLine> }
+
+/// What the window asked a connection's thread to do.
+priv struct Orders { outgoing: Vec<Outgoing>, leaving: bool, room: bool }
+
+pub layer Connector.Threads: Connector, SocketWorkers needs { vectra.Sockets, std.sys.Clock } {
+    let dials: std.sync.Channel<Dial> = new_dials()
+    defer drop_dials(move dials)
+    let shared: std.sync.Mutex<SharedLines> = new_lines()
+    defer drop_lines(move shared)
+
+    fn connect(request: vectra.Request) -> Option<SocketId> {
+        if shared.with({ mut s => [l.n for l in s.lines if !l.finished].len() }) >= SOCKETS { return .None }
+        let cancel = std.tasks.CancelSource.new()
+        let handle = cancel.share()
+        let n = shared.with { mut s =>
+            s.last += 1
+            s.lines.push(SharedLine { n: s.last, cancel: move handle })
+            s.last
+        }
+        match dials.try_send(Dial { n, request: request.clone(), cancel: move cancel }) {
+            .Ok(_) => .Some(SocketId { n })
+            .Err(.Full { item } | .Closed { item }) => {
+                close_dial(move item)
+                remove_line(shared, n)
+                .None
+            }
+        }
+    }
+    fn say(id: SocketId, message: Outgoing) {
+        shared.with { mut s => for l in mut s.lines { if l.n == id.n { l.outgoing.push(message.clone()) } } }
+    }
+    fn disconnect(id: SocketId) { shared.with { mut s => for l in mut s.lines { if l.n == id.n { l.leaving = true } } } }
+    fn abandon(id: SocketId) {
+        shared.with { mut s => for l in mut s.lines { if l.n == id.n {
+            l.cancel.cancel()
+            l.abandoned = true
+        } } }
+        forget_line(shared, id.n)
+    }
+    fn take_news(id: SocketId) -> Vec<News> {
+        shared.with { mut s =>
+            let taken: Vec<News> = []
+            for l in mut s.lines { if l.n == id.n {
+                taken = std.mem.replace(mut l.news, [])
+                l.news_bytes = 0
+            } }
+            taken
+        }
+    }
+    fn work() {
+        loop {
+            let dial = try { dials.recv()? } catch { std.sync.ChannelClosed {} => break }
+            run_dial(shared, dial)
+            shared.with { mut s => for l in mut s.lines { if l.n == dial.n { l.finished = true } } }
+            forget_line(shared, dial.n)
+            close_dial(move dial)
+        }
+    }
+    fn stop() {
+        shared.with { mut s => for l in s.lines { l.cancel.cancel() } }
+        dials.close()
+    }
+}
+
+/// Opens one connection and runs it until it ends.
+priv fn run_dial(shared: std.sync.Mutex<SharedLines>, dial: Dial) needs { vectra.Sockets, std.sys.Clock } {
+    let zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+    match move (try vectra.Sockets.open(dial.request, dial.cancel)) {
+        .Err(error) => tell_news(shared, dial.n, .NotOpened { error: error.clone() }, 0)
+        .Ok(socket) => {
+            tell_news(shared, dial.n, .Opened { at: time_of_day(zone) }, 0)
+            talk(shared, mut socket, dial, zone)
+            vectra.Sockets.close(move socket)
+        }
+    }
+}
+
+priv fn talk(shared: std.sync.Mutex<SharedLines>, mut socket: vectra.Socket, dial: Dial, zone: i64) needs { vectra.Sockets, std.sys.Clock } {
+    let gives_up: Option<u64> = .None
+    loop {
+        if dial.cancel.is_cancelled() {
+            vectra.Sockets.say_goodbye(mut socket, GOING_AWAY)
+            let _ = vectra.Sockets.step(mut socket, 0, false)
+            return
+        }
+        let orders = take_orders(shared, dial.n)
+        for o in orders.outgoing {
+            vectra.Sockets.say(mut socket, o.message)
+            tell_news(shared, dial.n, .Sent { shown: o.shown.clone(), size: o.message.len(), at: time_of_day(zone) }, o.shown.len())
+        }
+        if orders.leaving && gives_up.is_none() {
+            vectra.Sockets.say_goodbye(mut socket, NORMAL)
+            gives_up = .Some(std.sys.Clock.now() + GOODBYE_TIME)
+        }
+        for event in vectra.Sockets.step(mut socket, SOCKET_STEP_MS, orders.room) {
+            match event {
+                .Message { message } => tell_news(shared, dial.n, .Received { message: message.clone(), at: time_of_day(zone) }, message.len())
+                .Ended { end } => {
+                    tell_news(shared, dial.n, .Ended { end: end.clone(), at: time_of_day(zone) }, 0)
+                    return
+                }
+            }
+        }
+        if gives_up is .Some(at) && std.sys.Clock.now() >= at {
+            tell_news(shared, dial.n, .Ended { end: .Closed { code: .None, reason: "" }, at: time_of_day(zone) }, 0)
+            return
+        }
+    }
+}
+
+priv fn take_orders(shared: std.sync.Mutex<SharedLines>, n: u64) -> Orders {
+    shared.with { mut s =>
+        let orders = Orders { outgoing: [], leaving: false, room: false }
+        for l in mut s.lines { if l.n == n {
+            orders = Orders { outgoing: std.mem.replace(mut l.outgoing, []), leaving: l.leaving, room: l.news.len() < NEWS_COUNT && l.news_bytes < NEWS_BYTES }
+        } }
+        orders
+    }
+}
+
+priv fn tell_news(shared: std.sync.Mutex<SharedLines>, n: u64, news: News, size: u64) {
+    shared.with { mut s => for l in mut s.lines { if l.n == n && !l.abandoned {
+        l.news.push(news.clone())
+        l.news_bytes += size
+    } } }
+}
+
+/// `14:03:07`, `zone` seconds east of UTC.
+priv fn time_of_day(zone: i64) -> str needs { std.sys.Clock } { clock_text(std.sys.Clock.wall().ns / 1_000_000_000 + zone) }
+
+fn clock_text(seconds: i64) -> str {
+    let s = ((seconds % 86_400 + 86_400) % 86_400).to_u64()
+    "${two_digits(s / 3600)}:${two_digits(s / 60 % 60)}:${two_digits(s % 60)}"
+}
+
+fn two_digits(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+priv fn new_dials() -> std.sync.Channel<Dial> { std.sync.Channel.new<Dial>(0) }
+
+priv fn close_dial(move dial: Dial) {
+    let Dial { cancel, .. } = move dial
+    std.tasks.CancelSource.close(move cancel)
+}
+
+priv fn drop_dials(move dials: std.sync.Channel<Dial>) { std.sync.Channel.close_drain(move dials) { move dial => close_dial(move dial) } }
+
+priv fn new_lines() -> std.sync.Mutex<SharedLines> {
+    std.sync.Mutex.new<SharedLines>(SharedLines { last: 0, lines: Vec.new_linear<SharedLine>() })
+}
+
+priv fn close_line(move line: SharedLine) {
+    let SharedLine { cancel, .. } = move line
+    std.tasks.CancelSource.close(move cancel)
+}
+
+priv fn drop_lines(move shared: std.sync.Mutex<SharedLines>) {
+    let SharedLines { lines, .. } = std.sync.Mutex.into_inner(move shared)
+    Vec.drain_with(move lines) { move line => close_line(move line) }
+}
+
+/// Removes a line that neither side needs any more.
+priv fn forget_line(shared: std.sync.Mutex<SharedLines>, n: u64) {
+    if shared.with({ mut s => s.lines.find_index({ l => l.n == n && l.finished && l.abandoned }).is_some() }) { remove_line(shared, n) }
+}
+
+priv fn remove_line(shared: std.sync.Mutex<SharedLines>, n: u64) {
+    shared.with { mut s =>
+        if s.lines.find_index({ l => l.n == n }) is .Some(i) {
+            if move s.lines.try_remove(i) is .Some(line) { close_line(move line) }
+        }
+    }
+}

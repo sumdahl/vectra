@@ -1,0 +1,153 @@
+/// What the window knows about the latest send, and how it describes the result.
+namespace vectra_app
+
+pub enum Exchange {
+    Idle,
+    /// `url` is as the user wrote it, with its variables not filled in.
+    Sending { id: SendId, started: u64, url: str, previous: Option<Completed> },
+    Done { response: Completed },
+    Failed { problem: Problem },
+    /// The user has to allow these files first.
+    AskingFiles { files: Vec<vectra.AskedFile> },
+    Cancelled { after: std.time.Duration },
+}
+
+/// What is shown about a response besides its body, which the viewer has.
+pub struct Completed {
+    pub status: u16,
+    pub reason: str,
+    pub time: std.time.Duration,
+    /// The size of the body, after it was decompressed.
+    pub size: u64,
+    pub version: vectra.HttpVersion = .Http1_1,
+    /// In the order received. Repeated names are kept.
+    pub headers: Vec<vectra.Header> = [],
+    pub timings: vectra.Timings = vectra.Timings {},
+    pub head_size: u64 = 0,
+    /// The size of the body as the server sent it.
+    pub received: u64 = 0,
+    /// See `vectra.Response.tokens`.
+    pub tokens: Vec<str> = [],
+}
+
+/// Why there is no response, in words for the user.
+@derive(Eq, Show)
+pub struct Problem { pub title: str, pub help: str, pub detail: str = "" }
+
+priv fn completed(response: vectra.Response) -> Completed {
+    let t = response.timings
+    Completed {
+        status: response.status
+        reason: vectra.reason_of(response.status)
+        time: std.time.Duration { ns: t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns }
+        size: response.body.len()
+        version: response.version, headers: response.headers.clone(), timings: t, head_size: response.head_size, received: response.received, tokens: response.tokens.clone()
+    }
+}
+
+/// The type that the server gave the body, such as `application/json`, or an empty text.
+fn body_type(headers: [vectra.Header]) -> str {
+    for h in headers { if std.text.eq_ignore_ascii_case(h.name, "Content-Type") { return media_type(h.value) } }
+    ""
+}
+
+/// `written` is the URL before its variables were filled in: the one in the error can hold a secret value.
+priv fn problem_of(error: vectra.SendError, written: str) -> Problem {
+    match error {
+        .InvalidUrl { .. } => Problem {
+            title: "The URL isn't valid", help: "Check it, and use http:// or https://.", detail: written.clone(),
+        }
+        .HostNotFound { host } => Problem {
+            title: "Couldn't find the host ${host}", help: "Check the spelling and your network connection.",
+        }
+        .ConnectionFailed { message } => Problem {
+            title: "Couldn't connect to the server", help: "Check that it is running, and the port.", detail: message.clone(),
+        }
+        .CertificateRejected { message } => Problem {
+            title: "The server's certificate isn't trusted"
+            help: "It may have expired, belong to another host, or be self-signed. Nothing was sent."
+            detail: message.clone()
+        }
+        .TlsFailed { message } => Problem {
+            title: "Couldn't set up a secure connection", help: "The server may not support TLS on this port.", detail: message.clone(),
+        }
+        .TimedOut { phase } => Problem {
+            title: "The request timed out while ${doing(phase)}", help: "Try again, or raise the timeout.",
+        }
+        .BodyTooLarge { limit } => Problem {
+            title: "The response is larger than ${size_text(limit)}", help: "Vectra stopped the download.",
+        }
+        .Cancelled => Problem { title: "Cancelled", help: "" }
+        .FilesNotPicked { .. } => Problem { title: "Files have to be allowed first", help: "Press Send again to see them." }
+        .BadFile { path, problem } => Problem { title: "A file can't be sent", help: "${shown_path(path)}: ${problem.message()}." }
+        .LoginNeeded => Problem { title: "This request needs a token", help: "Open its Authorization tab and press Get token. Then log in with your browser." }
+        .LoginFailed { message } => Problem { title: "Couldn't log in", help: "The request wasn't sent. Check its Authorization tab.", detail: message.clone() }
+        .Other { message } => Problem { title: "The request failed", help: "", detail: message.clone() }
+    }
+}
+
+priv fn doing(phase: vectra.Phase) -> str {
+    match phase {
+        .Dns => "looking up the host"
+        .Connect => "connecting"
+        .Tls => "setting up a secure connection"
+        .Upload => "sending the body"
+        .Wait => "waiting for the server"
+        .Download => "downloading the response"
+    }
+}
+
+/// A path on one line. A character that could hide or reorder a part of it is replaced by a mark.
+fn shown_path(path: str) -> str {
+    let out = ""
+    for c in path.chars() { if vectra_app.viewer.is_unsafe(c) { out.push("\u{fffd}") } else { out.push_char(c) } }
+    out
+}
+
+/// `1.2 s` or `142 ms`.
+fn time_text(time: std.time.Duration) -> str {
+    let ms = time.ns / 1_000_000
+    if ms < 1000 { "${ms} ms" } else { "${ms / 1000}.${ms % 1000 / 100} s" }
+}
+
+/// `512 B`, `3.4 KB` or `10.0 MB`.
+fn size_text(bytes: u64) -> str {
+    if bytes < 1024 { return "${bytes} B" }
+    if bytes < 1_048_576 { return "${bytes / 1024}.${bytes % 1024 * 10 / 1024} KB" }
+    "${bytes / 1_048_576}.${bytes % 1_048_576 * 10 / 1_048_576} MB"
+}
+
+
+/// The response, when there is one.
+pub fn Exchange.into_completed(move e: Exchange) -> Option<Completed> {
+    match move e {
+        .Done { response } => Option<Completed>.Some(move response)
+        _ => Option<Completed>.None
+    }
+}
+
+/// Why a request can't be sent as it is. Names only, never values.
+fn problem_before_sending(prepared: vectra.PreparedRequest) -> Option<Problem> {
+    for problem in prepared.problems { if problem_with(problem) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+fn problem_with(problem: vectra.PrepareProblem) -> Option<Problem> {
+    match problem {
+        .Variable { problem: v } => .Some(variable_problem(v))
+        .NoFile { field } => .Some(Problem {
+            title: if field.is_empty() { "The body has no file" } else { "The field ${field} has no file" }
+            help: "Type the file's path in the Body tab."
+        })
+        .InvalidGraphQlVariables => .Some(Problem { title: "The GraphQL variables aren't a JSON object", help: "Below the variables in the Body tab it says where the mistake is. An example is {\"id\": 1}." })
+        .GrpcRequest => .Some(Problem { title: "This is a gRPC request", help: "Open it in a tab to call it." })
+        .SettingNotUsed { .. } => .None
+    }
+}
+
+fn variable_problem(problem: vectra.VariableProblem) -> Problem {
+    match problem {
+        .Unknown { name } => Problem { title: "The variable ${name} has no value", help: "Replace {{${name}}} with a value." }
+        _ => Problem { title: "A variable can't be filled", help: "Check the names between {{ and }}." }
+    }
+}

@@ -32,8 +32,9 @@ from one codebase. Blood's theme is Vectra's theme.
 4. **Precision.** Spacing, type, alignment and behaviour are deliberate.
 5. **Restraint.** Nothing is added without a reason.
 
-Learn from Apple's refinement, Google's consistency and accessibility, and Postman's workflow. Copy none of their visual
-identities.
+**Match Postman's interface:** its layout, panel positions, tab names, control order and workflow. Someone who knows Postman
+should find everything where they expect it. When this document leaves something open, do what Postman does. Never copy its
+name, logo, icons, illustrations or text. Learn refinement from Apple, and consistency and accessibility from Google.
 
 ### Look
 
@@ -68,6 +69,8 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 |---|---|
 | `ui.kit` controls have fixed colours, heights and system fonts | Accept them. Vectra's own parts copy their look, so everything reads as one system |
 | The edge of `ui.kit.field` has low contrast against the background, below 3:1 | Every field has a visible label or placeholder, and Blood's focus ring. Report it to Blood |
+| `ui.kit.field` draws its placeholder in the same colour as typed text | Every field has a visible label. Report it to Blood |
+| On Linux, the check mark of `ui.kit.callout` in its Ok tone is an empty box when the system font lacks it | Give Ok callouts a title that says it. Report it to Blood |
 | No system light or dark reporting found for Linux | System mode needs our own reader for the XDG desktop portal. See D1 |
 | Custom fonts go in extra font slots, which `ui.kit` doesn't use | The interface uses the system font. Only the code font is ours, shipped as a file |
 | Icons are named after Apple's symbols. On Windows, a name Blood doesn't map becomes a dot | Check every icon on every platform. See D4 |
@@ -121,8 +124,10 @@ reference. Vectra adds a few of its own, in one token file. No other file contai
 | `info` | `#93BAED` | `#215DA5` | Information, links, resolved variables |
 | `violet` | `#C0ACE8` | `#5F4696` | PATCH and code literals only, never status |
 
-The four status colours are the ones `ui.kit` uses inside badges, callouts and toasts. Blood keeps them private, so
-Vectra has to repeat them. A test compares them with a rendered `ui.kit.badge`, so a Blood upgrade can't make them differ.
+The four status colours are the ones `ui.kit` uses inside badges, callouts and toasts. `ui.kit` keeps its copies private, but
+the same colours are public as the inks of `ui.tokens`, and Vectra reads them there. `hover` and `pressed` are computed as
+`ui.kit` does it, with 7% and 14% of white in the dark theme and black in the light one. A test compares all six with a rendered
+`ui.kit.badge` and `ui.kit.button`, so a Blood upgrade can't make them differ.
 
 ### Red accent and danger
 
@@ -176,7 +181,8 @@ more colours.
 
 **The system font** for the interface, because Blood's controls use it: San Francisco on macOS, Segoe UI on Windows, and the
 desktop's sans font on Linux. **JetBrains Mono** for technical content: URLs, methods, headers, keys and values, code, bodies.
-Ship its file and licence with Vectra. If it fails to load, use the system mono font.
+Ship its file and licence with Vectra. If it fails to load, use the system mono font. Use the edition without ligatures, so that
+`!=` in a response looks like the two characters that were sent.
 
 Inter from the first brief isn't used: `ui.kit` can't use it, and two similar sans fonts side by side look like a mistake.
 

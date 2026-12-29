@@ -1,0 +1,304 @@
+/// A collection as a folder of TOML files: one for each request, `folder.toml` in each folder, and `collection.toml` at the top.
+/// It works on text and paths. Reading and writing the disk belongs to the caller.
+namespace vectra
+
+/// One text file. `path` is relative to the collection's folder and uses `/`.
+@derive(std.Eq)
+pub struct CollectionFile { pub path: str, pub text: str }
+
+/// The value of a secret variable, which isn't in the collection's files. It belongs in a file that Git ignores.
+@derive(std.Eq)
+pub struct SecretValue {
+    /// The path of the folder that holds the variable. Empty at the top.
+    pub folder: str = "",
+    pub name: str,
+    pub value: str,
+}
+
+/// Everything there is to save for a collection.
+@derive(std.Eq)
+pub struct CollectionFiles {
+    pub files: Vec<CollectionFile> = [],
+    pub secrets: Vec<SecretValue> = [],
+}
+
+/// Writes a collection as files. The same collection always gives the same files.
+pub fn write_collection(collection: Folder) -> CollectionFiles fails { CollectionError } {
+    let out = CollectionFiles {}
+    write_folder(collection, "", 0, mut out)?
+    out
+}
+
+/// A file that couldn't be read. `path` is relative to the collection's folder.
+@derive(std.Eq, std.Show)
+pub struct FileProblem { pub path: str, pub error: CollectionError }
+
+/// What could be read of a collection.
+@derive(std.Eq)
+pub struct ReadCollection { pub collection: Folder, pub problems: Vec<FileProblem> = [] }
+
+/// Reads a collection from its files, in any order, and fails if one is broken. Files that don't end in `.toml` are passed over.
+/// One that its folder's `order` doesn't list, because it was added by hand or by a merge, comes last. No script is trusted.
+pub fn read_collection(files: CollectionFiles) -> Folder fails { CollectionError } {
+    let read = read_intact_files(files, [])?
+    if read.problems.get_view(0) is .Some(problem) { fail problem.error.clone() }
+    read.collection
+}
+
+/// Like `read_collection`, but passes over broken files and lists them. `unread` holds the paths of files that are there but
+/// couldn't be opened. A folder whose own file is one of these keeps its requests, but sends no auth, because the auth it should
+/// have isn't known. It fails only if there is no `collection.toml`.
+pub fn read_intact_files(files: CollectionFiles, unread: Vec<str>) -> ReadCollection fails { CollectionError } {
+    let tree = FileTree {}
+    let problems: Vec<FileProblem> = []
+    for path in unread { let _ = tree.unread.insert(path.clone()) }
+    for i in 0..files.files.len() {
+        let path = files.files[i].path.clone()
+        if (try add_file(mut tree, path, i)).err() is .Some(error) { problems.push(FileProblem { path, error }) }
+    }
+    if !tree.files.contains("collection.toml") && !tree.unread.contains("collection.toml") { fail .NotACollection }
+    let secrets = files.secrets.clone()
+    let collection = read_folder(files.files, tree, "", mut secrets, mut problems)
+    ReadCollection { collection, problems }
+}
+
+/// The name of the file that describes the folder at `path`.
+priv fn folder_file(path: str) -> str { if path.is_empty() { "collection.toml" } else { "folder.toml" } }
+
+priv fn join_path(folder: str, name: str) -> str { if folder.is_empty() { name.clone() } else { "$folder/$name" } }
+
+priv fn write_folder(folder: Folder, path: str, depth: u64, mut out: CollectionFiles) fails { CollectionError } {
+    if depth > MAX_FOLDER_DEPTH { fail .TooDeep { path: path.clone() } }
+    let names = FileNames {}
+    names.taken.insert("collection.toml", 2)
+    names.taken.insert("folder.toml", 2)
+    let order: Vec<str> = []
+    // This folder's own file comes first, but needs the names of what is in it.
+    let own = out.files.len()
+    out.files.push(CollectionFile { path: join_path(path, folder_file(path)), text: "" })
+    for item in folder.items {
+        match item {
+            .Folder(inner) => {
+                let name = names.take(inner.name, "")
+                write_folder(inner, join_path(path, name), depth + 1, mut out)?
+                order.push(name)
+            }
+            .Request(request) => {
+                let name = names.take(request.name, ".toml")
+                let file = join_path(path, name)
+                let shared = request.clone()
+                shared.auth = without_secrets(request.auth, file, mut out.secrets)
+                add_text(mut out, file, write_request(shared))?
+                order.push(name)
+            }
+        }
+    }
+    out.secrets.append_cloned(secret_values(path, folder.variables))
+    let text = write_folder_text(folder, without_secrets(folder.auth, out.files[own].path, mut out.secrets), order)
+    check_size(out.files[own].path, text)?
+    out.files[own].text = text
+}
+
+priv fn add_text(mut out: CollectionFiles, path: str, text: str) fails { CollectionError } {
+    check_size(path, text)?
+    out.files.push(CollectionFile { path: path.clone(), text: text.clone() })
+}
+
+/// Refuses to write a file that would be too large to read back.
+priv fn check_size(path: str, text: str) fails { CollectionError } {
+    if text.len() > MAX_COLLECTION_FILE_BYTES {
+        fail .TooLarge { path: path.clone(), limit: MAX_COLLECTION_FILE_BYTES }
+    }
+}
+
+priv fn write_folder_text(folder: Folder, auth: Auth, order: Vec<str>) -> str {
+    let out = ""
+    write_field(mut out, "name", folder.name)
+    write_optional_field(mut out, "description", folder.description)
+    if !order.is_empty() {
+        out.push("order = [\n")
+        for name in order { out.push("  ${toml.format_toml_string(name)},\n") }
+        out.push("]\n")
+    }
+    write_tables(mut out, "variables", [variable_text(v) for v in folder.variables])
+    write_auth(mut out, auth)
+    write_scripts(mut out, folder.scripts)
+    out
+}
+
+/// A secret variable is written without its value.
+fn variable_text(v: Variable) -> str {
+    let value = if v.secret { "secret = true" } else { "value = ${toml.format_toml_string(v.value)}" }
+    "name = ${toml.format_toml_string(v.name)}, $value${row_ending(v.description, v.enabled)}"
+}
+
+fn secret_values(folder: str, variables: Vec<Variable>) -> Vec<SecretValue> {
+    [SecretValue { folder: folder.clone(), name: v.name.clone(), value: v.value.clone() } for v in variables if v.secret]
+}
+
+/// The auth as a collection's file has it: a client secret or password that somebody typed in full goes to `secrets`, with the path of
+/// the file as its folder. The older kinds of auth stay as they are.
+priv fn without_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Auth {
+    match auth {
+        .OAuth2 { settings } => {
+            let s = settings.clone()
+            s.client_secret = keep_apart(s.client_secret, "client_secret", file, mut secrets)
+            s.password = keep_apart(s.password, "password", file, mut secrets);
+            .OAuth2 { settings: s }
+        }
+        .Digest { username, password } => .Digest { username: username.clone(), password: keep_apart(password, "password", file, mut secrets) }
+        _ => auth.clone()
+    }
+}
+
+/// `value` when it is empty or the name of a variable. Everything else goes to `secrets`.
+priv fn keep_apart(value: str, name: str, file: str, mut secrets: Vec<SecretValue>) -> str {
+    if value.is_empty() || (next_reference(value, 0) is .Some(n) && n.start == 0 && n.end == value.len()) { return value.clone() }
+    secrets.push(SecretValue { folder: file.clone(), name: name.clone(), value: value.clone() })
+    ""
+}
+
+/// Puts back what `without_secrets` took out.
+priv fn with_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Auth {
+    match auth {
+        .OAuth2 { settings } => {
+            let s = settings.clone()
+            s.client_secret = put_back(s.client_secret, "client_secret", file, mut secrets)
+            s.password = put_back(s.password, "password", file, mut secrets);
+            .OAuth2 { settings: s }
+        }
+        .Digest { username, password } => .Digest { username: username.clone(), password: put_back(password, "password", file, mut secrets) }
+        _ => auth.clone()
+    }
+}
+
+priv fn put_back(value: str, name: str, file: str, mut secrets: Vec<SecretValue>) -> str {
+    if !value.is_empty() { return value.clone() }
+    let .Some(i) = secrets.find_index({ s => s.folder == file && s.name == name }) else { return "" }
+    if secrets.try_remove(i) is .Some(found) { found.value.clone() } else { "" }
+}
+
+/// Which files and folders are in each folder.
+priv struct FileTree {
+    /// Where each file is in the list, by path.
+    files: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>(),
+    /// The names in each folder, by the folder's path.
+    children: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new<str, Vec<str>>(),
+    unread: std.BTreeSet<str> = std.BTreeSet.new<str>(),
+}
+
+priv fn add_file(mut tree: FileTree, path: str, at: u64) fails { CollectionError } {
+    if !path.ends_with(".toml") { return }
+    let parts = path.split("/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part.contains("\\") { fail .InvalidPath { path: path.clone() } }
+    }
+    if parts.len() > MAX_FOLDER_DEPTH + 1 { fail .TooDeep { path: path.clone() } }
+    if tree.files.contains(path) || tree.children.contains(path) { fail .InvalidPath { path: path.clone() } }
+    tree.files.insert(path.clone(), at)
+
+    let folder = ""
+    for i in 0..parts.len() {
+        let name = parts[i].clone()
+        let child = join_path(folder, name)
+        let is_new = i + 1 == parts.len() || !tree.children.contains(child)
+        if i + 1 < parts.len() && tree.files.contains(child) { fail .InvalidPath { path: path.clone() } }
+        if is_new {
+            let names = tree.children.remove(folder) ?? []
+            names.push(name)
+            tree.children.insert(folder.clone(), names)
+        }
+        if i + 1 < parts.len() && is_new { tree.children.insert(child.clone(), []) }
+        folder = child
+    }
+}
+
+/// A folder's own fields, and the order of what is in it.
+priv struct FolderFile { folder: Folder, order: Vec<str> = [] }
+
+/// Reads the folder at `path`, and takes the values of its secret variables from `secrets`.
+priv fn read_folder(
+    files: Vec<CollectionFile>, tree: FileTree, path: str, mut secrets: Vec<SecretValue>, mut problems: Vec<FileProblem>,
+) -> Folder {
+    let own = join_path(path, folder_file(path))
+    let text = match tree.files.get_cloned(own) { .Some(i) => files[i].text.clone(), .None => "" }
+    let unknown = FolderFile { folder: Folder { name: file_stem(path), auth: .NoAuth } }
+    let read = if tree.unread.contains(own) { unknown } else {
+        match try read_folder_file(own, path, text, mut secrets) {
+            .Ok(read) => read
+            .Err(error) => {
+                problems.push(FileProblem { path: own.clone(), error })
+                unknown
+            }
+        }
+    }
+    let folder = read.folder.clone()
+    for name in in_order(tree.children.get_cloned(path) ?? [], read.order) {
+        let child = join_path(path, name)
+        if tree.children.contains(child) {
+            folder.items.push(.Folder(read_folder(files, tree, child, mut secrets, mut problems)))
+        } else if child != own {
+            let i = tree.files.get_cloned(child) ?? continue
+            match try read_request(child, files[i].text) {
+                .Ok(request) => {
+                    let whole = request.clone()
+                    whole.auth = with_secrets(request.auth, child, mut secrets)
+                    folder.items.push(.Request(whole))
+                }
+                .Err(error) => problems.push(FileProblem { path: child, error })
+            }
+        }
+    }
+    folder
+}
+
+priv fn read_folder_file(
+    own: str, path: str, text: str, mut secrets: Vec<SecretValue>,
+) -> FolderFile fails { CollectionError } {
+    let f = Fields.parse(own, text)?
+    let folder = Folder {
+        name: f.take_text("name")? ?? file_stem(path)
+        description: f.take_text("description")? ?? ""
+        variables: take_variables(mut f, path, mut secrets)?
+        auth: with_secrets(f.take_auth()?, own, mut secrets)
+        scripts: f.take_scripts()?
+    }
+    let order = f.take_texts("order")?
+    f.finish()?
+    FolderFile { folder, order }
+}
+
+/// The names that `order` lists, in that order, then the rest by name.
+priv fn in_order(names: Vec<str>, order: Vec<str>) -> Vec<str> {
+    let left = std.BTreeSet.new<str>()
+    for name in names { let _ = left.insert(name.clone()) }
+    let sorted: Vec<str> = []
+    for name in order { if left.remove(name) { sorted.push(name.clone()) } }
+    left.for_each({ name => sorted.push(name.clone()) })
+    sorted
+}
+
+fn take_variables(
+    mut f: Fields, folder: str, mut secrets: Vec<SecretValue>,
+) -> Vec<Variable> fails { CollectionError } {
+    let variables: Vec<Variable> = []
+    for table in f.take_tables("variables")? {
+        let t = table.clone()
+        let name = t.take_text("name")? ?? ""
+        let value = t.take_text("value")? ?? ""
+        let secret = t.take_bool("secret")? ?? false
+        if secret {
+            // Two rows can have one name, so each takes the first value that is left.
+            if secrets.find_index({ s => s.folder == folder && s.name == name }) is .Some(i) {
+                if secrets.try_remove(i) is .Some(found) { value = found.value.clone() }
+            }
+        }
+        variables.push(Variable {
+            name, value, secret
+            description: t.take_text("description")? ?? ""
+            enabled: t.take_bool("enabled")? ?? true
+        })
+        t.finish()?
+    }
+    variables
+}

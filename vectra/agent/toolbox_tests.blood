@@ -1,0 +1,18 @@
+namespace vectra.agent
+
+test "a long body is read in parts that never cut a character" {
+    let text = std.text.repeat("aé€😀", 9000)
+    let whole = ""
+    let at: u64 = 0
+    loop {
+        let (part, next) = part_of(text, at)
+        assert part.len() <= PART
+        whole.push(part)
+        let .Some(n) = next else { break }
+        assert n > at
+        at = n
+    }
+    assert whole == text
+    assert part_of("short", 0) == ("short", .None)
+    assert part_of("short", 99) == ("", .None)
+}

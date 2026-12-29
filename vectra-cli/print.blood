@@ -1,0 +1,121 @@
+namespace vectra_cli
+
+@derive(std.Json)
+priv struct ErrorJson { error: str }
+
+priv fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
+
+priv fn refuse(message: str, json: bool) -> u8 needs { std.sys.Stdio } {
+    if json { print("${std.json.encode(ErrorJson { error: message.clone() })}\n") } else { std.sys.Stdio.eprintln("vectra-cli: ${vectra.agent.plain(message)}") }
+    FAILED
+}
+
+/// Runs a command and prints its outcome: the result on standard output, and everything about it on standard error.
+priv fn show(command: vectra.Command, policy: vectra.SendPolicy, json: bool, fail_on_status: bool) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let outcome = command.run(policy, cancel) catch { e => return refuse(e.message(), json) }
+    match outcome {
+        .Ran { report } => show_report(report, json)
+        .Text { text, notes } => {
+            if json { print("${std.json.encode(vectra.agent.TextJson { text: text.clone(), notes: notes.clone() })}\n") } else {
+                print(if text.ends_with("\n") { text.clone() } else { "${text}\n" })
+                print_notes(notes)
+            }
+            SENT
+        }
+        .Sent { response, notes } => {
+            let shown = vectra.agent.ResponseJson.of(response, notes)
+            if json { print("${std.json.encode(shown)}\n") } else {
+                std.sys.Stdio.eprintln("${shown.status}, ${shown.time_ms} ms, ${shown.size} bytes")
+                print_notes(notes)
+                std.sys.Stdio.write_out(response.body) ?? ()
+            }
+            if fail_on_status && response.status >= 400 { BAD_STATUS } else { SENT }
+        }
+    }
+}
+
+priv fn trust_from(allowed: bool) -> vectra.ScriptTrust { if allowed { .Trusted } else { .NotTrusted } }
+
+priv fn run_and_report(command: vectra.Command, policy: vectra.SendPolicy, junit: Option<str>, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let outcome = command.run(policy, cancel) catch { e => return refuse(e.message(), json) }
+    let .Ran { report } = outcome else { return FAILED }
+    let code = show_report(report, json)
+    if junit is .Some(path) {
+        std.sys.Fs.write(path, std.bytes.of_str(report.junit())) catch { e => return refuse("${path} can't be written: ${e.kind.message()}", json) }
+    }
+    code
+}
+
+/// Each request with its tests, and then a summary.
+priv fn show_report(r: vectra.RunReport, json: bool) -> u8 needs { std.sys.Stdio } {
+    let summary = vectra.agent.RunJson.of(r)
+    if json { print("${std.json.encode(summary)}\n") } else {
+        let many = summary.steps.any({ s => s.iteration > 1 })
+        for s in summary.steps {
+            let result = match s.status { .Some(status) => "${status}, ${s.time_ms} ms, ${s.size} bytes", .None => "no response" }
+            print("${vectra.agent.one_line(s.path)}${if many { " (${s.iteration})" } else { "" }}: ${result}\n")
+            for t in s.tests {
+                let mark = if t.skipped { "skip" } else if t.passed { "ok  " } else { "FAIL" }
+                print("  ${mark} ${vectra.agent.one_line(t.name)}${if t.passed { "" } else { ": ${vectra.agent.one_line(t.message)}" }}\n")
+            }
+            for p in s.problems { print("  FAIL ${vectra.agent.one_line(p)}\n") }
+            for l in s.logs { print("  ${l.level}: ${vectra.agent.one_line(l.text)}\n") }
+            for n in s.notes { print("  note: ${vectra.agent.one_line(n)}\n") }
+        }
+        let left = if summary.left > 0 { ", ${summary.left} not sent" } else { "" }
+        let failed = summary.steps.count({ s => !s.passed })
+        print("\n${summary.requests} requests${left}, ${failed} failed. ${summary.tests} tests, ${summary.failed_tests} failed.\n")
+        if summary.without_scripts > 0 {
+            print("The scripts of ${summary.without_scripts} requests didn't run, so their tests weren't checked. Add --allow-scripts if you trust them.\n")
+        }
+    }
+    if summary.passed { SENT } else { RUN_FAILED }
+}
+
+priv fn print_notes(notes: [str]) needs { std.sys.Stdio } { for n in notes { std.sys.Stdio.eprintln("note: ${n}") } }
+
+/// The request that an argument names: itself, standard input, or a file.
+priv fn read_source(source: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { vectra.agent.Refused } {
+    if source == "-" {
+        let bytes = std.sys.Stdio.read_all_bytes(MAX_INPUT) catch { _ => fail vectra.agent.Refused { message: "standard input can't be read" } }
+        return bytes.to_str() catch { _ => fail vectra.agent.Refused { message: "standard input isn't text" } }
+    }
+    if source.starts_with("curl ") || source.contains("://") { return source.clone() }
+    std.sys.Fs.read_text(source) catch {
+        std.Malformed { .. } => fail vectra.agent.Refused { message: "the file ${source} isn't UTF-8 text. Save it as UTF-8 and try again" }
+        std.sys.IoError { .. } => fail vectra.agent.Refused { message: "the file ${source} can't be read" }
+    }
+}
+
+/// Lets a request read the files that the user named, which are relative to where the program runs. A relative path in the request starts at
+/// `folder`.
+priv fn allowed_files(paths: [str], folder: str) -> vectra.FileUse needs { std.sys.Env, std.sys.Fs } fails { vectra.agent.Refused } {
+    let home = "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""}"
+    let files: Vec<vectra.PickedFile> = []
+    for path in paths {
+        files.push(vectra.curl.pick_file(path, ".", home) catch { e => fail vectra.agent.Refused { message: vectra.CommandError.message(.NoResponse { error: e }) } })
+    }
+    .Picked { folder: folder.clone(), home, files }
+}
+
+priv const MAX_INPUT: u64 = 67_108_864
+
+priv fn read_variables(given: [str]) -> Vec<vectra.Variable> fails { vectra.agent.Refused } {
+    let variables: Vec<vectra.Variable> = []
+    for text in given {
+        let at = text.find("=") ?? 0
+        if at == 0 { fail vectra.agent.Refused { message: "--var needs NAME=VALUE" } }
+        variables.push(vectra.Variable { name: text[0..at].clone(), value: text[at + 1..text.len()].clone() })
+    }
+    variables
+}
+
+priv fn read_rows(data: Option<str>) -> Vec<Vec<vectra.Variable>> needs { std.sys.Fs, std.sys.Stdio } fails { vectra.agent.Refused } {
+    let .Some(file) = data else { return [] }
+    let text = read_source(file)?
+    vectra.read_run_data(text) catch { e => fail vectra.agent.Refused { message: vectra.agent.one_line(e.message) } }
+}

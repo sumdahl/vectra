@@ -1,0 +1,7 @@
+/// The C function in `shim.c`. Only `ScriptEngine.QuickJs` calls it. The rest of that file is what the script's process runs.
+namespace vectra.script
+
+pub shareable extern service Sys {
+    /// Whether this program can start itself as a script's process.
+    priv fn ready() -> bool = "vectra_script_ready"
+}

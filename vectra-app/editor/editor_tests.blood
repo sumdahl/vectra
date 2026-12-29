@@ -1,0 +1,354 @@
+namespace vectra_app
+
+priv fn param(name: str, value: str) -> vectra.Row { vectra.Row { name: name.clone(), value: value.clone() } }
+
+/// What typing `text` over the whole field does.
+priv fn typed_over(field: ui.TextField, text: str) -> ui.FieldChange {
+    ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: field.value.len() }, text: text.clone() }
+}
+
+priv fn type_url(mut e: RequestEditor, url: str) { assert e.apply(.Url(typed_over(e.url, url))) }
+
+/// What pasting `text` over the whole field does. The field gives the text on one line.
+priv fn pasted_over(field: ui.TextField, text: str) -> ui.FieldChange {
+    ui.FieldChange { operation: .Paste, selection: ui.doc.Selection { anchor: 0, caret: field.value.len() }, text: ui.field_single_line(text) }
+}
+
+/// Pastes into the URL field while `text` is on the clipboard.
+priv fn paste_url(mut t: Tabs, text: str) {
+    t.edit(.Url(pasted_over(t.current().request.url, text)))
+    let _ = t.serve_clipboard_with({ => .Some(text.clone()) }, { _ => true })
+}
+
+priv fn params(e: RequestEditor) -> Vec<str> {
+    ["${if r.enabled { "" } else { "off " }}${r.key.value}=${r.value.value}" for r in e.params.filled()]
+}
+
+test "typing a URL fills the table, and the table changes the URL" {
+    let e = RequestEditor.new()
+    type_url(mut e, "http://a.test/x?a=1&b=2&a=3#top")
+    assert params(e) == ["a=1", "b=2", "a=3"]
+    let b = e.params.rows[1].id
+    assert e.apply(.Params(.Toggle { row: b }))
+    assert e.url.value == "http://a.test/x?a=1&a=3#top"
+    assert params(e) == ["a=1", "off b=2", "a=3"]
+    type_url(mut e, "http://a.test/x?a=1&c=9#top")
+    assert params(e) == ["a=1", "off b=2", "c=9"]
+    type_url(mut e, "http://a.test/x")
+    assert params(e) == ["off b=2"]
+}
+
+test "a description stays when its param doesn't change" {
+    let e = RequestEditor.open(vectra.SavedRequest { url: "a.test", params: [vectra.Row { name: "q", value: "a&b", description: "why" }] })
+    assert e.url.value == "a.test?q=a%26b"
+    type_url(mut e, "a.test/new?q=a%26b")
+    assert e.params.rows[0].note.value == "why" && e.params.rows[0].value.value == "a&b"
+}
+
+test "a param is sent once, and encoded once" {
+    let e = RequestEditor.new()
+    type_url(mut e, "http://a.test/?q=a b%20c&d=%26")
+    let sent = e.saved().prepare(vectra.Variables {}, .NoAuth).request
+    assert sent.url == "http://a.test/?q=a%20b%20c&d=%26"
+}
+
+test "a saved request comes back the same after it was open" {
+    let saved = vectra.SavedRequest {
+        name: "n", description: "d", method: "PURGE", url: "http://a.test/:id", path_variables: [param("id", "7")]
+        params: [param("a", "1"), vectra.Row { enabled: false, ..param("b", "2") }], headers: [param("X", "1"), param("X", "2")]
+        auth: .ApiKey { name: "k", value: "v", place: .Query }, body: .UrlEncoded { fields: [param("p", "é &")] }
+        scripts: vectra.Scripts { pre_request: "x()" }
+        settings: vectra.RequestSettings { timeout: vectra.TimeoutMs.check(1500), verify_tls: .Some(false), cookies: .Some(true) }
+    }
+    let e = RequestEditor.open(saved)
+    assert e.custom_method
+    assert e.saved() == saved
+    for body in [vectra.Body.File { path: "/f" }, .GraphQl { query: "{a}", variables: "" }, .Raw { format: .Xml, text: "<a/>" }] {
+        let other = vectra.SavedRequest { body: body.clone(), ..saved.clone() }
+        assert RequestEditor.open(other).saved() == other
+    }
+}
+
+test "switching the body type loses nothing" {
+    let e = RequestEditor.open(vectra.SavedRequest { body: .Raw { format: .Json, text: "{}" } })
+    assert e.apply(.PickBody(.Form)) && !e.apply(.PickBody(.Form))
+    assert e.saved().body == .Form { fields: [] }
+    assert e.apply(.PickBody(.Raw))
+    assert e.saved().body == .Raw { format: .Json, text: "{}" }
+}
+
+test "a secret is shown while it is typed, and hidden again after leaving" {
+    let e = RequestEditor.open(vectra.SavedRequest { auth: .Bearer { token: "abc" } })
+    assert !e.auth.reveal
+    assert e.apply(.Auth { field: .Token, change: typed_over(e.auth.token, "new") })
+    assert e.auth.reveal && e.saved().auth == .Bearer { token: "new" }
+    assert !e.apply(.Show(.Headers))
+    assert !e.auth.reveal
+}
+
+test "a timeout that isn't a number above zero isn't used" {
+    let e = RequestEditor.new()
+    for (text, ok) in [("250", true), ("0", false), ("-1", false), ("abc", false), ("99999999999", false), ("", false)] {
+        e.timeout.set(text)
+        assert e.timeout_ms().is_some() == ok
+    }
+}
+
+test "a pasted cURL command becomes its request, with the line breaks of its body" {
+    let t = Tabs.new()
+    paste_url(mut t, "curl -X PUT \\\n  'http://a.test/x?q=1' \\\n  -H 'Content-Type: application/json' -m 1.5 \\\n  -d '{\n\t\"a\": 1\n}'\n")
+    let saved = t.current().request.saved()
+    assert saved.method == "PUT" && saved.url == "http://a.test/x" && saved.params == [param("q", "1")]
+    assert saved.body == .Raw { format: .Json, text: "{\n\t\"a\": 1\n}" }
+    assert saved.settings.timeout == vectra.TimeoutMs.check(1500)
+    assert t.current().edited
+}
+
+test "a cURL command is read from the field when the clipboard has something else by then" {
+    let t = Tabs.new()
+    t.edit(.Url(pasted_over(t.current().request.url, "curl http://a.test/")))
+    assert t.serve_clipboard_with({ => .Some("curl http://other.test/") }, { _ => true })
+    assert t.current().request.url.value == "http://a.test/"
+    assert !t.serve_clipboard_with({ => .Some("curl http://a.test/") }, { _ => true })
+}
+
+test "a cURL command that is still being typed stays as it is" {
+    let t = Tabs.new()
+    for text in ["curl", "curl ", "curl h", "curl http://a.test/"] {
+        t.edit(.Url(typed_over(t.current().request.url, text)))
+        assert t.current().request.url.value == text
+    }
+}
+
+test "pasting cURL into a saved request keeps its name, description and scripts" {
+    let t = Tabs.new()
+    let scripts = vectra.Scripts { pre_request: "x()", post_response: "y()\n" }
+    t.open_request(vectra.SavedRequest { name: "Mine", description: "a\nb", url: "http://a.test/", scripts: scripts.clone() })
+    paste_url(mut t, "curl http://b.test/")
+    // Without `-L`, cURL doesn't follow redirects.
+    let settings = vectra.RequestSettings { follow_redirects: .Some(false) }
+    assert t.current().request.saved() == vectra.SavedRequest { name: "Mine", description: "a\nb", url: "http://b.test/", scripts, settings }
+}
+
+test "a cURL command that needs a file in another way isn't sent, and the window says why" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        for option in ["-d @secret.json", "-F 'f=<b.png'", "-T up.bin", "-H @headers.txt", "-b jar.txt", "--data-urlencode a@b.txt"] {
+            let t = Tabs.new()
+            let command = "curl http://a.test/x -d a=1 ${option}"
+            paste_url(mut t, command)
+            for _ in 0..2 {
+                assert t.current().exchange is .Failed { problem } && problem.title == "The cURL command needs a file" && problem.detail.contains(option.split(" ")[0])
+                t.send()
+            }
+            assert t.current().request.url.value == command
+        }
+        assert vectra.TransportControl.sent().is_empty()
+    }
+}
+
+test "a pasted cURL command with files becomes a body with files" {
+    let t = Tabs.new()
+    paste_url(mut t, "curl http://a.test/x -F 'f=@in/b.png' -F a=1")
+    assert t.current().request.body.kind is .Form && t.current().request.saved().body is .Form { fields } && fields[0].value == .File { path: "in/b.png" }
+    paste_url(mut t, "curl http://a.test/x --data-binary @up.bin")
+    assert t.current().request.saved().body == .File { path: "up.bin" }
+}
+
+test "a variable without a value stops the send, and is named" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let t = Tabs.new()
+        t.edit(.Url(typed_over(t.current().request.url, "http://{{host}}/")))
+        t.send()
+        assert t.current().exchange is .Failed { problem } && problem.title == "The variable host has no value"
+        assert vectra.TransportControl.sent().is_empty()
+        SendWorkers.stop()
+    }
+}
+
+/// Presses Ctrl and a letter in the raw body, as the window does.
+priv fn press_in_body(mut t: Tabs, letter: u32) {
+    let event = ui.InputEvent { kind: .Key { key: .Char { ch: letter }, repeat: false }, x: 0.0, y: 0.0, time_ns: 0, mods: ui.Mods { cmd: true }, rect: ui.Rect.new(0.0, 0.0, 400.0, 200.0) }
+    t.edit(.BodyText(.Input { event, grid: vectra_app.viewer.Grid { cols: 80, cell: 8.0, gutter: 40.0 } }))
+}
+
+test "a raw body is kept byte for byte" {
+    for text in ["", "\n", "{\"n\": 1.50,\r\n\t\"b\":[ ]}\r\n", "not json {{x}}", "é 你好 👩‍👩‍👧 \u{feff}\u{200b}", "a\0b\rc\u{2028}d  \n\n"] {
+        for format in FORMATS {
+            let saved = vectra.SavedRequest { body: .Raw { format, text: text.clone() } }
+            assert RequestEditor.open(saved).saved() == saved
+        }
+    }
+}
+
+test "changing the format of a raw body changes only its colours" {
+    let e = RequestEditor.open(vectra.SavedRequest { body: .Raw { format: .Text, text: "{\"a\":1}" } })
+    assert !e.body.text.doc.coloured
+    assert e.apply(.PickFormat(.Json)) && !e.apply(.PickFormat(.Json))
+    assert e.body.text.doc.coloured
+    assert e.apply(.BodyText(.Format))
+    assert e.saved().body == .Raw { format: .Json, text: "{\n  \"a\": 1\n}" }
+    assert e.apply(.PickFormat(.Xml))
+    assert !e.body.text.doc.coloured && !e.apply(.BodyText(.Format))
+}
+
+test "a cut or a paste marks the tab as edited, and a copy doesn't" {
+    let clipboard = ""
+    let t = Tabs.new()
+    t.open_request(vectra.SavedRequest { body: .Raw { format: .Text, text: "one" } })
+    press_in_body(mut t, 'a')
+    press_in_body(mut t, 'c')
+    assert t.serve_clipboard_with({ => .None }, { text => { clipboard = text.clone(); true } })
+    assert clipboard == "one" && !t.current().edited
+    press_in_body(mut t, 'x')
+    assert t.serve_clipboard_with({ => .None }, { _ => false })
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "one" } && !t.current().edited
+    press_in_body(mut t, 'x')
+    assert t.serve_clipboard_with({ => .None }, { _ => true })
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "" } && t.current().edited
+    t.open_request(vectra.SavedRequest { body: .Raw { format: .Text, text: "two" } })
+    press_in_body(mut t, 'v')
+    t.step(false)
+    // The paste belongs to the tab it was pressed in, also when another tab is shown now.
+    assert t.serve_clipboard_with({ => .Some("new ") }, { _ => true })
+    t.step(true)
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "new two" } && t.current().edited
+    assert !t.serve_clipboard_with({ => .None }, { _ => true })
+}
+
+test "opening and saving never changes a request" {
+    let odd = "a\r\n\tb\u{2028}c\0 "
+    let row = vectra.Row { name: "n${odd}", value: "v${odd}", description: "d${odd}" }
+    let base = vectra.SavedRequest {
+        name: odd.clone(), description: odd.clone(), method: " get ", url: " http://a.test/:id\n", params: [row.clone(), vectra.Row {}, vectra.Row { enabled: false, ..row.clone() }]
+        path_variables: [row.clone()], headers: [row.clone()], scripts: vectra.Scripts { pre_request: odd.clone(), post_response: odd.clone() }
+        settings: vectra.RequestSettings { follow_redirects: .Some(true), verify_tls: .Some(true), http_version: .Some(.Http2) }
+    }
+    let bodies: Vec<vectra.Body> = [
+        .UrlEncoded { fields: [row.clone(), vectra.Row {}] }, .Raw { format: .Text, text: odd.clone() }, .File { path: odd.clone() }
+        .GraphQl { query: "{\n\ta\n}", variables: "{\n}" }, .Form { fields: [
+            vectra.FormField { name: odd.clone(), value: .Text { text: odd.clone() }, description: odd.clone() }, vectra.FormField { enabled: false }] }
+        .Form { fields: [vectra.FormField { name: "f", value: .File { path: "/f" } }] }
+        .Grpc { method: odd.clone(), message: odd.clone(), schema: .Server }, .Grpc { method: "", message: "", schema: .Proto { file: odd.clone(), root: odd.clone() } }
+        .Grpc { method: "a.B/C", message: "{}", schema: .Descriptors { file: odd.clone() } }
+    ]
+    for body in bodies {
+        let saved = vectra.SavedRequest { body: body.clone(), ..base.clone() }
+        assert RequestEditor.open(saved).saved() == saved
+    }
+    let auths: Vec<vectra.Auth> = [.Basic { username: odd.clone(), password: odd.clone() }, .Bearer { token: odd.clone() }, .ApiKey { name: odd.clone(), value: odd.clone(), place: .Query }]
+    for auth in auths {
+        let saved = vectra.SavedRequest { auth: auth.clone(), ..base.clone() }
+        assert RequestEditor.open(saved).saved() == saved
+    }
+    for url in ["http://a.test/?flag", "http://a.test/?a=&b=1", "http://a.test/?a&&b", "http://a.test/?", "http://a.test/?=x", "http://a.test/?a=%zz+b#f?g", "http://a.test/#?&"] {
+        let saved = vectra.SavedRequest { url: url.clone(), ..base.clone() }
+        assert RequestEditor.open(saved).saved() == saved
+    }
+}
+
+test "editing one field keeps the line breaks of the others" {
+    let first = param("a", "1\n2")
+    let e = RequestEditor.open(vectra.SavedRequest {
+        url: "http://a.test/", params: [first.clone(), param("b", "3")], headers: [param("X", "1")], body: .UrlEncoded { fields: [param("k", "a\nb"), param("l", "c\nd")] }
+    })
+    let field = e.body.fields.rows[1]
+    assert e.apply(.BodyFields(.Edit { row: field.id, column: .Value, change: typed_over(field.value, "new") }))
+    assert e.saved().body == .UrlEncoded { fields: [param("k", "a\nb"), param("l", "new")] }
+    type_url(mut e, "http://a.test/new?a=1 2&b=4")
+    assert e.saved().params == [first, param("b", "4")]
+}
+
+test "switches save only what the user changed" {
+    let e = RequestEditor.open(vectra.SavedRequest { settings: vectra.RequestSettings { follow_redirects: .Some(true) } })
+    assert e.apply(.ToggleRedirects) && e.apply(.ToggleVerify)
+    assert e.saved().settings == vectra.RequestSettings { follow_redirects: .Some(false), verify_tls: .Some(false) }
+    assert e.apply(.ToggleRedirects) && e.apply(.ToggleVerify)
+    assert e.saved().settings == vectra.RequestSettings { follow_redirects: .Some(true) }
+}
+
+test "a param with only a description stays in its place" {
+    let todo = vectra.Row { description: "todo" }
+    let about = vectra.Row { name: "a", value: "1", description: "about a" }
+    let e = RequestEditor.open(vectra.SavedRequest { url: "http://a.test/", params: [todo.clone(), about.clone()] })
+    assert e.url.value == "http://a.test/?a=1"
+    type_url(mut e, "http://a.test/new?a=1")
+    assert e.saved().params == [todo, about]
+}
+
+test "a query with empty parts is sent as it is typed" {
+    for url in ["http://a.test/?a&&b", "http://a.test/?", "http://a.test/?&a=1#f", "http://a.test/?a=1&"] {
+        let e = RequestEditor.new()
+        type_url(mut e, url)
+        let saved = e.saved()
+        assert saved.prepare(vectra.Variables {}, .NoAuth).request.url == url
+        assert RequestEditor.open(saved).saved() == saved
+    }
+}
+
+priv fn path_of(e: RequestEditor) -> Vec<str> { ["${r.key.value}=${r.value.value}" for r in e.path.filled()] }
+
+priv fn set_path(mut e: RequestEditor, name: str, value: str) {
+    let .Some(i) = e.path.filled().find_index({ r => r.key.value == name }) else { assert false; return }
+    let row = e.path.filled()[i].clone()
+    assert e.apply(.Path(.Edit { row: row.id, column: .Value, change: typed_over(row.value, value) }))
+}
+
+test "only whole parts of the path are path variables, and a port isn't one" {
+    for (url, names) in [
+        ("/users/:id", "id"), ("http://a.test:8080", ""), ("http://a.test:8080/x", ""), ("localhost:8080/:id", "id"), (":8080/x", ""), ("{{base}}/:id/x/:b", "id b")
+        ("http://a.test/:id/:id", "id"), ("http://a.test/a:b/:", ""), ("http://a.test/x?y=/:no#/:no", ""), ("a.test/:id?u=http://:no/x", "id"), ("http://:no/:yes", "yes")
+        ("http://a.test/:{{x}}", ""), ("  http://a.test/:id  ", "id"), ("http://u:p@a.test/:id", "id"), ("http://[::1]:80/:id", "id"), ("", "")
+    ] { assert std.text.join(path_names(url), " ") == names }
+}
+
+test "typing a path variable adds its row, and removing it from the URL removes the row" {
+    let e = RequestEditor.new()
+    for url in ["/users", "/users/", "/users/:", "/users/:i", "/users/:id"] { type_url(mut e, url) }
+    assert path_of(e) == ["id="] && e.saved().path_variables.is_empty() && section_label(e, .Params) == "Params (1)"
+    set_path(mut e, "id", "a/b {{x}}%20")
+    let variables = vectra.Variables { local: [vectra.Variable { name: "x", value: "é/" }] }
+    type_url(mut e, "http://a.test:8080/users/:id?q=1")
+    assert e.saved().path_variables == [vectra.Row { name: "id", value: "a/b {{x}}%20" }]
+    assert e.saved().prepare(variables, .NoAuth).request.url == "http://a.test:8080/users/a%2Fb%20%C3%A9%2F%20?q=1"
+    type_url(mut e, "http://a.test:8080/users")
+    assert path_of(e).is_empty() && e.saved().path_variables.is_empty()
+}
+
+test "a path variable keeps its value while the URL is edited" {
+    let e = RequestEditor.new()
+    type_url(mut e, "/:id/:post")
+    set_path(mut e, "id", "7")
+    set_path(mut e, "post", "9")
+    // Its name is changed letter by letter, and the other one stays.
+    for url in ["/:i/:post", "/:ix/:post"] { type_url(mut e, url) }
+    assert path_of(e) == ["ix=7", "post=9"]
+    // It is erased and typed again, or the whole path is.
+    for url in ["/:i/:post", "/:/:post", "/:i/:post", "/:id/:post"] { type_url(mut e, url) }
+    assert path_of(e).contains("id=7") && path_of(e).contains("post=9")
+    for url in ["/", "/:", "/:p", "/:po", "/:pos", "/:post"] { type_url(mut e, url) }
+    assert path_of(e) == ["post=9"]
+    for url in ["/:post/:", "/:post/:i", "/:post/:id"] { type_url(mut e, url) }
+    assert path_of(e) == ["post=9", "id=7"]
+    // Editing a param doesn't touch them.
+    e.params.add("q", "1")
+    let row = e.params.filled()[0].id
+    assert e.apply(.Params(.Toggle { row })) && path_of(e) == ["post=9", "id=7"]
+    // Another URL that is pasted doesn't get the value of a different name.
+    let _ = e.apply(.Url(pasted_over(e.url, "http://b.test/:token")))
+    assert path_of(e) == ["token="]
+}
+
+test "path variables of a saved request stay as they are until the URL changes" {
+    let saved = vectra.SavedRequest { url: "http://a.test/:id/:new", path_variables: [
+        vectra.Row { name: "id", value: "a\nb", description: "x\ty" }, vectra.Row { name: "id", value: "2", enabled: false }, vectra.Row { name: "unused", value: "" }
+    ] }
+    let e = RequestEditor.open(saved)
+    assert e.saved() == saved && path_of(e).len() == 4
+    type_url(mut e, "http://a.test/:id")
+    assert e.saved().path_variables == [saved.path_variables[0].clone(), saved.path_variables[1].clone()]
+    // The URL has the names, so the table can't change them or remove a row.
+    let row = e.path.filled()[0].id
+    assert !e.apply(.Path(.Remove { row })) && !e.apply(.Path(.Edit { row, column: .Key, change: typed_over(ui.TextField {}, "x") }))
+    assert e.apply(.Path(.Toggle { row })) && !e.saved().path_variables[0].enabled
+}

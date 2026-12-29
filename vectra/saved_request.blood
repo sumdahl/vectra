@@ -1,0 +1,179 @@
+/// A request as it is edited and saved: variables aren't filled, and rows that are switched off are kept.
+/// `SavedRequest.prepare` turns it into a `Request` that is ready to send.
+namespace vectra
+
+/// One row of a table of params, headers or form fields.
+@derive(std.Eq)
+pub struct Row {
+    pub name: str = "",
+    pub value: str = "",
+    pub description: str = "",
+    pub enabled: bool = true,
+}
+
+@derive(std.Eq)
+pub struct SavedRequest {
+    pub name: str = "",
+    pub description: str = "",
+    pub method: str = "GET",
+    /// May have its own query. `params` are added after it.
+    pub url: str = "",
+    /// Values for the `:name` parts of the path.
+    pub path_variables: Vec<Row> = [],
+    pub params: Vec<Row> = [],
+    pub headers: Vec<Row> = [],
+    pub body: Body = .Empty,
+    pub auth: Auth = .Inherit,
+    pub scripts: Scripts = Scripts {},
+    pub settings: RequestSettings = RequestSettings {},
+}
+
+@derive(std.Eq)
+pub enum Body {
+    Empty,
+    Raw { format: RawFormat, text: str },
+    /// `application/x-www-form-urlencoded`
+    UrlEncoded { fields: Vec<Row> },
+    /// `multipart/form-data`
+    Form { fields: Vec<FormField> },
+    /// The content of one file.
+    File { path: str },
+    /// `variables` is JSON text, or empty.
+    GraphQl { query: str, variables: str },
+    /// Not a body, but a call: `url` is the server, `headers` is the metadata, and `prepare_call` makes it ready. `method` is like
+    /// `shop.v1.Orders/Get`, and `message` is JSON. An older Vectra refuses the whole file.
+    Grpc { method: str, message: str, schema: GrpcSchema },
+}
+
+/// Where the types of a gRPC request come from. An empty `root` is the folder of `file`, and imports start there.
+@derive(std.Eq)
+pub enum GrpcSchema { Server, Proto { file: str, root: str }, Descriptors { file: str } }
+
+/// What a raw body holds. It sets `Content-Type` unless the request has that header.
+@derive(Copy, std.Eq, std.Show)
+pub enum RawFormat { Json, Text, JavaScript, Xml, Html }
+
+/// One field of a multipart form.
+@derive(std.Eq)
+pub struct FormField {
+    pub name: str = "",
+    pub value: FormValue = .Text { text: "" },
+    /// The field's own type. Empty means it isn't sent.
+    pub content_type: str = "",
+    pub description: str = "",
+    pub enabled: bool = true,
+}
+
+@derive(std.Eq)
+pub enum FormValue { Text { text: str }, File { path: str } }
+
+@derive(std.Eq)
+pub enum Auth {
+    /// Uses the auth of the closest folder that has its own. At the top of a collection it means no auth.
+    Inherit,
+    NoAuth,
+    Basic { username: str, password: str },
+    Bearer { token: str },
+    ApiKey { name: str, value: str, place: ApiKeyPlace },
+    /// The server asks for proof of the password, and never gets the password itself.
+    Digest { username: str, password: str },
+    OAuth2 { settings: OAuthSettings },
+}
+
+/// How to get a token from an authorization server (RFC 6749).
+@derive(std.Eq)
+pub struct OAuthSettings {
+    pub grant: OAuthGrant = .ClientCredentials,
+    pub token_url: str = "",
+    pub client_id: str = "",
+    /// Empty for a client that has none.
+    pub client_secret: str = "",
+    pub client_secret_in: ClientSecretPlace = .Header,
+    pub scope: str = "",
+    /// Which API the token is for. Only some servers want it.
+    pub audience: str = "",
+    /// Only for `Password`.
+    pub username: str = "",
+    pub password: str = "",
+    /// Only for `AuthorizationCode`: the page where the user logs in, and where its answer goes. That has to be on this computer. When it
+    /// is empty, Vectra picks a free port.
+    pub auth_url: str = "",
+    pub redirect_uri: str = "",
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum OAuthGrant { ClientCredentials, Password, AuthorizationCode }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ClientSecretPlace { Header, Body }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ApiKeyPlace { Header, Query }
+
+/// JavaScript, kept as text.
+@derive(std.Eq)
+pub struct Scripts {
+    pub pre_request: str = "",
+    pub post_response: str = "",
+    /// Never saved in a collection's files, because a file from someone else could then vouch for its own scripts.
+    pub trust: ScriptTrust = .NotTrusted,
+}
+
+/// Whether the user has reviewed a script and allowed it to run.
+@derive(Copy, std.Eq, std.Show)
+pub enum ScriptTrust { NotTrusted, Trusted }
+
+/// How to send one request. `.None` uses the default.
+@derive(Copy, std.Eq)
+pub struct RequestSettings {
+    pub timeout: Option<TimeoutMs> = .None,
+    pub follow_redirects: Option<bool> = .None,
+    pub verify_tls: Option<bool> = .None,
+    pub http_version: Option<HttpVersion> = .None,
+    /// Whether to send and store cookies.
+    pub cookies: Option<bool> = .None,
+}
+
+/// A time limit in milliseconds.
+pub type TimeoutMs = u32 where self > 0
+
+impl std.Eq for TimeoutMs {
+    fn eq(a: TimeoutMs, b: TimeoutMs) -> bool {
+        let x: u32 = a
+        let y: u32 = b
+        x == y
+    }
+}
+
+/// A saved request that sends the same as `request`. A body that isn't text can't be kept, and is left out.
+pub fn SavedRequest.of(request: Request) -> SavedRequest {
+    let (url, params) = split_url_query(request.url)
+    let saved = SavedRequest {
+        method: request.method.clone(), url, params
+        headers: [Row { name: h.name.clone(), value: h.value.clone() } for h in request.headers]
+    }
+    if request.login is .Digest { username, password } { saved.auth = .Digest { username: username.clone(), password: password.clone() } }
+    // A setting with its usual value isn't written, so that the file stays short.
+    if !request.follow_redirects { saved.settings.follow_redirects = .Some(false) }
+    if !request.verify_tls { saved.settings.verify_tls = .Some(false) }
+    if request.timeout != (Request { url: "" }).timeout {
+        let ms = std.num.min(std.num.max((request.timeout.ns + 999_999) / 1_000_000, 1), 0xFFFF_FFFF)
+        saved.settings.timeout = TimeoutMs.check(ms.to_u32())
+    }
+    if !request.body.is_empty() && (try request.body.to_str()) is .Ok(text) {
+        saved.body = .Raw { format: raw_format_in(request.headers), text: text.clone() }
+    }
+    saved
+}
+
+priv fn raw_format_in(headers: [Header]) -> RawFormat {
+    for h in headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "Content-Type") { continue }
+        let kind = h.value.lower()
+        if kind.contains("json") { return .Json }
+        if kind.contains("javascript") { return .JavaScript }
+        if kind.contains("html") { return .Html }
+        if kind.contains("xml") { return .Xml }
+    }
+    .Text
+}

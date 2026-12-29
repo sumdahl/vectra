@@ -1,0 +1,203 @@
+/// The screen for the variables of an environment, a collection or a folder, for the globals, and for the auth of the last two.
+namespace vectra_app
+
+@derive(Copy)
+pub enum SettingsTarget {
+    /// `.None` is one that hasn't been saved yet.
+    Environment { index: Option<u64> },
+    Folder { id: NodeId },
+    Globals,
+}
+
+/// A variable as it was opened, and the text that its field showed. A one-line field can't show a line break, so a value that
+/// nobody edited is saved from here.
+priv struct Opened { row: u64, shown: str, value: str, shown_note: str, note: str }
+
+pub struct Settings {
+    pub target: SettingsTarget,
+    /// Tells this screen from others, also from another one for a new environment.
+    pub screen: Option<NodeId> = .None,
+    /// The name of an environment. Folders are renamed in the tree.
+    pub name: ui.TextField = ui.TextField {},
+    pub variables: Table = Table.new(),
+    /// Only its auth is used.
+    pub auth: RequestEditor = RequestEditor.new(),
+    pub edited: bool = false,
+    priv opened: Vec<Opened> = [],
+}
+
+pub enum SettingsMsg { Name(ui.FieldChange), Variables(TableMsg), Auth(EditorMsg) }
+
+pub fn Settings.of_environment(e: vectra.Environment, index: Option<u64>) -> Settings {
+    let s = Settings { target: .Environment { index } }
+    s.name.set(e.name)
+    s.fill(e.variables)
+    s
+}
+
+pub fn Settings.of_folder(f: vectra.Folder, id: NodeId) -> Settings {
+    let s = Settings { target: .Folder { id }, auth: RequestEditor.open(vectra.SavedRequest { auth: f.auth.clone() }) }
+    s.name.set(f.name)
+    s.fill(f.variables)
+    s
+}
+
+priv fn Settings.fill(mut s: Settings, variables: [vectra.Variable]) {
+    s.variables.with_secrets()
+    for v in variables {
+        s.variables.add(v.name, v.value, v.description, v.enabled)
+        if v.secret { s.variables.mark_secret() }
+        let rows = s.variables.filled()
+        let row = rows[rows.len() - 1]
+        s.opened.push(Opened { row: row.id, shown: row.value.value.clone(), value: v.value.clone(), shown_note: row.note.value.clone(), note: v.description.clone() })
+    }
+}
+
+/// The variables as they are to be saved.
+pub fn Settings.saved_variables(s: Settings) -> Vec<vectra.Variable> {
+    let out: Vec<vectra.Variable> = []
+    for r in s.variables.filled() {
+        let value = r.value.value.clone()
+        let note = r.note.value.clone()
+        for o in s.opened {
+            if o.row != r.id { continue }
+            if o.shown == value { value = o.value.clone() }
+            if o.shown_note == note { note = o.note.clone() }
+        }
+        out.push(vectra.Variable { name: std.text.trim(r.key.value), value, description: note, enabled: r.enabled, secret: r.secret })
+    }
+    out
+}
+
+pub fn Settings.saved_auth(s: Settings) -> vectra.Auth { s.auth.saved().auth }
+
+pub fn Settings.environment(s: Settings) -> vectra.Environment {
+    vectra.Environment { name: std.text.trim(s.name.value), variables: s.saved_variables() }
+}
+
+pub fn Settings.apply(mut s: Settings, move msg: SettingsMsg) {
+    let changed = match move msg {
+        .Name(change) => edit_field(mut s.name, change)
+        .Variables(m) => s.variables.apply(move m)
+        .Auth(m) => s.auth.apply(move m)
+    }
+    if changed { s.edited = true }
+}
+
+fn open_settings(mut s: State, target: SettingsTarget) {
+    let screen = s.library.ids.take()
+    match target {
+        .Environment { index } => {
+            let e = match index {
+                .Some(i) => if i < s.library.environments.len() { s.library.environments[i].environment.clone() } else { return }
+                .None => vectra.Environment { name: "New environment" }
+            }
+            let opened = Settings.of_environment(e, index)
+            opened.screen = .Some(screen)
+            s.library.settings = .Some(move opened)
+        }
+        .Globals => {
+            let opened = Settings.of_environment(s.library.globals.environment, .None)
+            opened.target = .Globals
+            s.library.settings = .Some(move opened)
+        }
+        .Folder { id } => if s.library.folder(id) is .Some(folder) { s.library.settings = .Some(Settings.of_folder(folder, id)) }
+    }
+}
+
+/// Closes the screen, or asks when that would lose something. Returns whether it is closed.
+fn leave_settings(mut s: State) -> bool {
+    if s.library.settings is .Some(settings) && settings.edited {
+        ask(mut s, .LeaveSettings)
+        return false
+    }
+    s.library.settings = .None
+    s.runner_shown = false
+    true
+}
+
+/// Closes the screen without its changes, also when a save of them failed.
+fn discard_settings(mut s: State) {
+    if s.library.settings is .Some(settings) && settings.target is .Folder { id } && s.library.folder(id) is .Some(f) {
+        s.library.discard(id, f.variables == settings.saved_variables() && f.auth == settings.saved_auth())
+    }
+    s.library.settings = .None
+}
+
+fn save_settings(mut s: State) needs { Keeper } {
+    let .Some(settings) = s.library.settings else { return }
+    match settings.target {
+        .Folder { id } => {
+            let change = NodeChange.Settings { variables: settings.saved_variables(), auth: settings.saved_auth() }
+            s.library.change(id, change)
+            if s.library.collection_of(.Some(id)) is .Some(collection) { s.library.forget_changes(.Collection { id: collection }) }
+        }
+        .Globals => s.library.save_globals(settings.saved_variables())
+        .Environment { index } => {
+            let environment = settings.environment()
+            if environment.name.is_empty() {
+                s.library.trouble = .Some(Trouble { title: "The environment needs a name", reason: "" })
+            } else {
+                s.library.save_environment(environment, index, settings.screen)
+            }
+        }
+    }
+}
+
+/// Drops the unsaved mark once what the screen shows is on the disk.
+fn settle_settings(mut l: Library) {
+    let .Some(settings) = l.settings else { return }
+    let saved = match settings.target {
+        .Folder { id } => match l.folder(id) {
+            .Some(f) => l.is_written(id) && f.variables == settings.saved_variables() && f.auth == settings.saved_auth()
+            .None => {
+                l.settings = .None
+                return
+            }
+        }
+        .Globals => l.globals.environment.variables == settings.saved_variables()
+        .Environment { index } => match index {
+            .Some(i) => i < l.environments.len() && l.environments[i].environment == settings.environment()
+            .None => false
+        }
+    }
+    if saved { mark_settings_saved(mut l.settings) }
+}
+
+priv fn mark_settings_saved(mut settings: Option<Settings>) {
+    if move std.mem.replace(mut settings, .None) is .Some(s) {
+        s.edited = false
+        settings = .Some(move s)
+    }
+}
+
+fn edit_settings(mut settings: Option<Settings>, move msg: SettingsMsg) {
+    if move std.mem.replace(mut settings, .None) is .Some(s) {
+        s.apply(move msg)
+        settings = .Some(move s)
+    }
+}
+
+/// How many tabs and screens would lose something if the window closed now.
+fn unsaved_count(s: State) -> u64 {
+    let count: u64 = s.library.failed_count() + (if s.library.settings is .Some(settings) && settings.edited { 1 } else { 0 })
+    for t in s.tabs.all() { if t.would_lose() { count += 1 } }
+    count
+}
+
+/// Quits once every save has finished, or asks when something isn't saved. Asking for it again doesn't wait any longer.
+fn request_quit(mut s: State) {
+    let waiting = s.library.is_waiting()
+    if waiting && !s.closing {
+        s.closing = true
+        s.library.trouble = .Some(Trouble { title: "Saving before Vectra closes", reason: "Quit again to stop waiting." })
+        return
+    }
+    if s.closing && !waiting && s.library.trouble is .Some(t) && t.title.starts_with("Saving before") { s.library.trouble = .None }
+    let waited = s.closing && !waiting
+    s.closing = false
+    let unsaved = unsaved_count(s) + (if waiting { 1 } else { 0 })
+    // What came up while it waited has to be read first: what an import left out, or something that failed.
+    if waited && (s.library.dialog is .Some(d) && d.kind is .LeftOut { .. } || unsaved == 0 && s.library.trouble.is_some()) { return }
+    if unsaved == 0 { s.quitting = true } else { ask(mut s, .Quit { unsaved }) }
+}

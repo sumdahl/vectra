@@ -1,0 +1,28 @@
+namespace vectra_app
+
+/// Looks for results once and draws. Whether the line that explains the wait is shown.
+priv fn explains_wait(mut d: Driver) -> bool needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    tell(mut d, .Look)
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+    let tab = ui.key("window").child("root").child("workspace").index(d.state.tabs.current().id.n)
+    d.scene.rect_of(tab.child("response").child("note").child("detail")).is_some()
+}
+
+test "a send says that it waits until a worker starts it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        vectra.TransportControl.delay(std.time.seconds(20))
+        let d = open_driver()
+        send_to(mut d, "http://a.test/")
+        assert explains_wait(mut d)
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            for _ in 0..2000 { if Sender.waiting().is_empty() { break } else { let _ = never.token().wait_timeout(1_000_000) } }
+            assert !explains_wait(mut d)
+            assert d.state.tabs.current().exchange is .Sending { .. }
+        }
+    }
+}

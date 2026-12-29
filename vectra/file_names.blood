@@ -1,0 +1,78 @@
+/// Makes file names from the names that people give to requests and folders.
+namespace vectra
+
+/// The longest name to make, in bytes and without its ending. Every common file system allows 255 in all.
+priv const MAX_FILE_STEM: u64 = 100
+
+/// The names taken in one folder. Case doesn't count, because on macOS and Windows it usually doesn't.
+struct FileNames {
+    /// Each name, and the number to try first when it is wanted again.
+    taken: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>(),
+}
+
+/// A file name for `name` that ends in `ending` and isn't one of `taken`.
+pub fn free_file_name(name: str, ending: str, taken: Vec<str>) -> str {
+    let names = FileNames {}
+    for t in taken { names.taken.insert(fold_case(t), 2) }
+    names.take(name, ending)
+}
+
+/// Takes a free file name for `name` that ends in `ending`, such as `Get user 2.toml`.
+fn FileNames.take(mut names: FileNames, name: str, ending: str) -> str {
+    let stem = safe_stem(name)
+    let first = fold_case("$stem$ending")
+    let n = names.taken.get_cloned(first) ?? 1
+    loop {
+        let file = if n == 1 { "$stem$ending" } else { "$stem $n$ending" }
+        n += 1
+        let key = fold_case(file)
+        if names.taken.contains(key) { continue }
+        names.taken.insert(key, 2)
+        names.taken.insert(first, n)
+        return file
+    }
+}
+
+/// `name` as one safe part of a path on Linux, macOS and Windows. It is never empty, `.` or `..`, and never starts with a dot,
+/// so it can't leave its folder or become a hidden folder such as `.git`.
+priv fn safe_stem(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if is_invisible(c) { continue }
+        // `~` could name another file by its short name on Windows, such as `GIT~1` for `.git`.
+        let unsafe = c < 0x20 || c == 0x7F || (c < 0x80 && "<>:\"/\\|?*~".contains(std.text.from_scalar(c)))
+        if unsafe { out.push("-") } else { std.text.push_scalar(mut out, c) }
+        if out.len() >= MAX_FILE_STEM { break }
+    }
+    out = out[0..out.floor_char_boundary(MAX_FILE_STEM)].clone()
+    let stem = std.text.trim_bytes(out, { b => b == ' ' || b == '.' })
+    if stem.is_empty() { return "Untitled" }
+    if is_windows_device(stem) { "_$stem" } else { stem }
+}
+
+/// Characters that change nothing or little on screen, so that two names could look the same or read backwards. macOS also
+/// treats a letter with a combining mark as the same name as the single letter for it.
+priv fn is_invisible(c: u32) -> bool {
+    (c >= 0x80 && c < 0xA0) || c == 0xAD || (c >= 0x0300 && c <= 0x036F) || (c >= 0x200B && c <= 0x200F)
+        || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0x3099 || c == 0x309A
+        || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+}
+
+/// Whether Windows gives this name to a device, whatever follows its first dot.
+priv fn is_windows_device(stem: str) -> bool {
+    let base = std.text.ascii_upper_str(stem.split(".")[0].trim())
+    match base {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$$" | "CONOUT$$" | "CLOCK$$" => return true
+        _ => ()
+    }
+    if !base.starts_with("COM") && !base.starts_with("LPT") { return false }
+    let digits: Vec<str> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"]
+    digits.contains(base[3..base.len()].clone())
+}
+
+/// `text` in one case, to compare names as macOS and Windows do.
+pub fn fold_case(text: str) -> str {
+    let out = ""
+    for c in text.chars() { std.text.push_char(mut out, std.text.fold_char(std.text.Char(c))) }
+    out
+}

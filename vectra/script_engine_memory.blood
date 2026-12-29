@@ -1,0 +1,31 @@
+/// A script engine for tests. It runs no JavaScript.
+namespace vectra
+
+/// Prepares what `ScriptEngine.Memory` answers, and tells which scripts ran.
+pub shareable service ScriptEngineControl {
+    /// The outcome of every script with this code. Other scripts do nothing.
+    fn outcome(code: str, outcome: ScriptOutcome);
+    /// The input of every script that ran, in order.
+    fn ran() -> Vec<ScriptInput>;
+}
+
+priv struct EngineState { outcomes: Vec<(str, ScriptOutcome)> = [], ran: Vec<ScriptInput> = [] }
+
+pub layer ScriptEngine.Memory: ScriptEngine, ScriptEngineControl {
+    let state: std.sync.Shared<std.sync.Mutex<EngineState>> = std.sync.Shared.new_mutex<EngineState>(EngineState {})
+
+    fn run(input: ScriptInput, _limits: ScriptLimits, cancel: std.tasks.CancelSource) -> ScriptOutcome fails { ScriptFailure } {
+        if input.trust != .Trusted { fail .NotTrusted }
+        if cancel.is_cancelled() { fail .Cancelled }
+        std.sync.Shared.with_mutex(state, |mut s: EngineState| {
+            s.ran.push(input.clone())
+            let found = ScriptOutcome {}
+            for (code, outcome) in s.outcomes { if code == input.code { found = outcome.clone() } }
+            found
+        })
+    }
+    fn outcome(code: str, outcome: ScriptOutcome) {
+        std.sync.Shared.with_mutex(state, |mut s: EngineState| s.outcomes.push((code.clone(), outcome.clone())))
+    }
+    fn ran() -> Vec<ScriptInput> { std.sync.Shared.with_mutex(state, |mut s: EngineState| s.ran.clone()) }
+}

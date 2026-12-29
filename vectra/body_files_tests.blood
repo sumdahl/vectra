@@ -1,0 +1,97 @@
+namespace vectra
+
+priv fn prepared_body(body: Body) -> PreparedRequest {
+    SavedRequest { method: "POST", url: "http://a.test/", body: body.clone() }.prepare(Variables { local: [Variable { name: "v", value: "é" }] }, .NoAuth)
+}
+
+priv fn upload(path: str) -> FormField { FormField { name: "f", value: .File { path: path.clone() } } }
+
+test "a form says where its files go, and reads none" {
+    let prepared = prepared_body(.Form { fields: [
+        FormField { name: "a", value: .Text { text: "{{v}}" } }, upload("in/a \"b\".PNG")
+        FormField { name: "off", value: .File { path: "/off" }, enabled: false }, FormField { content_type: "text/x", ..upload("C:\\x\\y.bin") }
+    ] })
+    assert prepared.problems.is_empty()
+    let r = prepared.request
+    assert [f.path.clone() for f in r.files] == ["in/a \"b\".PNG", "C:\\x\\y.bin"]
+    assert r.file_use is .Refused
+    let b = r.form_boundary
+    assert r.headers == [Header { name: "Content-Type", value: "multipart/form-data; boundary=${b}" }]
+    let text = std.text.from_utf8_lossy(r.body)
+    // Each file goes directly after the empty line of its part.
+    assert text[0..r.files[0].at].ends_with("--${b}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a %22b%22.PNG\"\r\nContent-Type: image/png\r\n\r\n")
+    assert text[r.files[0].at..r.files[1].at] == "\r\n--${b}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"y.bin\"\r\nContent-Type: text/x\r\n\r\n"
+    assert text[r.files[1].at..] == "\r\n--${b}--\r\n"
+}
+
+test "a binary body is one file, with a type from its name" {
+    let r = prepared_body(.File { path: "data.json" }).request
+    assert r.body.is_empty() && r.files == [BodyFile { path: "data.json", at: 0 }]
+    assert r.headers == [Header { name: "Content-Type", value: "application/json" }]
+    assert prepared_body(.File { path: "data" }).request.headers[0].value == "application/octet-stream"
+}
+
+test "a file that nobody picked is a problem before sending" {
+    assert prepared_body(.File { path: " " }).problems == [.NoFile { field: "" }]
+    assert prepared_body(.Form { fields: [upload("")] }).problems == [.NoFile { field: "f" }]
+    assert prepared_body(.Form { fields: [FormField { value: .File { path: "" } }] }).problems.is_empty()
+}
+
+test "a script keeps the files unless it replaces the body" {
+    let saved = SavedRequest { url: "http://a.test/", method: "POST", body: .Form { fields: [FormField { name: "a", value: .Text { text: "{{v}}" } }, upload("/x")] } }
+    let changed = saved.for_script()
+    changed.headers.push(Header { name: "X-A", value: "1" })
+    let variables = Variables { local: [Variable { name: "v", value: "a longer value" }] }
+    let sent = saved.prepare_changed(changed, variables, .NoAuth).request
+    assert sent.body == saved.prepare(variables, .NoAuth).request.body && sent.files == saved.prepare(variables, .NoAuth).request.files
+    assert sent.files[0].at > changed.files[0].at && sent.headers.len() == 2
+    changed.body = b"{{v}}"
+    let replaced = saved.prepare_changed(changed, variables, .NoAuth).request
+    assert replaced.body == b"a longer value" && replaced.files.is_empty() && replaced.form_boundary.is_empty()
+}
+
+test "files in a cURL command become a body with files" {
+    let form = parse_curl("curl a.test -F a=1 -F 'f=@\"/x y\";type=text/x' -H 'Content-Type: multipart/form-data'")?
+    assert form.notes.is_empty()
+    assert form.saved().body == .Form { fields: [
+        FormField { name: "a", value: .Text { text: "1" } }, FormField { name: "f", value: .File { path: "/x y" }, content_type: "text/x" }
+    ] }
+    // Its type would have another boundary.
+    assert form.saved().headers.is_empty()
+    for (command, method, kind) in [
+        ("curl a.test --data-binary @x", "POST", "application/x-www-form-urlencoded"), ("curl a.test --json @x", "POST", "application/json"), ("curl a.test/ -T dir/x", "PUT", "")
+    ] {
+        let import = parse_curl(command)?
+        let saved = import.saved()
+        assert import.notes.is_empty() && saved.method == method && saved.body is .File { .. }
+        assert saved.headers.any({ h => h.name == "Content-Type" }) == !kind.is_empty()
+        if !kind.is_empty() { assert saved.headers[0].value == kind }
+    }
+    assert parse_curl("curl a.test/ -T 'dir/x y'")?.request.url == "a.test/x%20y"
+    // cURL would take the line breaks out of this file.
+    assert parse_curl("curl a.test -d @x")?.notes == [.LineBreaksKept { option: "-d" }]
+}
+
+test "files that can't be sent as cURL would are reported" {
+    for command in ["-d a=1 -d @x", "-d @x -d a=1", "--data-binary @-", "-F f=@-", "-F 'f=<x'", "-T -", "-G -d @x", "--data-urlencode n@d", "-b jar", "-H @h"] {
+        let import = parse_curl("curl a.test ${command}")?
+        assert import.notes.any({ n => n is .FileNotRead { .. } })
+        assert !(import.saved().body is .File { .. })
+    }
+}
+
+test "a file body goes back to cURL, and a form with files says why it can't" {
+    assert prepared_body(.File { path: "/a b" }).request.to_curl()?.contains("--data-binary '@/a b'")
+    assert (try prepared_body(.Form { fields: [upload("/x")] }).request.to_curl()).err() == .Some(.FormWithFiles)
+}
+
+test "a file in the workspace is saved relative to it" {
+    for (path, saved) in [
+        ("/work/in/a.png", "in/a.png"), ("/work/a.png", "a.png"), ("/work//a", "a"), ("/workshop/a", "/workshop/a"), ("/work", "/work"), ("/work/", "/work/")
+        ("/work/../etc/passwd", "/work/../etc/passwd"), ("/work/in/../../x", "/work/in/../../x"), ("in/a.png", "in/a.png"), ("/other/work/a", "/other/work/a")
+    ] { assert path_in_workspace(path, "/work") == saved && path_in_workspace(path, "/work/") == saved }
+    assert path_in_workspace("C:\\work\\in\\a.png", "C:\\work") == "in/a.png"
+    // On Linux a file's name can hold a backslash.
+    assert path_in_workspace("/work/a\\b", "/work") == "a\\b"
+    assert path_in_workspace("/a", "") == "/a"
+}

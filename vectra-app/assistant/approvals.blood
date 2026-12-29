@@ -1,0 +1,163 @@
+/// The user's permission for what a model wants to send. Every tool sends through `Transport.Asking`, so none can go around it.
+namespace vectra_app
+
+/// How often a waiting send looks for the user's answer.
+priv const ASK_EVERY_NS: u64 = 20_000_000
+priv const MAX_ASKED_TEXT: u64 = 2_000
+/// How much of a text is searched for secrets before it is cut. A part of a secret can't be found.
+priv const MAX_HIDDEN_IN: u64 = 100_000
+
+/// A request that waits for the user, as it would be sent, except that secrets have their names.
+@derive(Eq)
+pub struct AskedSend {
+    pub method: str,
+    pub url: str,
+    /// The scheme, host and port. `.None` when the URL isn't written plainly, so that another program could read another host in it.
+    pub site: Option<str>,
+    /// Whether the user can allow the whole site, and whether this request can use such a permission. It is refused for what deletes, for what
+    /// could reach another site behind this one, and without a check of the certificate.
+    pub can_allow_site: bool,
+    pub verify_tls: bool,
+    /// Its headers, one on each line. Those that let their owner in have no value here.
+    pub headers: str,
+    /// What is in the request, such as `2 headers and a body of 14 bytes`.
+    pub size: str,
+    /// The start of its body.
+    pub body: str,
+}
+
+@derive(Copy, Eq)
+pub enum Decision { Once, Site, Refuse }
+
+fn AskedSend.of(r: vectra.Request, secrets: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {})) -> AskedSend {
+    let site = vectra.site_of(r.url)
+    let host: Vec<str> = if site is .Some(s) { [s[(s.find("//") ?? 0) + 2..s.len()].clone()] } else { [] }
+    let plain = (try vectra.SendPolicy { allowed: true, hosts: host }.check(r)).is_ok()
+    let lines = [if is_login(h.name) { "${h.name}: ${size_text(h.value.len())}, not shown" } else { "${h.name}: ${h.value}" } for h in r.headers]
+    let count = if r.headers.len() == 1 { "1 header" } else { "${r.headers.len()} headers" }
+    if r.login is .OAuth { settings } { lines.push("Authorization: a token from ${vectra.site_of(settings.token_url) ?? "an unknown server"}") }
+    if r.login is .Digest { .. } { lines.push("Authorization: a digest login") }
+    AskedSend {
+        method: r.method.clone(), url: asked_text(r.url, secrets), verify_tls: r.verify_tls
+        can_allow_site: site.is_some() && plain && r.verify_tls && !can_delete(r)
+        site, headers: asked_text(std.text.join(lines, "\n"), secrets), size: if r.body.is_empty() { "${count}, no body" } else { "${count} and a body of ${size_text(r.body.len())}" }
+        body: if (try r.body.to_str()).ok() is .Some(text) { asked_text(text, secrets) } else { "${size_text(r.body.len())} that aren't text" }
+    }
+}
+
+priv fn is_login(name: str) -> bool {
+    for known in ["Authorization", "Proxy-Authorization", "Cookie"] { if std.text.eq_ignore_ascii_case(name, known) { return true } }
+    false
+}
+
+/// Whether the request deletes, also in the ways that common servers let a POST do it.
+priv fn can_delete(r: vectra.Request) -> bool {
+    if std.text.eq_ignore_ascii_case(std.text.trim(r.method), "DELETE") { return true }
+    for h in r.headers {
+        for name in ["X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"] { if std.text.eq_ignore_ascii_case(std.text.trim(h.name), name) { return true } }
+    }
+    for text in [r.url.clone(), std.text.from_utf8_lossy(r.body)] {
+        let decoded = ""
+        std.enc.push_percent_decode_lossy(mut decoded, text)
+        for form in [text.clone(), decoded] { if has_method_field(form.lower()) { return true } }
+    }
+    false
+}
+
+/// Whether `text` has the name `_method`, and not only the end of a longer one such as `payment_method`.
+priv fn has_method_field(text: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let at = text.find_from("_method", from) ?? return false
+        if at == 0 || !(std.text.is_ascii_alnum(text.byte(at - 1)) || text.byte(at - 1) == '_') { return true }
+        from = at + 1
+    }
+}
+
+/// The start of `text`, with names in place of secrets, and with a sign for each character that nobody can see.
+priv fn asked_text(text: str, secrets: vectra.SecretMask) -> str {
+    let near = secrets.hide(text[..text.floor_char_boundary(std.num.min(MAX_HIDDEN_IN, text.len()))].clone())
+    let out = ""
+    for c in near[..near.floor_char_boundary(std.num.min(MAX_ASKED_TEXT, near.len()))].chars() {
+        let n: u32 = c
+        let unseen = n == 0xad || n == 0x34f || n == 0x115f || n == 0x1160 || (n >= 0x17b4 && n <= 0x17b5) || (n >= 0x180b && n <= 0x180f) || (n >= 0x200b && n <= 0x200f)
+            || (n >= 0x2060 && n <= 0x206f) || n == 0x3164 || (n >= 0xfe00 && n <= 0xfe0f) || n == 0xffa0 || (n >= 0xe0000 && n <= 0xe0fff)
+        if unseen { out.push("\u{fffd}") } else { out.push_char(c) }
+    }
+    if near.len() > MAX_ASKED_TEXT { out.push("\n... ${size_text(text.len())} in all") }
+    out
+}
+
+/// Between the thread that wants to send and the window. There is never more than one question.
+pub shareable service Approvals {
+    /// Waits for the user. `false` means that it must not be sent.
+    fn ask(request: vectra.Request, cancel: std.tasks.CancelSource) -> bool;
+    /// What waits for an answer now, with its number.
+    fn waiting() -> Option<(u64, AskedSend)>;
+    /// Answers question `n`. An answer to an older question does nothing.
+    fn decide(n: u64, decision: Decision);
+    /// Takes back every site that was allowed.
+    fn forget();
+    /// What to hide in the next questions.
+    fn learn(secrets: vectra.SecretMask);
+}
+
+priv struct Asking { last: u64 = 0, open: Option<AskedSend> = .None, answer: Option<Decision> = .None, sites: Vec<str> = [], secrets: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {}) }
+
+pub layer Approvals.Shared: Approvals needs { std.tasks.Tasks } {
+    let state: std.sync.Shared<std.sync.Mutex<Asking>> = std.sync.Shared.new_mutex<Asking>(Asking {})
+
+    fn ask(request: vectra.Request, cancel: std.tasks.CancelSource) -> bool {
+        let secrets = std.sync.Shared.with_mutex(state, |mut a: Asking| { a.secrets.clone() })
+        let send = AskedSend.of(request, secrets)
+        let allowed = std.sync.Shared.with_mutex(state, |mut a: Asking| {
+            let known = send.can_allow_site && send.site is .Some(site) && a.sites.contains(site)
+            if !known {
+                a.last += 1
+                a.open = .Some(send.clone())
+                a.answer = .None
+            }
+            known
+        })
+        if allowed { return !cancel.is_cancelled() }
+        // ponytail: it looks 50 times a second while the user decides. A condition variable can't wait for Cancel too.
+        loop {
+            let stopped = cancel.token().wait_timeout(ASK_EVERY_NS)
+            let answer = std.sync.Shared.with_mutex(state, |mut a: Asking| {
+                let given: Option<Decision> = if stopped { .Some(.Refuse) } else { a.answer }
+                if given is .Some(decision) {
+                    a.open = .None
+                    a.answer = .None
+                    if decision is .Site && send.can_allow_site && send.site is .Some(site) { a.sites.push(site.clone()) }
+                }
+                given
+            })
+            if answer is .Some(decision) { return !(decision is .Refuse) }
+        }
+    }
+    fn waiting() -> Option<(u64, AskedSend)> {
+        std.sync.Shared.with_mutex(state, |mut a: Asking| {
+            let found: Option<(u64, AskedSend)> = if a.open is .Some(send) && a.answer.is_none() { .Some((a.last, send.clone())) } else { .None }
+            found
+        })
+    }
+    fn decide(n: u64, decision: Decision) {
+        std.sync.Shared.with_mutex(state, |mut a: Asking| { if a.last == n && a.open.is_some() && a.answer.is_none() { a.answer = .Some(decision) } })
+    }
+    fn forget() { std.sync.Shared.with_mutex(state, |mut a: Asking| { a.sites = [] }) }
+    fn learn(secrets: vectra.SecretMask) { std.sync.Shared.with_mutex(state, |mut a: Asking| { a.secrets = secrets.clone() }) }
+}
+
+/// Asks the user before each send. A redirect is returned like any other response, because it could go to a place that nobody allowed.
+pub layer Transport.Asking: vectra.Transport needs { vectra.Transport, Approvals } {
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
+        if !request.files.is_empty() { fail .Other { message: "this request sends a file of the user's computer, and only the user can do that" } }
+        if !Approvals.ask(request, cancel) {
+            fail (if cancel.is_cancelled() { vectra.SendError.Cancelled } else { vectra.SendError.Other { message: "the user didn't allow this request. Don't try it in another way" } })
+        }
+        let asked = request.clone()
+        asked.follow_redirects = false
+        vectra.Transport.send(asked, cancel)?
+    }
+    fn check_files(request: vectra.Request) fails { vectra.SendError } { vectra.Transport.check_files(request)? }
+}

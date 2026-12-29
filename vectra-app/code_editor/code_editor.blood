@@ -1,0 +1,332 @@
+/// Edits a text such as a request body: typing, selection, the clipboard, undo, and JSON colours and formatting.
+///
+/// It shares its rows, caret and colours with the response viewer. After each change the whole text is laid out again, which is
+/// quick enough for bodies of a few megabytes.
+namespace vectra_app.code_editor
+
+priv const INDENT: str = "  "
+/// How many bytes of text undo keeps. The oldest changes are forgotten first.
+priv const MAX_UNDO: u64 = 33_554_432
+
+pub enum Msg {
+    Input { event: ui.InputEvent, grid: vectra_app.viewer.Grid },
+    /// Lays the text out as JSON. It does nothing when the text isn't valid.
+    Format,
+}
+
+/// A change: at byte `at`, `removed` became `added`.
+priv struct Change { at: u64, removed: str, added: str, anchor: u64, cursor: u64, typed: bool }
+
+/// What the editor needs from the system's clipboard.
+@derive(Copy)
+priv enum Clipboard { Nothing, Copy, Cut, Paste }
+
+pub struct CodeEditor {
+    doc: vectra_app.viewer.Document,
+    pane: vectra_app.viewer.Pane = vectra_app.viewer.Pane {},
+    /// The first mistake, when the text is JSON.
+    error: Option<vectra.FormatError> = .None,
+    /// What an input method is composing.
+    composing: str = "",
+    /// Set by Escape, so that the next Tab leaves the editor.
+    leaving: bool = false,
+    clipboard_failed: bool = false,
+    /// Parts to mark as wrong, in order, until the text changes. The first one is explained below the text.
+    marks: Vec<vectra.GraphQlMistake> = [],
+    /// How the text was last laid out, to scroll to the caret after a paste.
+    priv grid: Option<vectra_app.viewer.Grid> = .None,
+    priv undo: Vec<Change> = [],
+    priv redo: Vec<Change> = [],
+    priv clipboard: Clipboard = .Nothing,
+}
+
+pub fn CodeEditor.new(text: str, json: bool) -> CodeEditor {
+    CodeEditor { doc: vectra_app.viewer.Document.of(text.clone(), json), error: mistake_in(text, json) }
+}
+
+/// Replaces the text, for example with another request's. It can't be undone.
+pub fn CodeEditor.set_text(mut e: CodeEditor, text: str) { e = CodeEditor.new(text, e.doc.coloured) }
+
+/// How long the text is, in bytes.
+pub fn CodeEditor.len(e: CodeEditor) -> u64 { e.doc.text.len() }
+
+/// A copy of the text.
+pub fn CodeEditor.text(e: CodeEditor) -> str { e.doc.text.clone() }
+
+/// Whether to colour and check the text as JSON. Undo and the selection stay.
+pub fn CodeEditor.set_json(mut e: CodeEditor, json: bool) {
+    if e.doc.coloured != json { e.show(e.doc.text.clone(), json) }
+}
+
+priv fn mistake_in(text: str, json: bool) -> Option<vectra.FormatError> {
+    // An empty body isn't a mistake.
+    if !json || std.text.trim(text).is_empty() { return .None }
+    try { vectra.check_json(text)? } catch { error => return .Some(move error) }
+    .None
+}
+
+priv fn CodeEditor.show(mut e: CodeEditor, move text: str, json: bool) {
+    e.error = mistake_in(text, json)
+    e.doc = vectra_app.viewer.Document.of(move text, json)
+    e.marks.clear()
+}
+
+/// Marks parts of the text as wrong, in the order in which they start.
+fn CodeEditor.mark(mut e: CodeEditor, marks: Vec<vectra.GraphQlMistake>) { e.marks = marks.clone() }
+
+/// Changes `from..to` into `text`, moves the caret and scrolls to it. Returns whether the text changed. Undo takes it back.
+fn CodeEditor.put(mut e: CodeEditor, from: u64, to: u64, text: str, caret: u64) -> bool {
+    let changed = e.replace(from, to, text, false)
+    e.pane.cursor = caret
+    e.pane.anchor = caret
+    if e.grid is .Some(grid) { e.pane.reveal(e.doc, grid) }
+    changed
+}
+
+/// Handles `msg`. Returns whether the text changed.
+pub fn update(mut e: CodeEditor, move msg: Msg) -> bool {
+    match move msg {
+        .Format => e.format()
+        .Input { event, grid } => {
+            e.pane.height = event.rect.h
+            e.grid = .Some(grid)
+            let changed = e.input(event, grid)
+            if changed { e.pane.reveal(e.doc, grid) }
+            changed
+        }
+    }
+}
+
+/// Whether the editor uses this input. Anything else is left for the window, such as Ctrl+Enter.
+fn CodeEditor.wants(e: CodeEditor, event: ui.InputEvent) -> bool {
+    if e.pane.wants(event) { return true }
+    let mods = event.mods
+    match event.kind {
+        .Text { .. } | .Composing { .. } => true
+        .Key { key, .. } => match key {
+            .Tab => !e.leaving && !mods.cmd && !mods.ctrl
+            .Enter => !mods.cmd
+            .Space => !mods.cmd && !mods.ctrl
+            .Backspace | .Delete | .Escape => true
+            .Char { ch } => is_format(key, mods) || (mods.cmd && !mods.opt && (ch == 'z' || (!mods.shift && (ch == 'c' || ch == 'x' || ch == 'v' || ch == 'y'))))
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// Shift+Alt+F, whichever case the system reports the letter in.
+priv fn is_format(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    key is .Char { ch } && (ch == 'f' || ch == 'F') && mods.shift && mods.opt && !mods.cmd
+}
+
+priv fn CodeEditor.input(mut e: CodeEditor, event: ui.InputEvent, grid: vectra_app.viewer.Grid) -> bool {
+    match event.kind {
+        .Down { .. } | .Blur => { e.leaving = false; e.composing = "" }
+        .Text { text } => { e.leaving = false; e.composing = ""; return e.insert(text, true) }
+        .Composing { text, .. } => { e.composing = text.clone(); return false }
+        .Key { key, .. } => {
+            e.leaving = key is .Escape
+            e.clipboard_failed = false
+            match key {
+                .Escape => return false
+                .Enter => return e.insert("\n${e.indentation()}", false)
+                .Space => return e.insert(" ", true)
+                .Tab => return e.indent(!event.mods.shift)
+                .Backspace | .Delete => return e.erase(key is .Backspace, event.mods)
+                .Char { ch } => {
+                    if is_format(key, event.mods) { return e.format() }
+                    match ch {
+                        'z' => return e.step(!event.mods.shift)
+                        'y' => return e.step(false)
+                        'c' => { e.clipboard = .Copy; return false }
+                        'x' => { e.clipboard = .Cut; return false }
+                        'v' => { e.clipboard = .Paste; return false }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    e.pane.input(e.doc, event, grid)
+    false
+}
+
+/// The spaces and tabs that the caret's line starts with, up to the caret.
+priv fn CodeEditor.indentation(e: CodeEditor) -> str {
+    let (at, _) = e.pane.selection()
+    let from = e.doc.line_start(e.doc.line_of(at))
+    let to = from
+    while to < at && (e.doc.text.byte(to) == ' ' || e.doc.text.byte(to) == '\t') { to += 1 }
+    e.doc.text[from..to].clone()
+}
+
+/// Replaces the selection with `text`, and puts the caret after it.
+fn CodeEditor.insert(mut e: CodeEditor, text: str, typed: bool) -> bool {
+    let (from, to) = e.pane.selection()
+    e.replace(from, to, text, typed)
+}
+
+fn CodeEditor.erase(mut e: CodeEditor, back: bool, mods: ui.Mods) -> bool {
+    let (from, to) = e.pane.selection()
+    if from == to {
+        let word = mods.opt || (mods.cmd && !std.os.macos())
+        if back { from = if word { e.doc.word_before(to) } else { e.doc.previous(to) } }
+            else { to = if word { e.doc.word_after(from) } else { e.doc.next(from) } }
+    }
+    e.replace(from, to, "", false)
+}
+
+/// Moves the selected lines in or out by one step. Without a selection of several lines, Tab adds spaces at the caret.
+fn CodeEditor.indent(mut e: CodeEditor, deeper: bool) -> bool {
+    let (from, to) = e.pane.selection()
+    let (first, last) = (e.doc.line_of(from), e.doc.line_of(to))
+    if deeper && first == last { return e.insert(INDENT, false) }
+    // A selection that ends at the start of a line doesn't include that line.
+    if last > first && e.doc.line_start(last) == to { last -= 1 }
+    let start = e.doc.line_start(first)
+    let end = e.doc.line_end(last)
+    let text = ""
+    for line in first..last + 1 {
+        let next = if line == last { end } else { e.doc.line_start(line + 1) }
+        let old: str = e.doc.text[e.doc.line_start(line)..next]
+        if deeper { text.push(INDENT); text.push(old) }
+            else if old.starts_with(INDENT) { text.push(old[INDENT.len()..]) }
+            else if old.starts_with(" ") || old.starts_with("\t") { text.push(old[1..]) }
+            else { text.push(old) }
+    }
+    if text == e.doc.text[start..end] { return false }
+    let length = text.len()
+    let _ = e.replace(start, end, text, false)
+    e.pane.anchor = start
+    e.pane.cursor = start + length
+    true
+}
+
+/// Changes `from..to` into `added`, and remembers it for undo. `typed` joins it with the letters typed just before.
+priv fn CodeEditor.replace(mut e: CodeEditor, from: u64, to: u64, added: str, typed: bool) -> bool {
+    if from == to && added.is_empty() { return false }
+    let change = Change { at: from, removed: e.doc.text[from..to].clone(), added: added.clone(), anchor: e.pane.anchor, cursor: e.pane.cursor, typed }
+    e.swap(from, to, added)
+    e.redo.clear()
+    let joined = false
+    if typed && change.removed.is_empty() && e.undo.len() > 0 {
+        let last = e.undo.len() - 1
+        // A space starts a new step, so undo goes back word by word.
+        if e.undo[last].typed && e.undo[last].at + e.undo[last].added.len() == from && added != " " {
+            e.undo[last].added.push(added)
+            joined = true
+        }
+    }
+    if !joined { e.undo.push(move change) }
+    e.forget_old()
+    true
+}
+
+priv fn CodeEditor.forget_old(mut e: CodeEditor) {
+    let (kept, first): (u64, u64) = (0, e.undo.len())
+    while first > 0 {
+        kept += e.undo[first - 1].removed.len() + e.undo[first - 1].added.len()
+        if kept > MAX_UNDO { break }
+        first -= 1
+    }
+    for _ in 0..first { let _ = move e.undo.try_remove(0) }
+}
+
+/// Puts `added` in the place of `from..to`, with the caret after it.
+priv fn CodeEditor.swap(mut e: CodeEditor, from: u64, to: u64, added: str) {
+    let text = "${e.doc.text[..from]}${added}${e.doc.text[to..]}"
+    e.show(move text, e.doc.coloured)
+    e.pane.cursor = from + added.len()
+    e.pane.anchor = e.pane.cursor
+    e.pane.top = std.num.min(e.pane.top, e.doc.text.floor_char_boundary(std.num.min(e.pane.top, e.doc.text.len())))
+}
+
+/// Undoes the last change, or does the last undone one again.
+fn CodeEditor.step(mut e: CodeEditor, back: bool) -> bool {
+    let taken = if back { e.undo.try_pop() } else { e.redo.try_pop() }
+    let .Some(change) = move taken else { return false }
+    if back {
+        e.swap(change.at, change.at + change.added.len(), change.removed)
+        e.pane.anchor = change.anchor
+        e.pane.cursor = change.cursor
+        e.redo.push(move change)
+    } else {
+        e.swap(change.at, change.at + change.removed.len(), change.added)
+        e.undo.push(move change)
+    }
+    true
+}
+
+/// Lays the text out as JSON. The caret stays at the same letter.
+priv fn CodeEditor.format(mut e: CodeEditor) -> bool {
+    if !e.doc.coloured || e.error.is_some() { return false }
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    let pretty = try { vectra.format_json(e.doc.text, never)? } catch { error => { e.error = .Some(move error); return false } }
+    if pretty == e.doc.text { return false }
+    let before = e.pane.cursor
+    let ink = count_ink(e.doc.text[..before])
+    let at_letter = before < e.doc.text.len() && !std.json.is_ws(e.doc.text.byte(before))
+    let _ = e.replace(0, e.doc.text.len(), pretty, false)
+    let at: u64 = 0
+    while at < e.doc.text.len() && ink > 0 {
+        if !std.json.is_ws(e.doc.text.byte(at)) { ink -= 1 }
+        at += 1
+    }
+    if at_letter { while at < e.doc.text.len() && std.json.is_ws(e.doc.text.byte(at)) { at += 1 } }
+    e.pane.cursor = at
+    e.pane.anchor = e.pane.cursor
+    true
+}
+
+/// How many bytes aren't white space. Formatting never changes it.
+priv fn count_ink(text: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..text.len() { if !std.json.is_ws(text.byte(i)) { count += 1 } }
+    count
+}
+
+/// Whether the editor waits for `serve_clipboard`. Ask after each turn of the runner.
+pub fn CodeEditor.needs_clipboard(e: CodeEditor) -> bool { !(e.clipboard is .Nothing) }
+
+/// Copies, cuts or pastes with the system's clipboard. Returns whether the text changed. Draw the window again after it.
+pub fn CodeEditor.serve_clipboard(mut e: CodeEditor, window: ui.Window) -> bool needs { ui.WindowHost } {
+    e.serve_clipboard_with({ => window.clipboard_read() }, { text => window.clipboard_write(text) })
+}
+
+/// Like `serve_clipboard`, for any clipboard.
+pub fn CodeEditor.serve_clipboard_with(mut e: CodeEditor, read: || -> Option<str>, write: |str| -> bool) -> bool {
+    if e.clipboard is .Paste { return e.paste(read()) }
+    let text = e.to_copy()
+    let ok = text.is_empty() || write(text)
+    e.copied(ok)
+}
+
+/// The text to put on the clipboard. Without a selection it is empty, so that the clipboard isn't lost.
+fn CodeEditor.to_copy(e: CodeEditor) -> str {
+    let (from, to) = e.pane.selection()
+    e.doc.text[from..to].clone()
+}
+
+/// Ends a copy or a cut. A cut removes the text only when the system took it.
+fn CodeEditor.copied(mut e: CodeEditor, ok: bool) -> bool {
+    let cut = e.clipboard is .Cut
+    e.clipboard = .Nothing
+    e.clipboard_failed = !ok
+    ok && cut && e.insert("", false)
+}
+
+fn CodeEditor.paste(mut e: CodeEditor, move text: Option<str>) -> bool {
+    e.clipboard = .Nothing
+    match move text {
+        .Some(pasted) => {
+            let changed = e.insert(pasted, false)
+            if e.grid is .Some(grid) { e.pane.reveal(e.doc, grid) }
+            changed
+        }
+        .None => false
+    }
+}

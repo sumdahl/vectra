@@ -1,0 +1,137 @@
+/// The expected bytes and JSON were made with Go's own protobuf library.
+namespace vectra.grpc
+
+priv const SET: str = "0aff010a1f676f6f676c652f70726f746f6275662f74696d657374616d702e70726f746f120f676f6f676c652e70726f746f627566223b0a0954696d657374616d7012180a077365636f6e647318012001280352077365636f6e647312140a056e616e6f7318022001280552056e616e6f734285010a13636f6d2e676f6f676c652e70726f746f627566420e54696d657374616d7050726f746f50015a32676f6f676c652e676f6c616e672e6f72672f70726f746f6275662f74797065732f6b6e6f776e2f74696d657374616d707062f80101a20203475042aa021e476f6f676c652e50726f746f6275662e57656c6c4b6e6f776e5479706573620670726f746f330afb010a1e676f6f676c652f70726f746f6275662f6475726174696f6e2e70726f746f120f676f6f676c652e70726f746f627566223a0a084475726174696f6e12180a077365636f6e647318012001280352077365636f6e647312140a056e616e6f7318022001280552056e616e6f734283010a13636f6d2e676f6f676c652e70726f746f627566420d4475726174696f6e50726f746f50015a31676f6f676c652e676f6c616e672e6f72672f70726f746f6275662f74797065732f6b6e6f776e2f6475726174696f6e7062f80101a20203475042aa021e476f6f676c652e50726f746f6275662e57656c6c4b6e6f776e5479706573620670726f746f330ae2050a1c676f6f676c652f70726f746f6275662f7374727563742e70726f746f120f676f6f676c652e70726f746f6275662298010a06537472756374123b0a066669656c647318012003280b32232e676f6f676c652e70726f746f6275662e5374727563742e4669656c6473456e74727952066669656c64731a510a0b4669656c6473456e74727912100a036b657918012001280952036b6579122c0a0576616c756518022001280b32162e676f6f676c652e70726f746f6275662e56616c7565520576616c75653a02380122b2020a0556616c7565123b0a0a6e756c6c5f76616c756518012001280e321a2e676f6f676c652e70726f746f6275662e4e756c6c56616c7565480052096e756c6c56616c756512230a0c6e756d6265725f76616c75651802200128014800520b6e756d62657256616c756512230a0c737472696e675f76616c75651803200128094800520b737472696e6756616c7565121f0a0a626f6f6c5f76616c756518042001280848005209626f6f6c56616c7565123c0a0c7374727563745f76616c756518052001280b32172e676f6f676c652e70726f746f6275662e5374727563744800520b73747275637456616c7565123b0a0a6c6973745f76616c756518062001280b321a2e676f6f676c652e70726f746f6275662e4c69737456616c7565480052096c69737456616c756542060a046b696e64223b0a094c69737456616c7565122e0a0676616c75657318012003280b32162e676f6f676c652e70726f746f6275662e56616c7565520676616c7565732a1b0a094e756c6c56616c7565120e0a0a4e554c4c5f56414c55451000427f0a13636f6d2e676f6f676c652e70726f746f627566420b53747275637450726f746f50015a2f676f6f676c652e676f6c616e672e6f72672f70726f746f6275662f74797065732f6b6e6f776e2f7374727563747062f80101a20203475042aa021e476f6f676c652e50726f746f6275662e57656c6c4b6e6f776e5479706573620670726f746f330a86040a1e676f6f676c652f70726f746f6275662f77726170706572732e70726f746f120f676f6f676c652e70726f746f62756622230a0b446f75626c6556616c756512140a0576616c7565180120012801520576616c756522220a0a466c6f617456616c756512140a0576616c7565180120012802520576616c756522220a0a496e74363456616c756512140a0576616c7565180120012803520576616c756522230a0b55496e74363456616c756512140a0576616c7565180120012804520576616c756522220a0a496e74333256616c756512140a0576616c7565180120012805520576616c756522230a0b55496e74333256616c756512140a0576616c756518012001280d520576616c756522210a09426f6f6c56616c756512140a0576616c7565180120012808520576616c756522230a0b537472696e6756616c756512140a0576616c7565180120012809520576616c756522220a0a427974657356616c756512140a0576616c756518012001280c520576616c75654283010a13636f6d2e676f6f676c652e70726f746f627566420d577261707065727350726f746f50015a31676f6f676c652e676f6c616e672e6f72672f70726f746f6275662f74797065732f6b6e6f776e2f77726170706572737062f80101a20203475042aa021e476f6f676c652e50726f746f6275662e57656c6c4b6e6f776e5479706573620670726f746f330ae6010a20676f6f676c652f70726f746f6275662f6669656c645f6d61736b2e70726f746f120f676f6f676c652e70726f746f62756622210a094669656c644d61736b12140a057061746873180120032809520570617468734285010a13636f6d2e676f6f676c652e70726f746f627566420e4669656c644d61736b50726f746f50015a32676f6f676c652e676f6c616e672e6f72672f70726f746f6275662f74797065732f6b6e6f776e2f6669656c646d61736b7062f80101a20203475042aa021e476f6f676c652e50726f746f6275662e57656c6c4b6e6f776e5479706573620670726f746f330aa0080a09616c6c2e70726f746f1201741a1f676f6f676c652f70726f746f6275662f74696d657374616d702e70726f746f1a1e676f6f676c652f70726f746f6275662f6475726174696f6e2e70726f746f1a1c676f6f676c652f70726f746f6275662f7374727563742e70726f746f1a1e676f6f676c652f70726f746f6275662f77726170706572732e70726f746f1a20676f6f676c652f70726f746f6275662f6669656c645f6d61736b2e70726f746f2298060a03416c6c12100a08665f646f75626c65180120012801120f0a07665f666c6f6174180220012802120f0a07665f696e743332180320012805120f0a07665f696e74363418042001280312100a08665f75696e74333218052001280d12100a08665f75696e74363418062001280412100a08665f73696e74333218072001281112100a08665f73696e74363418082001281212110a09665f6669786564333218092001280712110a09665f66697865643634180a2001280612120a0a665f7366697865643332180b2001280f12120a0a665f7366697865643634180c20012810120e0a06665f626f6f6c180d2001280812100a08665f737472696e67180e20012809120f0a07665f6279746573180f2001280c12170a05636f6c6f7218102001280e32082e742e436f6c6f7212150a056368696c6418112001280b32062e742e416c6c120f0a076e756d62657273181220032811120d0a056e616d657318132003280912180a086368696c6472656e18142003280b32062e742e416c6c121f0a0562795f696418152003280b32102e742e416c6c2e42794964456e74727912180a06636f6c6f727318162003280e32082e742e436f6c6f7212100a067069636b5f61181720012805480012100a067069636b5f62181820012809480012260a02617418192001280b321a2e676f6f676c652e70726f746f6275662e54696d657374616d7012270a04746f6f6b181a2001280b32192e676f6f676c652e70726f746f6275662e4475726174696f6e12290a08616e795f6a736f6e181b2001280b32172e676f6f676c652e70726f746f6275662e537472756374122a0a056d61796265181c2001280b321b2e676f6f676c652e70726f746f6275662e496e74363456616c756512280a046d61736b181d2001280b321a2e676f6f676c652e70726f746f6275662e4669656c644d61736b12150a086578706c69636974181e200128054801880101120f0a07646f75626c6573181f200328011a2b0a0942794964456e747279120b0a036b6579180120012805120d0a0576616c75651802200128093a02380142060a047069636b420b0a095f6578706c696369742a2d0a05436f6c6f7212080a044e4f4e45100012070a03524544100112110a04424c554510feffffffffffffffff01321d0a0353766312160a02446f12062e742e416c6c1a062e742e416c6c3001620670726f746f33"
+
+priv fn known_schema() -> Schema fails { proto.Error, std.Malformed } {
+    let s = Schema {}
+    s.add_set(std.enc.hex_decode_vec(SET)?)?
+    s
+}
+
+test "messages are the same bytes and JSON as with Google's library" {
+    let s = known_schema()?
+    let cases: Vec<(str, str)> = [
+        ("", "{}")
+        ("09000000000000f83f15000080be18f9ffffffffffffffff01208080808080808080800128ffffffff0f30ffffffffffffffffff0138ffffffff0f40094d070000005108000000000000005df7ffffff61f6ffffffffffffff6801720868c3a9202271220a7a0300fffe8001feffffffffffffffff01", "{\"fDouble\":1.5,\"fFloat\":-0.25,\"fInt32\":-7,\"fInt64\":\"-9223372036854775808\",\"fUint32\":4294967295,\"fUint64\":\"18446744073709551615\",\"fSint32\":-2147483648,\"fSint64\":\"-5\",\"fFixed32\":7,\"fFixed64\":\"8\",\"fSfixed32\":-9,\"fSfixed64\":\"-10\",\"fBool\":true,\"fString\":\"h\u{e9} \\\"q\\\"\\n\",\"fBytes\":\"AP/+\",\"color\":\"BLUE\"}")
+        ("8a01058a010218019201040201d8049a01009a010161a20100a201026801aa010e08fdffffffffffffffff01120178b201020100c20100", "{\"child\":{\"child\":{\"fInt32\":1}},\"numbers\":[1,-1,300],\"names\":[\"\",\"a\"],\"children\":[{},{\"fBool\":true}],\"byId\":{\"-3\":\"x\"},\"colors\":[\"RED\",\"NONE\"],\"pickB\":\"\"}")
+        ("ca010b0885eeced90610d8f8d05bd2011608ffffffffffffffffff011080b6ca91feffffffff01da01350a330a0161122e322c0a0911000000000000f03f0a031a01780a0208000a0220010a122a100a0e0a01621209110000000000000440e20100ea01120a0b666f6f5f6261722e62617a0a03717578f00100", "{\"at\":\"2026-12-29T13:35:01.192167Z\",\"took\":\"-1.500s\",\"anyJson\":{\"a\":[1,\"x\",null,true,{\"b\":2.5}]},\"maybe\":\"0\",\"mask\":\"fooBar.baz,qux\",\"explicit\":0}")
+        ("09010000000000f87f15000080fffa01189c7500883ce4377e000000000000f07f9a9999999999b93f", "{\"fDouble\":\"NaN\",\"fFloat\":\"-Infinity\",\"doubles\":[1e300,\"Infinity\",0.1]}")
+        ("ca011108ffffffffffffffffff011080cab5ee01d201020803", "{\"at\":\"1969-12-31T23:59:59.500Z\",\"took\":\"3s\"}")
+    ]
+    for (wire, json) in cases {
+        assert std.enc.hex_str(s.from_json("t.All", json)?) == wire
+        assert s.to_json("t.All", std.enc.hex_decode_vec(wire)?)? == json
+    }
+}
+
+test "the methods of a schema are found by their full name" {
+    let s = known_schema()?
+    let .Some(m) = s.method("t.Svc/Do") else { fail std.Malformed { at: 0 } }
+    assert m == Method { service: "t.Svc", name: "Do", input: "t.All", output: "t.All", sends_stream: false, gets_stream: true }
+    assert s.method("t.Svc.Do").is_some() && s.method("/t.Svc/Do").is_some() && s.method("Svc/Do").is_none()
+}
+
+priv fn problem_with(json: str) -> str fails { proto.Error, std.Malformed } {
+    match try known_schema()?.from_json("t.All", json) { .Ok(_) => "", .Err(e) => e.message() }
+}
+
+test "JSON that doesn't fit is explained with its place" {
+    let cases: Vec<(str, str)> = [
+        ("[]", "t.All has to be a JSON object.")
+        ("{\"nope\":1}", "nope: t.All has no field with this name.")
+        ("{\"child\":{\"numbers\":[1,\"x\"]}}", "child.numbers[1]: This has to be a whole number from -2147483648 to 2147483647.")
+        ("{\"fInt32\":2147483648}", "fInt32: This has to be a whole number from -2147483648 to 2147483647.")
+        ("{\"fUint32\":-1}", "fUint32: This has to be a whole number from 0 to 4294967295.")
+        ("{\"fBool\":1}", "fBool: This has to be true or false.")
+        ("{\"fString\":1}", "fString: This has to be text.")
+        ("{\"fBytes\":\"*\"}", "fBytes: This isn't base64.")
+        ("{\"color\":\"PINK\"}", "color: t.Color has no value \"PINK\". It has NONE, RED, BLUE.")
+        ("{\"byId\":{\"x\":\"y\"}}", "byId[\"x\"]: This has to be a whole number from -2147483648 to 2147483647.")
+        ("{\"pickA\":1,\"pickB\":\"\"}", "pickB: Only one of this and pickA can be there.")
+        ("{\"fInt32\":1,\"f_int32\":1}", "f_int32: This field is there twice.")
+        ("{\"took\":\"5\"}", "took: This has to be a number of seconds such as \"1.5s\".")
+        ("{\"at\":5}", "at: This has to be a time such as \"2026-01-31T10:00:00Z\".")
+    ]
+    for (json, problem) in cases { assert problem_with(json)? == problem }
+    assert problem_with("{")?.starts_with("This isn't JSON")
+}
+
+test "other ways to write the same JSON are read" {
+    let s = known_schema()?
+    for (json, usual) in [("{\"f_int32\":1e2,\"f_bytes\":\"_-8\"}", "{\"fInt32\":100,\"fBytes\":\"/+8=\"}"), ("{\"color\":-2,\"fString\":null}", "{\"color\":\"BLUE\"}"), ("{\"color\":9}", "{\"color\":9}")] {
+        assert s.to_json("t.All", s.from_json("t.All", json)?)? == usual
+    }
+}
+
+test "times of every year that JSON can hold are read and shown" {
+    let s = known_schema()?
+    for time in ["0001-01-01T00:00:00Z", "1677-01-01T00:00:00Z", "1969-12-31T23:59:59.500Z", "2000-02-29T12:00:00Z", "2300-03-01T01:02:03.000000004Z", "9999-12-31T23:59:59.999999999Z"] {
+        let json = "{\"at\":\"${time}\"}"
+        assert s.to_json("t.All", s.from_json("t.All", json)?)? == json
+    }
+    assert s.from_json("t.All", "{\"at\":\"0001-01-01T00:00:00Z\"}")? == [0xCA, 1, 11, 8, 0x80, 0x92, 0xB8, 0xC3, 0x98, 0xFE, 0xFF, 0xFF, 0xFF, 1]
+    for time in ["0000-12-31T23:59:59Z", "9999-12-31T23:59:59-01:00", "\u{e9}\u{e9}26-01-31T10:00:00Z", "2026-02-30T00:00:00Z"] {
+        assert problem_with("{\"at\":\"${time}\"}")?.starts_with("at: This has to be a time")
+    }
+}
+
+test "a number is never sent as another one" {
+    for (text, whole) in [("9007199254740993.0", "9007199254740993"), ("1.8446744073709551615e19", "18446744073709551615"), ("-1.50e1", "-15"), ("0.0", "0"), ("-0", "0"), ("100e-2", "1"), ("0e9", "0")] {
+        assert whole_number(text) == whole
+    }
+    for text in ["1.5", "1e-400", "1.00000000000000000001", "1e99999999999999999999", "1e9223372036854775807", ".5", "e", "1e", "1.2.3", "-", "x.y"] {
+        assert whole_number(text) == text
+    }
+    assert problem_with("{\"byId\":{\"1\":\"x\",\"1\":\"y\"}}")? == "byId: The key \"1\" is there twice."
+    assert problem_with("{\"anyJson\":{\"a\":1e400}}")? == "anyJson.a: This number is too large."
+}
+
+test "an empty Any and Any with Google's types are read and shown" {
+    let s = known_schema()?
+    for json in ["{}", "{\"@type\":\"x/google.protobuf.Duration\",\"value\":\"1s\"}", "{\"@type\":\"x/t.All\",\"fInt32\":1}", "{\"@type\":\"x/google.protobuf.Empty\"}"] {
+        assert s.to_json("google.protobuf.Any", s.from_json("google.protobuf.Any", json)?)? == json
+    }
+}
+
+test "broken and deeply nested bytes are errors" {
+    let s = known_schema()?
+    assert (try s.to_json("t.All", [0x8A, 0x01, 0x05])).is_err()
+    let bytes: Vec<u8> = []
+    for _ in 0..200 {
+        let w = proto.Writer.new()
+        put_piece(mut w, 17, bytes)
+        bytes = w.finish()
+    }
+    assert (try s.to_json("t.All", bytes)) == .Err(ShowError.TooDeep)
+    // Any bytes may come from a server. None of them may stop the program.
+    let seed: u64 = 1
+    for _ in 0..5_000 {
+        let some: Vec<u8> = []
+        for _ in 0..24 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            some.push((seed >> 56).to_u8())
+        }
+        let _ = try s.to_json("t.All", some)
+        let fresh = Schema {}
+        let _ = try fresh.add_file(some)
+    }
+}
+
+test "a schema in .proto files gives the same bytes, and its problems are explained" {
+    let order = "syntax = \"proto3\"; package shop; import \"shop/item.proto\"; import \"google/protobuf/timestamp.proto\"; message Order { repeated Item items = 1; google.protobuf.Timestamp at = 2; optional int32 rank = 3; } service Orders { rpc Watch (stream Order) returns (stream Order); }"
+    let file = ProtoFile { path: "shop/order.proto", text: order }
+    assert file.imports() == ["shop/item.proto"]
+    let item = ProtoFile { path: "shop/item.proto", text: "syntax = \"proto3\"; package shop; message Item { string item_name = 1; map<string, int64> counts = 2; }" }
+    let s = schema_of([file, item])?
+    let json = "{\"items\":[{\"itemName\":\"pen\",\"counts\":{\"a\":\"2\"}}],\"at\":\"2026-01-31T10:00:00Z\",\"rank\":0}"
+    assert s.to_json("shop.Order", s.from_json("shop.Order", json)?)? == json
+    assert s.method("shop.Orders/Watch") is .Some(m) && m.sends_stream && m.gets_stream
+    assert s.example("shop.Order") == "{\"items\":[{\"itemName\":\"\",\"counts\":{\"key\":\"0\"}}],\"at\":\"2026-01-31T10:00:00Z\",\"rank\":0}"
+    assert (try schema_of([ProtoFile { path: "a.proto", text: "syntax = \"proto3\"; message A { B b = 1; }" }])) is .Err(e) && e.problem.contains("a.proto")
+}
+
+test "every example can be sent" {
+    let s = known_schema()?
+    for m in ["t.All", "google.protobuf.Struct", "google.protobuf.Duration"] { let _ = s.from_json(m, s.example(m))? }
+}

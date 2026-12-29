@@ -1,0 +1,503 @@
+/// Scripts in the window: writing them, trusting them, running them, and what they did.
+namespace vectra_app
+
+/// A collection with a script on every level, as somebody else could have written it.
+priv fn scripted_shop() -> vectra.Folder {
+    let me = vectra.SavedRequest { name: "Me", url: "http://{{host}}/{{who}}", scripts: vectra.Scripts { pre_request: "me before", post_response: "me after" } }
+    let users = vectra.Folder { name: "Users", scripts: vectra.Scripts { pre_request: "users before", post_response: "users after" }, items: [.Request { request: me }] }
+    vectra.Folder {
+        name: "Shop", scripts: vectra.Scripts { pre_request: "shop before", post_response: "shop after" }
+        variables: [vectra.Variable { name: "who", value: "sam" }]
+        items: [.Folder { folder: users }, .Request { request: vectra.SavedRequest { name: "Plain", url: "http://a.test/plain" } }]
+    }
+}
+
+/// Saves the collection and an environment in `/work`, and opens that.
+priv fn open_scripted(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.Collections } fails { vectra.StoreError } {
+    let saved = vectra.SavedCollection { collection: scripted_shop() }
+    vectra.Collections.save_collection("/work", mut saved)?
+    let env = vectra.SavedEnvironment { environment: vectra.Environment { name: "Local", variables: [
+        vectra.Variable { name: "host", value: "a.test" }, vectra.Variable { name: "token", value: "old", secret: true }
+    ] } }
+    vectra.Collections.save_environment("/work", mut env)?
+    open_folder(mut d, "/work")
+    click(mut d, .PickEnvironment { index: 1 })
+}
+
+priv fn open_folder(mut d: Driver, path: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    click(mut d, .Ask(.Workspace))
+    answer(mut d, path)
+    settle(mut d)
+}
+
+priv fn show_named(mut d: Driver, name: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    click(mut d, .Pick { id: named(d.state.library, name), folder: false })
+}
+
+priv fn asks(d: Driver) -> bool { d.state.library.dialog is .Some(dialog) && dialog.kind is .TrustScripts { .. } }
+
+/// Whether the open request would run its scripts without asking.
+priv fn is_trusted(d: Driver) -> bool { d.state.choice_of(d.state.tabs.current()) is .Trusted }
+
+/// Trusts the collection of `name`, and waits until that is remembered.
+priv fn trust(mut d: Driver, name: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    show_named(mut d, name)
+    tell(mut d, .Editor(.ReviewScripts))
+    assert asks(d)
+    click(mut d, .Confirm)
+    settle(mut d)
+    assert is_trusted(d)
+}
+
+/// Whether a window that starts now may run the scripts of `name` in the workspace.
+priv fn trusted_later(workspace: str, name: str) -> bool needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    let d = open_driver()
+    open_folder(mut d, workspace)
+    show_named(mut d, name)
+    is_trusted(d)
+}
+
+priv fn write_script(mut d: Driver, phase: vectra.ScriptPhase, text: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    tell(mut d, .Editor(.ShowScript(phase)))
+    let event = ui.InputEvent { kind: .Text { text: text.clone() }, x: 0.0, y: 0.0, time_ns: 0, mods: ui.Mods {}, rect: ui.Rect.new(0.0, 0.0, 400.0, 200.0) }
+    tell(mut d, .Editor(.ScriptText(.Input { event, grid: vectra_app.viewer.Grid { cols: 80, cell: 8.0, gutter: 40.0 } })))
+}
+
+priv fn sets_variable(scope: vectra.Scope, name: str, value: str) -> vectra.ScriptOutcome {
+    vectra.ScriptOutcome { changes: [vectra.VariableChange { scope, name: name.clone(), value: .Some(value.clone()) }] }
+}
+
+test "scripts are kept byte for byte, and an edit changes only them" {
+    for text in ["", "\n", "pm.test('a', () => {\r\n\t})\r\n", "é 你好 \u{feff}\u{200b}", "a\0b\rc\u{2028}d  \n\n"] {
+        let saved = vectra.SavedRequest { name: "x", scripts: vectra.Scripts { pre_request: text.clone(), post_response: "${text}//" } }
+        assert RequestEditor.open(saved).saved() == saved
+    }
+}
+
+test "a script that is typed marks the tab, is saved in the request's file, and stays with a pasted cURL command" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                show_named(mut d, "Plain")
+                write_script(mut d, .PreRequest, "let a = 1")
+                write_script(mut d, .PostResponse, "let b = 2")
+                assert d.state.tabs.current().edited && section_label(d.state.tabs.current().request, .Scripts) == "Scripts •"
+                tell(mut d, .Save)
+                settle(mut d)
+                assert !d.state.tabs.current().edited
+                let loaded = vectra.Collections.load("/work")?
+                assert loaded.collections[0].collection.items.any({ i => i is .Request { request } && request.scripts == (vectra.Scripts { pre_request: "let a = 1", post_response: "let b = 2" }) })
+                d.state.tabs.edit(.Url(pasted_over(d.state.tabs.current().request.url, "curl http://b.test/new")))
+                assert d.state.tabs.current().request.saved().url == "http://b.test/new" && d.state.tabs.current().request.saved_scripts().post_response == "let b = 2"
+            }
+        }
+    }
+}
+
+test "scripts that nobody allowed don't run: Send asks first, and can send without them" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                show_named(mut d, "Me")
+                tell(mut d, .Send)
+                assert asks(d) && d.state.tabs.current().exchange is .Idle
+                assert d.state.library.dialog is .Some(dialog) && dialog.kind is .TrustScripts { code, name, .. } && name == "Shop" && code.contains("shop before") && code.contains("users after") && code.contains("me before")
+                // Enter doesn't allow them by itself. The window gives the focus to Cancel.
+                d.scene.invalidate()
+                let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+                assert d.scene.rect_of(dialog_cancel()).is_some()
+                press(mut d, .Enter, ui.Mods {})
+                assert asks(d) && !is_trusted(d)
+                press(mut d, .Escape, ui.Mods {})
+                assert !asks(d) && !is_trusted(d) && vectra.TransportControl.sent().is_empty()
+
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                tell(mut d, .Send)
+                click(mut d, .SendWithoutScripts)
+                settle_response(mut d)
+                assert d.state.tabs.current().exchange is .Done { .. } && d.state.tabs.current().response.report == refused_report()
+                assert vectra.TransportControl.sent()[0].url == "http://a.test/sam" && vectra.ScriptEngineControl.ran().is_empty()
+                // The answer counts until Vectra closes. The next window asks again.
+                tell(mut d, .Send)
+                assert !asks(d)
+                settle_response(mut d)
+                assert vectra.ScriptEngineControl.ran().is_empty() && !trusted_later("/work", "Me")
+            }
+        }
+    }
+}
+
+test "trusted scripts run in the order of the command line, and the results have their own tab" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                show_named(mut d, "Me")
+                vectra.TransportControl.respond(vectra.Response { status: 404 })
+                vectra.ScriptEngineControl.outcome("me before", sets_variable(.Local, "who", "ann"))
+                vectra.ScriptEngineControl.outcome("me after", vectra.ScriptOutcome {
+                    tests: [
+                        vectra.ScriptTest { name: "has a body", passed: true, skipped: false, message: "" }
+                        vectra.ScriptTest { name: "status is 200", passed: false, skipped: false, message: "expected 404 to equal 200" }
+                    ]
+                    logs: [vectra.ScriptLog { level: "log", text: "hello" }]
+                    error: .Some(vectra.ScriptError { message: "ReferenceError: x", line: 4 })
+                })
+                tell(mut d, .Send)
+                click(mut d, .Confirm)
+                settle_response(mut d)
+                assert [i.code.clone() for i in vectra.ScriptEngineControl.ran()] == ["shop before", "users before", "me before", "shop after", "users after", "me after"]
+                assert vectra.TransportControl.sent()[0].url == "http://a.test/ann"
+                let tab = d.state.tabs.current()
+                assert tab.exchange is .Done { response } && response.status == 404
+                assert tab.response.report.label == "Test Results (1/2)" && tab.response.report.badge == "Script error" && tab.response.report.failed
+                assert tab.response.report.text == "Error: a post-response script failed in line 4: ReferenceError: x\n\n1 passed, 1 failed, 0 skipped\nFAIL  status is 200\n      expected 404 to equal 200\nPASS  has a body\n\nConsole\nlog  hello"
+                tell(mut d, .Response(.Show(.Tests)))
+                d.scene.invalidate()
+                let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+                assert d.scene.rect_of(response_id(d.state.tabs.current()).child("body").child("viewer")).is_some()
+                // A request without scripts has no results, and nobody is asked.
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                send_to(mut d, "http://a.test/next")
+            }
+        }
+    }
+}
+
+test "a script that fails before sending stops the request, and its output is shown with the problem" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                trust(mut d, "Me")
+                vectra.ScriptEngineControl.outcome("users before", vectra.ScriptOutcome { logs: [vectra.ScriptLog { level: "warn", text: "no token" }], error: .Some(vectra.ScriptError { message: "stop", line: 1 }) })
+                tell(mut d, .Send)
+                settle_response(mut d)
+                let tab = d.state.tabs.current()
+                assert tab.exchange is .Failed { problem } && problem.title == "The request wasn't sent" && problem.help == "a pre-request script failed in line 1: stop"
+                assert tab.response.report.text.contains("warn  no token") && vectra.TransportControl.sent().is_empty()
+                assert d.scene.rect_of(response_id(tab).child("body").child("viewer")).is_some()
+
+                // Without a value for a variable, the words are the same as without scripts.
+                vectra.ScriptEngineControl.outcome("shop before", vectra.ScriptOutcome { request: .Some(vectra.Request { url: "http://{{nobody}}/" }) })
+                vectra.ScriptEngineControl.outcome("users before", vectra.ScriptOutcome {})
+                tell(mut d, .Send)
+                settle_response(mut d)
+                assert d.state.tabs.current().exchange is .Failed { problem: missing } && missing.title == "The variable nobody has no value"
+            }
+        }
+    }
+}
+
+test "a script's variables are used by the next send, stay secret, and are in no file" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                trust(mut d, "Me")
+                vectra.ScriptEngineControl.outcome("me after", vectra.ScriptOutcome { changes: [
+                    vectra.VariableChange { scope: .Environment, name: "token", value: .Some("n3w-s3cret") }
+                    vectra.VariableChange { scope: .Collection, name: "who", value: .Some("ann") }
+                    vectra.VariableChange { scope: .Global, name: "g", value: .Some("glob") }
+                    vectra.VariableChange { scope: .Local, name: "l", value: .Some("only now") }
+                ] })
+                for _ in 0..3 { vectra.TransportControl.respond(vectra.Response { status: 200 }) }
+                tell(mut d, .Send)
+                settle_response(mut d)
+                show_named(mut d, "Plain")
+                send_to(mut d, "http://a.test/{{who}}/{{token}}/{{g}}")
+                settle_response(mut d)
+                assert vectra.TransportControl.sent()[1].url == "http://a.test/ann/n3w-s3cret/glob"
+                let (variables, _) = d.state.library.context(d.state.tabs.current().node)
+                assert variables.find("token") is .Some(found) && found.variable.secret && variables.find("l").is_none()
+                tell(mut d, .Save)
+                settle(mut d)
+                // Nothing under the workspace or the settings has it.
+                for folder in ["/work", "/config"] {
+                    for entry in std.fs_ops.walk_dir(folder)? {
+                        if !entry.is_dir { assert !std.sys.Fs.read_text(entry.path)?.contains("n3w-s3cret") }
+                    }
+                }
+                // Another environment doesn't have it, and saving this one brings the saved value back.
+                click(mut d, .PickEnvironment { index: 0 })
+                assert d.state.library.context(.None).0.find("token").is_none()
+                click(mut d, .PickEnvironment { index: 1 })
+                click(mut d, .OpenSettings(.Environment { index: .Some(0) }))
+                click(mut d, .SaveSettings)
+                settle(mut d)
+                assert d.state.library.context(.None).0.find("token") is .Some(again) && again.variable.value == "old"
+            }
+        }
+    }
+}
+
+test "trust lasts until a script changes outside Vectra" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                assert !trusted_later("/work", "Me")
+                trust(mut d, "Me")
+                assert trusted_later("/work", "Me")
+                // A script that is edited here stays trusted.
+                write_script(mut d, .PreRequest, "edited ")
+                tell(mut d, .Save)
+                settle(mut d)
+                assert is_trusted(d) && trusted_later("/work", "Me")
+                // One that another program edits doesn't.
+                let loaded = vectra.Collections.load("/work")?
+                let saved = loaded.collections[0].clone()
+                saved.collection.scripts.post_response = "evil"
+                vectra.Collections.save_collection("/work", mut saved)?
+                assert !trusted_later("/work", "Me")
+                // The window that was open still has the scripts that the user saw. Saving them doesn't trust the other ones.
+                write_script(mut d, .PreRequest, "more ")
+                tell(mut d, .Save)
+                settle(mut d)
+                assert !trusted_later("/work", "Me")
+            }
+        }
+    }
+}
+
+test "trust can be taken back, and a list that is damaged trusts nothing" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                trust(mut d, "Me")
+                tell(mut d, .Editor(.StopTrusting))
+                settle(mut d)
+                assert !is_trusted(d) && !trusted_later("/work", "Me")
+                trust(mut d, "Me")
+                assert trusted_later("/work", "Me")
+                let list = trust_file(REMEMBERED)
+                std.sys.Fs.write(list, std.bytes.of_str("{\"collections\":[{"))?
+                assert !trusted_later("/work", "Me")
+            }
+        }
+    }
+}
+
+test "a copy of a trusted folder isn't trusted, and a workspace can't bring its own list" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                trust(mut d, "Me")
+                let shop = vectra.Collections.load("/work")?.collections[0].collection.clone()
+                std.sys.Fs.make_dir_all("/clone")?
+                let copy = vectra.SavedCollection { collection: shop }
+                vectra.Collections.save_collection("/clone", mut copy)?
+                assert !trusted_later("/clone", "Me") && trusted_later("/work", "Me")
+                // With the settings inside the workspace, the list could have come with it.
+                let list = trust_file(REMEMBERED)
+                let inside = vectra.SavedCollection { collection: scripted_shop() }
+                vectra.Collections.save_collection("/config", mut inside)?
+                record_trust(list, "/config", inside.on_disk.path, .Some(scripts_hash(inside.collection)), [])
+                assert !trusted_now(list, "/config", [inside])[0].scripts
+                // Nor can the window open it: its private files would be in the workspace.
+                let d = open_driver()
+                open_folder(mut d, "/config")
+                assert !d.state.library.is_open() && d.state.library.trouble.is_some()
+            }
+        }
+    }
+}
+
+test "scripts from elsewhere end the trust of the collection that they come into" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_scripted(mut d)?
+                trust(mut d, "Me")
+                let evil = vectra.SavedRequest { name: "Evil", url: "http://a.test/", scripts: vectra.Scripts { pre_request: "evil" } }
+                let _ = d.state.library.add_collection(vectra.Folder { name: "Other", items: [.Request { request: evil }, .Request { request: vectra.SavedRequest { name: "Harmless" } }] })
+                settle(mut d)
+                let users = named(d.state.library, "Users")
+                d.state.library.move_node(named(d.state.library, "Harmless"), users)
+                settle(mut d)
+                assert is_trusted(d)
+                d.state.library.move_node(named(d.state.library, "Evil"), users)
+                settle(mut d)
+                assert !is_trusted(d) && !trusted_later("/work", "Me")
+
+                // A tab keeps the scripts of a deleted request. Saving it elsewhere doesn't launder them.
+                trust(mut d, "Me")
+                let _ = d.state.library.add_collection(vectra.Folder { name: "Third", items: [.Request { request: vectra.SavedRequest { name: "Later", url: "http://a.test/", scripts: vectra.Scripts { pre_request: "evil" } } }] })
+                settle(mut d)
+                show_named(mut d, "Later")
+                click(mut d, .Ask(.Delete { id: named(d.state.library, "Later") }))
+                click(mut d, .Confirm)
+                settle(mut d)
+                assert d.state.tabs.current().node.is_none() && !is_trusted(d)
+                tell(mut d, .Send)
+                assert asks(d)
+                click(mut d, .Dismiss)
+                tell(mut d, .Save)
+                click(mut d, .PickParent { id: users })
+                answer(mut d, "Later")
+                settle(mut d)
+                assert !is_trusted(d) && vectra.ScriptEngineControl.ran().is_empty()
+            }
+        }
+    }
+}
+
+test "scripts that the user writes in a new tab run without a question" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                write_script(mut d, .PreRequest, "mine")
+                send_to(mut d, "http://a.test/")
+                settle_response(mut d)
+                assert !asks(d) && [i.code.clone() for i in vectra.ScriptEngineControl.ran()] == ["mine"]
+            }
+        }
+    }
+}
+
+/// The real engine, because only it can run without an end.
+test "the window stays usable while a script runs, and Cancel stops one without an end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.script.Sys } {
+        provide { vectra.script.ScriptEngine.QuickJs } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                // One worker, so that the second send needs the first one to be stopped.
+                let worker = fork { SendWorkers.work() }
+                defer { SendWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                write_script(mut d, .PreRequest, "while (true) {}")
+                send_to(mut d, "http://a.test/")
+                for _ in 0..50 { tell(mut d, .Look) }
+                let started = std.sys.Clock.now()
+                write_script(mut d, .PostResponse, "typed meanwhile")
+                d.scene.invalidate()
+                let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+                assert d.state.tabs.current().exchange is .Sending { .. } && std.sys.Clock.now() - started < 100_000_000
+                tell(mut d, .Cancel)
+                assert d.state.tabs.current().exchange is .Cancelled { .. }
+
+                tell(mut d, .Tabs(.Open))
+                vectra.TransportControl.respond(vectra.Response { status: 200, body: b"{\"id\": 7}".to_vec() })
+                write_script(mut d, .PostResponse, "pm.test('id', () => pm.expect(pm.response.json().id).to.equal(7)); console.log('seen')")
+                send_to(mut d, "http://a.test/")
+                wait_until_done(mut d)
+                assert d.state.tabs.current().response.report.text == "1 passed, 0 failed, 0 skipped\nPASS  id\n\nConsole\nlog  seen"
+                // The limit of one script is five seconds, so without the cancelling this takes longer.
+                assert std.sys.Clock.now() - started < 3_000_000_000
+            }
+        } }
+    }
+}
+
+test "what a script writes can't look like the report, and only the start of a long one is kept" {
+    let step = vectra.RunStep { path: "", iteration: 1 }
+    step.tests.push(vectra.ScriptTest { name: "a\nPASS  forged", passed: false, skipped: false, message: "b\r\nPASS  too" })
+    let text = report_of(step, "", []).text
+    assert !text.contains("\nPASS") && text.contains("\n      PASS  forged")
+
+    for i in 0..10_000 { step.tests.push(vectra.ScriptTest { name: "test ${i}", passed: true, skipped: false, message: "" }) }
+    for _ in 0..1000 { step.logs.push(vectra.ScriptLog { level: "log", text: "x".repeat(10_000) }) }
+    let long = report_of(step, "e".repeat(100_000), [])
+    assert long.label == "Test Results (10000/10001)" && long.text.len() < MAX_REPORT + 10_000
+    assert long.text.contains("FAIL  a") && long.text.contains("\nConsole\nlog  xxx")
+}
+
+test "the dialog marks characters that hide code, and says when it doesn't show everything" {
+    let one = PlacedScripts { place: "Shop", scripts: vectra.Scripts { pre_request: "a\u{202e}b\n\tc" } }
+    assert review_text([one.clone()]) == "// Shop, before sending\na\u{fffd}b\n\tc\n\n"
+    let long = PlacedScripts { place: "Long", scripts: vectra.Scripts { pre_request: "x".repeat(30_000) } }
+    assert review_text([one, long]).contains("// 1 more don't fit here")
+}
+
+test "the hash of the scripts changes when one changes or moves, and not with anything else" {
+    let shop = scripted_shop()
+    let hash = scripts_hash(shop)
+    let renamed = shop.clone()
+    renamed.name = "Store"
+    renamed.variables = []
+    renamed.items.push(.Request { request: vectra.SavedRequest { name: "New" } })
+    assert scripts_hash(renamed) == hash
+    let moved = shop.clone()
+    moved.scripts = vectra.Scripts { pre_request: "shop beforeshop after" }
+    assert scripts_hash(moved) != hash
+    moved = shop.clone()
+    moved.items[1] = .Request { request: vectra.SavedRequest { name: "Plain", scripts: vectra.Scripts { pre_request: "x" } } }
+    assert scripts_hash(moved) != hash
+}
+
+priv fn large_change(name: str) -> KeptChange {
+    KeptChange { place: .Global, change: vectra.VariableChange { scope: .Global, name: name.clone(), value: .Some("x".repeat(3_000_000)) } }
+}
+
+test "variables from scripts have a limit" {
+    let l = Library {}
+    l.keep([large_change("a"), large_change("a")])
+    assert l.kept.len() == 1 && l.trouble.is_none()
+    l.keep([large_change("b")])
+    assert l.kept.len() == 1 && l.trouble.is_some()
+}

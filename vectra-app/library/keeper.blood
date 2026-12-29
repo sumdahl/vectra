@@ -1,0 +1,210 @@
+/// Works with the disk on its own thread, so the window never waits for it.
+namespace vectra_app
+
+/// The largest file to import.
+priv const MAX_IMPORT: u64 = 67_108_864
+
+pub enum DiskJob {
+    /// Loads the workspace of the last time, if there is one.
+    Resume,
+    /// Makes the folder when it is missing, loads it, and remembers it for the next start.
+    Load { path: str },
+    /// `trusted` is whether its scripts may run, and `picked` the files that it may send. Once it is on the disk, both are remembered for
+    /// the next start.
+    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool, picked: Vec<vectra.PickedFile> },
+    /// `screen` is the variables screen that asked, if one did.
+    SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment },
+    Delete { workspace: str, on_disk: vectra.OnDisk },
+    /// Reads a Postman collection or environment.
+    Import { path: str },
+    /// Fills the cookie jar from its file.
+    LoadCookies,
+    /// Writes the cookies when they changed. Like the next three, it answers with those that are kept now.
+    SaveCookies,
+    ListCookies,
+    DeleteCookie { domain: str, path: str, name: str },
+    ClearCookies,
+    History(HistoryJob),
+    /// Gives the unsaved tabs of windows that are gone.
+    Recover,
+    /// Keeps these unsaved tabs, instead of those of the last time.
+    KeepUnsaved { tabs: Vec<OpenTab> },
+}
+
+pub enum DiskResult {
+    NoWorkspace,
+    /// `trusted` is what each collection may do.
+    Loaded { path: str, workspace: vectra.Workspace, trusted: Vec<Trusted> },
+    CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
+    EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
+    CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
+    EnvironmentImported { environment: vectra.Environment, left_out: Vec<str> },
+    GlobalsImported { variables: Vec<vectra.Variable>, left_out: Vec<str> },
+    Failed { title: str, reason: str },
+    Deleted,
+    Cookies { kept: Vec<vectra.Cookie>, trouble: Option<Trouble> },
+    HistoryRead { sent: Vec<Sent>, on: bool, trouble: Option<Trouble> },
+    Recovered { tabs: Vec<RecoveredTab>, trouble: Option<Trouble> },
+    UnsavedKept { trouble: Option<Trouble> },
+}
+
+/// Whether it answers a job of `Library.give_quietly`.
+fn DiskResult.is_quiet(r: DiskResult) -> bool { r is .Cookies { .. } || r is .HistoryRead { .. } || r is .Recovered { .. } || r is .UnsavedKept { .. } }
+
+/// Jobs run one after another, in the order they were given.
+pub shareable service Keeper {
+    fn give(job: DiskJob);
+    /// Takes the next result, if there is one. Never waits.
+    fn next_result() -> Option<DiskResult>;
+}
+
+/// The thread behind `Keeper.Thread`. `main` starts it.
+pub shareable service KeeperWork {
+    /// Runs jobs until `finish` is called and none is left, so that no save is lost when the window closes.
+    fn work();
+    fn finish();
+}
+
+/// `remembered` is the file that holds the path of the last workspace.
+pub layer Keeper.Thread(remembered: str): Keeper, KeeperWork needs { vectra.Collections, vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
+    let jobs: std.sync.Channel<DiskJob> = new_disk_jobs()
+    defer drop_disk_jobs(move jobs)
+    let results: std.sync.Channel<DiskResult> = new_disk_results()
+    defer drop_disk_results(move results)
+
+    fn give(job: DiskJob) { let _ = jobs.send(job.clone()) }
+    fn next_result() -> Option<DiskResult> {
+        match results.try_recv() {
+            .Ok(result) => .Some(move result)
+            .Err(_) => .None
+        }
+    }
+    fn work() {
+        let (lock, own): (Option<std.sys.Fs.Lock>, Option<u64>) = match move claim_unsaved(unsaved_folder(remembered)) {
+            .Some((held, n)) => (.Some(move held), .Some(n))
+            .None => (.None, .None)
+        }
+        loop {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let _ = results.send(run_disk_job(move job, remembered, own))
+        }
+        // A cancelled send can have left a cookie that no job saved yet. The window is gone, so nobody can be told about a failure.
+        let _ = save_cookies(cookie_file(remembered))
+        if move lock is .Some(held) { held.release() }
+    }
+    fn finish() { jobs.close() }
+}
+
+priv fn new_disk_jobs() -> std.sync.Channel<DiskJob> { std.sync.Channel.new<DiskJob>(0) }
+priv fn new_disk_results() -> std.sync.Channel<DiskResult> { std.sync.Channel.new<DiskResult>(0) }
+priv fn drop_disk_jobs(move jobs: std.sync.Channel<DiskJob>) { std.sync.Channel.release(move jobs) }
+priv fn drop_disk_results(move results: std.sync.Channel<DiskResult>) { std.sync.Channel.release(move results) }
+
+/// `own` is the number of this window's file for unsaved tabs.
+priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> DiskResult needs { vectra.Collections, vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
+    match move job {
+        .Resume => {
+            let path = std.text.trim(std.sys.Fs.read_text(remembered) ?? "")
+            if path.is_empty() { .NoWorkspace } else { load(path, remembered) }
+        }
+        .Load { path } => {
+            std.sys.Fs.make_dir_all(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: "${e}" } }
+            let result = load(path, remembered)
+            if result is .Loaded { .. } { remember(remembered, path) }
+            result
+        }
+        .SaveCollection { workspace, id, saved, trusted, picked } => {
+            let before = saved.on_disk.path.clone()
+            let error = (try vectra.Collections.save_collection(workspace, mut saved)).err()
+            if error.is_none() {
+                let file = trust_file(remembered)
+                if before != saved.on_disk.path { record_trust(file, workspace, before, .None, []) }
+                record_trust(file, workspace, saved.on_disk.path, if trusted { .Some(scripts_hash(saved.collection)) } else { .None }, picked)
+            }
+            .CollectionSaved { id, on_disk: saved.on_disk.clone(), error: store_reason(error) }
+        }
+        .SaveEnvironment { workspace, index, screen, saved } => {
+            let error = (try vectra.Collections.save_environment(workspace, mut saved)).err()
+            .EnvironmentSaved { index, screen, saved, error: store_reason(error) }
+        }
+        .Delete { workspace, on_disk } => {
+            let path = on_disk.path.clone()
+            vectra.Collections.delete(workspace, mut on_disk) catch { e => return .Failed { title: "Couldn't delete ${on_disk.name}", reason: store_text(e) } }
+            record_trust(trust_file(remembered), workspace, path, .None, [])
+            .Deleted
+        }
+        .Import { path } => import_file(path)
+        .LoadCookies => cookies_result(load_cookies(cookie_file(remembered)))
+        .SaveCookies => cookies_result(save_cookies(cookie_file(remembered)))
+        .History(asked) => {
+            let read = run_history_job(asked, remembered)
+            .HistoryRead { sent: read.sent, on: read.on, trouble: read.trouble }
+        }
+        .Recover => recover_tabs(unsaved_folder(remembered), own)
+        .KeepUnsaved { tabs } => .UnsavedKept { trouble: match own {
+            .Some(n) => keep_tabs(unsaved_file(unsaved_folder(remembered), n), tabs)
+            .None => if tabs.is_empty() { .None } else { .Some(Trouble { title: "Unsaved tabs can't be kept", reason: "The settings folder can't be written, or too many windows are open. A crash would lose what isn't saved." }) }
+        } }
+        .ListCookies => cookies_result(.None)
+        .DeleteCookie { domain, path, name } => {
+            vectra.CookieControl.delete(domain, path, name)
+            cookies_result(save_cookies(cookie_file(remembered)))
+        }
+        .ClearCookies => {
+            vectra.CookieControl.clear()
+            cookies_result(save_cookies(cookie_file(remembered)))
+        }
+    }
+}
+
+priv fn load(path: str, remembered: str) -> DiskResult needs { vectra.Collections, std.sys.Fs } {
+    if holds_settings(path, remembered) {
+        return .Failed { title: "Couldn't open ${path}", reason: "Vectra's own settings are in it, with cookies and unsaved tabs. They must not get into Git. Pick another folder." }
+    }
+    let workspace = vectra.Collections.load(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: store_text(e) } }
+    .Loaded { path: path.clone(), workspace, trusted: trusted_now(trust_file(remembered), path, workspace.collections) }
+}
+
+/// Whether the folder of the settings is `path` or inside it.
+priv fn holds_settings(path: str, remembered: str) -> bool needs { std.sys.Fs } {
+    let .Some(settings) = (try std.sys.Fs.resolve(std.path.parent(remembered) ?? "")).ok() else { return false }
+    let .Some(root) = (try std.sys.Fs.resolve(path)).ok() else { return false }
+    settings == root || settings.starts_with("${root}/") || settings.starts_with("${root}\\") || root == "/"
+}
+
+priv fn store_reason(error: Option<vectra.StoreError>) -> Option<str> { if error is .Some(e) { .Some(store_text(e)) } else { .None } }
+
+/// A problem with a file, in words.
+fn store_text(e: vectra.StoreError) -> str {
+    let why = match e.reason {
+        .Broken { error } => "it isn't a valid Vectra file: ${error}"
+        .NotText => "it isn't text"
+        .Link => "it is a symbolic link, and Vectra doesn't follow those"
+        .ChangedOutside => "another program changed it. Open the workspace again to see its version"
+        .Refused { message } => message.clone()
+    }
+    "${e.path}: ${why}"
+}
+
+priv fn import_file(path: str) -> DiskResult needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { e => return .Failed { title: "Couldn't read ${path}", reason: "${e}" } }
+    if bytes.len() > MAX_IMPORT { return .Failed { title: "The file is too large", reason: "Vectra imports files up to 64 MB." } }
+    let text = bytes.to_str() catch { std.Malformed {} => return .Failed { title: "Couldn't read ${path}", reason: "It isn't text." } }
+    match (vectra.import_file(text) catch { e => return .Failed { title: "Couldn't import ${path}", reason: "${e.message}." } }) {
+        .Collection { found } => .CollectionImported { collection: found.collection.clone(), left_out: vectra.left_out(found.notes, found.unlisted) }
+        .Environment { found } if found.is_globals => .GlobalsImported { variables: found.environment.variables.clone(), left_out: vectra.left_out(found.notes, found.unlisted) }
+        .Environment { found } => .EnvironmentImported { environment: found.environment.clone(), left_out: vectra.left_out(found.notes, found.unlisted) }
+    }
+}
+
+/// Where the path of the last workspace is kept.
+fn remembered_file() -> str needs { std.sys.Env } {
+    let folder = std.sys.Env.var("APPDATA") ?? std.sys.Env.var("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/.config"
+    "${folder}/vectra/workspace"
+}
+
+/// Forgetting the path only means that it has to be typed again, so a failure isn't reported.
+priv fn remember(file: str, path: str) needs { std.sys.Fs } {
+    if (try file.find("/workspace")).ok() is .Some(_) { std.sys.Fs.make_dir_all(file[0..file.len() - "/workspace".len()].clone()) ?? () }
+    std.sys.Fs.write(file, std.bytes.of_str(path)) ?? ()
+}
