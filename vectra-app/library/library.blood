@@ -47,6 +47,8 @@ pub enum DialogKind {
     LeftOut { lines: Vec<str> },
     /// Shows the kept cookies.
     Cookies,
+    /// Shows the request of the open tab as code. `code` is empty when `notes` say why there is none.
+    Code { language: vectra.CodeLanguage, code: str, notes: Vec<str> },
     /// Asks before the history is deleted.
     ClearHistory,
     /// Asks whether the scripts around a request may run, and shows them in `code`. `send` is whether to send it after that.

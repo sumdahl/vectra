@@ -15,6 +15,10 @@ priv struct RequestArgs { request: str, variables: std.Map<str, str> = std.Map.n
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
+priv struct CodeArgs { request: str, language: str, variables: std.Map<str, str> = std.Map.new() }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct SavedArgs { path: str, environment: Option<str> = .None, variables: std.Map<str, str> = std.Map.new() }
 
 @derive(Copy, std.Json)
@@ -89,6 +93,8 @@ pub fn tools(policy: vectra.SendPolicy, place: Place = .Server) -> Vec<Tool> {
             schema: "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"from\":{\"type\":\"integer\",\"description\":\"The byte to start at: next in the last answer\"}},\"required\":[\"id\",\"from\"],\"additionalProperties\":false}" }
         Tool { name: "from-curl", reads: true, description: "Turn a cURL command into the text of a Vectra request file. Nothing is sent."
             schema: "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"],\"additionalProperties\":false}" }
+        Tool { name: "to-code", reads: true, description: "Turn a request into code: javascript (fetch), python (requests), go (net/http), http or curl. Nothing is sent."
+            schema: "{\"type\":\"object\",\"properties\":{${request},\"language\":{\"type\":\"string\",\"enum\":[\"javascript\",\"python\",\"go\",\"http\",\"curl\"]}},\"required\":[\"request\",\"language\"],\"additionalProperties\":false}" }
         Tool { name: "to-curl", reads: true, description: "Turn a request into a cURL command. Nothing is sent."
             schema: "{\"type\":\"object\",\"properties\":{${request}},\"required\":[\"request\"],\"additionalProperties\":false}" }
     ]
@@ -130,6 +136,10 @@ priv fn Toolbox.answer(mut s: Toolbox, name: str, arguments: str, cancel: std.ta
         }
         "grpc" => s.grpc(arguments, cancel)?
         "from-curl" => s.run(vectra.Command.FromCurl { command: read_args<CurlArgs>(arguments)?.command }, cancel)?
+        "to-code" => {
+            let args = read_args<CodeArgs>(arguments)?
+            s.run(vectra.Command.ToCode { request: args.request.clone(), variables: variables_of(args.variables), language: args.language.clone() }, cancel)?
+        }
         "to-curl" => {
             let args = read_args<RequestArgs>(arguments)?
             s.run(vectra.Command.ToCurl { request: args.request.clone(), variables: variables_of(args.variables) }, cancel)?

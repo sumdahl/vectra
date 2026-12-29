@@ -11,6 +11,8 @@ pub enum LibraryMsg {
     Confirm,
     /// Sends a request whose scripts the user doesn't allow.
     SendWithoutScripts,
+    /// Shows the request of the open tab as code.
+    ShowCode(vectra.CodeLanguage),
     Dismiss,
     AddRequest { parent: NodeId },
     Duplicate { id: NodeId },
@@ -64,6 +66,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
             }
         }
         .Dismiss => s.library.dialog = .None
+        .ShowCode(language) => show_code(mut s, language)
         .AddRequest { parent } => if leave_settings(mut s) {
             let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: "New request" } })
             show_request(mut s, id)
@@ -157,7 +160,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } | .TrustRun { .. } | .Cookies | .ClearHistory => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } | .TrustRun { .. } | .Cookies | .Code { .. } | .ClearHistory => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -210,10 +213,24 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .AbandonFailed => ask(mut s, .Workspace)
         .Quit { .. } => s.quitting = true
         .LeftOut { .. } | .Cookies => ()
+        .Code { code, .. } => if !code.is_empty() { s.tabs.list[s.tabs.active].viewer.copy_text(code.clone()) }
         .ClearHistory => s.library.give_quietly(.History(.Clear))
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
         .TrustRun { folder, .. } => choose_and_run(mut s, folder, .Trusted)
     }
+}
+
+/// A secret variable keeps its name, because code is made to be shared.
+priv fn show_code(mut s: State, language: vectra.CodeLanguage) {
+    let tab = s.tabs.current()
+    let (around, variables) = s.library.around(tab.node)
+    variables.collection = around.variables.clone()
+    variables.secrets = .KeepName
+    let saved = tab.request.saved()
+    let prepared = saved.prepare(variables, around.auth)
+    let made = prepared.to_code(language) catch { vectra.CodeError { message } => vectra.RequestCode { text: "", notes: ["There is no code, because ${message}."] } }
+    if !saved.scripts.is_empty() || around.scripts.any({ x => !x.is_empty() }) { made.notes.push("Its scripts aren't in the code") }
+    ask(mut s, .Code { language, code: made.text, notes: made.notes })
 }
 
 priv fn choose_and_run(mut s: State, folder: NodeId, choice: ScriptChoice) needs { Keeper } {

@@ -1,0 +1,40 @@
+# Request as code
+
+Shows the request of the open tab as code for another program: cURL, JavaScript (fetch), Python (requests), Go (net/http) or plain HTTP. Issue: #94.
+
+## Try it
+
+| Step | What you should see |
+|---|---|
+| 1. Write a request with a query, a header and a JSON body, and press **Code** beside **Cookies** | A cURL command |
+| 2. Press **JavaScript**, **Python**, **Go** and **HTTP** | The same request each time |
+| 3. Pick **Python**, press **Copy**, paste it into a file, and run it | The same answer as in Vectra |
+| 4. Use a secret variable in a header, and press **Code** | `{{name}}`, never the value |
+| 5. Use basic auth with a secret password | A note that the header holds the name in base64 |
+| 6. Pick a file as the body, and press **Code**, then **Go** | cURL names the file. Go says that it can't be written yet |
+| 7. `echo 'curl https://example.com -d hi' \| build/vectra-cli to-code - --language go` | A Go program |
+
+It passes when every step matches. Steps 1 to 4 also work with only Tab, Enter and Space.
+
+## How it works
+
+- Variables are filled in, except secret ones. The code has what the tab has now, saved or not.
+- Scripts, kept cookies and the largest response size aren't in it. Notes below the code say what else is different, such as a certificate check that `fetch` can't turn off.
+- A quote or line break in a request can't end a text of the code. Characters that could hide or reorder code are written as `\u202e`.
+- An agent has the tool `to-code`. It doesn't send anything.
+
+## Checked
+
+- `scripts/test_code.py` runs the cURL, JavaScript, Python and Go code against the test server with three requests, and compares the method, URL, body and headers with what Vectra sends. One has quotes, backslashes, `$`, line breaks, an emoji and invisible characters.
+- Automated tests for secrets, invalid headers and every note. Pictures in both themes.
+- **Not checked:** the steps by hand, a browser, a screen reader, macOS and Windows.
+
+## Known problems
+
+- Bodies with files work only in cURL, and there only when the body is one file.
+- A tab with a WebSocket URL has no useful code.
+- cURL code is for a Unix shell, not for Windows' `cmd`.
+
+## Where it lives
+
+`vectra/request_code.blood` writes the code, and `vectra/curl_command.blood` the cURL command. `draw_code` in `vectra-app/library/view.blood` shows it.

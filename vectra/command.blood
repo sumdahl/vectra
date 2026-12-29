@@ -9,6 +9,8 @@ pub enum Command {
     FromCurl { command: str },
     /// Turns a request into a cURL command, without sending it.
     ToCurl { request: str, variables: Vec<Variable> },
+    /// Turns a request into code, without sending it.
+    ToCode { request: str, variables: Vec<Variable>, language: str },
     /// Names the saved requests and environments.
     List { workspace: Workspace },
     /// Sends the saved request at `path`, such as `Shop/Users/Add`.
@@ -18,13 +20,14 @@ pub enum Command {
 }
 
 /// The name of every command, for checking that each program offers them all.
-pub const COMMAND_NAMES: [str; 6] = ["send", "from-curl", "to-curl", "list", "send-saved", "run"]
+pub const COMMAND_NAMES: [str; 7] = ["send", "from-curl", "to-curl", "to-code", "list", "send-saved", "run"]
 
 pub fn Command.name(c: Command) -> str {
     match c {
         .Send { .. } => "send"
         .FromCurl { .. } => "from-curl"
         .ToCurl { .. } => "to-curl"
+        .ToCode { .. } => "to-code"
         .List { .. } => "list"
         .SendSaved { .. } => "send-saved"
         .Run { .. } => "run"
@@ -91,6 +94,16 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
                 for name in prepared.credentials { notes.push("cURL sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }
             }
             .Text { text: (prepared.to_curl() catch { e => fail .BadInput { message: "it can't be written as cURL: ${e}" } }), notes }
+        }
+        .ToCode { request, variables, language } => {
+            let chosen = read_code_language(language) ?? fail .BadInput { message: "the language is one of ${std.text.join([l.key() for l in CODE_LANGUAGES], ", ")}" }
+            let (saved, notes) = read_request_text(request)?
+            let prepared = saved.prepare(Variables { local: variables.clone() }, .NoAuth)
+            for note in problem_notes(prepared.problems)? { notes.push(note.clone()) }
+            prepared.problems = []
+            let code = prepared.to_code(chosen) catch { CodeError { message } => fail .BadInput { message } }
+            for note in code.notes { notes.push(note.clone()) }
+            .Text { text: code.text, notes }
         }
         .Send { request, variables } => {
             check_allowed(policy)?

@@ -62,7 +62,7 @@ agents take a configuration like this one:
 | `list` | Names the saved requests and environments, without values or URLs | Works |
 | `send-saved` | Sends a saved request with its environment, folder variables, globals and authorization | Refused |
 | `run` | Sends a whole collection or folder, and reports its tests. Scripts need `--allow-scripts` when you start the server | Refused |
-| `from-curl`, `to-curl` | Convert, and send nothing | Work |
+| `from-curl`, `to-curl`, `to-code` | Convert, and send nothing | Work |
 
 **Share your saved requests.** Add `"--workspace", "/path/to/workspace"` to let the agent use `list` and `send-saved`. It can't name another
 folder. Saved values count only in saved requests, never in one that the agent writes. The agent's variables can't change the host of a
