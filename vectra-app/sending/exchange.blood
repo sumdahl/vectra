@@ -1,9 +1,6 @@
 /// What the window knows about the latest send, and how it describes the result.
 namespace vectra_app
 
-/// How much of a body is shown as plain text, in bytes.
-priv const SHOWN: u64 = 102_400
-
 pub enum Exchange {
     Idle,
     Sending { id: SendId, started: u64, previous: Option<Completed> },
@@ -12,15 +9,12 @@ pub enum Exchange {
     Cancelled { after: std.time.Duration },
 }
 
-/// A response, prepared once for drawing.
+/// What is shown about a response besides its body, which the viewer has.
 pub struct Completed {
     pub status: u16,
     pub reason: str,
     pub time: std.time.Duration,
     pub size: u64,
-    pub text: str,
-    /// Set when `text` is only the start of the body.
-    pub cut: bool,
 }
 
 /// Why there is no response, in words for the user.
@@ -29,16 +23,20 @@ pub struct Problem { pub title: str, pub help: str, pub detail: str = "" }
 
 priv fn completed(response: vectra.Response) -> Completed {
     let t = response.timings
-    let size = response.body.len()
-    let shown = std.num.min(size, SHOWN)
     Completed {
         status: response.status
         reason: reason_of(response.status)
         time: std.time.Duration { ns: t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns }
-        size
-        text: std.text.from_utf8_lossy(response.body[0..shown])
-        cut: shown < size
+        size: response.body.len()
     }
+}
+
+/// Whether the server called the body JSON, such as `application/json` or `application/problem+json`.
+priv fn is_json(response: vectra.Response) -> bool {
+    for h in response.headers {
+        if std.text.eq_ignore_ascii_case(h.name, "content-type") { return h.value.lower().contains("json") }
+    }
+    false
 }
 
 priv fn problem_of(error: vectra.SendError) -> Problem {

@@ -8,7 +8,7 @@ priv fn open_at(mut t: Tabs, url: str) -> TabId {
     id
 }
 
-priv fn collect_all(mut t: Tabs) needs { Sender, std.tasks.Tasks } {
+priv fn collect_all(mut t: Tabs) needs { Sender, vectra_app.viewer.Preparer, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..2000 {
@@ -45,7 +45,7 @@ test "a tab is named after its path, then its host" {
 }
 
 test "closing keeps the neighbour active, and the last tab is replaced by an empty one" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let t = Tabs.new()
         let first = t.current().id
         let b = open_at(mut t, "b")
@@ -63,7 +63,7 @@ test "closing keeps the neighbour active, and the last tab is replaced by an emp
 }
 
 test "tabs send at the same time, and each result goes to its own tab" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.respond(vectra.Response { status: 201 })
         vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
         let t = Tabs.new()
@@ -83,7 +83,7 @@ test "tabs send at the same time, and each result goes to its own tab" {
 }
 
 test "closing a tab cancels its send, and the late result goes nowhere" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.delay(std.time.seconds(20))
         let t = Tabs.new()
         let stalled = open_at(mut t, "http://slow.test/")
@@ -107,4 +107,60 @@ test "the active tab is always on the page that is shown" {
         assert first <= active && active < end && end <= 20 && end - first == 6
     }
     assert visible_tabs(5, 4, 0.0) == (4, 5)
+}
+
+test "each tab shows its own body, also when the bodies are ready in another order" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let json = [vectra.Header { name: "Content-Type", value: "application/json" }]
+        vectra.TransportControl.respond(vectra.Response { status: 200, headers: json.to_vec(), body: b"[1]".to_vec() })
+        vectra.TransportControl.respond(vectra.Response { status: 200, body: b"plain".to_vec() })
+        scope {
+            let sender = fork { SendWorkers.work() }
+            let preparer = fork { vectra_app.viewer.PrepareWorkers.work() }
+            defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); sender.join_ok(); preparer.join_ok() }
+            let t = Tabs.new()
+            t.edit(.Url(typed_over(t.current().request.url, "http://a.test/")))
+            t.send()
+            let _ = open_at(mut t, "http://b.test/")
+            t.send()
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            for _ in 0..2000 {
+                t.collect()
+                if !t.is_waiting() { break }
+                let _ = never.token().wait_timeout(1_000_000)
+            }
+            assert vectra_app.viewer.shown_text(t.all()[0].viewer) == "[\n  1\n]"
+            assert vectra_app.viewer.shown_text(t.all()[1].viewer) == "plain"
+        }
+    }
+}
+
+test "closing a tab stops preparing its body" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let t = Tabs.new()
+        let id = open_at(mut t, "http://a.test/")
+        t.list[1].viewer.open(b"[1]".to_vec(), true)
+        assert t.is_waiting()
+        t.close(id)
+        t.stop_closed()
+        assert !t.is_waiting()
+        // The worker starts now. The closed tab's body comes first in its queue, and only the newer one is handed over.
+        t.list[0].viewer.open(b"newer".to_vec(), false)
+        scope {
+            let worker = fork { vectra_app.viewer.PrepareWorkers.work() }
+            defer { vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok() }
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            for _ in 0..2000 {
+                if move vectra_app.viewer.Preparer.next_part() is .Some(part) {
+                    assert t.list[0].viewer.waits_for(part.id)
+                    return
+                }
+                let _ = never.token().wait_timeout(1_000_000)
+            }
+            assert false
+        }
+        SendWorkers.stop()
+    }
 }

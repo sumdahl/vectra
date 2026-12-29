@@ -4,7 +4,7 @@ A fast, native desktop API client, written in [Blood](https://github.com/anomaly
 does, without the cloud, the account or the weight.
 
 **It is early.** Today it edits and sends HTTP requests in tabs, and shows the response as text. Collections can't be opened from the window yet. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
-interface, and [`docs/features`](docs/features/README.md) what works today.
+interface, [`docs/features`](docs/features/README.md) what works today, and [`docs/milestones`](docs/milestones/README.md) how to test it.
 
 ## Build it
 
@@ -33,7 +33,7 @@ mkdir -p build && blood build vectra_app.main --release -o build/vectra
 
 `vectra-cli` sends requests from a shell, and is an MCP server for AI agents. See [Command line and AI agents](docs/features/cli.md).
 
-`./scripts/budgets.py` measures launch, memory, idle processor use and sending against the limits in `SPEC.md`, in under a
+`./scripts/budgets.py` measures launch, memory, idle processor use, sending and a 10 MB response against the limits in `SPEC.md`, in under a
 minute. It needs a Hyprland desktop for now. `./scripts/screens.sh` draws every screen into picture files.
 
 The network tests also need [Go](https://go.dev), because they run against the server in [`testserver`](testserver/README.md).

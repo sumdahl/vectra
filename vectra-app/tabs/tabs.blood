@@ -11,6 +11,8 @@ pub struct Tab {
     /// Whether there are changes that haven't been saved.
     pub edited: bool = false,
     pub exchange: Exchange = .Idle,
+    /// The body of the latest response.
+    pub viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
 }
 
 /// What the tab bar calls the tab: the path, or the host when there is no path.
@@ -24,7 +26,13 @@ pub fn Tab.name(t: Tab) -> str {
 }
 
 /// Always has at least one tab.
-pub struct Tabs { priv list: Vec<Tab>, priv active: u64, priv next: u64 }
+pub struct Tabs {
+    priv list: Vec<Tab>,
+    priv active: u64,
+    priv next: u64,
+    /// The viewers of closed tabs, until `stop_closed`.
+    priv closed: Vec<vectra_app.viewer.Viewer> = [],
+}
 
 pub fn Tabs.new() -> Tabs { Tabs { list: [Tab { id: TabId { n: 0 } }], active: 0, next: 1 } }
 
@@ -56,13 +64,22 @@ pub fn Tabs.step(mut t: Tabs, forward: bool) {
     t.active = (t.active + (if forward { 1 } else { n - 1 })) % n
 }
 
-/// Closes a tab and cancels its send. Closing the last one leaves an empty tab.
+/// Closes a tab and cancels its send. Closing the last one leaves an empty tab. Call `stop_closed` after it.
 pub fn Tabs.close(mut t: Tabs, id: TabId) needs { Sender } {
     let .Some(i) = index_of_tab(t, id) else { return }
     if t.list[i].exchange is .Sending { id: send, .. } { Sender.cancel(send) }
-    let _ = t.list.try_remove(i)
+    if move t.list.try_remove(i) is .Some(tab) {
+        let Tab { viewer, .. } = move tab
+        t.closed.push(move viewer)
+    }
     if t.active > i || t.active == t.list.len() { t.active = t.active.saturating_sub(1) }
     if t.list.is_empty() { let _ = t.open() }
+}
+
+/// Stops preparing the bodies of closed tabs, and frees them.
+pub fn Tabs.stop_closed(mut t: Tabs) needs { vectra_app.viewer.Preparer } {
+    for viewer in mut t.closed { viewer.close() }
+    t.closed.clear()
 }
 
 /// Opens a tab with a request in it.
@@ -112,19 +129,45 @@ pub fn Tabs.cancel(mut t: Tabs) needs { Sender, std.sys.Clock } {
     }
 }
 
-/// Gives each finished send to the tab that is waiting for it. Results that no tab waits for are dropped.
-pub fn Tabs.collect(mut t: Tabs) needs { Sender } {
+/// Gives each finished send, and each prepared part of a body, to the tab that is waiting for it. The rest is dropped.
+pub fn Tabs.collect(mut t: Tabs) needs { Sender, vectra_app.viewer.Preparer } {
     while move Sender.next_finished() is .Some(done) {
         for i in 0..t.list.len() {
             let waiting = if t.list[i].exchange is .Sending { id, .. } { id == done.id } else { false }
             if waiting {
-                t.list[i].exchange = match done.result {
-                    .Ok(response) => .Done { response: completed(response) }
-                    .Err(error) => .Failed { problem: problem_of(error) }
-                }
+                let Finished { result, .. } = move done
+                finish(mut t.list[i], move result)
+                break
             }
         }
     }
+    while move vectra_app.viewer.Preparer.next_part() is .Some(part) {
+        for i in 0..t.list.len() {
+            if t.list[i].viewer.waits_for(part.id) { t.list[i].viewer.accept(move part); break }
+        }
+    }
+}
+
+priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendError>) needs { vectra_app.viewer.Preparer } {
+    match move result {
+        .Ok(response) => {
+            tab.exchange = .Done { response: completed(response) }
+            let json = is_json(response)
+            let vectra.Response { body, .. } = move response
+            tab.viewer.open(move body, json)
+        }
+        .Err(error) => {
+            tab.exchange = .Failed { problem: problem_of(error) }
+            tab.viewer.close()
+            tab.viewer = vectra_app.viewer.Viewer {}
+        }
+    }
+}
+
+/// Whether a send is running or a body is being prepared.
+pub fn Tabs.is_waiting(t: Tabs) -> bool {
+    for tab in t.list { if tab.viewer.is_waiting() { return true } }
+    t.is_sending()
 }
 
 pub fn Tabs.is_sending(t: Tabs) -> bool {

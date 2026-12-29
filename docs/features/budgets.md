@@ -27,7 +27,7 @@ An impossible limit fails with status 1, and a missing desktop is reported with 
 - The middle value decides. The worst send was over the limit.
 - Most of the time added to a request is the window looking for results every 4 ms. The time to draw the result isn't included.
 - Launch and idle can be measured only on Hyprland, so CI doesn't run them.
-- Typing, scrolling and large responses aren't measured yet.
+- Typing isn't measured yet. Scrolling is measured in the response viewer only: see [its page](viewer.md).
 
 ## Where it lives
 

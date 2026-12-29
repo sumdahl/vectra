@@ -1,0 +1,125 @@
+/// Prepares response bodies for the viewer on worker threads, so the window never waits for a large one.
+namespace vectra_app.viewer
+
+/// How many bodies can be prepared at once.
+pub const WORKERS: u64 = 2
+
+/// Names one body, so that a late result can't be mistaken for a newer one.
+@derive(Copy, Eq, Show)
+pub struct BodyId { priv n: u64 }
+
+/// A part of a body that is ready. The raw text comes first, and then the formatted one if the body is JSON.
+pub enum Part {
+    Raw {
+        document: Document,
+        /// Whether some bytes weren't valid UTF-8 and are shown as `U+FFFD`.
+        damaged: bool,
+        /// Whether a `Pretty` part follows.
+        more: bool,
+    },
+    Pretty { result: Result<Document, vectra.FormatError> },
+}
+
+pub struct Prepared { pub id: BodyId, pub part: Part }
+
+pub shareable service Preparer {
+    /// Queues `body`. `json` says that the server called it JSON, so that a mistake in it is worth reporting.
+    fn start(move body: Vec<u8>, json: bool) -> BodyId;
+    /// Stops soon. Parts that are already prepared may still arrive.
+    fn cancel(id: BodyId);
+    /// Takes the next part that is ready, if there is one. Never waits.
+    fn next_part() -> Option<Prepared>;
+}
+
+/// The workers behind `Preparer.Threads`. `main` runs `work` on each worker thread and calls `stop` when the window closes.
+pub shareable service PrepareWorkers {
+    fn work();
+    /// Cancels everything and lets each `work` return.
+    fn stop();
+}
+
+priv struct Job { id: BodyId, body: Vec<u8>, json: bool, cancel: std.tasks.CancelSource }
+
+pub layer Preparer.Threads: Preparer, PrepareWorkers {
+    // Neither channel has a limit: a body waits only while others are being prepared.
+    let jobs: std.sync.Channel<Job> = new_jobs()
+    defer drop_jobs(move jobs)
+    let ready: std.sync.Channel<Prepared> = new_ready()
+    defer drop_ready(move ready)
+    let running: std.sync.Mutex<vectra_app.Running> = new_running()
+    defer drop_running(move running)
+
+    fn start(move body: Vec<u8>, json: bool) -> BodyId {
+        let cancel = std.tasks.CancelSource.new()
+        let handle = cancel.share()
+        let n = running.with { mut r =>
+            r.last += 1
+            r.sends.push(vectra_app.Pending { n: r.last, cancel: move handle })
+            r.last
+        }
+        match jobs.try_send(Job { id: BodyId { n }, body: move body, json, cancel: move cancel }) {
+            .Ok(_) => {}
+            .Err(.Full { item } | .Closed { item }) => { close_job(move item); vectra_app.forget(running, n) }
+        }
+        BodyId { n }
+    }
+    fn cancel(id: BodyId) {
+        running.with { mut r => for body in r.sends { if body.n == id.n { body.cancel.cancel() } } }
+    }
+    fn next_part() -> Option<Prepared> {
+        match ready.try_recv() {
+            .Ok(part) => .Some(move part)
+            .Err(_) => .None
+        }
+    }
+    fn work() {
+        loop {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let Job { id, body, json, cancel } = move job
+            prepare(move body, json, cancel) { move part => let _ = ready.send(Prepared { id, part: move part }) }
+            std.tasks.CancelSource.close(move cancel)
+            vectra_app.forget(running, id.n)
+        }
+    }
+    fn stop() {
+        running.with { mut r => for body in r.sends { body.cancel.cancel() } }
+        jobs.close()
+    }
+}
+
+priv fn new_jobs() -> std.sync.Channel<Job> { std.sync.Channel.new<Job>(0) }
+
+priv fn new_ready() -> std.sync.Channel<Prepared> { std.sync.Channel.new<Prepared>(0) }
+
+priv fn new_running() -> std.sync.Mutex<vectra_app.Running> { vectra_app.new_running() }
+
+priv fn drop_running(move running: std.sync.Mutex<vectra_app.Running>) { vectra_app.drop_running(move running) }
+
+priv fn drop_jobs(move jobs: std.sync.Channel<Job>) { std.sync.Channel.close_drain(move jobs) { move job => close_job(move job) } }
+
+priv fn drop_ready(move ready: std.sync.Channel<Prepared>) { std.sync.Channel.release(move ready) }
+
+priv fn close_job(move job: Job) {
+    let Job { cancel, .. } = move job
+    std.tasks.CancelSource.close(move cancel)
+}
+
+/// Hands each part of `body` to `ready` as soon as it is prepared, and stops when `cancel` is used.
+fn prepare(move body: Vec<u8>, json: bool, cancel: std.tasks.CancelSource, ready: |move Part| -> ()) {
+    let damaged = (try std.bytes.validate_utf8(body)) is .Err(_)
+    let text = std.Vec.into_str_lossy(move body)
+    let first = std.json.skip_ws(text, 0)
+    let looks_like_json = first < text.len() && (text.byte(first) == '{' || text.byte(first) == '[')
+    let more = json || looks_like_json
+    // The window shows this copy while the other one is formatted.
+    let copy = if more { text.clone() } else { "" }
+    let .Some(document) = Document.build(move text, false, cancel) else { return }
+    ready(.Raw { document: move document, damaged, more })
+    if !more { return }
+    let pretty = try { vectra.format_json(copy, cancel)? } catch {
+        vectra.FormatError.Cancelled => return
+        error => { ready(.Pretty { result: .Err(move error) }); return }
+    }
+    let .Some(formatted) = Document.build(move pretty, true, cancel) else { return }
+    ready(.Pretty { result: .Ok(move formatted) })
+}
