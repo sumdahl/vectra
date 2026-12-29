@@ -1,0 +1,50 @@
+/// Writes `multipart/form-data` bodies.
+namespace vectra
+
+/// One part of a multipart body.
+@derive(std.Eq)
+priv struct MultipartPart {
+    name: str,
+    file_name: Option<str> = .None,
+    content_type: Option<str> = .None,
+    content: Vec<u8> = [],
+}
+
+/// A body and the `Content-Type` that goes with it.
+@derive(std.Eq)
+priv struct MultipartBody { content_type: str, body: Vec<u8> }
+
+/// Writes `parts` in order. The boundary is the first of a fixed series that no part contains, so the same parts always give
+/// the same bytes.
+priv fn write_multipart(parts: Vec<MultipartPart>) -> MultipartBody {
+    let n: u64 = 0
+    let boundary = "vectra-form-0"
+    while contains_boundary(parts, boundary) {
+        n += 1
+        boundary = "vectra-form-$n"
+    }
+    let out = std.bytes.Bytes.new()
+    for part in parts {
+        out.push_str("--${boundary}\r\nContent-Disposition: form-data; name=\"${quoted_parameter(part.name)}\"")
+        if part.file_name is .Some(name) { out.push_str("; filename=\"${quoted_parameter(name)}\"") }
+        if part.content_type is .Some(kind) {
+            // A line break here would let the value add headers of its own.
+            out.push_str("\r\nContent-Type: ${kind.replace("\r", "").replace("\n", "")}")
+        }
+        out.push_str("\r\n\r\n")
+        out.push_bytes(part.content)
+        out.push_str("\r\n")
+    }
+    out.push_str("--${boundary}--\r\n")
+    MultipartBody { content_type: "multipart/form-data; boundary=${boundary}", body: out.into_vec() }
+}
+
+priv fn contains_boundary(parts: Vec<MultipartPart>, boundary: str) -> bool {
+    for part in parts {
+        if std.bytes.find(part.content, 0, part.content.len(), boundary) < part.content.len() { return true }
+    }
+    false
+}
+
+/// Escapes a name the way browsers do.
+priv fn quoted_parameter(text: str) -> str { text.replace("\r", "%0D").replace("\n", "%0A").replace("\"", "%22") }

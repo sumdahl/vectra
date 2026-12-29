@@ -1,0 +1,220 @@
+/// Variables such as `{{host}}`: where they are defined, and filling them into text and requests.
+namespace vectra
+
+/// How many variables may be nested inside each other's values.
+priv const MAX_VARIABLE_DEPTH: u64 = 64
+
+/// How many bytes variables may add to one text or request. Nested values from an imported file could grow without end.
+priv const MAX_FILLED_BYTES: u64 = 16_777_216
+
+/// One row of a variables table.
+@derive(std.Eq)
+pub struct Variable {
+    pub name: str,
+    pub value: str = "",
+    pub description: str = "",
+    pub enabled: bool = true,
+    /// Callers mask the value of a secret variable, and never save it in a file that may be in Git.
+    pub secret: bool = false,
+}
+
+/// Where a variable is defined, closest first.
+@derive(Copy, std.Eq, std.Show)
+pub enum Scope { Local, Data, Environment, Collection, Global }
+
+/// What filling does with secret variables.
+@derive(Copy, std.Eq, std.Show)
+pub enum SecretValues {
+    /// Uses the value, to send a request.
+    Fill,
+    /// Leaves `{{name}}`, for history, exports and anything that is shown.
+    KeepName,
+}
+
+/// Every variable a request can use. When a scope has a name twice, the last one that is enabled counts.
+@derive(std.Eq)
+pub struct Variables {
+    pub local: Vec<Variable> = [],
+    pub data: Vec<Variable> = [],
+    pub environment: Vec<Variable> = [],
+    pub collection: Vec<Variable> = [],
+    pub global: Vec<Variable> = [],
+    pub secrets: SecretValues = .Fill,
+}
+
+/// The variable that a name stands for.
+@derive(std.Eq)
+pub struct FoundVariable { pub scope: Scope, pub variable: Variable }
+
+/// Why `{{name}}` was left as written. It holds names, never values.
+@derive(std.Eq, std.Show)
+pub enum VariableProblem {
+    Unknown { name: str },
+    /// Each name uses the next one, and the last uses the first.
+    Cycle { names: Vec<str> },
+    TooDeep { name: str },
+    /// Using this variable would make the result too large.
+    TooLarge { name: str },
+}
+
+/// Text after its variables were filled in.
+@derive(std.Eq)
+pub struct FilledText {
+    pub text: str,
+    /// The text holds the value of a secret variable, so it must be masked when shown.
+    pub has_secret: bool = false,
+    pub problems: Vec<VariableProblem> = [],
+}
+
+/// A request after its variables were filled in.
+@derive(std.Eq)
+pub struct FilledRequest {
+    pub request: Request,
+    /// The request holds the value of a secret variable, so it must be masked when shown.
+    pub has_secret: bool = false,
+    /// Each problem once, in the order found.
+    pub problems: Vec<VariableProblem> = [],
+}
+
+/// Finds the variable that `name` stands for, in the closest scope that has it enabled.
+pub fn Variables.find(variables: Variables, name: str) -> Option<FoundVariable> {
+    if last_enabled(variables.local, name) is .Some(v) { return .Some(FoundVariable { scope: .Local, variable: v }) }
+    if last_enabled(variables.data, name) is .Some(v) { return .Some(FoundVariable { scope: .Data, variable: v }) }
+    if last_enabled(variables.environment, name) is .Some(v) {
+        return .Some(FoundVariable { scope: .Environment, variable: v })
+    }
+    if last_enabled(variables.collection, name) is .Some(v) {
+        return .Some(FoundVariable { scope: .Collection, variable: v })
+    }
+    if last_enabled(variables.global, name) is .Some(v) { return .Some(FoundVariable { scope: .Global, variable: v }) }
+    .None
+}
+
+priv fn last_enabled(rows: Vec<Variable>, name: str) -> Option<Variable> {
+    let i = rows.len()
+    while i > 0 {
+        i -= 1
+        if rows[i].enabled && rows[i].name == name { return .Some(rows[i].clone()) }
+    }
+    .None
+}
+
+/// Fills each `{{name}}` in `text`. One that can't be filled stays as written and is reported.
+pub fn Variables.fill(variables: Variables, text: str) -> FilledText {
+    let filling = Filling {}
+    let filled = fill_text(variables, mut filling, text)
+    FilledText { text: filled, has_secret: filling.has_secret, problems: filling.problems }
+}
+
+/// Fills the method, URL, headers and body of `request`. A body that isn't UTF-8 is binary, and stays as it is.
+pub fn Variables.fill_request(variables: Variables, request: Request) -> FilledRequest {
+    let filling = Filling {}
+    let method = fill_text(variables, mut filling, request.method)
+    let url = fill_text(variables, mut filling, request.url)
+    let headers: Vec<Header> = []
+    for h in request.headers {
+        let name = fill_text(variables, mut filling, h.name)
+        headers.push(Header { name, value: fill_text(variables, mut filling, h.value) })
+    }
+    let body = match try request.body.to_str() {
+        .Ok(text) => std.bytes.of_str(fill_text(variables, mut filling, text))
+        .Err(_) => request.body.clone()
+    }
+    FilledRequest {
+        request: Request { method, url, headers, body, timeout: request.timeout, max_body: request.max_body }
+        has_secret: filling.has_secret
+        problems: filling.problems
+    }
+}
+
+/// What filling several texts shares, so that each variable is worked out once and each problem reported once.
+priv struct Filling {
+    /// Variables already worked out, by name.
+    done: std.BTreeMap<str, FilledValue> = std.BTreeMap.new<str, FilledValue>(),
+    /// The variables being worked out, outermost first.
+    open: Vec<str> = [],
+    added: u64 = 0,
+    has_secret: bool = false,
+    problems: Vec<VariableProblem> = [],
+}
+
+/// A variable's value with its own variables filled in.
+priv struct FilledValue { text: str, has_secret: bool }
+
+priv fn Filling.report(mut filling: Filling, move problem: VariableProblem) {
+    if !filling.problems.contains(problem) { filling.problems.push(problem) }
+}
+
+priv fn fill_text(variables: Variables, mut filling: Filling, text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let .Some(at) = next_reference(text, from) else { break }
+        let name = text[at.start + 2..at.end - 2].clone()
+        out.push(text[from..at.start])
+        match value_of(variables, mut filling, name) {
+            .Some(value) => out.push(value)
+            .None => out.push(text[at.start..at.end])
+        }
+        from = at.end
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// Where a `{{name}}` starts and ends, braces included.
+@derive(Copy)
+priv struct Reference { start: u64, end: u64 }
+
+/// The next `{{name}}` in `text`. A name has no braces, so in `{{{a}}}` the name is `a`.
+priv fn next_reference(text: str, from: u64) -> Option<Reference> {
+    let start = from
+    loop {
+        start = text.find_from("{{", start) ?? return .None
+        let end = std.text.skip_bytes(text, start + 2, { b => b != '{' && b != '}' })
+        if end > start + 2 && std.text.matches_at(text, end, "}}") {
+            return .Some(Reference { start, end: end + 2 })
+        }
+        start += 1
+    }
+}
+
+/// The value to use for `name`, or `.None` after reporting why `{{name}}` stays as written.
+priv fn value_of(variables: Variables, mut filling: Filling, name: str) -> Option<str> {
+    if filling.done.get_cloned(name) is .Some(value) { return use_value(mut filling, name, value) }
+    if filling.open.find_index({ n => n == name }) is .Some(first) {
+        filling.report(.Cycle { names: filling.open.slice(first, filling.open.len()) })
+        return .None
+    }
+    let .Some(found) = variables.find(name) else {
+        filling.report(.Unknown { name: name.clone() })
+        return .None
+    }
+    let secret = found.variable.secret
+    if secret && variables.secrets == .KeepName { return .None }
+    if filling.open.len() == MAX_VARIABLE_DEPTH {
+        filling.report(.TooDeep { name: name.clone() })
+        return .None
+    }
+
+    // Only the secrets inside this value decide whether it is secret, so set aside what was seen before it.
+    let seen_before = filling.has_secret
+    filling.has_secret = secret
+    filling.open.push(name.clone())
+    let text = fill_text(variables, mut filling, found.variable.value)
+    filling.open.truncate(filling.open.len() - 1)
+    let value = FilledValue { text, has_secret: filling.has_secret }
+    filling.has_secret = seen_before
+    filling.done.insert(name.clone(), value.clone())
+    use_value(mut filling, name, value)
+}
+
+priv fn use_value(mut filling: Filling, name: str, value: FilledValue) -> Option<str> {
+    if value.text.len() > MAX_FILLED_BYTES - filling.added {
+        filling.report(.TooLarge { name: name.clone() })
+        return .None
+    }
+    filling.added += value.text.len()
+    if value.has_secret { filling.has_secret = true }
+    .Some(value.text.clone())
+}

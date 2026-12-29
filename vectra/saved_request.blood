@@ -1,0 +1,109 @@
+/// A request as it is edited and saved: variables aren't filled, and rows that are switched off are kept.
+/// `SavedRequest.prepare` turns it into a `Request` that is ready to send.
+namespace vectra
+
+/// One row of a table of params, headers or form fields.
+@derive(std.Eq)
+pub struct Row {
+    pub name: str = "",
+    pub value: str = "",
+    pub description: str = "",
+    pub enabled: bool = true,
+}
+
+@derive(std.Eq)
+pub struct SavedRequest {
+    pub name: str = "",
+    pub description: str = "",
+    pub method: str = "GET",
+    /// May have its own query. `params` are added after it.
+    pub url: str = "",
+    /// Values for the `:name` parts of the path.
+    pub path_variables: Vec<Row> = [],
+    pub params: Vec<Row> = [],
+    pub headers: Vec<Row> = [],
+    pub body: Body = .Empty,
+    pub auth: Auth = .Inherit,
+    pub scripts: Scripts = Scripts {},
+    pub settings: RequestSettings = RequestSettings {},
+}
+
+@derive(std.Eq)
+pub enum Body {
+    Empty,
+    Raw { format: RawFormat, text: str },
+    /// `application/x-www-form-urlencoded`
+    UrlEncoded { fields: Vec<Row> },
+    /// `multipart/form-data`
+    Form { fields: Vec<FormField> },
+    /// The content of one file.
+    File { path: str },
+    /// `variables` is JSON text, or empty.
+    GraphQl { query: str, variables: str },
+}
+
+/// What a raw body holds. It sets `Content-Type` unless the request has that header.
+@derive(Copy, std.Eq, std.Show)
+pub enum RawFormat { Json, Text, JavaScript, Xml, Html }
+
+/// One field of a multipart form.
+@derive(std.Eq)
+pub struct FormField {
+    pub name: str = "",
+    pub value: FormValue = .Text { text: "" },
+    /// The field's own type. Empty means it isn't sent.
+    pub content_type: str = "",
+    pub description: str = "",
+    pub enabled: bool = true,
+}
+
+@derive(std.Eq)
+pub enum FormValue { Text { text: str }, File { path: str } }
+
+@derive(std.Eq)
+pub enum Auth {
+    /// Uses the auth of the closest folder that has its own. At the top of a collection it means no auth.
+    Inherit,
+    NoAuth,
+    Basic { username: str, password: str },
+    Bearer { token: str },
+    ApiKey { name: str, value: str, place: ApiKeyPlace },
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ApiKeyPlace { Header, Query }
+
+/// JavaScript, kept as text.
+@derive(std.Eq)
+pub struct Scripts {
+    pub pre_request: str = "",
+    pub post_response: str = "",
+    /// Never saved in a collection's files, because a file from someone else could then vouch for its own scripts.
+    pub trust: ScriptTrust = .NotTrusted,
+}
+
+/// Whether the user has reviewed a script and allowed it to run.
+@derive(Copy, std.Eq, std.Show)
+pub enum ScriptTrust { NotTrusted, Trusted }
+
+/// How to send one request. `.None` uses the default.
+@derive(Copy, std.Eq)
+pub struct RequestSettings {
+    pub timeout: Option<TimeoutMs> = .None,
+    pub follow_redirects: Option<bool> = .None,
+    pub verify_tls: Option<bool> = .None,
+    pub http_version: Option<HttpVersion> = .None,
+    /// Whether to send and store cookies.
+    pub cookies: Option<bool> = .None,
+}
+
+/// A time limit in milliseconds.
+pub type TimeoutMs = u32 where self > 0
+
+impl std.Eq for TimeoutMs {
+    fn eq(a: TimeoutMs, b: TimeoutMs) -> bool {
+        let x: u32 = a
+        let y: u32 = b
+        x == y
+    }
+}
