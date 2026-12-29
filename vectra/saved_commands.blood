@@ -56,7 +56,7 @@ priv fn prepare_saved(w: Workspace, path: str, environment: Option<str>, given: 
     if keep_host {
         let target = url_target(plain.request.url)
         if target.contains("{{") { fail .NotAllowed { message: "the host of this request needs a variable from an environment" } }
-        if target != url_target(prepared.request.url) { fail .NotAllowed { message: "these variables would change the host that this request goes to" } }
+        if target != url_target(prepared.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }
     }
     (prepared.request, notes)
 }

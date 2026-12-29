@@ -1,6 +1,6 @@
 namespace vectra
 
-priv fn run(c: Command, policy: SendPolicy) -> Outcome needs { Transport } fails { CommandError } {
+priv fn run(c: Command, policy: SendPolicy) -> Outcome needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     c.run(policy, cancel)?
@@ -9,14 +9,14 @@ priv fn run(c: Command, policy: SendPolicy) -> Outcome needs { Transport } fails
 priv fn send(request: str) -> Command { .Send { request: request.clone(), variables: [Variable { name: "host", value: "a.test" }] } }
 
 test "sending is refused unless it is allowed, and then nothing reaches the network" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         assert (try run(send("http://a.test/"), SendPolicy {})).err() is .Some(.NotAllowed { .. })
         assert TransportControl.sent().is_empty()
     }
 }
 
 test "a URL, a cURL command and a request file are all sent, with variables" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         let policy = SendPolicy { allowed: true }
         for text in ["http://{{host}}/x", "curl http://{{host}}/x", "method = \"GET\"\nurl = \"http://{{host}}/x\"\n"] {
             TransportControl.respond(Response { status: 204 })
@@ -35,7 +35,7 @@ test "a list of hosts can't be left by a redirect or by a trick in the URL" {
         "http://b.test/", "http://a.test.evil.test/", "http://a.test@evil.test/", "http://evil.test\\@a.test/", "http://evil.test#@a.test",
         "http://a.test%2eevil.test/", "a.test/", "http:/a.test/", "http:///a.test/", "http://a.test evil/", "ftp://a.test/", "http://", "http://[::1/",
     ] { assert !allows(hosts, url) }
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         TransportControl.respond(Response { status: 302 })
         let policy = SendPolicy { allowed: true, hosts: ["a.test"] }
         let _ = run(send("http://a.test/"), policy)?
@@ -46,7 +46,7 @@ test "a list of hosts can't be left by a redirect or by a trick in the URL" {
 }
 
 test "with a list of hosts, a header or method can't reach another site behind an allowed address" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         let policy = SendPolicy { allowed: true, hosts: ["a.test"] }
         for extra in ["-H 'Host: b.test'", "-H 'hOST: b.test'", "-H 'Content-Length: 0' -d x", "-H 'Transfer-Encoding: chunked' -d x", "-H 'Connection: upgrade'", "-X CONNECT"] {
             assert (try run(send("curl http://a.test/ ${extra}"), policy)).err() is .Some(.NotAllowed { .. })
@@ -58,7 +58,7 @@ test "with a list of hosts, a header or method can't reach another site behind a
 }
 
 test "cURL becomes a request file and comes back" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         let .Text { text, .. } = run(.FromCurl { command: "curl -X PUT http://a.test/x -H 'X-A: 1' -d hi" }, SendPolicy {})? else { assert false; return }
         assert text.contains("url = \"http://a.test/x\"")
         let .Text { text: curl, .. } = run(.ToCurl { request: text, variables: [] }, SendPolicy {})? else { assert false; return }
@@ -67,7 +67,7 @@ test "cURL becomes a request file and comes back" {
 }
 
 test "to-curl keeps the settings, and fills in variables" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         let file = "url = \"http://{{host}}/x\"\n[settings]\ntimeout_ms = 1500\nverify_tls = false\n"
         let to_curl = Command.ToCurl { request: file.clone(), variables: [Variable { name: "host", value: "a.test" }] }
         let .Text { text, notes } = run(to_curl, SendPolicy {})? else { assert false; return }
@@ -83,7 +83,7 @@ test "to-curl keeps the settings, and fills in variables" {
 }
 
 test "a cURL command is sent with its own settings, and turning off the certificate check is said" {
-    provide { std.tasks.PoolTasks, Transport.Memory } {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         for _ in 0..2 { TransportControl.respond(Response { status: 200 }) }
         let policy = SendPolicy { allowed: true }
         let .Sent { notes, .. } = run(send("curl http://a.test/ -k -L -m 1"), policy)? else { assert false; return }

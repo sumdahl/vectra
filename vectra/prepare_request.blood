@@ -40,33 +40,56 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     let (content_type, body) = prepare_body(saved.body, mut preparing)
     if !content_type.is_empty() { add_missing_header(mut headers, "Content-Type", content_type) }
 
-    let credentials: Vec<str> = []
+    let request = Request {
+        method: preparing.fill(saved.method), url, headers, body
+        follow_redirects: saved.settings.follow_redirects ?? true, verify_tls: saved.settings.verify_tls ?? true,
+    }
+    if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
+    finish_preparing(saved, move request, inherited, move preparing)
+}
+
+/// What a script before sending sees, and can change: the request with its `{{names}}`, and without its auth.
+pub fn SavedRequest.for_script(saved: SavedRequest) -> Request {
+    let plain = saved.clone()
+    plain.auth = .NoAuth
+    plain.prepare(Variables {}, .NoAuth).request
+}
+
+/// Like `prepare`, for a request that a script changed after `for_script`. A value that is filled into the URL here is encoded only
+/// where a URL can't hold it, because it may be a whole URL.
+pub fn SavedRequest.prepare_changed(saved: SavedRequest, changed: Request, variables: Variables, inherited: Auth) -> PreparedRequest {
+    let preparing = Preparing { variables: variables.clone() }
+    let request = changed.clone()
+    request.method = preparing.fill(changed.method)
+    request.url = encode_after_host(preparing.fill(changed.url).trim())
+    request.headers = []
+    for h in changed.headers { request.headers.push(Header { name: preparing.fill(h.name), value: preparing.fill(h.value) }) }
+    if (try changed.body.to_str()) is .Ok(text) { request.body = std.bytes.of_str(preparing.fill(text)) }
+    finish_preparing(saved, move request, inherited, move preparing)
+}
+
+/// Applies the auth, and collects the problems.
+priv fn finish_preparing(saved: SavedRequest, move request: Request, inherited: Auth, move preparing: Preparing) -> PreparedRequest {
     match (if saved.auth == .Inherit { inherited } else { saved.auth }) {
         .Inherit | .NoAuth => ()
         .Basic { username, password } => {
             let user = "${preparing.fill(username)}:${preparing.fill(password)}"
             let encoded = std.enc.base64_str(std.bytes.of_str(user), .Standard)
-            add_missing_header(mut headers, "Authorization", "Basic $encoded")
+            add_missing_header(mut request.headers, "Authorization", "Basic $encoded")
         }
-        .Bearer { token } => add_missing_header(mut headers, "Authorization", "Bearer ${preparing.fill(token)}")
+        .Bearer { token } => add_missing_header(mut request.headers, "Authorization", "Bearer ${preparing.fill(token)}")
         .ApiKey { name, value, place } => {
             let row = Row { name: name.clone(), value: value.clone() }
             match place {
                 .Header => {
                     let header = preparing.fill(row.name)
-                    credentials.push(header.clone())
-                    add_missing_header(mut headers, header, preparing.fill(row.value))
+                    request.credentials.push(header.clone())
+                    add_missing_header(mut request.headers, header, preparing.fill(row.value))
                 }
-                .Query => url = add_query(url, encode_param(row, mut preparing))
+                .Query => request.url = add_query(request.url, encode_param(row, mut preparing))
             }
         }
     }
-
-    let request = Request {
-        method: preparing.fill(saved.method), url, headers, body, credentials,
-        follow_redirects: saved.settings.follow_redirects ?? true, verify_tls: saved.settings.verify_tls ?? true,
-    }
-    if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
     let problems = preparing.problems
     for setting in unused_settings(saved.settings) { problems.push(.SettingNotUsed { setting }) }
     for problem in preparing.filling.problems { problems.push(.Variable { problem: problem.clone() }) }
@@ -120,16 +143,18 @@ priv fn prepare_url(saved: SavedRequest, mut p: Preparing) -> str {
     }
     let url = "${std.text.join(segments, "/")}${filled[path_end..filled.len()]}"
 
-    // The host has its own encoding, so only what follows it is encoded here.
-    let host = match (try url.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
-    let host_end = std.text.skip_bytes(url, host, { b => b != '/' && b != '?' && b != '#' })
-    let encoded = "${url[0..host_end]}${encode_around_names(url[host_end..url.len()].clone(), { b => is_url_byte(b) })}"
-
     let query: Vec<str> = []
     for row in saved.params {
         if row.enabled && !(row.name.is_empty() && row.value.is_empty()) { query.push(encode_param(row, mut p)) }
     }
-    add_query(encoded, std.text.join(query, "&"))
+    add_query(encode_after_host(url), std.text.join(query, "&"))
+}
+
+/// The host has its own encoding, so only what follows it is encoded here.
+priv fn encode_after_host(url: str) -> str {
+    let host = match (try url.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
+    let host_end = std.text.skip_bytes(url, host, { b => b != '/' && b != '?' && b != '#' })
+    "${url[0..host_end]}${encode_around_names(url[host_end..url.len()].clone(), { b => is_url_byte(b) })}"
 }
 
 priv fn encode_param(row: Row, mut p: Preparing) -> str {
