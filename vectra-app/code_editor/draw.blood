@@ -1,0 +1,40 @@
+/// Draws the code editor.
+namespace vectra_app.code_editor
+
+/// Draws `e`, `width` points wide, in the height that is left. Below the text is a line for mistakes and the Format button.
+pub fn draw(e: CodeEditor, look: vectra_app.Look, width: f32, mut v: ui.View<Msg>) {
+    v.col("code", ui.Box { h: .Fill, gap: vectra_app.SPACING_1 }) { mut v =>
+        let area = vectra_app.viewer.Area {
+            label: "Code editor. Press Escape, then Tab, to leave it.", editable: true, composing: e.composing.clone(),
+        }
+        vectra_app.viewer.draw_area(e.doc, e.pane, area, look, width, mut v) { move event, grid =>
+            if e.wants(event) { .Send(.Input { event: move event, grid }) } else { .Pass }
+        }
+        footer(e, look, mut v)
+    }
+}
+
+priv fn footer(e: CodeEditor, look: vectra_app.Look, mut v: ui.View<Msg>) {
+    let p = vectra_app.Palette.of(look.theme)
+    v.row("footer", ui.Box { h: .Fixed { pt: 28.0 }, gap: vectra_app.SPACING_3, align: .Center }) { mut v =>
+        let (note, color) = if e.clipboard_failed { ("The system didn't take the text. Select less: Linux takes up to 4 MB.", p.warning) }
+            else if e.leaving { ("Press Tab to leave the editor", p.base.muted) }
+            else if e.error is .Some(error) { (words_for(error), p.warning) }
+            else { ("", p.base.muted) }
+        v.text_box("note", note, .Fill, .Hug, v.style(ui.Style { color: .Some(color), font: vectra_app.small_font() }))
+        v.describe_live_polite()
+        if e.doc.coloured {
+            v.row("format_box", ui.Box { w: .Fixed { pt: 80.0 } }) { mut v =>
+                let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true, disabled: e.error.is_some() || e.doc.text.is_empty() }
+                ui.kit.button(mut v, "format", "Format", style, look.theme, .Format)
+            }
+        }
+    }
+}
+
+priv fn words_for(error: vectra.FormatError) -> str {
+    match error {
+        .Invalid { line, column, reason } => "Not valid JSON. Line ${line}, column ${column}: ${reason}"
+        _ => "This is too large to check"
+    }
+}

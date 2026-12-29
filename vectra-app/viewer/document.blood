@@ -14,7 +14,7 @@ struct Document {
     priv lines: Vec<u32>,
     /// `cells[n]` counts the cells of the characters that start before byte `n * BLOCK`.
     priv cells: Vec<u32>,
-    /// Set for JSON laid out by `vectra.format_json`, which has at most one key and one value on a line.
+    /// Whether it is JSON, valid or not.
     coloured: bool,
     /// The tokens of each line longer than `BLOCK`, in order, so that drawing never has to look for the end of a long string.
     priv long: Vec<LongLine>,
@@ -211,6 +211,7 @@ fn Document.at_col(d: Document, row: Row, col: f32, cols: u64) -> u64 {
 /// The next place a cursor can be after `at`.
 fn Document.next(d: Document, at: u64) -> u64 {
     if at >= d.text.len() { return d.text.len() }
+    if d.text[at..].starts_with("\r\n") { return at + 2 }
     let to = at + std.text.decode_char(d.text, at).len
     while to < d.text.len() && d.text.byte(to) >= 0x80 {
         let char = std.text.decode_char(d.text, to)
@@ -222,6 +223,7 @@ fn Document.next(d: Document, at: u64) -> u64 {
 
 /// The place a cursor can be before `at`.
 fn Document.previous(d: Document, at: u64) -> u64 {
+    if d.text[..at].ends_with("\r\n") { return at - 2 }
     let to = at
     while to > 0 {
         to = d.text.floor_char_boundary(to - 1)
@@ -230,14 +232,27 @@ fn Document.previous(d: Document, at: u64) -> u64 {
     to
 }
 
-/// The tokens of a line of formatted JSON, in order. The space between them has none.
-fn Document.tokens(d: Document, line: u64) -> Vec<Token> {
+/// Calls `each` for every token of `line` that has a part in `from..to`, in order. Spaces have none.
+fn Document.tokens(d: Document, line: u64, from: u64, to: u64, each: |Token| -> ()) {
     if d.line_end(line) - d.line_start(line) > BLOCK {
-        for long in d.long { if long.line == line { return long.tokens.clone() } }
+        for long in d.long { if long.line == line { each_in(long.tokens, from, to, each); return } }
     }
-    d.find_tokens(line)
+    each_in(d.find_tokens(line), from, to, each)
 }
 
+priv fn each_in(tokens: Vec<Token>, from: u64, to: u64, each: |Token| -> ()) {
+    let (lo, hi): (u64, u64) = (0, tokens.len())
+    while lo < hi {
+        let middle = (lo + hi) / 2
+        if tokens[middle].to <= from { lo = middle + 1 } else { hi = middle }
+    }
+    while lo < tokens.len() && tokens[lo].from < to {
+        each(tokens[lo])
+        lo += 1
+    }
+}
+
+/// A string never goes on in the next line, because JSON doesn't allow a line break in one.
 priv fn Document.find_tokens(d: Document, line: u64) -> Vec<Token> {
     let bytes: [u8] = d.text
     let end = d.line_end(line)
@@ -246,20 +261,31 @@ priv fn Document.find_tokens(d: Document, line: u64) -> Vec<Token> {
     while at < end {
         let from = at
         let part: vectra_app.CodePart = match bytes[at] {
-            ' ' => { at += 1; continue }
+            ' ' | '\t' | '\r' => { at += 1; continue }
             '"' => {
                 at = string_end(bytes, at, end)
-                if at < end && bytes[at] == ':' { .Key } else { .Text }
+                let next = at
+                while next < end && (bytes[next] == ' ' || bytes[next] == '\t') { next += 1 }
+                if next < end && bytes[next] == ':' { .Key } else { .Text }
             }
             '{' | '}' | '[' | ']' | ':' | ',' => { at += 1; .Punctuation }
             _ => {
-                at = std.bytes.find_byte(bytes, at, end, ',')
-                if bytes[from] >= 'a' { .Literal } else { .Number }
+                while at < end && !ends_value(bytes[at]) { at += 1 }
+                let b = bytes[from]
+                if b == '-' || (b >= '0' && b <= '9') { .Number }
+                    else if is_literal(d.text[from..at]) { .Literal }
+                    else { .Plain }
             }
         }
         tokens.push(Token { from, to: at, part })
     }
     tokens
+}
+
+priv fn is_literal(word: str) -> bool { word == "true" || word == "false" || word == "null" }
+
+priv fn ends_value(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == ',' || b == ':' || b == '"' || b == '{' || b == '}' || b == '[' || b == ']'
 }
 
 /// The end of the string whose opening quote is at `at`.
@@ -286,4 +312,28 @@ fn Document.word_at(d: Document, at: u64) -> (u64, u64) {
 
 priv fn is_word(b: u8) -> bool {
     b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-'
+}
+
+/// The start of the word before `at`.
+fn Document.word_before(d: Document, at: u64) -> u64 {
+    let to = at
+    while to > 0 && !is_word(d.text.byte(to - 1)) { to -= 1 }
+    while to > 0 && is_word(d.text.byte(to - 1)) { to -= 1 }
+    to
+}
+
+/// The end of the word after `at`.
+fn Document.word_after(d: Document, at: u64) -> u64 {
+    let to = at
+    while to < d.text.len() && !is_word(d.text.byte(to)) { to += 1 }
+    while to < d.text.len() && is_word(d.text.byte(to)) { to += 1 }
+    to
+}
+
+/// The document of a text that is small enough to prepare at once.
+fn Document.of(move text: str, coloured: bool) -> Document {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    let .Some(doc) = Document.build(move text, coloured, never) else { return Document.empty() }
+    doc
 }
