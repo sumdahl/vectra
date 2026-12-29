@@ -43,7 +43,7 @@ code, _, err = run("send", f"curl -m 0.3 {http}/delay/5")
 assert code == 1 and "too long" in err, err
 
 tools, (refused, converted) = agent([], ("send", {"request": f"{http}/get"}), ("to-curl", {"request": "http://{{host}}/get", "variables": {"host": "a.test"}}))
-assert {t["name"] for t in tools} == {"send", "read_response", "from-curl", "to-curl", "list", "send-saved", "run"}
+assert {t["name"] for t in tools} == {"send", "read_response", "from-curl", "to-curl", "list", "send-saved", "run", "grpc"}
 assert refused["isError"] and "--allow-send" in refused["content"][0]["text"], refused
 assert "curl http://a.test/get" in converted["structuredContent"]["text"]
 

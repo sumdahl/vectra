@@ -1,8 +1,8 @@
 # gRPC
 
-Lists and calls the methods of a gRPC server with [`vectra-cli`](cli.md). Messages are written and shown as JSON. Issue: #73.
+Lists and calls the methods of a gRPC server with [`vectra-cli`](cli.md). Messages are written and shown as JSON. Issues: #73, #77.
 
-**The window can't call gRPC yet, and neither can an AI agent.**
+**The window can't call gRPC yet.**
 
 ## Try it
 
@@ -18,6 +18,7 @@ Start the [test server](../../testserver/README.md). `GRPC` below is its `grpc` 
 | 6. `vectra-cli grpc GRPC T/UnaryCall --data '{"responseStatus": {"code": 5, "message": "gone"}}'; echo $?` | `NOT_FOUND: gone`, and 3 |
 | 7. `vectra-cli grpc GRPC T/UnaryCall --data '{"responseSize": "x"}'` | It names the field and says what it has to be. Nothing is sent |
 | 8. `vectra-cli grpc GRPCS`, with the `grpcs` address | The certificate isn't trusted. With `--insecure`, the methods are listed |
+| 9. Connect an agent with `--allow-send` and ask it which methods `GRPC` has, and to call one | It uses `grpc`, and gives the right answer |
 
 ## How it works
 
@@ -27,12 +28,15 @@ Start the [test server](../../testserver/README.md). `GRPC` below is its `grpc` 
 - `--metadata NAME=VALUE` is sent with the call, and also with the question for the schema. The value of a name that ends in `-bin` has to be base64.
 - JSON follows protobuf's own rules: 64-bit numbers and bytes are text, enums are names, and times look like `"2026-01-31T10:00:00Z"`.
 - Exit codes: 0 when the status is `OK`, 3 for any other status, 1 when there was no gRPC answer or the call isn't possible.
+- An AI agent has the tool `grpc`, over [`mcp` and `ask`](cli.md). It lists methods, gives an example of a message and calls a method. It needs `--allow-send`,
+  also for the list, follows `--allow-host`, always checks certificates, and can't name a file. Secret values of the workspace are hidden in what it gets.
 - `--json` prints the status, metadata, trailers, and each message as JSON text.
 
 ## Checked
 
 On Linux, against gRPC's own Go server and its test service: reflection, one message and streams in each direction, metadata, an answer of 3 MB, failures with
-their messages, a time limit, an untrusted certificate, a server without HTTP/2, and all three sources of a schema. The bytes and JSON of 6 messages with every kind of
+their messages, a time limit, an untrusted certificate, a server without HTTP/2, and all three sources of a schema. An agent's list, example, call, long answer in parts, refused send,
+refused host and forged `Host` header. The bytes and JSON of 6 messages with every kind of
 field are the same as with Google's Go library. 5,000 random messages and schemas only give errors.
 
 **Not checked:** the steps above by hand, macOS, Windows, servers in other languages, a certificate from a public authority, and schemas of real companies.

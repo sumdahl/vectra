@@ -34,7 +34,7 @@ priv fn grpc(server: vectra.grpc.Server, from: SchemaSource, method: str, data: 
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     let schema = match from {
-        .Server => server.schema(service_in(method), cancel) catch { e => fail Refused { message: reflection_problem(e) } }
+        .Server => server_schema(server, method, cancel)?
         .Proto { file, root } => proto_schema(file, root)?
         .Descriptors { file } => {
             let found = vectra.grpc.Schema.new()
@@ -53,22 +53,66 @@ priv fn grpc(server: vectra.grpc.Server, from: SchemaSource, method: str, data: 
         print("${pretty(text, cancel)}\n")
         return SENT
     }
-    let messages = read_messages(schema, m, read_data(data)?)?
+    let answer = call_grpc(server, schema, m, read_data(data)?, cancel)?
+    if json { print("${std.json.encode(answer)}\n") } else {
+        for text in answer.messages { print("${pretty(text, cancel)}\n") }
+        std.sys.Stdio.eprintln("${answer.status_name}${if answer.message.is_empty() { "" } else { ": ${one_line(answer.message)}" }}, ${answer.time_ms} ms, ${answer.messages.len()} messages")
+    }
+    if answer.status == 0 { SENT } else { BAD_STATUS }
+}
+
+/// What the server itself says about the service of `method`, or about all of them.
+priv fn server_schema(server: vectra.grpc.Server, method: str, cancel: std.tasks.CancelSource) -> vectra.grpc.Schema needs { vectra.Transport } fails { Refused } {
+    server.schema(service_in(method), cancel) catch { e => fail Refused { message: reflection_problem(e) } }
+}
+
+priv fn call_grpc(server: vectra.grpc.Server, schema: vectra.grpc.Schema, m: vectra.grpc.Method, data: str, cancel: std.tasks.CancelSource) -> GrpcJson needs { vectra.Transport } fails { Refused } {
+    let messages = read_messages(schema, m, data)?
     let answer = vectra.grpc.Call { server: server.clone(), path: "${m.service}/${m.name}", messages }.send(cancel) catch { e => fail Refused { message: call_problem(e) } }
     let shown: Vec<str> = []
     for bytes in answer.messages {
         shown.push(schema.to_json(m.output, bytes) catch { e => fail Refused { message: "the answer doesn't fit ${m.output}: ${e}" } })
     }
-    let name = vectra.grpc.status_name(answer.status)
     let t = answer.timings
-    let time_ms = (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
-    if json {
-        print("${std.json.encode(GrpcJson { status: answer.status, status_name: name, message: answer.message.clone(), time_ms, headers: headers_json(answer.headers), trailers: headers_json(answer.trailers), messages: shown })}\n")
-    } else {
-        for text in shown { print("${pretty(text, cancel)}\n") }
-        std.sys.Stdio.eprintln("${name}${if answer.message.is_empty() { "" } else { ": ${one_line(answer.message)}" }}, ${time_ms} ms, ${shown.len()} messages")
+    GrpcJson {
+        status: answer.status, status_name: vectra.grpc.status_name(answer.status), message: answer.message.clone()
+        time_ms: (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+        headers: headers_json(answer.headers), trailers: headers_json(answer.trailers), messages: shown
     }
-    if answer.status == 0 { SENT } else { BAD_STATUS }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GrpcArgs { url: str, method: str = "", data: str = "", example: bool = false, metadata: std.Map<str, str> = std.Map.new() }
+
+/// An agent's answer. `text` holds the messages as a JSON array, or a part of it.
+@derive(std.Json)
+priv struct GrpcSentJson { id: u64, status_name: str, message: str, time_ms: i64, headers: Vec<HeaderJson>, trailers: Vec<HeaderJson>, size: u64, text: str, next: Option<u64> }
+
+/// The `grpc` tool. Asking for the schema is sending too, so everything here needs the user's permission.
+fn Server.grpc(mut s: Server, arguments: str) -> mcp.Tool.Result needs { vectra.Transport } fails { Refused } {
+    let args = read_args<GrpcArgs>(arguments)?
+    let metadata = [vectra.Header { name: name.clone(), value: value.clone() } for (name, value) in args.metadata.entries()]
+    s.policy.check(vectra.Request { url: args.url.clone(), headers: metadata.clone() }) catch { e => fail Refused { message: e.message() } }
+    let server = grpc_server(args.url, [], 30_000, false)?
+    server.metadata = metadata
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let schema = server_schema(server, args.method, cancel)?
+    if args.method.is_empty() {
+        let listed = std.json.encode(MethodsJson { methods: methods_json(schema) })
+        return structured(s.keep(s.mask.hide(listed)))?
+    }
+    let .Some(m) = schema.method(args.method) else { fail Refused { message: "there is no method with this name. Leave method out to list them all" } }
+    if args.example { return structured(s.keep(schema.example(m.input)))? }
+    let answer = call_grpc(server, schema, m, args.data, cancel)?
+    let part = s.keep(s.mask.hide("[${std.text.join(answer.messages, ",")}]"))
+    structured(GrpcSentJson {
+        id: part.id, status_name: answer.status_name.clone(), message: s.mask.hide(answer.message), time_ms: answer.time_ms
+        headers: [HeaderJson { name: s.mask.hide(h.name), value: s.mask.hide(h.value) } for h in answer.headers]
+        trailers: [HeaderJson { name: s.mask.hide(h.name), value: s.mask.hide(h.value) } for h in answer.trailers]
+        size: part.size, text: part.text.clone(), next: part.next
+    })?
 }
 
 priv fn pretty(text: str, cancel: std.tasks.CancelSource) -> str { vectra.format_json(text, cancel) ?? text }
@@ -82,8 +126,12 @@ priv fn service_in(method: str) -> str {
     if parts.is_empty() { "" } else { std.text.join(parts[0..parts.len() - 1].to_vec(), ".") }
 }
 
+priv fn methods_json(schema: vectra.grpc.Schema) -> Vec<MethodJson> {
+    [MethodJson { method: "${m.service}/${m.name}", input: m.input.clone(), output: m.output.clone(), sends_stream: m.sends_stream, gets_stream: m.gets_stream } for m in schema.methods]
+}
+
 priv fn list_methods(schema: vectra.grpc.Schema, json: bool) needs { std.sys.Stdio } {
-    let all = [MethodJson { method: "${m.service}/${m.name}", input: m.input.clone(), output: m.output.clone(), sends_stream: m.sends_stream, gets_stream: m.gets_stream } for m in schema.methods]
+    let all = methods_json(schema)
     if json {
         print("${std.json.encode(MethodsJson { methods: all })}\n")
         return

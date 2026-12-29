@@ -63,6 +63,8 @@ folder. Saved values count only in saved requests, never in one that the agent w
 saved request, because it could send your token to its own server. **The agent does see the answers:** a server that repeats the token
 shows it to the agent.
 
+**gRPC.** With `--allow-send`, the agent can also list and call the methods of [gRPC](grpc.md) servers.
+
 **Choose what an agent may reach.** `--allow-send` alone allows every host, including this computer and your local network. Name the
 hosts with `--allow-host`. Redirects aren't followed then, because one could leave the list. A request with a `Host`,
 `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE` or `Trailer` header, or the method CONNECT, is refused too, because it

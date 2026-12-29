@@ -42,7 +42,7 @@ pub struct Server { priv policy: vectra.SendPolicy, priv workspace: Option<str> 
 
 pub fn Server.new(policy: vectra.SendPolicy, workspace: Option<str>) -> Server { Server { policy: policy.clone(), workspace: workspace.clone() } }
 
-/// The tools for `COMMAND_NAMES`, and `read_response` for the rest of a long body.
+/// The tools for `COMMAND_NAMES`, `grpc`, and `read_response` for the rest of a long body.
 pub fn tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
     let reads = mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) }
     let sends = mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(true), open_world_hint: .Some(true) }
@@ -59,6 +59,8 @@ pub fn tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
             "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"As list shows it, such as Shop/Users/Add\"},\"environment\":{\"type\":\"string\",\"description\":\"The name of an environment\"},\"variables\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Values for {{names}} in the request. They can't change its host\"}},\"required\":[\"path\"],\"additionalProperties\":false}")?).with_annotations(sends.clone()),
         mcp.Tool.new("run", "Send every saved request of a collection or folder in order, and run its tests. ${UNTRUSTED}${limit}${scripts}", mcp.Schema.parse(
             "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"A collection, a folder or a request, such as Shop/Users\"},\"environment\":{\"type\":\"string\",\"description\":\"The name of an environment\"},\"variables\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Values for {{names}} in the requests. They can't change a host\"}},\"required\":[\"path\"],\"additionalProperties\":false}")?).with_annotations(sends.clone()),
+        mcp.Tool.new("grpc", "List the methods of a gRPC server that has reflection, get an example of a message, or call a method. ${UNTRUSTED}${limit}", mcp.Schema.parse(
+            "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\",\"description\":\"The server, such as https://api.example.com. http has no TLS\"},\"method\":{\"type\":\"string\",\"description\":\"Such as shop.v1.Orders/Get. Leave it out to list the methods\"},\"example\":{\"type\":\"boolean\",\"description\":\"Get JSON to fill in, and don't call the method\"},\"data\":{\"type\":\"string\",\"description\":\"The message as JSON text. An array has all messages of a stream\"},\"metadata\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"url\"],\"additionalProperties\":false}")?).with_annotations(sends.clone()),
         mcp.Tool.new("read_response", "Read more of a response that was too long for one answer, without sending again. ${UNTRUSTED}", mcp.Schema.parse(
             "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"from\":{\"type\":\"integer\",\"description\":\"The byte to start at: next in the last answer\"}},\"required\":[\"id\",\"from\"],\"additionalProperties\":false}")?).with_annotations(reads.clone()),
         mcp.Tool.new("from-curl", "Turn a cURL command into the text of a Vectra request file. Nothing is sent.", mcp.Schema.parse(
@@ -100,6 +102,7 @@ priv fn Server.answer(mut s: Server, name: str, arguments: str) -> mcp.Tool.Resu
             }
             s.run(command)?
         }
+        "grpc" => s.grpc(arguments)?
         "from-curl" => s.run(vectra.Command.FromCurl { command: read_args<CurlArgs>(arguments)?.command })?
         "to-curl" => {
             let args = read_args<RequestArgs>(arguments)?
@@ -143,17 +146,23 @@ priv fn Server.run(mut s: Server, command: vectra.Command) -> mcp.Tool.Result ne
         .Ran { report } => structured(shorten(RunJson.of(report).hide(s.mask)))?
         .Sent { response, notes } => {
             let shown = ResponseJson.of(response, notes).hide(s.mask)
-            let id = s.next
-            s.next += 1
-            let (text, next) = part_of(shown.text, 0)
-            if next.is_some() {
-                s.kept.push(KeptBody { id, text: shown.text.clone() })
-                if s.kept.len() > KEPT { let _ = s.kept.try_remove(0) }
-            }
-            shown.text = text
-            structured(SentJson { id, response: shown, next })?
+            let part = s.keep(shown.text)
+            shown.text = part.text.clone()
+            structured(SentJson { id: part.id, response: shown, next: part.next })?
         }
     }
+}
+
+/// The first part of `text`. When there is more, the agent can read it with `read_response`.
+fn Server.keep(mut s: Server, text: str) -> PartJson {
+    let id = s.next
+    s.next += 1
+    let (first, next) = part_of(text, 0)
+    if next.is_some() {
+        s.kept.push(KeptBody { id, text: text.clone() })
+        if s.kept.len() > KEPT { let _ = s.kept.try_remove(0) }
+    }
+    PartJson { id, size: text.len(), text: first, next }
 }
 
 /// A run that fits in one answer: failed requests first, then the others, while there is room. The counts are always of the whole run.
