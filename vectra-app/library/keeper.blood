@@ -10,7 +10,8 @@ pub enum DiskJob {
     /// Makes the folder when it is missing, loads it, and remembers it for the next start.
     Load { path: str },
     SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection },
-    SaveEnvironment { workspace: str, index: Option<u64>, saved: vectra.SavedEnvironment },
+    /// `screen` is the variables screen that asked, if one did.
+    SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment },
     Delete { workspace: str, on_disk: vectra.OnDisk },
     /// Reads a Postman collection or environment.
     Import { path: str },
@@ -20,7 +21,7 @@ pub enum DiskResult {
     NoWorkspace,
     Loaded { path: str, workspace: vectra.Workspace },
     CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
-    EnvironmentSaved { index: Option<u64>, saved: vectra.SavedEnvironment, error: Option<str> },
+    EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
     EnvironmentImported { environment: vectra.Environment, left_out: Vec<str> },
     Failed { title: str, reason: str },
@@ -85,9 +86,9 @@ priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { v
             let error = (try vectra.Collections.save_collection(workspace, mut saved)).err()
             .CollectionSaved { id, on_disk: saved.on_disk.clone(), error: store_reason(error) }
         }
-        .SaveEnvironment { workspace, index, saved } => {
+        .SaveEnvironment { workspace, index, screen, saved } => {
             let error = (try vectra.Collections.save_environment(workspace, mut saved)).err()
-            .EnvironmentSaved { index, saved, error: store_reason(error) }
+            .EnvironmentSaved { index, screen, saved, error: store_reason(error) }
         }
         .Delete { workspace, on_disk } => {
             vectra.Collections.delete(workspace, mut on_disk) catch { e => return .Failed { title: "Couldn't delete ${on_disk.name}", reason: store_text(e) } }

@@ -31,7 +31,7 @@ pub fn main() -> u8 {
 
 /// Shows the window until it closes. The program's exit status.
 priv fn run_window() -> u8 needs { ui.WindowHost, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let state = State { home: "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""}/vectra" }
+    let state = State { home: "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""}" }
     let runner = open_window<Msg>(TITLE, mut state.look)
     defer runner.close()
     if !runner.is_open(ui.app.MAIN) { return NO_WINDOW }

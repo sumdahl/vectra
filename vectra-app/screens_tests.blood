@@ -179,6 +179,12 @@ test "the sidebar, its dialogs and its problems are drawn" {
         trouble.library.environments_open = true
         trouble.library.trouble = .Some(Trouble { title: "Couldn't save Shop API", reason: "shop-api/health.toml: another program changed it. Open the workspace again to see its version" })
         save_screen(move trouble, "library-trouble", 1280.0, 800.0)?
+        let found = with_library()
+        found.library.menu = .None
+        found.library.search.set("item")
+        found.tabs.list[found.tabs.active].node = .Some(found.library.collections[0].root.children[0].children[1].id)
+        ask(mut found, .Move { id: found.library.collections[0].root.children[0].id })
+        save_screen(move found, "library-move", 1280.0, 800.0)?
         save_screen(with_library(), "library-narrow", 640.0, 480.0)?
     }
 }
