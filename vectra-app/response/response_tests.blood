@@ -55,6 +55,13 @@ test "a folder that can't be used is explained" {
     provide { std.sys.Host } {
         assert (try save_file("Downloads", "a", b"")) is .Err(.NotAFullPath)
         assert (try save_file("/no/such/folder", "a", b"")) is .Err(.NoFolder { .. })
+    }
+}
+
+// Windows has no read-only folders in this sense.
+@target(os: "linux", os: "macos")
+test "a folder that refuses new files is explained" {
+    provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let locked = "${dir.path()}/locked"
@@ -141,7 +148,7 @@ test "a response is looked at, searched, copied and saved with the keyboard alon
             give(mut d, .Focus { id: save_name_field(d.state.tabs.current()) })
             press(mut d, .Enter, ui.Mods {})
             settle_response(mut d)
-            assert d.state.tabs.current().response.save.state is .Saved { path } && path == "${dir.path()}/notes.txt"
+            assert d.state.tabs.current().response.save.state is .Saved { path } && path == std.path.join(dir.path(), "notes.txt")
             assert std.sys.Fs.read("${dir.path()}/notes.txt")? == b"find me, FIND me"
             press(mut d, .Escape, ui.Mods {})
             assert !d.state.tabs.current().response.save.open
