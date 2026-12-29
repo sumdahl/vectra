@@ -28,7 +28,7 @@ pub struct Tab {
     pub socket: Session = Session {},
     /// The events of the response, when it is a stream. While they are shown, `viewer` has the picked one.
     pub events: EventSession = EventSession {},
-    /// The gRPC call. While it is shown, `viewer` has the picked message.
+    /// The gRPC call or MCP work. While it is shown, `viewer` has the picked message.
     pub call: CallSession = CallSession {},
     /// Whether the scripts may run while the request isn't in a collection. The user wrote those of a new tab.
     pub choice: ScriptChoice = .Trusted,
@@ -63,6 +63,7 @@ pub fn Tab.name(t: Tab) -> str {
         let parts = t.request.body.grpc.method.value.split("/")
         return std.text.trim(parts[parts.len() - 1])
     }
+    if t.request.is_mcp() && !std.text.trim(t.request.body.mcp.name.value).is_empty() { return std.text.trim(t.request.body.mcp.name.value) }
     let url = std.text.trim(t.request.url.value)
     if url.is_empty() { return "New request" }
     let rest = url.split("://")
@@ -84,6 +85,8 @@ pub struct Tabs {
     priv closed_sockets: Vec<SocketId> = [],
     /// gRPC work that nobody waits for any more, until `serve_calls`.
     ended_calls: Vec<CallId> = [],
+    /// MCP work that closed tabs left, until `serve_calls`.
+    last_calls: Vec<CallWork> = [],
     /// The gRPC schemas that the workers know the tabs need.
     schemas: Vec<SchemaId> = [],
     /// The variables that scripts set, until the window takes them.
@@ -140,6 +143,8 @@ pub fn Tabs.close(mut t: Tabs, id: TabId) needs { Sender } {
     if move t.list.try_remove(i) is .Some(tab) {
         if tab.socket.id is .Some(socket) { t.closed_sockets.push(socket) }
         t.ended_calls.append_copy(tab.unfinished_calls())
+        for work in tab.request.body.mcp.orders { if work is .Leave { .. } { t.last_calls.push(.Mcp(work.clone())) } }
+        if tab.request.body.mcp.leaving() is .Some(work) { t.last_calls.push(.Mcp(work)) }
         let Tab { viewer, .. } = move tab
         t.closed.push(move viewer)
     }
@@ -186,6 +191,10 @@ pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {},
         if t.current().can_send() { call_tab(mut t.list[t.active], variables, inherited, files, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
         return
     }
+    if t.current().request.is_mcp() {
+        if t.current().can_send() { ask_mcp(mut t.list[t.active], false, variables, inherited, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
+        return
+    }
     send_tab(mut t.list[t.active], variables, inherited, scripts, files, allowed)
 }
 
@@ -194,9 +203,9 @@ pub fn Tab.can_send(tab: Tab) -> bool {
     !std.text.trim(tab.request.url.value).is_empty() && tab.exchange.running().is_none() && !tab.socket.is_alive() && !tab.call.is_alive()
 }
 
-/// Whether Send opens a WebSocket connection or calls gRPC, which have no scripts.
+/// Whether Send opens a WebSocket connection or calls gRPC or MCP, which have no scripts.
 pub fn Tab.has_no_scripts(tab: Tab, variables: vectra.Variables) -> bool {
-    tab.request.is_grpc() || vectra.is_socket_url(variables.fill(std.text.trim(tab.request.url.value)).text)
+    tab.request.is_call() || vectra.is_socket_url(variables.fill(std.text.trim(tab.request.url.value)).text)
 }
 
 priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, scripts: ScriptUse, files: vectra.FileUse, allowed: [vectra.AllowedSecret]) needs { Sender, std.sys.Clock } {
@@ -386,7 +395,7 @@ priv fn finish_scripts(mut tab: Tab, move done: ScriptsDone, mut changes: Vec<Ke
 
 /// Whether a send is running, or a body is being prepared, searched or saved.
 pub fn Tabs.is_waiting(t: Tabs) -> bool {
-    for tab in t.list { if tab.viewer.is_waiting() || tab.request.body.graphql.is_fetching() || tab.request.body.grpc.is_busy() || tab.call.is_alive() || tab.response.is_saving() || tab.is_searching() { return true } }
+    for tab in t.list { if tab.viewer.is_waiting() || tab.request.body.graphql.is_fetching() || tab.request.body.grpc.is_busy() || tab.request.body.mcp.is_busy() || tab.call.is_alive() || tab.response.is_saving() || tab.is_searching() { return true } }
     t.is_sending()
 }
 

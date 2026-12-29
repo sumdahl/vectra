@@ -1,0 +1,86 @@
+/// Arguments of a tool that a server wants in a header too, so that something between can see them: `x-mcp-header` in the tool's schema.
+namespace vectra.mcp
+
+priv const MAX_LEVELS: u64 = 64
+priv const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0
+
+/// Why a tool can't be used.
+priv struct BadHeader { why: str }
+
+/// An argument and its header. `path` leads to it through the properties.
+priv struct ParamHeader { name: str, path: Vec<str> }
+
+/// The headers that `schema` asks for. A tool that asks in a way that isn't allowed can't be used, and this says why.
+priv fn param_headers(schema: std.json.Value) -> Vec<ParamHeader> fails { BadHeader } {
+    let out: Vec<ParamHeader> = []
+    find_headers(schema, [], true, 0, mut out)?
+    for i in 0..out.len() {
+        for j in 0..i { if std.text.eq_ignore_ascii_case(out[i].name, out[j].name) { fail BadHeader { why: "two arguments want the same header" } } }
+    }
+    out
+}
+
+/// `reached` is whether only properties lead here from the top.
+priv fn find_headers(schema: std.json.Value, path: Vec<str>, reached: bool, level: u64, mut out: Vec<ParamHeader>) fails { BadHeader } {
+    if level > MAX_LEVELS { fail BadHeader { why: "its schema is too deep" } }
+    let .Object { keys, values } = schema else { return }
+    if schema.get_view("x-mcp-header") is .Some(wanted) {
+        let .Str { value: name } = wanted else { fail BadHeader { why: "x-mcp-header isn't a text" } }
+        if name.is_empty() || !std.bytes.of_str(name).all({ b => is_token(b) }) { fail BadHeader { why: "x-mcp-header isn't the name of a header" } }
+        if !reached || path.is_empty() { fail BadHeader { why: "x-mcp-header is at a place where it isn't allowed" } }
+        let kind = text_at(schema, "type")
+        if kind != "string" && kind != "integer" && kind != "boolean" { fail BadHeader { why: "x-mcp-header is at an argument that isn't a text, a whole number or a yes or no" } }
+        out.push(ParamHeader { name: name.clone(), path: path.clone() })
+    }
+    for i in 0..keys.len() {
+        match keys[i] {
+            "properties" | "$$defs" | "definitions" | "patternProperties" | "dependentSchemas" => if values[i] is .Object { keys: names, values: parts } {
+                for j in 0..names.len() {
+                    let inner = path.clone()
+                    inner.push(names[j].clone())
+                    find_headers(parts[j], inner, reached && keys[i] == "properties", level + 1, mut out)?
+                }
+            }
+            // These hold values, which can look like a schema.
+            "const" | "default" | "enum" | "examples" => ()
+            _ => {
+                find_headers(values[i], path, false, level + 1, mut out)?
+                if values[i] is .List { items } { for j in 0..items.len() { find_headers(items[j], path, false, level + 1, mut out)? } }
+            }
+        }
+    }
+}
+
+priv fn is_token(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || "!#$$%&'*+-.^_`|~".contains(std.text.from_utf8_lossy([b])) }
+
+/// The headers for `arguments`. One that isn't given has none.
+priv fn headers_for(wanted: Vec<ParamHeader>, arguments: std.json.Value) -> Vec<vectra.Header> fails { CallError } {
+    let out: Vec<vectra.Header> = []
+    for w in wanted {
+        let text = match value_at(arguments, w.path, 0) {
+            .Some(.Str { value }) => value.clone()
+            .Some(.Bool { value }) => if value { "true" } else { "false" }
+            .Some(.Number { value }) => {
+                let n = value.text.clone()
+                if std.f64.abs((try std.num.parse_f64(n)).ok() ?? 0.0) > MAX_SAFE_INTEGER { fail .BadArguments { reason: "${std.text.join(w.path, ".")} is too large a number for its header" } }
+                n
+            }
+            // Nothing else can be in a header. When it doesn't fit the schema, the server says so.
+            _ => continue
+        }
+        out.push(vectra.Header { name: "Mcp-Param-${w.name}", value: header_text(text) })
+    }
+    out
+}
+
+priv fn value_at(v: std.json.Value, path: Vec<str>, at: u64) -> Option<view std.json.Value> from { v } {
+    if at == path.len() { return .Some(v) }
+    value_at(v.get_view(path[at])?, path, at + 1)
+}
+
+/// `text` as it can be in a header: as it is, or as Base64 when a header can't hold it or it would be read as Base64.
+priv fn header_text(text: str) -> str {
+    let plain = std.bytes.of_str(text).all({ b => (b >= 0x20 && b < 0x7F) || b == '\t' })
+    if plain && std.text.trim(text) == text && !(text.starts_with("=?base64?") && text.ends_with("?=")) { return text.clone() }
+    "=?base64?${std.enc.base64_str(std.bytes.of_str(text), .Standard)}?="
+}

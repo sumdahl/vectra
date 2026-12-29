@@ -1,0 +1,269 @@
+namespace vectra.mcp
+
+priv fn json_answer(status: u16, body: str) -> vectra.Response {
+    vectra.Response { status, headers: [vectra.Header { name: "Content-Type", value: "application/json" }], body: std.bytes.of_str(body) }
+}
+
+priv fn result_of(id: i64, result: str) -> vectra.Response { json_answer(200, "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${result}}") }
+
+/// An event stream with these messages.
+priv fn stream_of(messages: Vec<str>) -> vectra.Response {
+    let body = ""
+    for m in messages { body.push("event: message\ndata: ${m}\n\n") }
+    vectra.Response { status: 200, headers: [vectra.Header { name: "Content-Type", value: "text/event-stream" }], body: std.bytes.of_str(body) }
+}
+
+priv fn accepted() -> vectra.Response { vectra.Response { status: 202 } }
+
+priv const MODERN: str = "{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{},\"resources\":{}},\"instructions\":\"Be nice.\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"shop\",\"version\":\"2\"}}}"
+
+priv fn base() -> vectra.Request { vectra.Request { url: "https://a.test/mcp", headers: [vectra.Header { name: "Authorization", value: "Bearer t" }] } }
+
+priv fn header_of(r: vectra.Request, name: str) -> str { if r.headers.find({ h => h.name == name }) is .Some(h) { h.value.clone() } else { "" } }
+
+priv fn body_of(r: vectra.Request) -> str { std.text.from_utf8_lossy(r.body) }
+
+
+priv struct Tried<T> { result: Result<T, CallError>, told: Vec<str> }
+
+/// `>` or `<` and what moved, or `-` and a note.
+priv fn note_news(mut told: Vec<str>, news: News) -> vectra.Watching {
+    match news {
+        .Moved { sent, what, .. } => told.push("${if sent { ">" } else { "<" }} ${what}")
+        .Note { text } => told.push("- ${text}")
+        .Quiet => ()
+    }
+    .More
+}
+
+priv fn connect(answers: Vec<vectra.Response>) -> Tried<Client> needs { vectra.Transport, vectra.TransportControl } {
+    for a in answers { vectra.TransportControl.respond(a) }
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let told: Vec<str> = []
+    let result = try Client.connect(base(), 1, cancel, { news => note_news(mut told, news) })
+    Tried { result, told }
+}
+
+priv fn list(client: Client, answers: Vec<vectra.Response>) -> Tried<Offers> needs { vectra.Transport, vectra.TransportControl } {
+    for a in answers { vectra.TransportControl.respond(a) }
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let told: Vec<str> = []
+    let c = client.clone()
+    let result = try c.list(cancel, { news => note_news(mut told, news) })
+    Tried { result, told }
+}
+
+priv fn call(client: Client, name: str, arguments: str, offer: Option<Offer>, answers: Vec<vectra.Response>, kind: vectra.McpKind = .Tool) -> Tried<Answer> needs { vectra.Transport, vectra.TransportControl } {
+    for a in answers { vectra.TransportControl.respond(a) }
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let told: Vec<str> = []
+    let c = client.clone()
+    let result = try c.call(kind, name, arguments, offer, cancel, { news => note_news(mut told, news) })
+    Tried { result, told }
+}
+
+priv fn modern_client() -> Client {
+    Client.resume(base(), Link { version: mcp.Version.latest(), tools: true, prompts: true, resources: true, logs: true }, 10)
+}
+
+priv fn old_client() -> Client { Client.resume(base(), Link { version: .V2025_11_25, session: "s1", tools: true, agreed: true }, 10) }
+
+test "a new server is asked once, and each request says everything about itself" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let tried = connect([result_of(1, MODERN)])
+        assert tried.told == ["> server/discover", "< result"]
+        let c = tried.result?
+        assert c.link.name == "shop 2" && c.link.instructions == "Be nice." && c.link.tools && c.link.resources && !c.link.prompts && !c.link.has_session()
+        let sent = vectra.TransportControl.sent()
+        assert sent.len() == 1 && sent[0].method == "POST" && header_of(sent[0], "MCP-Protocol-Version") == "2026-07-28" && header_of(sent[0], "Mcp-Method") == "server/discover"
+        assert header_of(sent[0], "Accept") == "application/json, text/event-stream" && header_of(sent[0], "Authorization") == "Bearer t"
+        let params = std.json.Value.parse(body_of(sent[0]))?.get("params")?.get("_meta")?
+        assert text_at(params, "io.modelcontextprotocol/protocolVersion") == "2026-07-28" && params.get_view("io.modelcontextprotocol/clientCapabilities") is .Some(.Object { keys, .. }) && keys.len() == 0
+    }
+}
+
+test "an older server gets a session, however it refuses the first question" {
+    let hello = result_of(2, r#"{"protocolVersion":"2025-06-18","capabilities":{"prompts":{}},"serverInfo":{"name":"old","version":"1"}}"#)
+    hello.headers.push(vectra.Header { name: "mcp-session-id", value: "abc" })
+    let refusals = [
+        vectra.Response { status: 400 }, vectra.Response { status: 404 }, json_answer(400, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"no session"}}"#)
+        json_answer(200, r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"unknown"}}"#)
+        json_answer(400, r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"no","data":{"supported":["2025-06-18","2024-11-05"]}}}"#)
+    ]
+    for refusal in refusals {
+        provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+            let c = connect([refusal.clone(), hello.clone(), accepted()]).result?
+            assert c.link.version is .V2025_06_18 && c.link.has_session() && c.link.prompts && c.link.name == "old 1"
+            let sent = vectra.TransportControl.sent()
+            assert sent.len() == 3 && body_of(sent[1]).contains("\"method\":\"initialize\"") && header_of(sent[1], "MCP-Protocol-Version").is_empty()
+            assert body_of(sent[2]).contains("notifications/initialized") && header_of(sent[2], "Mcp-Session-Id") == "abc" && header_of(sent[2], "MCP-Protocol-Version") == "2025-06-18"
+            assert sent[2].credentials.contains("Mcp-Session-Id") && header_of(sent[2], "Mcp-Method").is_empty()
+        }
+    }
+}
+
+test "what isn't an MCP server, or has no version in common, is said without another try" {
+    let cases: Vec<(vectra.Response, CallError)> = [
+        (vectra.Response { status: 401 }, .NotMcp { status: 401 }), (vectra.Response { status: 500 }, .NotMcp { status: 500 })
+        (vectra.Response { status: 200, headers: [vectra.Header { name: "Content-Type", value: "text/html" }], body: std.bytes.of_str("<html>") }, .NotMcp { status: 200 })
+        (json_answer(400, r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header"}}"#), .Refused { code: -32020, message: "header" })
+        (json_answer(400, r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"no","data":{"supported":["2031-01-01"]}}}"#), .Versions { theirs: ["2031-01-01"] })
+        (result_of(1, "[]"), .Broken { reason: "The server's result isn't an object." })
+    ]
+    for (answer, why) in cases {
+        provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+            assert connect([answer.clone()]).result == .Err(why.clone()) && vectra.TransportControl.sent().len() == 1
+        }
+    }
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let taken = vectra.Request { headers: [vectra.Header { name: "mcp-Session-id", value: "x" }], ..base() }
+        assert (try check_headers(taken)) is .Err(.Reserved { .. }) && (try check_headers(base())).is_ok()
+        let bad = result_of(2, r#"{"protocolVersion":"2025-11-25","capabilities":{}}"#)
+        bad.headers.push(vectra.Header { name: "Mcp-Session-Id", value: "a b" })
+        assert connect([vectra.Response { status: 400 }, bad]).result is .Err(.Broken { .. })
+    }
+}
+
+test "lists have pages, and an empty cursor isn't the end" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let bad = r#"{"name":"bad","inputSchema":{"type":"object","properties":{"a":{"type":"object","x-mcp-header":"A"}}}}"#
+        let tried = list(modern_client(), [
+            result_of(10, "{\"tools\":[{\"name\":\"b\",\"inputSchema\":{\"type\":\"object\"}},${bad}],\"nextCursor\":\"\"}"), result_of(11, r#"{"tools":[{"name":"a","title":"A","description":"does a"}]}"#)
+            result_of(12, r#"{"prompts":[{"name":"p","arguments":[{"name":"x","required":true},{"name":"y"}]}]}"#)
+            result_of(13, r#"{"resources":[{"uri":"file:///x","name":"X"},{"name":"without an address"}]}"#), json_answer(200, r#"{"jsonrpc":"2.0","id":14,"error":{"code":-32601,"message":"no templates"}}"#)
+        ])
+        let found = tried.result?
+        assert std.text.join([o.name.clone() for o in found.all], "|") == "b|a|p|file:///x"
+        assert found.left_out.len() == 1 && found.left_out[0].starts_with("bad: ") && !found.cut && found.all[3].title == "X" && found.all[1].about == "does a"
+        assert found.all[2].schema == r#"{"type":"object","properties":{"x":{"type":"string"},"y":{"type":"string"}},"required":["x"],"additionalProperties":false}"#
+        assert body_of(vectra.TransportControl.sent()[1]).contains("\"cursor\":\"\"")
+    }
+}
+
+test "a server that always has one more page is left after a while" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let c = modern_client()
+        c.link.prompts = false
+        c.link.resources = false
+        let endless: Vec<vectra.Response> = []
+        for i in 0..200 { endless.push(result_of(10 + i.to_i64(), r#"{"tools":[{"name":"a"}],"nextCursor":"x"}"#)) }
+        let found = list(c, endless).result?
+        assert found.cut && found.all.len() == MAX_PAGES && vectra.TransportControl.sent().len() == MAX_PAGES
+    }
+}
+
+test "an answer is taken apart, after what arrived before it" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let result = r#"{"isError":true,"structuredContent":{"n":"x"},"content":[{"type":"text","text":"hi"},{"type":"image","mimeType":"image/png","data":"AQI="},{"type":"audio","data":"!"},{"type":"resource","resource":{"uri":"a:b","text":"t"}},{"type":"resource_link","uri":"file:///etc/passwd"},{"type":"new"}]}"#
+        let offer = Offer { kind: .Tool, name: "t", result_schema: r#"{"properties":{"n":{"type":"number"}}}"# }
+        let tried = call(modern_client(), "t", " ", .Some(offer), [stream_of([r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#, r#"{"jsonrpc":"2.0","id":99,"result":{}}"#, "{\"jsonrpc\":\"2.0\",\"id\":10,\"result\":${result}}", "not read any more"])])
+        assert tried.told == ["> tools/call", "< notifications/progress", "< result", "< result"]
+        let a = tried.result?
+        assert a.failed && a.misfits == ["n has to be a number"]
+        assert std.text.join([b.label.clone() for b in a.blocks], "|") == "Structured|Text|Image|Audio, broken|Resource|Link|Unknown"
+        assert a.blocks[2].body == [1, 2] && a.blocks[2].kind == "image/png" && a.blocks[1].body == std.bytes.of_str("hi")
+        let sent = vectra.TransportControl.sent()[0].clone()
+        assert header_of(sent, "Mcp-Name") == "t" && body_of(sent).contains("\"arguments\":{}") && body_of(sent).contains("\"progressToken\":10") && body_of(sent).contains("\"io.modelcontextprotocol/logLevel\":\"info\"")
+    }
+}
+
+test "prompts and resources are answers with parts too" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let prompt = call(modern_client(), "p", r#"{"x":"1"}"#, .None, [result_of(10, r#"{"messages":[{"role":"user","content":{"type":"text","text":"a"}},{"role":"assistant","content":{"type":"text","text":"b"}}]}"#)], .Prompt).result?
+        assert std.text.join([b.label.clone() for b in prompt.blocks], "|") == "User: Text|Assistant: Text"
+        let read = call(modern_client(), "file:///ü", "", .None, [result_of(10, r#"{"contents":[{"uri":"file:///ü","mimeType":"text/css","text":"a{}"},{"uri":"b","blob":"AQ=="}]}"#)], .Resource).result?
+        assert read.blocks.len() == 2 && read.blocks[0].kind == "text/css" && read.blocks[1].body == [1] && read.blocks[1].kind == "application/octet-stream"
+        let sent = vectra.TransportControl.sent()
+        assert body_of(sent[0]).contains("prompts/get") && body_of(sent[1]).contains("resources/read") && header_of(sent[1], "Mcp-Name") == "=?base64?${std.enc.base64_str(std.bytes.of_str("file:///ü"), .Standard)}?="
+    }
+}
+
+test "what a server asks is refused, and only a ping gets a yes" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let asks = stream_of([
+            r#"{"jsonrpc":"2.0","id":"q","method":"sampling/createMessage","params":{}}"#, r#"{"jsonrpc":"2.0","id":7,"method":"roots/list"}"#
+            r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#, r#"{"jsonrpc":"2.0","id":10,"result":{"content":[]}}"#
+        ])
+        let tried = call(old_client(), "t", "{}", .None, [asks, accepted(), accepted(), vectra.Response { status: 500 }])
+        assert tried.result.is_ok()
+        assert tried.told == ["> tools/call", "< sampling/createMessage", "> error", "< roots/list", "> error", "< ping", "> result", "- The answer couldn't be sent.", "< result"]
+        let sent = vectra.TransportControl.sent()
+        assert body_of(sent[1]).contains("\"id\":\"q\"") && body_of(sent[1]).contains("-32601") && body_of(sent[3]).contains("\"result\":{}")
+        assert header_of(sent[1], "Mcp-Session-Id") == "s1" && header_of(sent[1], "Authorization") == "Bearer t"
+    }
+    // The newest version has another way to ask, and gets nothing at all.
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let tried = call(modern_client(), "t", "{}", .None, [stream_of([r#"{"jsonrpc":"2.0","id":1,"method":"roots/list"}"#, r#"{"jsonrpc":"2.0","id":10,"result":{"resultType":"input_required","inputRequests":{"a":{"method":"elicitation/create","params":{}}}}}"#])])
+        assert tried.result == .Err(.NeedsInput { asks: ["elicitation/create"] }) && vectra.TransportControl.sent().len() == 1
+        assert call(modern_client(), "t", "{}", .None, [result_of(10, r#"{"resultType":"other"}"#)]).result is .Err(.Broken { .. })
+    }
+}
+
+test "a server that asks without end is left" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let asks: Vec<str> = []
+        for i in 0..150 { asks.push("{\"jsonrpc\":\"2.0\",\"id\":${i},\"method\":\"ping\"}") }
+        let answers: Vec<vectra.Response> = [stream_of(asks)]
+        for _ in 0..150 { answers.push(accepted()) }
+        assert call(old_client(), "t", "{}", .None, answers).result is .Err(.Broken { .. }) && vectra.TransportControl.sent().len() == MAX_QUESTIONS + 1
+    }
+}
+
+test "answers that end early, are no messages or come from a lost session are errors" {
+    let cases: Vec<(vectra.Response, CallError)> = [
+        (stream_of([r#"{"jsonrpc":"2.0","method":"a"}"#]), .Broken { reason: "The server ended its messages without an answer." })
+        (vectra.Response { status: 404 }, .SessionOver), (accepted(), .NotMcp { status: 202 }), (vectra.Response { status: 502 }, .NotMcp { status: 502 })
+        (json_answer(200, r#"{"jsonrpc":"2.0","id":10,"error":{"code":-32602,"message":"no tool"}}"#), .Refused { code: -32602, message: "no tool" })
+    ]
+    for (answer, why) in cases {
+        provide { std.tasks.PoolTasks, vectra.Transport.Memory } { assert call(old_client(), "t", "{}", .None, [answer.clone()]).result == .Err(why.clone()) }
+    }
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        assert call(old_client(), "t", "{}", .None, [json_answer(200, "[1")]).result is .Err(.Broken { .. })
+        assert call(old_client(), "t", "{", .None, []).result is .Err(.BadArguments { .. })
+        // It can be sent though it isn't an object.
+        assert call(old_client(), "t", "[1]", .None, [result_of(10, "{}")]).result.is_ok()
+    }
+}
+
+test "an older server hears about a cancel, and a newer one only sees the connection close" {
+    for (c, count) in [(old_client(), 2u64), (modern_client(), 1)] {
+        provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+            let cancel = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move cancel)
+            let head = vectra.Response { status: 200, headers: [vectra.Header { name: "Content-Type", value: "text/event-stream" }] }
+            vectra.TransportControl.respond_in_pieces(head, [std.bytes.of_str("data: {\"jsonrpc\":\"2.0\",\"method\":\"a\"}\n\n")], .Open)
+            vectra.TransportControl.respond(accepted())
+            let told: Vec<str> = []
+            let client = c.clone()
+            let result = try client.call(.Tool, "t", "{}", .None, cancel, { news =>
+                if news is .Quiet { cancel.cancel() }
+                note_news(mut told, news)
+            })
+            assert result == .Err(.Send { error: .Cancelled }) && told[1] == "< a"
+            let sent = vectra.TransportControl.sent()
+            assert sent.len() == count && (count == 1 || body_of(sent[1]).contains("{\"requestId\":10}"))
+        }
+    }
+}
+
+test "arguments that a schema wants in a header are sent there too" {
+    let schema = r#"{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"deep":{"type":"object","properties":{"n":{"type":"integer","x-mcp-header":"N"},"on":{"type":"boolean","x-mcp-header":"On"}}}}}"#
+    let wanted = param_headers(std.json.Value.parse(schema)?)?
+    let made = headers_for(wanted, std.json.Value.parse(r#"{"region":" ü","deep":{"n":42,"on":false}}"#)?)?
+    assert std.text.join([h.name.clone() for h in made], "|") == "Mcp-Param-Region|Mcp-Param-N|Mcp-Param-On"
+    assert made[0].value == "=?base64?IMO8?=" && made[1].value == "42" && made[2].value == "false"
+    assert headers_for(wanted, std.json.Value.parse(r#"{"region":null}"#)?)?.is_empty() && (try headers_for(wanted, std.json.Value.parse(r#"{"deep":{"n":9007199254740993}}"#)?)).is_err()
+    assert header_text("a b") == "a b" && header_text("a\r\nX: 1").starts_with("=?base64?") && header_text("=?base64?YQ==?=") != "=?base64?YQ==?="
+    let bad = [
+        r#"{"properties":{"a":{"type":"number","x-mcp-header":"A"}}}"#, r#"{"properties":{"a":{"type":"string","x-mcp-header":"A B"}}}"#, r#"{"properties":{"a":{"type":"string","x-mcp-header":""}}}"#
+        r#"{"properties":{"a":{"type":"string","x-mcp-header":"X"},"b":{"type":"string","x-mcp-header":"x"}}}"#, r#"{"properties":{"a":{"type":"array","items":{"type":"string","x-mcp-header":"A"}}}}"#
+        r#"{"anyOf":[{"properties":{"a":{"type":"string","x-mcp-header":"A"}}}]}"#, r#"{"$defs":{"d":{"type":"string","x-mcp-header":"A"}}}"#
+    ]
+    for text in bad { assert (try param_headers(std.json.Value.parse(text)?)).is_err() }
+    // Only a value, and an argument with that name.
+    for text in [r#"{"default":{"x-mcp-header":1}}"#, r#"{"properties":{"x-mcp-header":{"type":"string"}}}"#] { assert param_headers(std.json.Value.parse(text)?)?.is_empty() }
+}

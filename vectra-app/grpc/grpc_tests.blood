@@ -14,7 +14,7 @@ fn settle_calls(mut d: Driver) needs { Sender, Caller, Keeper, vectra_app.viewer
         let _ = d.state.tabs.serve_calls()
         tell(mut d, .Look)
         let tab = d.state.tabs.current()
-        if !tab.call.is_alive() && !tab.request.body.grpc.is_busy() {
+        if !tab.call.is_alive() && !tab.request.body.grpc.is_busy() && !tab.request.body.mcp.is_busy() {
             d.scene.invalidate()
             let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
             return

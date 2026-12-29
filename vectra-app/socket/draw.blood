@@ -79,14 +79,14 @@ priv fn draw_composer(s: Session, look: Look, width: f32, height: f32, mut v: ui
 }
 
 /// Only the rows that can be on the screen are drawn. The area clips the rest.
-fn draw_log(l: SocketLog, look: Look, mut v: ui.View<Msg>, send: |move ui.InputEvent| -> Msg) {
+fn draw_log(l: SocketLog, look: Look, mut v: ui.View<Msg>, send: |move ui.InputEvent| -> Msg, label: str = "Messages, newest first. Use the arrow keys to pick one.") {
     let p = Palette.of(look.theme)
     let id = v.scope_id().child("rows")
     let shown = std.f32.ceil(v.height() / ROW_HEIGHT).to_u64()
     v.col("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(p.base.bg), focus_for: id }) }) { mut v =>
         for i in l.top..l.top + shown { if l.row(i) is .Some(e) { draw_entry(e, l.picked == .Some(e.n), look, mut v) } }
     }
-    v.describe_label("Messages, newest first. Use the arrow keys to pick one.")
+    v.describe_label(label)
     v.on_input { move event => if list_wants(event) { .Send(send(move event)) } else { .Pass } }
 }
 

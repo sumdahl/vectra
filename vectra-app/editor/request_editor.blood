@@ -7,11 +7,12 @@ const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPT
 pub enum Section { Params, Authorization, Headers, Body, Scripts, Settings }
 
 const SECTIONS: [Section; 6] = [.Params, .Authorization, .Headers, .Body, .Scripts, .Settings]
-const GRPC_SECTIONS: [Section; 4] = [.Body, .Headers, .Authorization, .Settings]
+/// Those of gRPC and MCP.
+const CALL_SECTIONS: [Section; 4] = [.Body, .Headers, .Authorization, .Settings]
 
-/// `Grpc` isn't a body: the whole request is a gRPC call. `File` is a body that is one file. `Kept` is one that can't be edited here yet. It is sent and saved as it was.
+/// `Grpc` and `Mcp` aren't bodies: the whole request is such a call. `File` is a body that is one file. `Kept` is one that can't be edited here yet. It is sent and saved as it was.
 @derive(Copy, Eq, Show)
-pub enum BodyKind { Empty, Form, UrlEncoded, Raw, File, GraphQl, Kept, Grpc }
+pub enum BodyKind { Empty, Form, UrlEncoded, Raw, File, GraphQl, Kept, Grpc, Mcp }
 
 const FORMATS: [vectra.RawFormat; 5] = [.Json, .Text, .JavaScript, .Xml, .Html]
 
@@ -55,8 +56,9 @@ pub struct BodyEditor {
     priv file_from: str = "",
     pub graphql: GraphQlEditor = GraphQlEditor {},
     pub grpc: GrpcEditor = GrpcEditor {},
-    /// The kind of body to go back to when the request stops being a gRPC call.
-    priv before_grpc: BodyKind = .Empty,
+    pub mcp: McpEditor = McpEditor {},
+    /// The kind of body to go back to when the request stops being a call.
+    priv before_call: BodyKind = .Empty,
 }
 
 /// `phase` is the script that is shown.
@@ -120,6 +122,7 @@ pub enum EditorMsg {
     BodyFile(ui.FieldChange),
     GraphQl(GraphQlMsg),
     Grpc(GrpcMsg),
+    Mcp(McpMsg),
     ShowScript(vectra.ScriptPhase),
     /// For the script that is shown.
     ScriptText(vectra_app.code_editor.Msg),
@@ -149,7 +152,7 @@ pub fn RequestEditor.open(saved: vectra.SavedRequest) -> RequestEditor {
     for row in saved.headers { add_row(mut e.headers, row) }
     open_auth(mut e.auth, saved.auth)
     open_body(mut e.body, saved.body)
-    if e.is_grpc() {
+    if e.is_call() {
         e.custom_method = false
         e.section = .Body
     }
@@ -247,6 +250,10 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
             b.kind = .GraphQl
             b.graphql = GraphQlEditor.open(query, variables)
         }
+        .Mcp { kind, name, arguments } => {
+            b.kind = .Mcp
+            b.mcp = McpEditor.open(kind, name, arguments)
+        }
         .Grpc { method, message, schema } => {
             b.kind = .Grpc
             b.grpc = GrpcEditor.open(method, message, schema)
@@ -270,7 +277,15 @@ fn RequestEditor.take_curl(mut e: RequestEditor, command: vectra.SavedRequest) {
 /// Whether this is a gRPC call instead of an HTTP request.
 pub fn RequestEditor.is_grpc(e: RequestEditor) -> bool { e.body.kind is .Grpc }
 
-fn RequestEditor.sections(e: RequestEditor) -> Vec<Section> { if e.is_grpc() { [s for s in GRPC_SECTIONS] } else { [s for s in SECTIONS] } }
+pub fn RequestEditor.is_mcp(e: RequestEditor) -> bool { e.body.kind is .Mcp }
+
+/// Whether it is a call of a kind that isn't plain HTTP.
+pub fn RequestEditor.is_call(e: RequestEditor) -> bool { e.is_grpc() || e.is_mcp() }
+
+/// What stands in the place of the method.
+fn RequestEditor.method_word(e: RequestEditor) -> str { if e.is_grpc() { GRPC } else if e.is_mcp() { MCP } else { e.method.value.clone() } }
+
+fn RequestEditor.sections(e: RequestEditor) -> Vec<Section> { if e.is_call() { [s for s in CALL_SECTIONS] } else { [s for s in SECTIONS] } }
 
 pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
     let saved = e.from.clone()
@@ -279,7 +294,7 @@ pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
     saved.path_variables = path_rows(e.path, e.from.path_variables)
     saved.headers = rows_of(e.headers)
     saved.auth = saved_auth(e.auth, e.from.auth)
-    if !(e.body.kind is .Kept) { saved.body = if e.is_grpc() { e.body.grpc.saved(e.from.body) } else { saved_body(e.body) } }
+    if !(e.body.kind is .Kept) { saved.body = if e.is_grpc() { e.body.grpc.saved(e.from.body) } else if e.is_mcp() { e.body.mcp.saved(e.from.body) } else { saved_body(e.body) } }
     saved.scripts = e.saved_scripts()
     saved.settings.timeout = e.timeout_ms()
     saved.settings.follow_redirects = kept_switch(e.follow_redirects, e.from.settings.follow_redirects)
@@ -358,7 +373,7 @@ priv fn saved_auth(a: AuthEditor, from: vectra.Auth) -> vectra.Auth {
 
 priv fn saved_body(b: BodyEditor) -> vectra.Body {
     match b.kind {
-        .Empty | .Kept | .Grpc => .Empty
+        .Empty | .Kept | .Grpc | .Mcp => .Empty
         .Raw => .Raw { format: b.format, text: b.text.text() }
         .GraphQl => .GraphQl { query: b.graphql.query.text(), variables: b.graphql.variables.text() }
         .UrlEncoded => .UrlEncoded { fields: rows_of(b.fields) }
@@ -391,7 +406,7 @@ fn shorten_path(mut path: ui.TextField, workspace: str, home: str) {
 /// The height that the open section needs, in points, or 0 when any will do.
 fn RequestEditor.least_height(e: RequestEditor) -> f32 {
     if !(e.section is .Body) { return 0.0 }
-    match e.body.kind { .GraphQl => GRAPHQL_HEIGHT, .Grpc => GRPC_HEIGHT, _ => 0.0 }
+    match e.body.kind { .GraphQl => GRAPHQL_HEIGHT, .Grpc | .Mcp => GRPC_HEIGHT, _ => 0.0 }
 }
 
 pub fn RequestEditor.name(e: RequestEditor) -> str { e.from.name.clone() }
@@ -414,13 +429,13 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         }
         .PickMethod { index } => {
             e.methods_open = false
-            if index > METHODS.len() { return e.become_grpc() }
-            let was_grpc = e.is_grpc()
-            if was_grpc { e.body.kind = e.body.before_grpc }
+            if index > METHODS.len() { return e.become_call(if index == METHODS.len() + 1 { .Grpc } else { .Mcp }) }
+            let was_call = e.is_call()
+            if was_call { e.body.kind = e.body.before_call }
             e.custom_method = index == METHODS.len()
             let before = e.method.value.clone()
             e.method.set(if e.custom_method { "" } else { METHODS[index] })
-            was_grpc || e.method.value != before
+            was_call || e.method.value != before
         }
         .Method(change) => edit_field(mut e.method, change)
         .Url(change) => {
@@ -500,6 +515,7 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         .BodyFile(change) => edit_field(mut e.body.file, change)
         .GraphQl(m) => e.body.graphql.apply(move m)
         .Grpc(m) => e.body.grpc.apply(move m)
+        .Mcp(m) => e.body.mcp.apply(move m)
         .ShowScript(phase) => {
             e.scripts.phase = phase
             false
@@ -524,13 +540,14 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
     }
 }
 
-/// Turns an HTTP request into a gRPC call. Its body and params come back when the user picks another method.
-priv fn RequestEditor.become_grpc(mut e: RequestEditor) -> bool {
-    if e.is_grpc() { return false }
-    e.body.before_grpc = e.body.kind
-    e.body.kind = .Grpc
+/// Turns the request into a call of `kind`, which is `Grpc` or `Mcp`. The body and params of an HTTP request come back when the user picks
+/// another method.
+priv fn RequestEditor.become_call(mut e: RequestEditor, kind: BodyKind) -> bool {
+    if e.body.kind == kind { return false }
+    if !e.is_call() { e.body.before_call = e.body.kind }
+    e.body.kind = kind
     e.custom_method = false
-    e.method.set(GRPC)
+    e.method.set(e.method_word())
     e.section = .Body
     true
 }

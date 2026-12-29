@@ -26,6 +26,8 @@ pub enum Msg {
     /// Allows the files that the active tab asks about, and sends it.
     AllowFiles,
     AllowSecrets,
+    /// Sends the arguments that an MCP tool may not take.
+    SendAnyway,
     Cancel,
     /// Something in the sidebar, the environment menu or a dialog.
     Library(LibraryMsg),
@@ -264,6 +266,7 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
         if tab.exchange.response().is_none() { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
         match tab.exchange {
             .Idle => if tab.request.is_grpc() { note(s.look, mut v, "Call a method to see its answer", "Type the server, fetch its methods and pick one. Then press Send.") }
+                else if tab.request.is_mcp() { note(s.look, mut v, "Send to see the answer", "Type the server's address and press Connect. Then pick something from the list, and press Send.") }
                 else { note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.") }
             .Sending { id, started, previous, .. } => {
                 let elapsed = std.time.Duration { ns: (s.now.saturating_sub(started)).to_i64() }
@@ -390,6 +393,11 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
                 fetch_methods(mut s)
                 look_again(mut s, mut cmds)
             }
+            .Mcp(.Connect) => connect_mcp(mut s, mut cmds)
+            .Mcp(m) => {
+                s.tabs.edit(.Mcp(move m))
+                look_again(mut s, mut cmds)
+            }
             .Grpc(m) => {
                 s.tabs.edit(.Grpc(move m))
                 look_again(mut s, mut cmds)
@@ -418,6 +426,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
                 look_again(mut s, mut cmds)
             } else { send(mut s, mut cmds) }
         }
+        .SendAnyway => if s.shows_tabs() && s.tabs.current().call.link is .Unfit { .. } {
+            s.tabs.list[s.tabs.active].call.sure = true
+            send(mut s, mut cmds)
+        }
         .AllowSecrets => if s.shows_tabs() {
             allow_secrets(mut s)
             if !s.tabs.current().socket.asked.is_empty() { on_socket(mut s, .Say) } else if s.tabs.current().call.is_asking() {
@@ -426,6 +438,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
                 apply_call(mut s.tabs.list[s.tabs.active], .Say, variables, allowed)
                 look_again(mut s, mut cmds)
             } else if s.tabs.current().call.link is .AskingSecrets { fetching: true, .. } {
+                if s.tabs.current().request.is_mcp() {
+                    connect_mcp(mut s, mut cmds)
+                    return
+                }
                 s.tabs.list[s.tabs.active].call.link = if s.tabs.current().call.answer.is_some() { .Answered } else { .Never }
                 fetch_methods(mut s)
                 look_again(mut s, mut cmds)
@@ -516,6 +532,13 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
     }
 }
 
+priv fn connect_mcp(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    s.learn_secrets()
+    let (variables, inherited) = s.library.context(s.tabs.current().node)
+    s.tabs.connect_mcp(variables, inherited, s.library.mask(), s.allowed_of(s.tabs.current()), std.sys.Clock.now())
+    look_again(mut s, mut cmds)
+}
+
 priv fn fetch_methods(mut s: State) {
     let (variables, inherited) = s.library.context(s.tabs.current().node)
     s.tabs.fetch_methods(variables, inherited, s.files_of(s.tabs.current()), s.library.mask(), s.allowed_of(s.tabs.current()))
@@ -539,7 +562,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.s
         }
     }
     s.learn_secrets()
-    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_grpc() { .Some(s.library.mask()) } else { .None }, s.allowed_of(s.tabs.current()))
+    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_call() { .Some(s.library.mask()) } else { .None }, s.allowed_of(s.tabs.current()))
     if !already && (s.tabs.current().call.is_alive() || s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
         s.remember_sent()
     }

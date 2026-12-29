@@ -30,6 +30,7 @@ pub struct CodeError { pub message: str }
 /// Writes `prepared` as code. Values are written in full: to share it, first fill the request with `secrets: .KeepName`.
 pub fn PreparedRequest.to_code(prepared: PreparedRequest, language: CodeLanguage) -> RequestCode fails { CodeError } {
     if prepared.problems.any({ p => p is .GrpcRequest }) { fail CodeError { message: "a gRPC call can't be written as code yet" } }
+    if prepared.problems.any({ p => p is .McpRequest }) { fail CodeError { message: "an MCP request can't be written as code yet" } }
     let r = prepared.request.clone()
     let notes = ["${p}" for p in prepared.problems]
     if r.method == "HEAD" && !(r.body.is_empty() && r.files.is_empty()) {

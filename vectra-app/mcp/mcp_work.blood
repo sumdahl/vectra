@@ -1,0 +1,145 @@
+/// What the workers of `Caller` do for MCP: they talk with the server, and look at schemas, which can be large.
+namespace vectra_app
+
+/// How many ids one piece of work has for its requests, so that no id comes twice in a session.
+priv const IDS_PER_WORK: u64 = 10_000
+
+/// A server, with every variable filled in.
+pub struct McpTarget {
+    /// Its address, the headers, the login and the settings. The body is empty.
+    pub request: vectra.Request,
+    /// The URL as the user wrote it. The one in `request` can hold a secret value.
+    pub written: str,
+    pub mask: vectra.SecretMask,
+}
+
+/// What is the same for every call to one server. With another login or header, it can be somebody else for the server.
+fn McpTarget.key(t: McpTarget) -> vectra.Request { vectra.Request { secrets: [], allowed: [], ..t.request.clone() } }
+
+/// Something to call. `offer` is what is known about it.
+pub struct McpCall { pub kind: vectra.McpKind, pub name: str, pub arguments: str, pub offer: Option<vectra.mcp.Offer> = .None }
+
+pub enum McpWork {
+    /// Connects, and asks for everything that the server offers.
+    List { target: McpTarget },
+    /// Makes an example of arguments.
+    Example { schema: str },
+    /// Without `link`, it connects first. With `sure`, it sends arguments that don't fit too.
+    Call { target: McpTarget, link: Option<vectra.mcp.Link>, call: McpCall, sure: bool },
+    /// Ends a session.
+    Leave { target: McpTarget, link: vectra.mcp.Link },
+}
+
+/// What only MCP work tells. All but `Linked` end it.
+pub enum McpNews {
+    Linked { link: vectra.mcp.Link },
+    Listed { link: vectra.mcp.Link, offers: vectra.mcp.Offers, time: std.time.Duration },
+    /// The arguments don't fit, and nothing was sent.
+    Unfit { reasons: Vec<str> },
+    Answered { answer: vectra.mcp.Answer, time: std.time.Duration },
+    Left,
+}
+
+/// Does the work `n`. The messages go to `news` while it runs.
+fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> CallNews needs { vectra.Transport, std.sys.Clock } fails { Problem } {
+    let first_id = (n * IDS_PER_WORK).to_i64()
+    let since = std.sys.Clock.now()
+    match work {
+        .Example { schema } => {
+            let text = if (try std.json.Value.parse(schema)).ok() is .Some(s) { vectra.schema_example(s) } else { "{}" };
+            .Example { text }
+        }
+        .Leave { target, link } => {
+            vectra.mcp.Client.resume(target.request, link, first_id).leave(cancel)
+            .Mcp(.Left)
+        }
+        .List { target } => {
+            let teller = Teller { n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, mask: target.mask.clone() }
+            let client = vectra.mcp.Client.connect(target.request, first_id, cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_problem(e, target) }
+            let offers = client.list(cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_problem(e, target) };
+            .Mcp(.Listed { link: client.link.clone(), offers, time: elapsed(since) })
+        }
+        .Call { target, link, call, sure } => {
+            vectra.mcp.check_headers(target.request) catch { e => fail mcp_problem(e, target) }
+            let teller = Teller { n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, mask: target.mask.clone() }
+            let known = link.clone()
+            // An old session can be over, and the second try has a new one. The server did nothing for the first.
+            for attempt in 0..2 {
+                let start = first_id + attempt.to_i64() * (IDS_PER_WORK / 2).to_i64()
+                let client = if known is .Some(l) { vectra.mcp.Client.resume(target.request, l, start) } else {
+                    let new = vectra.mcp.Client.connect(target.request, start, cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_problem(e, target) }
+                    let _ = news.send((CallId { n }, .Mcp(.Linked { link: new.link.clone() })))
+                    new
+                }
+                match try call_or_check(mut client, call, sure, target.mask, cancel, { heard => teller.tell(heard, news, backlog) }) {
+                    .Ok(.Unfit { reasons }) => return .Mcp(.Unfit { reasons: reasons.clone() })
+                    .Ok(.Answer { answer }) => return .Mcp(.Answered { answer: answer.clone(), time: elapsed(since) })
+                    .Err(.SessionOver) if known.is_some() => known = .None
+                    .Err(e) => fail mcp_problem(e, target)
+                }
+            }
+            fail mcp_problem(.SessionOver, target)
+        }
+    }
+}
+
+priv enum Called { Unfit { reasons: Vec<str> }, Answer { answer: vectra.mcp.Answer } }
+
+/// Calls, or says why the arguments don't fit.
+priv fn call_or_check(mut client: vectra.mcp.Client, call: McpCall, sure: bool, mask: vectra.SecretMask, cancel: std.tasks.CancelSource, tell: |vectra.mcp.News| -> vectra.Watching) -> Called needs { vectra.Transport } fails { vectra.mcp.CallError } {
+    let offer = if call.offer.is_some() { call.offer.clone() } else { client.find(call.kind, call.name, cancel, tell)? }
+    if !sure && call.kind != .Resource {
+        let reasons: Vec<str> = match offer {
+            .None => ["The server has no ${kind_word(call.kind)} ${one_line(mask.hide(call.name))}"]
+            .Some(o) => misfits(o.schema, call.arguments, mask)?
+        }
+        if !reasons.is_empty() { return .Unfit { reasons } }
+    }
+    .Answer { answer: client.call(call.kind, call.name, call.arguments, offer, cancel, tell)? }
+}
+
+priv fn misfits(schema: str, arguments: str, mask: vectra.SecretMask) -> Vec<str> fails { vectra.mcp.CallError } {
+    let given = if std.text.trim(arguments).is_empty() { "{}" } else { arguments.clone() }
+    let value = std.json.Value.parse(given) catch { _ => fail .BadArguments { reason: "The arguments aren't JSON" } }
+    let .Some(s) = (try std.json.Value.parse(schema)).ok() else { return [] }
+    // The names of arguments come from the user, and can have a secret in them.
+    [one_line(mask.hide(m)) for m in vectra.schema_misfits(s, value)]
+}
+
+fn kind_word(kind: vectra.McpKind) -> str { match kind { .Tool => "tool", .Prompt => "prompt", .Resource => "resource" } }
+
+priv fn elapsed(since: u64) -> std.time.Duration needs { std.sys.Clock } { std.time.Duration { ns: std.sys.Clock.now().saturating_sub(since).to_i64() } }
+
+/// Tells the window each message when it moves.
+priv struct Teller { n: u64, zone: i64, mask: vectra.SecretMask }
+
+priv fn Teller.tell(t: Teller, heard: vectra.mcp.News, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> vectra.Watching needs { std.sys.Clock } {
+    let entry = match heard {
+        .Quiet => return if has_room(backlog) { .More } else { .Wait }
+        .Note { text } => LogEntry { n: 0, kind: .Note, at: time_of_day(t.zone), size: 0, message: .Text { text: text.clone() } }
+        .Moved { sent, text, what, id } => LogEntry {
+            // The log shows what was sent with the names of secrets, not their values.
+            n: 0, kind: if sent { .Sent } else { .Received }, at: time_of_day(t.zone), size: text.len(), message: .Text { text: if sent { t.mask.hide(text) } else { text.clone() } }
+            event: .Some(EventName { kind: what.clone(), id: id.clone() })
+        }
+    }
+    let size = entry.message.len()
+    let _ = news.send((CallId { n: t.n }, .Moved { entries: [entry] }))
+    if add_to_backlog(backlog, size) { .More } else { .Wait }
+}
+
+/// What to tell the user about `error`.
+priv fn mcp_problem(error: vectra.mcp.CallError, target: McpTarget) -> Problem {
+    match error {
+        .Send { error: why } => problem_of(why, target.written)
+        .NotMcp { status: 401 | 403 } => Problem { title: "The server wants a login", help: "Check the Authorization tab.", detail: "It answered with HTTP status ${if error is .NotMcp { status } { status } else { 0 }}." }
+        .NotMcp { status } => Problem { title: "This doesn't answer like an MCP server", help: "It answered with HTTP status ${status}. Check the address and its path, which is often /mcp." }
+        .Refused { code, message } => Problem { title: "The server refused the request", help: one_line(message), detail: "Code ${code}" }
+        .Broken { reason } => Problem { title: "The answer can't be read", help: one_line(reason) }
+        .Versions { theirs } => Problem { title: "The server speaks other versions of MCP", help: "Vectra speaks 2026-07-28, 2025-11-25 and 2025-06-18.", detail: if theirs.is_empty() { "" } else { one_line("The server speaks ${std.text.join(theirs, ", ")}") } }
+        .NeedsInput { asks } => Problem { title: "The server asks for something first", help: "Vectra can't answer that, so the call ends here. The question is in the messages.", detail: one_line(std.text.join(asks, ", ")) }
+        .Reserved { name } => Problem { title: "MCP sets ${one_line(name)} itself", help: "Remove it in the Headers tab." }
+        .SessionOver => Problem { title: "The server ends every session at once", help: "It opened a new one, and didn't know it any more." }
+        .BadArguments { reason } => Problem { title: "The arguments can't be sent", help: one_line(target.mask.hide(reason)) }
+    }
+}

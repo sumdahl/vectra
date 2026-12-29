@@ -43,7 +43,13 @@ pub enum Body {
     /// Not a body, but a call: `url` is the server, `headers` is the metadata, and `prepare_call` makes it ready. `method` is like
     /// `shop.v1.Orders/Get`, and `message` is JSON. An older Vectra refuses the whole file.
     Grpc { method: str, message: str, schema: GrpcSchema },
+    /// Not a body either: something that the MCP server at `url` offers. `prepare_call` makes it ready. `name` is the address of a
+    /// `Resource`, and `arguments` is JSON, or empty. An older Vectra refuses the whole file.
+    Mcp { kind: McpKind, name: str, arguments: str },
 }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum McpKind { Tool, Prompt, Resource }
 
 /// Where the types of a gRPC request come from. An empty `root` is the folder of `file`, and imports start there.
 @derive(std.Eq)
