@@ -1,22 +1,168 @@
 /// The application window: its state, messages and layout.
 namespace vectra_app
 
-@derive(Copy, Eq) enum Msg { Quit }
+/// How often the window looks for a result while a send is running.
+priv const LOOK_EVERY: std.time.Duration = std.time.millis(4)
 
-@derive(Copy) struct State { look: Look = Look {} }
+pub enum Msg { Url(ui.FieldChange), Send, Cancel, Look, Quit }
+
+pub struct State {
+    pub look: Look = Look {},
+    pub url: ui.TextField = ui.TextField {},
+    pub exchange: Exchange = .Idle,
+    /// The time now, updated while a send is running.
+    pub now: u64 = 0,
+}
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
-    let root = v.style(ui.Style { bg: .Some(p.base.bg), pad: ui.Insets.all(SPACING_6) })
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        ui.kit.empty_state(mut v, "welcome", "", "Vectra ${vectra.VERSION}", "You can't send requests yet.", "", s.look.theme, .None)
+    v.key(.Enter, ui.Mods { cmd: true }, .Send)
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
+        request_line(s, mut v)
+        ui.kit.divider_h(mut v, "line", s.look.theme)
+        response_area(s, mut v)
     }
 }
 
-fn on(mut _s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
+priv fn request_line(s: State, mut v: ui.View<Msg>) {
+    let p = Palette.of(s.look.theme)
+    v.row("request", ui.Box { gap: SPACING_2, align: .Center, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Send)
+        v.text("method", "GET", v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+        v.row("url_box", ui.Box {}) { mut v => ui.kit.field(mut v, "url", "Enter a URL", s.url, s.look.theme, |move change| .Url(move change)) }
+        // Send and Cancel share one place and width, so the button doesn't move under the pointer.
+        v.row("action", ui.Box { w: .Fixed(88.0) }) { mut v =>
+            if s.exchange is .Sending { .. } {
+                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, s.look.theme, .Cancel)
+            } else {
+                let empty = s.url.value.is_empty()
+                ui.kit.button(mut v, "send", "Send", ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: empty }, s.look.theme, .Send)
+            }
+        }
+    }
+}
+
+priv fn response_area(s: State, mut v: ui.View<Msg>) {
+    v.col("response", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        match s.exchange {
+            .Idle => note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.")
+            .Sending { started, previous, .. } => {
+                let elapsed = std.time.Duration { ns: (s.now.saturating_sub(started)).to_i64() }
+                note(s.look, mut v, "Sending... ${time_text(elapsed)}", "")
+                if previous is .Some(response) {
+                    v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v =>
+                        note(s.look, mut v, "Previous response", "")
+                        show_response(s.look, response, mut v)
+                    }
+                }
+            }
+            .Done { response } => show_response(s.look, response, mut v)
+            .Failed { problem } => ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), s.look.theme)
+            .Cancelled { after } => note(s.look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
+        }
+    }
+}
+
+priv fn problem_text(problem: Problem) -> str {
+    if problem.detail.is_empty() { return problem.help.clone() }
+    if problem.help.is_empty() { return problem.detail.clone() }
+    "${problem.help}\n${problem.detail}"
+}
+
+priv fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
+    let p = Palette.of(look.theme)
+    v.col("note", ui.Box { gap: SPACING_1 }) { mut v =>
+        v.text("title", title, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+        if !detail.is_empty() {
+            v.text("detail", detail, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+        }
+    }
+}
+
+priv fn show_response(look: Look, response: Completed, mut v: ui.View<Msg>) {
+    let p = Palette.of(look.theme)
+    v.row("summary", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
+        ui.kit.badge(mut v, "status", status_text(response), tone_of(response.status), look.theme)
+        let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+        v.text("time", time_text(response.time), quiet)
+        v.text("size", size_text(response.size), quiet)
+    }
+    if response.size == 0 {
+        note(look, mut v, "The response has no body", "")
+        return
+    }
+    if response.cut { note(look, mut v, "Showing the first ${size_text(SHOWN)} of ${size_text(response.size)}", "") }
+    v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+        let code = v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) })
+        v.text_box("text", response.text, .Fill, .Hug, code)
+    }
+}
+
+priv fn status_text(response: Completed) -> str {
+    if response.reason.is_empty() { "${response.status}" } else { "${response.status} ${response.reason}" }
+}
+
+priv fn tone_of(status: u16) -> ui.kit.BadgeTone {
+    match status / 100 {
+        2 => .Ok
+        3 => .Link
+        4 => .Warn
+        5 => .Danger
+        _ => .Neutral
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
+    match move msg {
+        .Url(change) => { let _ = s.url.apply_change(change) }
+        .Send => send(mut s, mut cmds)
+        .Cancel => cancel(mut s)
+        .Look => look(mut s, mut cmds)
         .Quit => cmds.quit()
     }
-    move cmds
+}
+
+priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
+    let url = std.text.trim(s.url.value)
+    if url.is_empty() || s.exchange is .Sending { .. } { return }
+    let .Some(id) = Sender.start(vectra.Request { url }) else {
+        s.exchange = .Failed { problem: Problem {
+            title: "Too many requests are waiting", help: "Cancel one, or wait for it to finish.",
+        } }
+        return
+    }
+    let before = std.mem.replace(mut s.exchange, .Idle)
+    let previous = match move before {
+        .Done { response } => Option<Completed>.Some(move response)
+        _ => Option<Completed>.None
+    }
+    s.now = std.sys.Clock.now()
+    s.exchange = .Sending { id, started: s.now, previous: move previous }
+    cmds.after(LOOK_EVERY, .Look)
+}
+
+/// Shows the cancelled state at once. The worker's own result arrives later and is dropped, because its id isn't current.
+priv fn cancel(mut s: State) needs { Sender, std.sys.Clock } {
+    if s.exchange is .Sending { id, started, .. } {
+        Sender.cancel(id)
+        let after = std.time.Duration { ns: std.sys.Clock.now().saturating_sub(started).to_i64() }
+        s.exchange = .Cancelled { after }
+    }
+}
+
+priv fn look(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
+    while move Sender.next_finished() is .Some(done) {
+        let current = if s.exchange is .Sending { id, .. } { id == done.id } else { false }
+        if current {
+            s.exchange = match done.result {
+                .Ok(response) => .Done { response: completed(response) }
+                .Err(error) => .Failed { problem: problem_of(error) }
+            }
+        }
+    }
+    if s.exchange is .Sending { .. } {
+        s.now = std.sys.Clock.now()
+        cmds.after(LOOK_EVERY, .Look)
+    }
 }

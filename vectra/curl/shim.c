@@ -1,0 +1,179 @@
+/* A thin layer over libcurl. Decisions belong in Blood, not here. */
+#include "shim.h"
+
+#include <curl/curl.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    char *data;
+    size_t len, cap;
+} buffer;
+
+struct vectra_curl {
+    CURLM *multi;
+    CURL *easy;
+    struct curl_slist *headers;
+    buffer head, body;
+    uint64_t max_body;
+    int too_large;
+    char error[CURL_ERROR_SIZE];
+};
+
+static int append(buffer *b, const char *data, size_t len) {
+    if (len > b->cap - b->len) {
+        size_t cap = b->cap ? b->cap : 16384;
+        while (cap - b->len < len) {
+            if (cap > SIZE_MAX / 2) return 0;
+            cap *= 2;
+        }
+        char *grown = realloc(b->data, cap);
+        if (!grown) return 0;
+        b->data = grown;
+        b->cap = cap;
+    }
+    if (len) memcpy(b->data + b->len, data, len);
+    b->len += len;
+    return 1;
+}
+
+static size_t on_header(char *data, size_t size, size_t count, void *user) {
+    vectra_curl *x = user;
+    return append(&x->head, data, size * count) ? size * count : 0;
+}
+
+static size_t on_body(char *data, size_t size, size_t count, void *user) {
+    vectra_curl *x = user;
+    size_t len = size * count;
+    if (len > x->max_body - x->body.len) {
+        x->too_large = 1;
+        return CURL_WRITEFUNC_ERROR;
+    }
+    return append(&x->body, data, len) ? len : CURL_WRITEFUNC_ERROR;
+}
+
+static char *text(const uint8_t *data, size_t len) {
+    char *copy = malloc(len + 1);
+    if (!copy) return NULL;
+    if (len) memcpy(copy, data, len);
+    copy[len] = 0;
+    return copy;
+}
+
+static CURLcode set_text(CURL *easy, CURLoption option, const uint8_t *data, size_t len) {
+    char *copy = text(data, len);
+    if (!copy) return CURLE_OUT_OF_MEMORY;
+    CURLcode code = curl_easy_setopt(easy, option, copy);
+    free(copy);
+    return code;
+}
+
+int32_t vectra_curl_init(void) { return (int32_t)curl_global_init(CURL_GLOBAL_DEFAULT); }
+void vectra_curl_cleanup(void) { curl_global_cleanup(); }
+
+vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len,
+                              const uint8_t *body, size_t body_len, const uint8_t *ca, size_t ca_len,
+                              int64_t timeout_ms, uint64_t max_body) {
+    vectra_curl *x = calloc(1, sizeof *x);
+    if (!x) return NULL;
+    x->max_body = max_body;
+    x->multi = curl_multi_init();
+    x->easy = curl_easy_init();
+    CURL *e = x->easy;
+    int ok = x->multi && e;
+#define SET(option, value) ok = ok && curl_easy_setopt(e, option, value) == CURLE_OK
+    SET(CURLOPT_ERRORBUFFER, x->error);
+    ok = ok && set_text(e, CURLOPT_URL, url, url_len) == CURLE_OK;
+    SET(CURLOPT_PROTOCOLS_STR, "http,https");
+    SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+    SET(CURLOPT_FOLLOWLOCATION, 0L);
+    SET(CURLOPT_NOSIGNAL, 1L);
+    SET(CURLOPT_TIMEOUT_MS, (long)timeout_ms);
+    SET(CURLOPT_CONNECTTIMEOUT_MS, (long)timeout_ms);
+    SET(CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+    SET(CURLOPT_ACCEPT_ENCODING, "");
+    SET(CURLOPT_HEADERFUNCTION, on_header);
+    SET(CURLOPT_HEADERDATA, x);
+    SET(CURLOPT_WRITEFUNCTION, on_body);
+    SET(CURLOPT_WRITEDATA, x);
+    if (body_len) {
+        SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)body_len);
+        SET(CURLOPT_COPYPOSTFIELDS, (const char *)body);
+    }
+    if (method_len == 4 && !memcmp(method, "HEAD", 4)) SET(CURLOPT_NOBODY, 1L);
+    ok = ok && set_text(e, CURLOPT_CUSTOMREQUEST, method, method_len) == CURLE_OK;
+    if (ca_len) {
+        struct curl_blob blob = {(void *)(uintptr_t)ca, ca_len, CURL_BLOB_COPY};
+        SET(CURLOPT_CAINFO_BLOB, &blob);
+    }
+#undef SET
+    if (ok) return x;
+    vectra_curl_close(x);
+    return NULL;
+}
+
+void vectra_curl_close(vectra_curl *x) {
+    if (x->multi && x->easy) curl_multi_remove_handle(x->multi, x->easy);
+    curl_easy_cleanup(x->easy);
+    curl_multi_cleanup(x->multi);
+    curl_slist_free_all(x->headers);
+    free(x->head.data);
+    free(x->body.data);
+    free(x);
+}
+
+int32_t vectra_curl_add_header(vectra_curl *x, const uint8_t *line, size_t len) {
+    char *copy = text(line, len);
+    struct curl_slist *headers = copy ? curl_slist_append(x->headers, copy) : NULL;
+    free(copy);
+    if (!headers) return CURLE_OUT_OF_MEMORY;
+    x->headers = headers;
+    return CURLE_OK;
+}
+
+int32_t vectra_curl_start(vectra_curl *x) {
+    CURLcode code = curl_easy_setopt(x->easy, CURLOPT_HTTPHEADER, x->headers);
+    if (code != CURLE_OK) return (int32_t)code;
+    return curl_multi_add_handle(x->multi, x->easy) == CURLM_OK ? CURLE_OK : CURLE_FAILED_INIT;
+}
+
+int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
+    int running = 0, left = 0;
+    if (curl_multi_perform(x->multi, &running) != CURLM_OK) return CURLE_FAILED_INIT;
+    if (running) return curl_multi_poll(x->multi, NULL, 0, wait_ms, NULL) == CURLM_OK ? -1 : CURLE_FAILED_INIT;
+    CURLMsg *message = curl_multi_info_read(x->multi, &left);
+    return message && message->msg == CURLMSG_DONE ? (int32_t)message->data.result : CURLE_FAILED_INIT;
+}
+
+void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len) {
+    static const CURLINFO times[] = {CURLINFO_NAMELOOKUP_TIME_T, CURLINFO_CONNECT_TIME_T, CURLINFO_APPCONNECT_TIME_T,
+                                     CURLINFO_STARTTRANSFER_TIME_T, CURLINFO_TOTAL_TIME_T};
+    if (out_len < VECTRA_RESULT_COUNT) return;
+    long number = 0;
+    curl_easy_getinfo(x->easy, CURLINFO_RESPONSE_CODE, &number);
+    out[VECTRA_STATUS] = number;
+    number = 0;
+    curl_easy_getinfo(x->easy, CURLINFO_HTTP_VERSION, &number);
+    out[VECTRA_VERSION] = number;
+    for (size_t i = 0; i < sizeof times / sizeof *times; i++) {
+        curl_off_t time = 0;
+        curl_easy_getinfo(x->easy, times[i], &time);
+        out[VECTRA_DNS + i] = time;
+    }
+    out[VECTRA_TOO_LARGE] = x->too_large;
+}
+
+static buffer part_of(vectra_curl *x, int32_t part) {
+    if (part == 0) return x->head;
+    if (part == 1) return x->body;
+    size_t len = strlen(x->error);
+    return (buffer){x->error, len, len};
+}
+
+uint64_t vectra_curl_len(vectra_curl *x, int32_t part) { return part_of(x, part).len; }
+
+void vectra_curl_copy(vectra_curl *x, int32_t part, uint8_t *out, size_t out_len) {
+    buffer b = part_of(x, part);
+    size_t len = b.len < out_len ? b.len : out_len;
+    if (len) memcpy(out, b.data, len);
+}

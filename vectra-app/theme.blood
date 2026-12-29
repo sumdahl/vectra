@@ -74,6 +74,12 @@ const CODE_LINE: f32 = 20.0
 /// Body text.
 fn body_font() -> ui.Font { ui.Font { line_height: 20.0, trim_line_height: false, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }
 
+/// Body text that names something.
+fn strong_font() -> ui.Font { ui.Font { face: ui.FACE_MEDIUM, ..body_font() } }
+
+/// Times, sizes and other details.
+fn small_font() -> ui.Font { ui.Font { face: ui.FACE_REGULAR, ..label_font() } }
+
 fn label_font() -> ui.Font { ui.Font { line_height: 16.0, trim_line_height: false, ..ui.Font.sized(12.0, ui.FACE_MEDIUM) } }
 
 /// Code, in `face`: Vectra's own code font, or the system's mono font when that didn't load.

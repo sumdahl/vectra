@@ -20,6 +20,7 @@ The colours of both themes, the code font, and the first native controls: button
 - The font file opens in the real renderer on Linux, and `i` and `W` are equally wide. A file that isn't a font, or is missing,
   gives the system's mono font.
 - `scripts/check.sh` fails when a file other than `theme.blood` holds a colour, or when the font isn't the official one.
+- `scripts/screens.sh` draws every control and the main window's states in both themes. The pictures were looked at.
 - Not checked: the steps above by hand, macOS, Windows, and a screen reader.
 
 ## Known problems

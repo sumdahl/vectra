@@ -1,0 +1,20 @@
+/// The C functions in `shim.c`. Only `Transport.Curl` calls them.
+namespace vectra.curl
+
+/// One exchange in C. `Exchange` owns it and closes it once.
+@derive(Copy)
+@repr(transparent)
+priv struct Handle { priv raw: u64 }
+
+pub shareable extern service Sys {
+    priv fn init() -> i32 = "vectra_curl_init"
+    priv fn cleanup() = "vectra_curl_cleanup"
+    priv fn open(method: [u8], url: [u8], body: [u8], ca: [u8], timeout_ms: i64, max_body: u64) -> Option<Handle> = "vectra_curl_open"
+    priv fn close(x: Handle) = "vectra_curl_close"
+    priv fn add_header(x: Handle, line: [u8]) -> i32 = "vectra_curl_add_header"
+    priv fn start(x: Handle) -> i32 = "vectra_curl_start"
+    priv fn step(x: Handle, wait_ms: i32) -> i32 = "vectra_curl_step"
+    priv fn result(x: Handle, mut out: [i64]) = "vectra_curl_result"
+    priv fn len(x: Handle, part: i32) -> u64 = "vectra_curl_len"
+    priv fn copy(x: Handle, part: i32, mut out: [u8]) = "vectra_curl_copy"
+}
