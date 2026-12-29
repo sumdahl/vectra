@@ -1,0 +1,30 @@
+# Features
+
+One page per feature, so that it can be tested by hand and fixed later.
+
+| Feature | Issue | Tested by hand |
+|---|---|---|
+| [Window](window.md) | #2 | Not yet |
+| [Test server](../../testserver/README.md) | #10 | Not yet |
+
+## Template
+
+```md
+# Feature name
+
+What it does, in one or two sentences. Issue: #N.
+
+## Try it
+Numbered steps, each with what you should see.
+
+## Checked
+What was tested, how, and on which platform. Say what was not tested.
+
+## Known problems
+What is missing or wrong, and what was cut on purpose.
+
+## Where it lives
+The files to open first when fixing a bug.
+```
+
+Report a bug as a GitHub issue with the step number, what you saw, and the platform.

@@ -1,0 +1,19 @@
+/// The desktop program: opens the window and picks the real layers.
+namespace vectra_app
+
+const WIDTH: f32 = 1280.0
+const HEIGHT: f32 = 800.0
+
+/// `ui.run` returns this when it can't open a window.
+const NO_WINDOW: u8 = 2
+
+const NO_WINDOW_HELP: str = "Vectra couldn't open a window.
+Linux: install wgpu-native v29 and a Vulkan driver, then build Vectra again. Check that a desktop session is running.
+macOS and Windows: update the graphics driver and the system.
+"
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let status = provide { ui.WindowHost } { ui.run("Vectra", WIDTH, HEIGHT, State {}, draw, on) }
+    if status == NO_WINDOW { std.sys.Stdio.eprintln(NO_WINDOW_HELP) }
+    status
+}

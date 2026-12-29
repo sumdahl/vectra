@@ -1,0 +1,6 @@
+/// `vectra.curl`: sends requests with libcurl.
+Package {
+    name: "vectra.curl"
+    version: "0.1.0"
+    deps: [Dep { name: "vectra", caps: [] }]
+}

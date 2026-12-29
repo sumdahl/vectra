@@ -15,7 +15,8 @@ truth. Look in Blood's own packages before you write something new.
    it owns and the issues that block it. Label it `ready-for-agent` only when all of that is filled in.
 3. **Build:** one ticket, one agent, one worktree, one branch. Tests first.
 4. **Review:** a different agent reviews the branch against the ticket and this file.
-5. **Merge:** open a pull request with `Closes #N`. Only the maintainer merges.
+5. **Document:** add or update the feature's page in `docs/features/`, using the template there. List every known problem.
+6. **Merge:** open a pull request with `Closes #N`. Only the maintainer merges.
 
 If the spec turns out wrong, stop and update the issue before the code.
 
