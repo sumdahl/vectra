@@ -29,7 +29,7 @@ pub enum DialogKind {
     /// Asks for the folder of the workspace.
     Workspace,
     Import,
-    /// Asks for the folder of a Postman file.
+    /// Asks for the folder of a Postman file or of documentation.
     Export { what: ExportWhat },
     NewCollection,
     NewFolder { parent: NodeId },
@@ -64,7 +64,7 @@ pub enum DialogKind {
 }
 
 @derive(Copy)
-pub enum ExportWhat { Collection { id: NodeId }, Environment { index: u64 }, Globals }
+pub enum ExportWhat { Collection { id: NodeId }, Docs { id: NodeId, format: vectra.DocsFormat }, Environment { index: u64 }, Globals }
 
 pub struct Dialog { pub kind: DialogKind, pub text: ui.TextField = ui.TextField {}, pub parent: Option<NodeId> = .None }
 
@@ -497,20 +497,23 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
     false
 }
 
-/// The Postman file of a collection or an environment, and its name.
-fn Library.export(l: Library, what: ExportWhat) -> Option<(str, vectra.PostmanExport)> {
-    match what {
+/// The job that writes a collection or an environment to a file in `folder`.
+fn Library.export(l: Library, what: ExportWhat, folder: str) -> Option<DiskJob> {
+    let (name, made): (str, vectra.PostmanExport) = match what {
+        // A large one takes longer than a frame, so the disk's thread makes it.
+        .Docs { id, format } => return .Some(.ExportDocs { folder: folder.clone(), collection: l.collections[l.home_of(id)?].root.to_folder(), format, mask: l.mask() })
         .Collection { id } => {
-            let folder = l.collections[l.home_of(id)?].root.to_folder();
-            .Some(("${folder.name}.postman_collection.json", vectra.export_postman_collection(folder)))
+            let root = l.collections[l.home_of(id)?].root.to_folder();
+            ("${root.name}.postman_collection.json", vectra.export_postman_collection(root))
         }
         .Environment { index } => {
             if index >= l.environments.len() { return .None }
             let e = l.environments[index].environment
-            .Some(("${e.name}.postman_environment.json", vectra.export_postman_environment(e, false)))
+            ("${e.name}.postman_environment.json", vectra.export_postman_environment(e, false))
         }
-        .Globals => .Some(("globals.postman_globals.json", vectra.export_postman_environment(l.globals.environment, true)))
+        .Globals => ("globals.postman_globals.json", vectra.export_postman_environment(l.globals.environment, true))
     }
+    .Some(.Export { folder: folder.clone(), name, text: made.text, left_out: made.left_out })
 }
 
 /// The screen for a new environment now belongs to the one that was saved.

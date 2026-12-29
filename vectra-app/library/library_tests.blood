@@ -1443,6 +1443,19 @@ test "a collection, an environment and the globals are exported to new files, wi
                 // The second export of the same collection got its own name, and none left the folder.
                 assert std.sys.Fs.list("/out")?.len() == 4 && d.state.save_folder == "/out"
                 assert vectra.import_postman_collection(std.sys.Fs.read_text("/out/Shop.postman_collection.json")?)?.collection == d.state.library.collections[0].root.to_folder()
+                // The same dialog makes documentation. The folder stays typed when the kind changes.
+                d.state.library.collections[0].on_disk.secrets = [vectra.SecretGroup { owner: "", values: [vectra.SecretValue { name: "word", value: "Shop" }] }]
+                for (format, file, start) in [(vectra.DocsFormat.Html, "Shop.html", "<!DOCTYPE html>"), (.Markdown, "Shop.md", "# {{word}}\n"), (.Markdown, "Shop 2.md", "# {{word}}\n")] {
+                    click(mut d, .Ask(.Export { what: .Collection { id: shop } }))
+                    click(mut d, .PickExport { what: .Docs { id: shop, format } })
+                    assert d.state.library.dialog is .Some(open) && open.text.value == "/out"
+                    click(mut d, .Confirm)
+                    settle(mut d)
+                    assert d.state.library.dialog is .Some(shown) && shown.kind is .Exported { path, .. } && path == "/out/${file}"
+                    let text = std.sys.Fs.read_text("/out/${file}")?
+                    assert text.starts_with(start) && !text.contains("Shop")
+                    click(mut d, .Confirm)
+                }
                 click(mut d, .Ask(.Export { what: .Globals }))
                 answer(mut d, "/nowhere")
                 settle(mut d)

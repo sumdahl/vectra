@@ -73,7 +73,7 @@ pub enum Args {
         @cli.Command(help: "Print JSON")
         json: bool,
     },
-    @cli.Command(help: "Write a collection or an environment as a Postman v2.1 file, without secret values")
+    @cli.Command(help: "Write a collection or an environment as a Postman v2.1 file, or a collection as documentation, without secret values")
     Export {
         @cli.Command(positional: true, help: "The folder of the workspace")
         workspace: str,
@@ -81,6 +81,8 @@ pub enum Args {
         name: str,
         @cli.Command(help: "NAME is an environment. Globals are called Globals")
         environment: bool,
+        @cli.Command(value_name: "FORMAT", help: "Write documentation to read instead: html for one web page, or markdown")
+        docs: Option<str>,
         @cli.Command(value_name: "FILE", help: "Write to this new file, and not to standard output. A file that is there is never replaced")
         output: Option<str>,
     },
@@ -229,7 +231,7 @@ pub fn main() -> u8 {
                     let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     show(vectra.Command.List { workspace: loaded }, vectra.SendPolicy {}, json, false)
                 }
-                .Export { workspace, name, environment, output } => export_file(workspace, name, environment, output)
+                .Export { workspace, name, environment, docs, output } => export_file(workspace, name, environment, docs, output)
                 .Import { workspace, files, json } => import_files(workspace, files, json)
                 .SendSaved { workspace, path, env, var, allow_file, allow_secret_host, allow_certificate, count, seconds, json, fail } => {
                     let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
