@@ -7,9 +7,10 @@
 /* One exchange. It owns every byte it is given or receives, and is used by one thread at a time. */
 typedef struct vectra_curl vectra_curl;
 
-/* What vectra_curl_result writes, in this order. Times are microseconds since the start. */
+/* What vectra_curl_result writes, in this order. Times are microseconds since the start. VECTRA_RECEIVED is the
+   size of the body before it is decompressed. */
 enum { VECTRA_STATUS, VECTRA_VERSION, VECTRA_DNS, VECTRA_CONNECT, VECTRA_TLS, VECTRA_FIRST_BYTE, VECTRA_TOTAL,
-       VECTRA_TOO_LARGE, VECTRA_RESULT_COUNT };
+       VECTRA_TOO_LARGE, VECTRA_RECEIVED, VECTRA_RESULT_COUNT };
 
 int32_t vectra_curl_init(void);
 void vectra_curl_cleanup(void);

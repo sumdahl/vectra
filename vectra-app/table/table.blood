@@ -125,7 +125,7 @@ fn kept_text(field: ui.TextField, from: str) -> str {
 }
 
 /// Applies `change` and returns whether the text is different.
-priv fn edit_field(mut field: ui.TextField, change: ui.FieldChange) -> bool {
+fn edit_field(mut field: ui.TextField, change: ui.FieldChange) -> bool {
     let before = field.value.clone()
     let _ = field.apply_change(change)
     field.value != before

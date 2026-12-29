@@ -1,0 +1,149 @@
+/// Suggests a file name for a response, and saves it.
+namespace vectra_app
+
+/// The longest ending to keep, such as `.json`, with its dot.
+priv const MAX_ENDING: u64 = 12
+
+/// Why a response wasn't saved.
+@derive(Eq, Show)
+pub enum SaveProblem {
+    NotAFullPath,
+    NoFolder { reason: str },
+    Refused { reason: str },
+}
+
+/// A name for the body of a response from `url`: the server's own name, the end of the URL's path, or `response`. It never has a
+/// folder, because the server could choose one.
+fn suggested_name(headers: [vectra.Header], url: str) -> str {
+    let kind = ""
+    let name = ""
+    for h in headers {
+        if std.text.eq_ignore_ascii_case(h.name, "Content-Type") && kind.is_empty() { kind = media_type(h.value) }
+        if std.text.eq_ignore_ascii_case(h.name, "Content-Disposition") && name.is_empty() { name = last_part(name_in(h.value)) }
+    }
+    if name.is_empty() {
+        let path = url.split("#")[0].split("?")[0].clone()
+        let start = path.find("://") ?? 0
+        let rest = if start > 0 { path[start + 3..].clone() } else { path }
+        if rest.contains("/") { name = last_part(percent_decoded(rest)) }
+    }
+    if name.is_empty() { name = "response" }
+    let (stem, ending) = split_ending(name)
+    if ending.is_empty() { ending = ending_for(kind) }
+    vectra.free_file_name(stem, ending, [])
+}
+
+/// The type without its parameters, in lower case.
+fn media_type(value: str) -> str { std.text.trim(value.split(";")[0]).lower() }
+
+/// The file name in a `Content-Disposition` header. `filename*` wins, because it can hold any character.
+priv fn name_in(value: str) -> str {
+    let plain = ""
+    let at = value.find(";") ?? value.len()
+    while at < value.len() {
+        at += 1
+        let mark = std.text.skip_bytes(value, at, { b => b != '=' && b != ';' })
+        let key = std.text.trim(value[at..mark]).lower()
+        at = mark
+        if mark == value.len() || value.byte(mark) == ';' { continue }
+        at += 1
+        let text = parameter(value, mut at)
+        if key == "filename*" {
+            let parts = text.split("'")
+            if parts.len() == 3 && std.text.eq_ignore_ascii_case(parts[0], "utf-8") { return percent_decoded(parts[2]) }
+        }
+        if key == "filename" && plain.is_empty() { plain = text }
+    }
+    plain
+}
+
+/// The value that starts at `at`, up to the next `;`. It may be quoted. `at` is moved to that `;`.
+priv fn parameter(value: str, mut at: u64) -> str {
+    at = std.text.skip_bytes(value, at, { b => b == ' ' || b == '\t' })
+    let start = at
+    if at == value.len() || value.byte(at) != '"' {
+        at = std.text.skip_bytes(value, at, { b => b != ';' })
+        return std.text.trim(value[start..at])
+    }
+    let out = std.bytes.Bytes.new()
+    at += 1
+    while at < value.len() && value.byte(at) != '"' {
+        if value.byte(at) == '\\' && at + 1 < value.len() { at += 1 }
+        out.push_byte(value.byte(at))
+        at += 1
+    }
+    at = std.text.skip_bytes(value, at, { b => b != ';' })
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn percent_decoded(text: str) -> str {
+    match try std.enc.percent_decode_bytes(text) {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes)
+        .Err(_) => text.clone()
+    }
+}
+
+/// What follows the last `/` or `\`.
+priv fn last_part(name: str) -> str {
+    let parts = name.replace("\\", "/").split("/")
+    std.text.trim(parts[parts.len() - 1])
+}
+
+/// Splits `report.json` into `report` and `.json`. An ending has only ASCII letters and digits.
+priv fn split_ending(name: str) -> (str, str) {
+    let parts = name.split(".")
+    let last = parts[parts.len() - 1].clone()
+    let plain = std.text.skip_bytes(last, 0, { b => std.text.is_ascii_alnum(b) }) == last.len()
+    if parts.len() < 2 || last.is_empty() || last.len() >= MAX_ENDING || !plain || last.len() + 1 == name.len() { return (name.clone(), "") }
+    (name[0..name.len() - last.len() - 1].clone(), ".${last}")
+}
+
+priv fn ending_for(kind: str) -> str {
+    match kind {
+        "text/html" => ".html"
+        "text/css" => ".css"
+        "text/csv" => ".csv"
+        "text/javascript" | "application/javascript" => ".js"
+        "image/png" => ".png"
+        "image/jpeg" => ".jpg"
+        "image/gif" => ".gif"
+        "image/webp" => ".webp"
+        "image/svg+xml" => ".svg"
+        "application/pdf" => ".pdf"
+        "application/zip" => ".zip"
+        _ => {
+            if kind.contains("json") { return ".json" }
+            if kind.contains("xml") { return ".xml" }
+            if kind.starts_with("text/") { ".txt" } else if kind.is_empty() { "" } else { ".bin" }
+        }
+    }
+}
+
+/// Writes `bytes` to a new file in `folder` and returns its path. The name is made safe, so the file is always directly in the
+/// folder. A file that is already there is never changed: the new one gets a number.
+pub fn save_file(folder: str, name: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { SaveProblem } {
+    if !std.path.is_abs(folder) { fail .NotAFullPath }
+    let entries = std.sys.Fs.list(folder) catch { e => fail .NoFolder { reason: e.kind.message() } }
+    let taken = [e.name.clone() for e in entries]
+    let (stem, ending) = split_ending(name)
+    loop {
+        let file = vectra.free_file_name(stem, ending, taken)
+        let path = std.path.join(folder, file)
+        // This fails when anything has the name, also a link, so it can't write through one.
+        let created = try std.sys.Fs.open(path, .CreateNew)
+        match move created {
+            .Ok(fd) => {
+                let written = try std.sys.Fs.write_all(fd, bytes)
+                let closed = try std.sys.Fs.close(move fd)
+                let problem = if written.is_err() { written.err() } else { closed.err() }
+                if problem is .Some(e) {
+                    let left = if (try std.sys.Fs.remove(path)).is_err() { ". Part of it is in ${path}" } else { "" }
+                    fail .Refused { reason: "${e.kind.message()}${left}" }
+                }
+                return path
+            }
+            // Something took the name since the folder was read.
+            .Err(e) => if e.kind is .Exists && !taken.contains(file) { taken.push(move file) } else { fail .Refused { reason: e.kind.message() } }
+        }
+    }
+}

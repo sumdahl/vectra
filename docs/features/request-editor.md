@@ -19,6 +19,8 @@ Start the test server and Vectra as in [Sending](sending.md). `HTTP` and `EXPIRE
 | 9. Switch to raw, type `{"n":1.50}` on several lines, then switch to form-data and back | Nothing is lost. The JSON has colours |
 | 9a. Select a word in the raw body, press Ctrl+X, then Ctrl+V | The word goes and comes back. The tab shows that it was edited |
 | 9b. With the caret in the raw body, press Ctrl+Enter | The request is sent |
+| 9c. Move to the Headers tab with Tab, and press Enter | The tab opens. Nothing is sent |
+| 9d. With the caret in the second param, press Alt+Up | That row moves up |
 | 10. Settings: turn off Follow redirects. Send `HTTP/redirect/1` | `302`. With it on, `200` |
 | 11. Send `EXPIRED/get` | "The server's certificate isn't trusted" |
 | 12. Turn off Verify the server's certificate, and send again | `200`, and "TLS not verified" beside Send |
@@ -46,6 +48,8 @@ Automated tests on Linux:
 - Every kind of saved request is the same after it was opened and saved, also the parts that can't be edited here. Every text had
   line breaks, tabs and invisible characters: names, descriptions, scripts, params, headers, form fields, auth, bodies and GraphQL.
 - Editing one field keeps the line breaks of the others. A setting saved as `true` stays `true`.
+- Enter sends from the method and URL fields only, and presses the button that has the focus elsewhere. Alt with an arrow key moves the
+  row that has the focus.
 - Only pasted cURL is converted. It is read from the clipboard, so its body keeps its line breaks, and the name, description and
   scripts of the request stay. The system's clipboard was replaced for this test.
 - cURL commands with `-d @`, `-F f=@`, `-T`, `-H @`, `-b` and `--data-urlencode` files aren't sent.

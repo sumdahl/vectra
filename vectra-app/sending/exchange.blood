@@ -14,7 +14,15 @@ pub struct Completed {
     pub status: u16,
     pub reason: str,
     pub time: std.time.Duration,
+    /// The size of the body, after it was decompressed.
     pub size: u64,
+    pub version: vectra.HttpVersion = .Http1_1,
+    /// In the order received. Repeated names are kept.
+    pub headers: Vec<vectra.Header> = [],
+    pub timings: vectra.Timings = vectra.Timings {},
+    pub head_size: u64 = 0,
+    /// The size of the body as the server sent it.
+    pub received: u64 = 0,
 }
 
 /// Why there is no response, in words for the user.
@@ -28,15 +36,14 @@ priv fn completed(response: vectra.Response) -> Completed {
         reason: vectra.reason_of(response.status)
         time: std.time.Duration { ns: t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns }
         size: response.body.len()
+        version: response.version, headers: response.headers.clone(), timings: t, head_size: response.head_size, received: response.received
     }
 }
 
-/// Whether the server called the body JSON, such as `application/json` or `application/problem+json`.
-priv fn is_json(response: vectra.Response) -> bool {
-    for h in response.headers {
-        if std.text.eq_ignore_ascii_case(h.name, "content-type") { return h.value.lower().contains("json") }
-    }
-    false
+/// The type that the server gave the body, such as `application/json`, or an empty text.
+fn body_type(headers: [vectra.Header]) -> str {
+    for h in headers { if std.text.eq_ignore_ascii_case(h.name, "Content-Type") { return media_type(h.value) } }
+    ""
 }
 
 priv fn problem_of(error: vectra.SendError) -> Problem {
@@ -80,13 +87,13 @@ priv fn doing(phase: vectra.Phase) -> str {
 }
 
 /// `1.2 s` or `142 ms`.
-priv fn time_text(time: std.time.Duration) -> str {
+fn time_text(time: std.time.Duration) -> str {
     let ms = time.ns / 1_000_000
     if ms < 1000 { "${ms} ms" } else { "${ms / 1000}.${ms % 1000 / 100} s" }
 }
 
 /// `512 B`, `3.4 KB` or `10.0 MB`.
-priv fn size_text(bytes: u64) -> str {
+fn size_text(bytes: u64) -> str {
     if bytes < 1024 { return "${bytes} B" }
     if bytes < 1_048_576 { return "${bytes / 1024}.${bytes % 1024 * 10 / 1024} KB" }
     "${bytes / 1_048_576}.${bytes % 1_048_576 * 10 / 1_048_576} MB"

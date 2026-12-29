@@ -45,7 +45,7 @@ test "a tab is named after its path, then its host" {
 }
 
 test "closing keeps the neighbour active, and the last tab is replaced by an empty one" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let t = Tabs.new()
         let first = t.current().id
         let b = open_at(mut t, "b")
@@ -63,7 +63,7 @@ test "closing keeps the neighbour active, and the last tab is replaced by an emp
 }
 
 test "tabs send at the same time, and each result goes to its own tab" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.respond(vectra.Response { status: 201 })
         vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
         let t = Tabs.new()
@@ -83,7 +83,7 @@ test "tabs send at the same time, and each result goes to its own tab" {
 }
 
 test "closing a tab cancels its send, and the late result goes nowhere" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.delay(std.time.seconds(20))
         let t = Tabs.new()
         let stalled = open_at(mut t, "http://slow.test/")
@@ -140,13 +140,13 @@ test "closing a tab stops preparing its body" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let t = Tabs.new()
         let id = open_at(mut t, "http://a.test/")
-        t.list[1].viewer.open(b"[1]".to_vec(), true)
+        t.list[1].viewer.open(b"[1]".to_vec(), "application/json")
         assert t.is_waiting()
         t.close(id)
         t.stop_closed()
         assert !t.is_waiting()
         // The worker starts now. The closed tab's body comes first in its queue, and only the newer one is handed over.
-        t.list[0].viewer.open(b"newer".to_vec(), false)
+        t.list[0].viewer.open(b"newer".to_vec(), "")
         scope {
             let worker = fork { vectra_app.viewer.PrepareWorkers.work() }
             defer { vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok() }

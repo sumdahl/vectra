@@ -13,7 +13,6 @@ priv const ERROR: i32 = 2
 priv const REDIRECT: i32 = 3
 
 /// What libcurl measured. Times are microseconds since the start, and zero for a phase that wasn't reached.
-@derive(Copy)
 priv struct Measured {
     status: i64,
     version: i64,
@@ -23,6 +22,8 @@ priv struct Measured {
     first_byte: i64,
     total: i64,
     too_large: bool,
+    /// The bytes of the body before it was decompressed.
+    received: i64,
 }
 
 /// Sends with libcurl. `ca_pem` replaces the system's trusted certificates when it isn't empty.
@@ -70,12 +71,15 @@ priv fn exchange(request: vectra.Request, ca_pem: str, ms: i64, cancel: std.task
     }
     let measured = measure(x)
     if code != 0 { fail error_of(code, measured, request, std.text.from_utf8_lossy(part(x, ERROR))) }
+    let head = std.text.from_utf8_lossy(part(x, HEAD))
     let response = vectra.Response {
         status: measured.status.to_u16()
         version: version_of(measured.version)
-        headers: parse_headers(std.text.from_utf8_lossy(part(x, HEAD)))
+        headers: parse_headers(head)
         body: part(x, BODY)
         timings: timings_of(measured)
+        head_size: last_head_size(head)
+        received: measured.received.to_u64()
     }
     (response, std.text.from_utf8_lossy(part(x, REDIRECT)))
 }
@@ -133,6 +137,14 @@ priv fn parse_headers(head: str) -> Vec<vectra.Header> {
     headers
 }
 
+/// The size of the last status line and its headers, with the empty line after them.
+priv fn last_head_size(head: str) -> u64 {
+    let start: u64 = 0
+    while (try std.text.find(head[start..], "\r\n\r\nHTTP/")).ok() is .Some(at) { start += at + 4 }
+    let end = (try std.text.find(head[start..], "\r\n\r\n")).ok()
+    if end is .Some(at) { at + 4 } else { head.len() - start }
+}
+
 priv fn part(x: Handle, which: i32) -> Vec<u8> needs { Sys } {
     let out = Vec.filled<u8>(Sys.len(x, which), 0)
     Sys.copy(x, which, mut out)
@@ -140,11 +152,11 @@ priv fn part(x: Handle, which: i32) -> Vec<u8> needs { Sys } {
 }
 
 priv fn measure(x: Handle) -> Measured needs { Sys } {
-    let out: [i64; 8] = [0; 8]
+    let out: [i64; 9] = [0; 9]
     Sys.result(x, mut out)
     Measured {
         status: out[0], version: out[1], dns: out[2], connect: out[3], tls: out[4], first_byte: out[5], total: out[6],
-        too_large: out[7] != 0,
+        too_large: out[7] != 0, received: out[8],
     }
 }
 

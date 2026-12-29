@@ -15,7 +15,7 @@ fn hear(mut s: Viewer, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     move cmds
 }
 
-fn prepared(body: [u8], json: bool = false) -> Viewer { Viewer.prepared(body.to_vec(), json) }
+fn prepared(body: [u8], json: bool = false, kind: str = "") -> Viewer { Viewer.prepared(body.to_vec(), if json { "application/json" } else { kind }) }
 
 /// The text that `v` shows.
 fn shown_text(v: Viewer) -> str { v.document().text.clone() }
@@ -107,7 +107,7 @@ test "invalid JSON shows the line, the reason and the raw text" {
 }
 
 test "bytes that aren't UTF-8 are shown as replacement characters" (seed: u64) {
-    let b = bench(prepared([0xff, 'a', 0xc3, '\n', 0xe0, 0xa4]))
+    let b = bench(prepared([0xff, 'a', 0xc3, '\n', 0xe0, 0xa4], false, "text/plain"))
     assert b.viewer.damaged && b.viewer.document().text == "\u{fffd}a\u{fffd}\n\u{fffd}"
     let random = seed * 2 + 1
     let bytes: Vec<u8> = []
@@ -234,9 +234,9 @@ priv fn wait_until_ready(mut viewer: Viewer) needs { Preparer, std.tasks.Tasks }
 }
 
 test "a replaced body stops being prepared, and only the newest one is shown" {
-    provide { std.tasks.PoolTasks, Preparer.Threads } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, Preparer.Threads } {
         let viewer = Viewer {}
-        for i in 0..5u64 { viewer.open(std.bytes.of_str("[${i}]"), true) }
+        for i in 0..5u64 { viewer.open(std.bytes.of_str("[${i}]"), "application/json") }
         // The worker starts now, so the first four were already replaced.
         scope {
             let worker = fork { PrepareWorkers.work() }
@@ -253,6 +253,99 @@ test "preparing hands over nothing after a cancel" {
     defer std.tasks.CancelSource.close(move cancel)
     let parts: u64 = 0
     // Cancelled when the raw text is ready, so the formatter is what stops.
-    prepare(std.bytes.of_str("[1,2,3]"), true, cancel) { move _ => { parts += 1; cancel.cancel() } }
+    prepare(std.bytes.of_str("[1,2,3]"), "application/json", cancel) { move _ => { parts += 1; cancel.cancel() } }
     assert parts == 1
+}
+
+test "a body that isn't text shows its type, its size and its first bytes" {
+    let bytes: Vec<u8> = [0, 1, 0xff, 'P', 'K', '~', 0x7f, 'a', 'b']
+    let b = bench(prepared(bytes, false, "application/x-thing"))
+    assert shown_text(b.viewer) == "0000  00 01 ff 50 4b 7e 7f 61  62                       ...PK~.ab"
+    assert about_binary(b.viewer) == "application/x-thing, 9 B"
+    assert b.viewer.body() == bytes && b.viewer.body_text() == "[9 B of application/x-thing]"
+    let large = prepared(Vec.filled<u8>(5_000_000, 0))
+    assert large.raw.line_count() == FIRST_BYTES / ROW && about_binary(large) == "application/octet-stream, 4.7 MB. The first 4096 bytes"
+}
+
+test "text stays text, also with a wrong type or a control character" {
+    for (body, kind) in [("plain", "application/octet-stream"), ("a\u{7}b", ""), ("<svg/>", "image/svg+xml"), ("{}", "application/json"), ("", "image/png")] {
+        let viewer = prepared(body, false, kind)
+        assert !viewer.binary && viewer.raw.text == body && viewer.body() == std.bytes.of_str(body)
+    }
+}
+
+test "a body that isn't valid UTF-8 is still saved as it was received" {
+    let bytes: Vec<u8> = ['c', 'a', 'f', 0xe9]
+    let viewer = prepared(bytes, false, "text/plain")
+    assert viewer.damaged && !viewer.binary && viewer.body() == bytes
+}
+
+priv fn picture(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    image.png_encode(image.Image { w, h, pixels: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 200) })?
+}
+
+test "an image is decoded, whatever its type says, and a very large one is made smaller" {
+    let small = prepared(picture(30, 20)?, false, "text/plain")
+    assert small.image_size == .Some((30, 20)) && small.has_new_image() && small.body() == picture(30, 20)?
+    let wide = prepared(picture(6000, 3)?)
+    assert wide.image_size == .Some((6000, 3))
+    let pixels = move std.mem.take(mut wide.pixels)
+    assert pixels is .Some(p) && p.w == 2048 && p.h == 1
+}
+
+test "a broken or hostile image shows its bytes" {
+    let good = picture(30, 20)?
+    let cut = good[0..good.len() / 2].to_vec()
+    let huge = good.clone()
+    // A header that asks for 2 billion by 2 billion pixels.
+    for i in 16..24u64 { huge[i] = 0x7f }
+    for bytes in [cut, huge] {
+        let viewer = prepared(bytes, false, "image/png")
+        assert viewer.binary && viewer.image_size.is_none() && !viewer.is_waiting()
+        assert about_binary(viewer).contains("can't show this image")
+    }
+}
+
+/// Types into the search field, as the field reports it.
+fn look_for(mut viewer: Viewer, text: str) {
+    let grid = Grid { cols: 80, cell: 8.0, gutter: 40.0 }
+    update(mut viewer, .Find)
+    let all = ui.doc.Selection { anchor: 0, caret: viewer.search.field.value.len() }
+    update(mut viewer, .Search { change: ui.FieldChange { operation: .Type, selection: all, text: text.clone() }, grid })
+}
+
+test "searching selects the first match, and Enter and Escape work in the field" {
+    let b = bench(prepared("one\n${"filler\n".repeat(500)}One more"))
+    look_for(mut b.viewer, "ONE")
+    assert b.viewer.pane.selection() == (0, 3) && b.viewer.search.status(b.viewer.raw.text) == "1 of 2"
+    b.scene.invalidate()
+    let _ = b.scene.step_with(b.viewer, mut b.shell, ui.OutlineText {}, show)
+    let field = ui.key("root").child("viewer").child("search").child("field")
+    b.scene.input_with(mut b.viewer, .Focus { id: field }, show, hear)
+    b.scene.input_with(mut b.viewer, .Key { key: .Enter }, show, hear)
+    assert b.viewer.pane.selection() == (3504, 3507) && b.viewer.pane.top > 3000
+    b.scene.input_with(mut b.viewer, .Key { key: .Enter, mods: ui.Mods { shift: true } }, show, hear)
+    assert b.viewer.pane.selection() == (0, 3) && b.viewer.pane.top == 0
+    b.scene.input_with(mut b.viewer, .Key { key: .Escape }, show, hear)
+    assert !b.viewer.search.open
+}
+
+test "a match is scrolled to only when it could be hidden" {
+    let viewer = prepared("one\ntwo\nthree\n${"filler\n".repeat(100)}last")
+    look_for(mut viewer, "three")
+    assert viewer.pane.top == 0
+    look_for(mut viewer, "last")
+    let grid = Grid { cols: 80, cell: 8.0, gutter: 40.0 }
+    let (from, _) = viewer.pane.selection()
+    let below = viewer.raw.line_of(from) - viewer.raw.row_of(viewer.pane.top, grid.cols).line
+    assert below.to_f32() * vectra_app.CODE_LINE < LEAST
+}
+
+test "the search follows the text when the way of showing changes" {
+    let viewer = prepared(b"{\"a\":[1,1]}", true)
+    look_for(mut viewer, "\"a\": [")
+    assert viewer.search.matches.len() == 1
+    update(mut viewer, .Show(.Raw))
+    while viewer.is_searching() { viewer.search_more() }
+    assert viewer.search.matches.is_empty() && viewer.search.status(viewer.raw.text) == "No matches"
 }

@@ -32,6 +32,7 @@ pub fn main() -> u8 {
 /// Shows the window until it closes. The program's exit status.
 priv fn run_window() -> u8 needs { ui.WindowHost, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let state = State { home: "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""}" }
+    state.save_folder = download_folder()
     let runner = open_window<Msg>(TITLE, mut state.look)
     defer runner.close()
     if !runner.is_open(ui.app.MAIN) { return NO_WINDOW }
@@ -54,7 +55,7 @@ priv fn run_window() -> u8 needs { ui.WindowHost, Sender, Keeper, vectra_app.vie
             reporting = false
         }
         let served = false
-        runner.with_window(ui.app.MAIN) { mut window => served = state.tabs.serve_clipboard(window) }
+        runner.with_window(ui.app.MAIN) { mut window => served = state.tabs.serve_window(mut window) }
         if served { runner.invalidate(ui.app.MAIN) }
     }
     0
