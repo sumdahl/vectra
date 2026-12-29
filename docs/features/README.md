@@ -14,6 +14,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [cURL](curl.md) | #15 | Not yet |
 | [Saved requests](requests.md) | #16 | Not yet |
 | [Collections](collections.md) | #16 | Not yet |
+| [Storage](storage.md) | #28 | Not yet |
 | [Postman import](postman-import.md) | #16 | Not yet |
 | [Command line and AI agents](cli.md) | #31 | Not yet |
 | [Response viewer](viewer.md) | #7 | Not yet |
