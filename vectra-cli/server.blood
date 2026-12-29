@@ -20,9 +20,8 @@ priv struct CurlArgs { command: str }
 @std.Json(deny_unknown_fields)
 priv struct RequestArgs { request: str }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
-@derive(Copy)
 priv struct PartArgs { id: u64, from: u64 }
 
 /// `next` is where the following part starts, and is missing after the last one.
