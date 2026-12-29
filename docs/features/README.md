@@ -15,6 +15,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Saved requests](requests.md) | #16 | Not yet |
 | [Collections](collections.md) | #16 | Not yet |
 | [Postman import](postman-import.md) | #16 | Not yet |
+| [Command line and AI agents](cli.md) | #31 | Not yet |
 | [Budgets](budgets.md) | #8 | Not yet |
 
 ## Template

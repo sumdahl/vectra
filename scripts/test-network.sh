@@ -13,4 +13,9 @@ until [ -s "$dir/addresses" ]; do
     [ "$tries" -lt 100 ] || { echo "The test server didn't start." >&2; exit 1; }
     sleep 0.1
 done
-VECTRA_TESTSERVER=$(cat "$dir/addresses") blood test --tag network
+VECTRA_TESTSERVER=$(cat "$dir/addresses")
+export VECTRA_TESTSERVER
+failed=0
+blood test --tag network || failed=1
+blood build vectra_cli.main -o "$dir/vectra-cli" && python3 scripts/test_cli.py "$dir/vectra-cli" || failed=1
+exit "$failed"

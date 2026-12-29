@@ -137,7 +137,7 @@ result and typed failures. The window, the CLI and the MCP server all run the sa
 reaches people. A test fails if a command is missing from the CLI or the MCP server.
 
 - The CLI prints JSON with `--json`, uses documented exit codes, and never asks a question when it has no terminal.
-- `vectra mcp` serves the commands over standard input and output, using Blood's `mcp` package. It opens no network port.
+- `vectra-cli mcp` serves the commands over standard input and output, using Blood's `mcp` package. It opens no network port.
 - Collections are plain text files, so an agent can also read and edit them directly.
 - Large responses are returned in parts, with their full size, so they don't fill an agent's context.
 
@@ -178,7 +178,7 @@ as Ollama) and Gemini. The user picks the provider, the model and the address. N
 - API responses, imported files and tool results are untrusted text. They can't grant permission or change these rules.
 - The assistant asks before it sends a request, changes a file or deletes anything. The user can allow reads, or one host, for a
   session. Deleting always asks.
-- `vectra mcp` is read-only by default. Sending and changing need a flag when it is started, and hosts can be limited.
+- `vectra-cli mcp` is read-only by default. Sending and changing need a flag when it is started, and hosts can be limited.
 
 ## Risks
 

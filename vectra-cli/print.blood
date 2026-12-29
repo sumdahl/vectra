@@ -1,0 +1,96 @@
+namespace vectra_cli
+
+/// Why this program can't do what was asked.
+pub struct Refused { pub message: str }
+
+@derive(std.Json)
+pub struct HeaderJson { pub name: str, pub value: str }
+
+/// A response as JSON. `text` may be a part of the body, which has `size` bytes.
+@derive(std.Json)
+pub struct ResponseJson {
+    pub status: u16,
+    pub headers: Vec<HeaderJson>,
+    pub time_ms: i64,
+    pub size: u64,
+    /// Whether the body is text. Other bodies have an empty `text`.
+    pub is_text: bool,
+    pub text: str,
+    pub notes: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct TextJson { pub text: str, pub notes: Vec<str> }
+
+@derive(std.Json)
+priv struct ErrorJson { error: str }
+
+pub fn ResponseJson.of(r: vectra.Response, notes: [str]) -> ResponseJson {
+    let t = r.timings
+    let body = (try r.body.to_str()).ok()
+    ResponseJson {
+        status: r.status
+        headers: [HeaderJson { name: h.name.clone(), value: h.value.clone() } for h in r.headers]
+        time_ms: (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+        size: r.body.len()
+        is_text: body.is_some()
+        text: match body { .Some(text) => text.clone(), .None => "" }
+        notes: [n.clone() for n in notes]
+    }
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
+
+priv fn refuse(message: str, json: bool) -> u8 needs { std.sys.Stdio } {
+    if json { print("${std.json.encode(ErrorJson { error: message.clone() })}\n") } else { std.sys.Stdio.eprintln("vectra-cli: ${message}") }
+    FAILED
+}
+
+/// Runs a command and prints its outcome: the result on standard output, and everything about it on standard error.
+priv fn show(command: vectra.Command, json: bool, fail_on_status: bool) -> u8 needs { std.sys.Stdio, vectra.Transport } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let outcome = command.run(vectra.SendPolicy { allowed: true }, cancel) catch { e => return refuse(e.message(), json) }
+    match outcome {
+        .Text { text, notes } => {
+            if json { print("${std.json.encode(TextJson { text: text.clone(), notes: notes.clone() })}\n") } else {
+                print(if text.ends_with("\n") { text.clone() } else { "${text}\n" })
+                print_notes(notes)
+            }
+            SENT
+        }
+        .Sent { response, notes } => {
+            let shown = ResponseJson.of(response, notes)
+            if json { print("${std.json.encode(shown)}\n") } else {
+                std.sys.Stdio.eprintln("${shown.status}, ${shown.time_ms} ms, ${shown.size} bytes")
+                print_notes(notes)
+                std.sys.Stdio.write_out(response.body) ?? ()
+            }
+            if fail_on_status && response.status >= 400 { BAD_STATUS } else { SENT }
+        }
+    }
+}
+
+priv fn print_notes(notes: [str]) needs { std.sys.Stdio } { for n in notes { std.sys.Stdio.eprintln("note: ${n}") } }
+
+/// The request that an argument names: itself, standard input, or a file.
+priv fn read_source(source: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
+    if source == "-" {
+        let bytes = std.sys.Stdio.read_all_bytes(MAX_INPUT) catch { _ => fail Refused { message: "standard input can't be read" } }
+        return bytes.to_str() catch { _ => fail Refused { message: "standard input isn't text" } }
+    }
+    if source.starts_with("curl ") || source.contains("://") { return source.clone() }
+    std.sys.Fs.read_text(source) catch { _ => fail Refused { message: "the file ${source} can't be read" } }
+}
+
+priv const MAX_INPUT: u64 = 67_108_864
+
+priv fn read_variables(given: [str]) -> Vec<vectra.Variable> fails { Refused } {
+    let variables: Vec<vectra.Variable> = []
+    for text in given {
+        let at = text.find("=") ?? 0
+        if at == 0 { fail Refused { message: "--var needs NAME=VALUE" } }
+        variables.push(vectra.Variable { name: text[0..at].clone(), value: text[at + 1..text.len()].clone() })
+    }
+    variables
+}

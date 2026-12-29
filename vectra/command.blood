@@ -1,0 +1,150 @@
+/// What a program can ask Vectra to do. The command line and the MCP server run these same commands.
+namespace vectra
+
+/// A `request` is a cURL command, a URL, or the text of a request file.
+@derive(std.Eq)
+pub enum Command {
+    Send { request: str, variables: Vec<Variable> },
+    /// Turns a cURL command into the text of a request file.
+    FromCurl { command: str },
+    /// Turns a request into a cURL command, without sending it.
+    ToCurl { request: str },
+}
+
+/// The name of every command, for checking that each program offers them all.
+pub const COMMAND_NAMES: [str; 3] = ["send", "from-curl", "to-curl"]
+
+pub fn Command.name(c: Command) -> str {
+    match c {
+        .Send { .. } => "send"
+        .FromCurl { .. } => "from-curl"
+        .ToCurl { .. } => "to-curl"
+    }
+}
+
+/// `notes` lists what was left out. It holds names, never values.
+@derive(std.Eq)
+pub enum Outcome {
+    Sent { response: Response, notes: Vec<str> },
+    Text { text: str, notes: Vec<str> },
+}
+
+@derive(std.Eq, std.Show)
+pub enum CommandError {
+    /// The command can't be understood or prepared.
+    BadInput { message: str },
+    /// The program's settings don't allow it.
+    NotAllowed { message: str },
+    /// It was sent, or tried, and there is no response.
+    NoResponse { error: SendError },
+}
+
+pub fn CommandError.message(e: CommandError) -> str {
+    match e {
+        .BadInput { message } | .NotAllowed { message } => message.clone()
+        .NoResponse { error } => send_error_text(error)
+    }
+}
+
+/// Which requests a program may send.
+@derive(std.Eq)
+pub struct SendPolicy {
+    pub allowed: bool = false,
+    /// Host names, or `name:port`. Empty means every host. With a list, redirects aren't followed, because one could leave it.
+    pub hosts: Vec<str> = [],
+}
+
+pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport } fails { CommandError } {
+    match c {
+        .FromCurl { command } => {
+            let import = read_curl(command)?
+            if (try import.request.body.to_str()).is_err() { fail .BadInput { message: "the body isn't text, so it can't be kept in a request file" } }
+            .Text { text: write_request(SavedRequest.of(import.request)), notes: note_texts(import.notes) }
+        }
+        .ToCurl { request } => {
+            let (prepared, notes) = prepare_text(request, Variables {})?
+            .Text { text: (prepared.to_curl() catch { e => fail .BadInput { message: "it can't be written as cURL: ${e}" } }), notes }
+        }
+        .Send { request, variables } => {
+            if !policy.allowed { fail .NotAllowed { message: "sending is off. Start the server with --allow-send to turn it on" } }
+            let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
+            if !policy.hosts.is_empty() {
+                if !allows(policy.hosts, prepared.url) { fail .NotAllowed { message: "this host isn't in the list given with --allow-host" } }
+                if escape_in(prepared) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
+                prepared.follow_redirects = false
+            }
+            .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
+        }
+    }
+}
+
+priv fn read_curl(command: str) -> CurlImport fails { CommandError } {
+    parse_curl(command) catch { e => fail .BadInput { message: "the cURL command can't be read: ${e}" } }
+}
+
+priv fn note_texts(notes: [CurlNote]) -> Vec<str> { ["${n}" for n in notes] }
+
+/// The request that `text` describes, ready to send.
+priv fn prepare_text(text: str, variables: Variables) -> (Request, Vec<str>) fails { CommandError } {
+    let trimmed = text.trim()
+    let notes: Vec<str> = []
+    let saved = if trimmed.starts_with("curl ") {
+        let import = read_curl(trimmed)?
+        for note in import.notes {
+            if note is .FileNotRead { option } { fail .BadInput { message: "${option} names a file, and Vectra doesn't read files for a request yet" } }
+        }
+        notes = note_texts(import.notes)
+        if (try import.request.body.to_str()).is_err() { fail .BadInput { message: "the body isn't text" } }
+        SavedRequest.of(import.request)
+    } else if !trimmed.contains("\n") && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        SavedRequest { url: trimmed.clone() }
+    } else {
+        read_request("request.toml", text) catch { e => fail .BadInput { message: "the request can't be read: ${e}" } }
+    }
+    let prepared = saved.prepare(variables, .NoAuth)
+    for problem in prepared.problems {
+        if problem is .SettingNotUsed { .. } { notes.push("${problem}") } else { fail .BadInput { message: "the request isn't complete: ${problem}" } }
+    }
+    (prepared.request, notes)
+}
+
+/// Whether `url` goes to one of `hosts`. A URL that isn't written plainly is refused, so that this and the network can't read it
+/// differently: user names, backslashes, percent codes and other names for the host aren't allowed.
+fn allows(hosts: [str], url: str) -> bool {
+    let lower = url.lower()
+    let rest = if lower.starts_with("http://") { lower[7..lower.len()].clone() } else if lower.starts_with("https://") { lower[8..lower.len()].clone() } else { return false }
+    let end = std.text.skip_bytes(rest, 0, { b => b != '/' && b != '?' && b != '#' })
+    let authority = rest[0..end].clone()
+    let plain = std.text.skip_bytes(authority, 0, { b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == ':' || b == '[' || b == ']' })
+    if authority.is_empty() || plain != authority.len() { return false }
+    let name_end = if authority.starts_with("[") { (authority.find("]") ?? 0) + 1 } else { authority.find(":") ?? authority.len() }
+    let name = authority[0..name_end].clone()
+    for host in hosts { if host.lower() == authority || host.lower() == name { return true } }
+    false
+}
+
+/// What in the request could reach another site behind an allowed address: another host name, a second request hidden in the
+/// body, or a tunnel.
+priv fn escape_in(request: Request) -> Option<str> {
+    if request.method.trim().lower() == "connect" { return .Some("the method CONNECT") }
+    for h in request.headers {
+        for name in ["Host", "Content-Length", "Transfer-Encoding", "Connection", "Upgrade", "TE", "Trailer"] {
+            if std.text.eq_ignore_ascii_case(std.text.trim(h.name), name) { return .Some("the header ${name}") }
+        }
+    }
+    .None
+}
+
+fn send_error_text(error: SendError) -> str {
+    match error {
+        .InvalidUrl { .. } => "the URL isn't valid"
+        .HostNotFound { host } => "the host ${host} wasn't found"
+        .ConnectionFailed { message } => "couldn't connect: ${message}"
+        .CertificateRejected { message } => "the server's certificate isn't trusted: ${message}"
+        .TlsFailed { message } => "the secure connection failed: ${message}"
+        .TimedOut { phase } => "it took too long, while in the phase ${phase}"
+        .BodyTooLarge { limit } => "the response is larger than ${limit} bytes"
+        .Cancelled => "it was cancelled"
+        .Other { message } => message.clone()
+    }
+}
