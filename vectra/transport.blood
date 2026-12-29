@@ -46,6 +46,10 @@ pub struct Response {
     pub headers: Vec<Header> = [],
     pub body: Vec<u8> = [],
     pub timings: Timings = Timings {},
+    /// The size of the status line and the headers, in bytes. HTTP/2 and later send them smaller than this.
+    pub head_size: u64 = 0,
+    /// The size of the body as it was received, in bytes. It is less than `body` when the server compressed it.
+    pub received: u64 = 0,
 }
 
 /// What a send was doing.

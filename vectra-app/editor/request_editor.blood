@@ -63,6 +63,8 @@ pub struct RequestEditor {
 }
 
 pub enum EditorMsg {
+    /// Enter in the method or URL field. The window sends the request.
+    Submit,
     OpenMethods,
     PickMethod { index: u64 },
     Method(ui.FieldChange),
@@ -246,6 +248,7 @@ pub fn RequestEditor.timeout_ms(e: RequestEditor) -> Option<vectra.TimeoutMs> {
 /// Applies one edit. Returns whether the request changed, not only what is shown.
 pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
     match move msg {
+        .Submit => false
         .OpenMethods => {
             e.methods_open = !e.methods_open
             false

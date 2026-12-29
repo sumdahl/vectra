@@ -1,0 +1,47 @@
+/// Shows bodies that aren't text: their first bytes, or an image.
+namespace vectra_app.viewer
+
+/// How many bytes the hex view shows.
+const FIRST_BYTES: u64 = 4096
+priv const ROW: u64 = 16
+/// Larger images are made smaller before they are shown, so that handing one to the window takes no noticeable time.
+priv const MAX_EDGE: u32 = 2048
+priv const HEX: str = "0123456789abcdef"
+
+/// The first bytes of `body`: on each line where it starts, 16 bytes as hex, and the same bytes as ASCII.
+fn first_bytes(body: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let end = std.num.min(body.len(), FIRST_BYTES)
+    let at: u64 = 0
+    while at < end {
+        if at > 0 { out.push_str("\n") }
+        for shift in [12u64, 8, 4, 0] { out.push_byte(HEX.byte((at >> shift) & 15)) }
+        out.push_str("  ")
+        for i in at..at + ROW {
+            if i < end {
+                out.push_byte(HEX.byte((body[i] >> 4).to_u64()))
+                out.push_byte(HEX.byte((body[i] & 15).to_u64()))
+            } else {
+                out.push_str("  ")
+            }
+            out.push_str(if i + 1 == at + ROW / 2 { "  " } else { " " })
+        }
+        out.push_str(" ")
+        for b in body[at..std.num.min(at + ROW, end)] { out.push_byte(if b >= 0x20 && b < 0x7F { b } else { '.' }) }
+        at += ROW
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The first picture in `body`, when Vectra can read its format. Pictures over 32 million pixels are refused, because a small
+/// body could ask for a lot of memory.
+fn decode(body: [u8]) -> Option<Picture> {
+    let full = (try image.decode(body, image.Caps.default())).ok()?
+    let (width, height) = (full.w, full.h)
+    let longest = std.num.max(width, height)
+    if longest <= MAX_EDGE { return .Some(Picture { width, height, pixels: move full }) }
+    let w = std.num.max(width.to_u64() * MAX_EDGE.to_u64() / longest.to_u64(), 1).to_u32()
+    let h = std.num.max(height.to_u64() * MAX_EDGE.to_u64() / longest.to_u64(), 1).to_u32()
+    let pixels = (try image.resize(full, w, h)).ok()?
+    .Some(Picture { width, height, pixels: move pixels })
+}

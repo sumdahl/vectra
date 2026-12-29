@@ -131,7 +131,7 @@ test "pasting cURL into a saved request keeps its name, description and scripts"
 }
 
 test "a cURL command that needs a file isn't sent, and the window says why" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         defer SendWorkers.stop()
         for option in ["-d @secret.json", "-F f=@b.png", "-T up.bin", "-H @headers.txt", "-b jar.txt", "--data-urlencode a@b.txt"] {
             let t = Tabs.new()
@@ -148,7 +148,7 @@ test "a cURL command that needs a file isn't sent, and the window says why" {
 }
 
 test "a variable without a value stops the send, and is named" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let t = Tabs.new()
         t.edit(.Url(typed_over(t.current().request.url, "http://{{host}}/")))
         t.send()
