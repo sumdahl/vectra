@@ -26,7 +26,7 @@ test "a login is filled in, only with what its grant uses, and a header of the r
 
 test "an agent can use a saved login, but not change it, send its own, or reach a token server that isn't allowed" {
     provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
-        let agent = SendPolicy { allowed: true, keep_host: true }
+        let agent = SendPolicy { allowed: true, keep_host: true, secret_hosts: .AsWritten }
         TransportControl.respond(Response { status: 200 })
         let _ = run(send_login([Variable { name: "id", value: "7" }]), agent)?
         assert TransportControl.sent().len() == 1 && TransportControl.sent()[0].login is .OAuth { .. }
@@ -35,10 +35,10 @@ test "an agent can use a saved login, but not change it, send its own, or reach 
         }
         let own = write_request(SavedRequest { url: "https://api.test", auth: .OAuth2 { settings: OAuthSettings { token_url: "https://login.test/token", client_id: "id", client_secret: "x" } } })
         assert (try run(send(own), agent)).err() is .Some(.NotAllowed { .. })
-        assert (try run(send_login([]), SendPolicy { allowed: true, keep_host: true, hosts: ["api.test"] })).err() is .Some(.NotAllowed { .. })
+        assert (try run(send_login([]), SendPolicy { allowed: true, keep_host: true, hosts: ["api.test"], secret_hosts: .AsWritten })).err() is .Some(.NotAllowed { .. })
         assert TransportControl.sent().len() == 1
         TransportControl.respond(Response { status: 200 })
-        let _ = run(send_login([]), SendPolicy { allowed: true, keep_host: true, hosts: ["api.test", "login.test"] })?
+        let _ = run(send_login([]), SendPolicy { allowed: true, keep_host: true, hosts: ["api.test", "login.test"], secret_hosts: .AsWritten })?
     }
 }
 

@@ -240,6 +240,9 @@ test "a script's variables are used by the next send, stay secret, and are in no
                 show_named(mut d, "Plain")
                 send_to(mut d, "http://a.test/{{who}}/{{token}}/{{g}}")
                 settle_response(mut d)
+                assert d.state.tabs.current().exchange is .AskingSecrets { .. }
+                tell(mut d, .AllowSecrets)
+                settle_response(mut d)
                 assert vectra.TransportControl.sent()[1].url == "http://a.test/ann/n3w-s3cret/glob"
                 let (variables, _) = d.state.library.context(d.state.tabs.current().node)
                 assert variables.find("token") is .Some(found) && found.variable.secret && variables.find("l").is_none()

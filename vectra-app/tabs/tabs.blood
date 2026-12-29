@@ -32,6 +32,10 @@ pub struct Tab {
     pub choice: ScriptChoice = .Trusted,
     /// The files that the user allowed while the request isn't in a collection.
     picked: Vec<vectra.PickedFile> = [],
+    /// The same for secrets and their hosts.
+    allowed: Vec<vectra.AllowedSecret> = [],
+    /// Whether the user wrote the request here, and not an import, a file from somebody else, or a model.
+    by_user: bool = true,
     priv sent_with: SentWith = SentWith {},
     /// Whether the latest send left out scripts.
     priv refused_scripts: bool = false,
@@ -173,12 +177,12 @@ priv fn edit_tab(mut tab: Tab, move msg: EditorMsg) {
 }
 
 /// Sends the active tab's request, unless it is empty or already being sent.
-pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {}, inherited: vectra.Auth = .NoAuth, scripts: ScriptUse = .Nothing, files: vectra.FileUse = .Refused, mask: Option<vectra.SecretMask> = .None) needs { Sender, std.sys.Clock } {
+pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {}, inherited: vectra.Auth = .NoAuth, scripts: ScriptUse = .Nothing, files: vectra.FileUse = .Refused, mask: Option<vectra.SecretMask> = .None, allowed: Vec<vectra.AllowedSecret> = []) needs { Sender, std.sys.Clock } {
     if t.current().request.is_grpc() {
-        if t.current().can_send() { call_tab(mut t.list[t.active], variables, inherited, files, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
+        if t.current().can_send() { call_tab(mut t.list[t.active], variables, inherited, files, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
         return
     }
-    send_tab(mut t.list[t.active], variables, inherited, scripts, files)
+    send_tab(mut t.list[t.active], variables, inherited, scripts, files, allowed)
 }
 
 /// Whether Send does something.
@@ -191,7 +195,7 @@ pub fn Tab.has_no_scripts(tab: Tab, variables: vectra.Variables) -> bool {
     tab.request.is_grpc() || vectra.is_socket_url(variables.fill(std.text.trim(tab.request.url.value)).text)
 }
 
-priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, scripts: ScriptUse, files: vectra.FileUse) needs { Sender, std.sys.Clock } {
+priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, scripts: ScriptUse, files: vectra.FileUse, allowed: [vectra.AllowedSecret]) needs { Sender, std.sys.Clock } {
     if !tab.can_send() { return }
     if curl_problem(tab.request.url.value) is .Some(problem) {
         tab.fail_before_sending(problem)
@@ -201,12 +205,19 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
     let saved = tab.request.saved()
     let prepared = saved.prepare(variables, inherited)
     prepared.request.file_use = files.clone()
+    prepared.request.allowed = allowed.to_vec()
     // A script can still set what is missing.
     if !(scripts is .Run { .. }) && problem_before_sending(prepared) is .Some(problem) {
         tab.fail_before_sending(problem)
         return
     }
     if vectra.is_socket_url(prepared.request.url) {
+        let asked = secrets_to_ask(prepared.request)
+        if !asked.is_empty() {
+            tab.socket.hide()
+            tab.exchange = .AskingSecrets { secrets: asked }
+            return
+        }
         tab.exchange = .Idle
         tab.socket.connect(prepared.request, std.text.trim(tab.request.url.value), std.sys.Clock.now())
         return
@@ -219,7 +230,7 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
     let started = match scripts {
         .Run { around, sent_with } => {
             tab.sent_with = sent_with.clone()
-            Sender.start_scripted(vectra.ScriptedRequest { saved, around: around.clone(), variables: variables.clone() }, files)
+            Sender.start_scripted(vectra.ScriptedRequest { saved, around: around.clone(), variables: variables.clone(), allowed: allowed.to_vec() }, files)
         }
         .Nothing | .Refused => Sender.start(prepared.request)
     }
@@ -237,11 +248,11 @@ priv fn Tab.fail_before_sending(mut tab: Tab, problem: Problem) {
 
 /// Asks the server of the active tab for its GraphQL schema, with everything that its requests have. While it is already being
 /// asked, it stops.
-pub fn Tabs.fetch_schema(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth) needs { Sender } {
-    fetch_schema(mut t.list[t.active], variables, inherited)
+pub fn Tabs.fetch_schema(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, allowed: Vec<vectra.AllowedSecret> = []) needs { Sender } {
+    fetch_schema(mut t.list[t.active], variables, inherited, allowed)
 }
 
-priv fn fetch_schema(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth) needs { Sender } {
+priv fn fetch_schema(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, allowed: [vectra.AllowedSecret]) needs { Sender } {
     if tab.request.body.graphql.state is .Sending { id } {
         Sender.cancel(id)
         tab.request.body.graphql.state = .Nothing
@@ -250,6 +261,7 @@ priv fn fetch_schema(mut tab: Tab, variables: vectra.Variables, inherited: vectr
     if tab.request.body.graphql.is_fetching() { return }
     let saved = vectra.SavedRequest { body: .GraphQl { query: vectra.GRAPHQL_SCHEMA_QUERY, variables: "" }, ..tab.request.saved() }
     let prepared = saved.prepare(variables, inherited)
+    prepared.request.allowed = allowed.to_vec()
     let problem: Option<Problem> = if std.text.trim(saved.url).is_empty() { .Some(Problem { title: "The request has no URL", help: "Type the address of a GraphQL API first." }) }
         else if curl_problem(tab.request.url.value) is .Some(found) { .Some(found) }
         else { problem_before_sending(prepared) }
@@ -329,7 +341,11 @@ priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendErr
         }
         .Err(error) => {
             let url = if tab.exchange is .Sending { url, .. } { url.clone() } else { "" }
-            tab.exchange = if error is .FilesNotPicked { files } { .AskingFiles { files: files.clone() } } else { .Failed { problem: problem_of(error, url) } }
+            tab.exchange = match error {
+                .FilesNotPicked { files } => .AskingFiles { files: files.clone() }
+                .SecretsNotAllowed { secrets } => .AskingSecrets { secrets: secrets.clone() }
+                _ => .Failed { problem: problem_of(error, url) }
+            }
             tab.viewer.close()
             tab.viewer = vectra_app.viewer.Viewer {}
             tab.response = ResponseView {}

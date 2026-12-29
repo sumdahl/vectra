@@ -94,7 +94,7 @@ test "text that holds a secret is marked, also when the secret is inside another
     let secret = Variable { secret: true, ..variable("token", "s3cret") }
     let variables = Variables { environment: [secret, variable("header", "Bearer {{token}}"), variable("id", "7")] }
     assert variables.fill("{{token}}").has_secret
-    assert variables.fill("{{id}} {{header}} {{id}}") == FilledText { text: "7 Bearer s3cret 7", has_secret: true }
+    assert variables.fill("{{id}} {{header}} {{id}}") == FilledText { text: "7 Bearer s3cret 7", has_secret: true, secrets: [SecretValue { name: "token", value: "s3cret" }] }
     assert !variables.fill("{{id}}").has_secret
     assert variables.fill_request(Request { url: "{{id}}", body: b"{{header}}" }).has_secret
     assert variables.find("token") is .Some(found) && found.variable.secret

@@ -100,7 +100,10 @@ priv fn show_request(mut s: State, id: NodeId) {
         s.tabs.show(i)
         return
     }
-    if s.library.request(id) is .Some(request) { s.tabs.open_saved(request, id) }
+    if s.library.request(id) is .Some(request) {
+        s.tabs.open_saved(request, id)
+        s.tabs.list[s.tabs.active].by_user = s.library.wrote(request)
+    }
 }
 
 priv fn edit_dialog(mut dialog: Option<Dialog>, change: ui.FieldChange) -> bool {
@@ -256,8 +259,13 @@ priv fn save_as(mut s: State, tab: TabId, name: str, parent: Option<NodeId>) nee
         .None => s.library.add_collection(vectra.Folder { name: "My collection" })
     }
     if s.tabs.list[i].choice != .Trusted && !request.scripts.is_empty() && s.library.home_of(folder) is .Some(home) { s.library.distrust(home) }
-    if s.library.home_of(folder) is .Some(home) { add_picked(mut s.library.collections[home].picked, s.tabs.list[i].picked) }
+    if s.library.home_of(folder) is .Some(home) {
+        add_picked(mut s.library.collections[home].picked, s.tabs.list[i].picked)
+        s.library.collections[home].known.allowed.append_cloned(s.tabs.list[i].allowed)
+        if s.tabs.list[i].by_user { s.library.remember_written(home, request) }
+    }
     s.tabs.list[i].picked = []
+    s.tabs.list[i].allowed = []
     let id = s.library.add_item(folder, .Request { request })
     s.tabs.list[i].node = .Some(id)
     s.tabs.rename_node(id, name)
@@ -286,6 +294,7 @@ fn save_tab(mut s: State) needs { Keeper } {
             if !request.scripts.is_empty() && s.library.home_of(id) is .Some(home) { s.library.distrust(home) }
             s.tabs.list[tab].ask_scripts = false
         }
+        if s.tabs.list[tab].by_user && s.library.home_of(id) is .Some(home) { s.library.remember_written(home, request) }
         s.library.change(id, .Replace { request })
     } else {
         ask(mut s, .SaveAs { tab: s.tabs.list[tab].id })

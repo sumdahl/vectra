@@ -20,7 +20,7 @@ vectra-cli ask "..." --provider openai --model MODEL --url http://localhost:1143
 - **It gets your question, and the results of the tools it uses.** Results have request names, and the answers of your servers. The values of secret
   variables are replaced by their names, with the limits in [Command line and AI agents](cli.md#known-problems). Don't use this on an API whose
   answers may not leave your computer, except with a local model.
-- It has the same tools as an agent over MCP. Without `--allow-send` it can only list and convert. `--allow-host` and `--allow-scripts` work the same way.
+- It has the same tools as an agent over MCP. Without `--allow-send` it can only list and convert. `--allow-host`, `--allow-secret-host` and `--allow-scripts` work the same way.
 - Each tool call is shown on standard error as it happens. The model's words go to standard output.
 - The key is read from an environment variable. With `--url`, name the variable with `--key-env`: the usual key is never sent to another address.
 - The address must start with `https://`, except on this computer. Redirects aren't followed.

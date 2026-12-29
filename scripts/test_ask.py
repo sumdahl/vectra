@@ -74,7 +74,9 @@ with tempfile.TemporaryDirectory() as top:
     (shop / "Echo.toml").write_text(f'name = "Echo"\nmethod = "GET"\nurl = "{http}/anything?q={{{{token}}}}"\nheaders = [{{ name = "X-Token", value = "{{{{token}}}}" }}]\n'
                                     f'[auth]\ntype = "basic"\nusername = "me"\npassword = "{{{{token}}}}"\n[scripts]\npost_response = {json.dumps(script_text)}\n')
     saved = {"path": "Shop/Echo", "environment": "Local"}
-    code, _, err = ask("openai", "--url", url, "--workspace", top, "--allow-send", "--allow-scripts", answers=[("", [("send-saved", saved), ("run", saved)]), ("Done", [])])
+    code, _, err = ask("openai", "--url", url, "--workspace", top, "--allow-send", answers=[("", [("send-saved", saved)]), ("Done", [])])
+    assert code == 0 and "--allow-secret-host" in json.dumps(seen[1][2]["messages"]), err
+    code, _, err = ask("openai", "--url", url, "--workspace", top, "--allow-send", "--allow-secret-host", http.split("//")[1], "--allow-scripts", answers=[("", [("send-saved", saved), ("run", saved)]), ("Done", [])])
     given = [json.loads(m["content"]) for m in seen[1][2]["messages"] if m["role"] == "tool"]
     assert code == 0 and given[0]["response"]["status"] == 200 and given[1]["tests"] == 1, (given, err)
     basic = base64.b64encode(f"me:{secret}".encode()).decode()

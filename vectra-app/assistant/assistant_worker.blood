@@ -114,8 +114,8 @@ pub layer Assistant.Thread(file: str): Assistant, AssistantWork needs { Model, A
         out
     }
     fn work() {
-        // Its tools can send to every host, because `Transport.Asking` asks about each request. Scripts and files stay off.
-        let chat = Chat { tools: vectra.agent.Toolbox.new(vectra.SendPolicy { allowed: true, keep_host: true }, .None, .Window) }
+        // Its tools can send to every host, also a secret, because `Transport.Asking` asks about each request and names its secrets. Scripts and files stay off.
+        let chat = Chat { tools: vectra.agent.Toolbox.new(vectra.SendPolicy { allowed: true, keep_host: true, secret_hosts: .AsWritten }, .None, .Window) }
         loop {
             let given = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
             let n = given.n

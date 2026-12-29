@@ -59,7 +59,7 @@ test "variables are filled before anything is encoded" {
     let prepared = saved.prepare(variables, .NoAuth)
     assert prepared.has_secret
     assert prepared.request == Request {
-        follow_redirects: true, method: "PUT", url: "http://a.test/x?key=a%20b", body: b"{\"v\":\"a b\"}"
+        secrets: [SecretValue { name: "secret", value: "pw" }], follow_redirects: true, method: "PUT", url: "http://a.test/x?key=a%20b", body: b"{\"v\":\"a b\"}"
         headers: [
             Header { name: "X-key", value: "a b" }, Header { name: "Content-Type", value: "application/json" }
             Header { name: "Authorization", value: "Basic a2V5OnB3" }

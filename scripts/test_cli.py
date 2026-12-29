@@ -87,3 +87,32 @@ with tempfile.TemporaryDirectory() as top:
     _, (closed, off) = agent([], ("list", {}), ("send-saved", saved))
     assert closed["isError"] and "--workspace" in closed["content"][0]["text"] and off["isError"]
 print("ok: vectra-cli as a shell and as an agent")
+
+# A secret goes where the files say. A redirect, an agent, or a host that the flag doesn't name can't get it.
+with tempfile.TemporaryDirectory() as top:
+    shop, away = Path(top, "collections/Shop"), http.replace("127.0.0.1", "localhost")
+    assert away != http
+    shop.mkdir(parents=True)
+    Path(top, "environments").mkdir()
+    Path(top, "environments/CI.toml").write_text('name = "CI"\nvariables = [{ name = "token", secret = true }]\n')
+    Path(shop, "collection.toml").write_text('name = "Shop"\norder = ["Good.toml", "Moved.toml"]\n')
+    Path(shop, "Good.toml").write_text(f'name = "Good"\nurl = "{http}/anything?t={{{{token}}}}"\n')
+    Path(shop, "Moved.toml").write_text(f'name = "Moved"\nmethod = "POST"\nurl = "{http}/redirect-to?status_code=307&url={away}/anything"\n[body]\ntype = "raw"\nformat = "text"\ntext = "{{{{token}}}}"\n')
+    given = ["--env", "CI", "--var", "token=hunter2-ci"]
+    ok = run("send-saved", top, "Shop/Good", *given)
+    assert ok[0] == 0 and "hunter2-ci" in ok[1], ok
+    code, out, err = run("send-saved", top, "Shop/Moved", *given)
+    assert code == 1 and f"the secret token to {away}. Add --allow-secret-host" in out + err and "hunter2" not in out + err, (code, out, err)
+    name = away.split("//")[1]
+    code, out, err = run("send-saved", top, "Shop/Moved", *given, "--allow-secret-host", http, "--allow-secret-host", f"http://{name}")
+    assert code == 0 and "hunter2-ci" in out, (code, out, err)
+    code, out, err = run("send-saved", top, "Shop/Good", *given, "--allow-secret-host", "api.test")
+    assert code == 1 and "--allow-secret-host" in out + err and "hunter2" not in out + err, (code, out, err)
+    code, out, err = run("run", top, "Shop", *given)
+    assert code == 4 and "2 requests, 1 failed" in out and "hunter2" not in out + err, (code, out, err)
+    call = ("send-saved", {"path": "Shop/Good", "environment": "CI", "variables": {"token": "hunter2-ci"}})
+    _, (no,) = agent(["--allow-send", "--workspace", top], call)
+    assert no["isError"] and "--allow-secret-host" in no["content"][0]["text"], no
+    for flag in ["--allow-secret-host", "--allow-host"]:
+        _, (yes,) = agent(["--allow-send", flag, host, "--workspace", top], call)
+        assert not yes.get("isError"), yes

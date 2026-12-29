@@ -166,6 +166,7 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 | A redirect | Collect credentials, or reach a local file | Credentials dropped for another host, only `http` and `https` |
 | An imported collection, cURL command or OpenAPI file | Run code, send a request, or write outside its folder | Parsed without running anything, scripts not trusted until allowed, file names made safe, depth and size limits |
 | A path in a request that somebody else wrote | Send a private file to a server | Asked for each file, collection and host, with its real path. Never for an agent |
+| An address in a request that somebody else wrote | Collect the value of a secret variable | Asked for each secret, collection and host, unless the user typed the host. Kept outside the workspace |
 | A script | Read files, reach the network, or never end | No files or network of its own, time and memory limits |
 | A variable's value | Add a header or change the request | Line breaks refused in the method, URL and headers |
 | Someone reading the Git repository | Find secrets | Secret values kept outside the collection |
@@ -175,6 +176,8 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 
 - Certificates are verified by default. Turning that off is per request and always visible.
 - Credentials are dropped when a redirect goes to another host.
+- A secret goes to a host only after the user typed or allowed that host. A command line in CI sends secrets to the hosts in its workspace. An agent sends them only to
+  hosts that a flag names.
 - Secrets are masked in history, exports and snippets.
 - An imported collection never sends a request or runs a script by itself.
 - AI is off until the user adds a provider. Nothing goes to a provider except what the assistant's panel shows.

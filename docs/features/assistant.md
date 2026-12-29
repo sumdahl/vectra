@@ -60,7 +60,7 @@ A click within 0.4 seconds after a question appears doesn't count, because it co
 - Answers are plain text, so marks such as `**` are shown as they are.
 - A permission for a site is for everything there except deleting. An API that deletes with a plain POST, such as with GraphQL, doesn't ask again.
 - The box shows the message of a gRPC call as it goes over the network, so often only its size. **Show grpc** has the text after the call.
-- A request that the model wrote for you can have the name of a secret variable and any address. Look at the address before you press **Send**, because then the value goes there.
+- A request that the model wrote for you can have the name of a secret variable and any address. Vectra [asks](secrets-and-hosts.md) before the value goes there.
 - A model that already has the right guess of a secret can find out that it is right, because the answer has the name in its place.
 - In a run, each request to a site that you didn't allow asks for itself.
 

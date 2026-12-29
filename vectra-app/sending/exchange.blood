@@ -9,6 +9,8 @@ pub enum Exchange {
     Failed { problem: Problem },
     /// The user has to allow these files first.
     AskingFiles { files: Vec<vectra.AskedFile> },
+    /// The user has to allow these secrets for these hosts first.
+    AskingSecrets { secrets: Vec<vectra.AskedSecret> },
     Cancelled { after: std.time.Duration },
 }
 
@@ -79,6 +81,7 @@ priv fn problem_of(error: vectra.SendError, written: str) -> Problem {
         }
         .Cancelled => Problem { title: "Cancelled", help: "" }
         .FilesNotPicked { .. } => Problem { title: "Files have to be allowed first", help: "Press Send again to see them." }
+        .SecretsNotAllowed { secrets } => Problem { title: "A secret has to be allowed first", help: "Press Send, and Vectra asks whether ${shown_path(secrets[0].secret)} may go to ${shown_path(secrets[0].shown)}." }
         .BadFile { path, problem } => Problem { title: "A file can't be sent", help: "${shown_path(path)}: ${problem.message()}." }
         .LoginNeeded => Problem { title: "This request needs a token", help: "Open its Authorization tab and press Get token. Then log in with your browser." }
         .LoginFailed { message } => Problem { title: "Couldn't log in", help: "The request wasn't sent. Check its Authorization tab.", detail: message.clone() }

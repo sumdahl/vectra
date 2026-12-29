@@ -18,6 +18,8 @@ pub struct RunPlan {
     pub data: str,
     pub options: vectra.RunOptions,
     pub policy: vectra.SendPolicy,
+    /// Where secrets may go.
+    pub known: vectra.KnownHosts,
 }
 
 /// What the window shows of one request of a run.
@@ -35,6 +37,8 @@ pub struct RunLine {
     pub scripts_skipped: bool,
     /// Whether a file has to be allowed first.
     pub files_refused: bool,
+    /// Whether a secret has to be allowed for a host first.
+    pub secrets_refused: bool = false,
     /// Problems, tests and output, as plain text.
     pub detail: str,
 }
@@ -127,7 +131,9 @@ priv fn run_plan(n: u64, plan: RunPlan, news: std.sync.Channel<(u64, RunNews)>, 
     if !plan.data.is_empty() { options.data = read_data(plan.data, cancel) catch {
         vectra.DataError { message } => return .Ended { left: 0, cancelled: cancel.is_cancelled(), problem: if cancel.is_cancelled() { "" } else { message } }
     } }
-    let run = vectra.Run.new(plan.collection.name, plan.collection.requests_in(plan.at, plan.variables), plan.changes, move options)
+    let items = plan.collection.requests_in(plan.at, plan.variables)
+    for i in 0..items.len() { items[i].allowed = plan.known.for_request(items[i].saved, plan.known.wrote(items[i].saved)) }
+    let run = vectra.Run.new(plan.collection.name, items, plan.changes, move options)
     let _ = news.send((n, .Started { total: run.total() }))
     loop {
         match try run.next(plan.policy, cancel) {
@@ -147,14 +153,15 @@ priv fn read_data(path: str, cancel: std.tasks.CancelSource) -> Vec<Vec<vectra.V
 
 /// Every path starts with the name of the collection, so that is left out.
 priv fn line_of(step: vectra.RunStep, collection: str) -> RunLine {
-    let problem = if step.files_refused { "It has a file that you didn't allow yet. Send this request once by itself, and Vectra asks about the file." } else { std.text.join(step.problems, "\n") }
+    let problem = if step.files_refused { "It has a file that you didn't allow yet. Send this request once by itself, and Vectra asks about the file." }
+        else if step.secrets_refused { "It would send a secret to a host that you didn't allow yet. Send this request once by itself, and Vectra asks about the secret." } else { std.text.join(step.problems, "\n") }
     let report = report_of(step, "", [])
     let failed = step.tests.count({ t => !t.passed && !t.skipped })
     let detail = if problem.is_empty() { report.text.clone() } else if report.text.is_empty() { problem } else { "${problem}\n\n${report.text}" }
     if detail.len() > MAX_DETAIL { detail = "${detail[..detail.floor_char_boundary(MAX_DETAIL)]}\nThe rest is too long to show." }
     RunLine {
         path: step.path[std.num.min(collection.len() + 1, step.path.len())..].clone(), iteration: step.iteration, status: step.status, time_ms: step.time_ms, size: step.size, passed: step.passed()
-        tests: step.tests.count({ t => !t.skipped }), failed_tests: failed, scripts_skipped: step.scripts_skipped, files_refused: step.files_refused, detail
+        tests: step.tests.count({ t => !t.skipped }), failed_tests: failed, scripts_skipped: step.scripts_skipped, files_refused: step.files_refused, secrets_refused: step.secrets_refused, detail
     }
 }
 

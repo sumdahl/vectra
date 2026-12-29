@@ -24,6 +24,8 @@ pub struct AskedSend {
     pub size: str,
     /// The start of its body.
     pub body: str,
+    /// The names of the secrets in it.
+    pub secrets: Vec<str> = [],
 }
 
 @derive(Copy, Eq)
@@ -38,7 +40,7 @@ fn AskedSend.of(r: vectra.Request, secrets: vectra.SecretMask = vectra.SecretMas
     if r.login is .OAuth { settings } { lines.push("Authorization: a token from ${vectra.site_of(settings.token_url) ?? "an unknown server"}") }
     if r.login is .Digest { .. } { lines.push("Authorization: a digest login") }
     AskedSend {
-        method: r.method.clone(), url: asked_text(r.url, secrets), verify_tls: r.verify_tls
+        secrets: [s.name.clone() for s in r.secrets if !s.value.is_empty()], method: r.method.clone(), url: asked_text(r.url, secrets), verify_tls: r.verify_tls
         can_allow_site: site.is_some() && plain && r.verify_tls && !can_delete(r)
         site, headers: asked_text(std.text.join(lines, "\n"), secrets), size: if r.body.is_empty() { "${count}, no body" } else { "${count} and a body of ${size_text(r.body.len())}" }
         body: if (try r.body.to_str()).ok() is .Some(text) { asked_text(text, secrets) } else { "${size_text(r.body.len())} that aren't text" }
@@ -102,6 +104,7 @@ pub shareable service Approvals {
     fn learn(secrets: vectra.SecretMask);
 }
 
+/// `sites` has each allowed site, and `site name` for each secret that it may get.
 priv struct Asking { last: u64 = 0, open: Option<AskedSend> = .None, answer: Option<Decision> = .None, sites: Vec<str> = [], secrets: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {}) }
 
 pub layer Approvals.Shared: Approvals needs { std.tasks.Tasks } {
@@ -111,7 +114,7 @@ pub layer Approvals.Shared: Approvals needs { std.tasks.Tasks } {
         let secrets = std.sync.Shared.with_mutex(state, |mut a: Asking| { a.secrets.clone() })
         let send = AskedSend.of(request, secrets)
         let allowed = std.sync.Shared.with_mutex(state, |mut a: Asking| {
-            let known = send.can_allow_site && send.site is .Some(site) && a.sites.contains(site)
+            let known = send.can_allow_site && send.site is .Some(site) && a.sites.contains(site) && send.secrets.all({ x => a.sites.contains("${site} ${x}") })
             if !known {
                 a.last += 1
                 a.open = .Some(send.clone())
@@ -128,7 +131,10 @@ pub layer Approvals.Shared: Approvals needs { std.tasks.Tasks } {
                 if given is .Some(decision) {
                     a.open = .None
                     a.answer = .None
-                    if decision is .Site && send.can_allow_site && send.site is .Some(site) { a.sites.push(site.clone()) }
+                    if decision is .Site && send.can_allow_site && send.site is .Some(site) {
+                        a.sites.push(site.clone())
+                        for x in send.secrets { a.sites.push("${site} ${x}") }
+                    }
                 }
                 given
             })

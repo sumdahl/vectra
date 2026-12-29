@@ -1,6 +1,6 @@
 namespace vectra
 
-priv const RUNS: SendPolicy = SendPolicy { allowed: true, scripts: .Trusted }
+priv const RUNS: SendPolicy = SendPolicy { allowed: true, scripts: .Trusted, secret_hosts: .AsWritten }
 
 /// A collection with scripts on every level. `Login` is in the folder `Users`, before `Me`.
 priv fn scripted_workspace() -> Workspace {
@@ -146,21 +146,21 @@ test "one request sent with its scripts keeps its response and what was set, als
 test "scripts that the user didn't allow don't run, and the report says so" {
     provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         answer(1)
-        let report = run_at("Shop/Users/Me", How { policy: SendPolicy { allowed: true } })?
+        let report = run_at("Shop/Users/Me", How { policy: SendPolicy { allowed: true, secret_hosts: .AsWritten } })?
         assert ScriptEngineControl.ran().is_empty() && report.steps[0].scripts_skipped
     }
 }
 
 test "neither a script nor an agent's variables can send a request to another host" {
     provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
-        let agent = SendPolicy { allowed: true, keep_host: true, scripts: .Trusted }
+        let agent = SendPolicy { allowed: true, keep_host: true, scripts: .Trusted, secret_hosts: .AsWritten }
         let evil: Vec<Variable> = [Variable { name: "host", value: "evil.test" }]
         assert !run_at("Shop/Users/Me", How { policy: agent.clone(), given: evil })?.passed()
         ScriptEngineControl.outcome("login before", sets(.Environment, "host", "evil.test"))
         assert !run_at("Shop/Users", How { policy: agent.clone() })?.passed()
         ScriptEngineControl.outcome("login before", ScriptOutcome { request: .Some(Request { url: "http://evil.test/" }) })
         assert !run_at("Shop/Users/Login", How { policy: agent.clone() })?.passed()
-        assert !run_at("Shop/Users/Me", How { policy: SendPolicy { allowed: true, hosts: ["b.test"] } })?.passed()
+        assert !run_at("Shop/Users/Me", How { policy: SendPolicy { allowed: true, hosts: ["b.test"], secret_hosts: .AsWritten } })?.passed()
         assert (try run_at("Shop", How { policy: SendPolicy {} })).err() is .Some(.NotAllowed { .. })
         assert TransportControl.sent().is_empty()
     }
@@ -202,7 +202,7 @@ test "each row of the data gives its variables to one iteration" {
         assert run_at("Shop/Users/Me", How { options: RunOptions { data: rows.clone() } })?.steps.len() == 2
         // Data counts after what the caller gave, and can't move an agent's request.
         answer(1)
-        let agent = SendPolicy { allowed: true, keep_host: true }
+        let agent = SendPolicy { allowed: true, keep_host: true, secret_hosts: .AsWritten }
         assert !run_at("Shop/Users/Me", How { policy: agent, options: RunOptions { data: rows, iterations: .Some(1) } })?.passed()
     }
 }

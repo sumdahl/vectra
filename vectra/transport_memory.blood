@@ -27,6 +27,7 @@ pub layer Transport.Memory: Transport, TransportControl needs { std.tasks.Tasks 
     let state: std.sync.Shared<std.sync.Mutex<MemoryState>> = std.sync.Shared.new_mutex<MemoryState>(MemoryState {})
 
     fn send(request: Request, cancel: std.tasks.CancelSource) -> Response fails { SendError } {
+        check_secrets(request)?
         let delay = std.sync.Shared.with_mutex(state, |mut s: MemoryState| {
             s.sent.push(request.clone())
             s.delay
@@ -41,6 +42,7 @@ pub layer Transport.Memory: Transport, TransportControl needs { std.tasks.Tasks 
         }
     }
     fn check_files(request: Request) fails { SendError } {
+        check_secrets(request)?
         if request.files.is_empty() { return }
         if std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.refused.clone()) is .Some(error) { fail error }
     }

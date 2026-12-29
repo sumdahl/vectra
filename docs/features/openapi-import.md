@@ -44,8 +44,8 @@ It passes when every step matches.
 - Example responses, tests, callbacks, webhooks and cookie parameters aren't imported. Callbacks, webhooks and cookies are listed.
 - Only the first tag, the first auth and the first example of an operation are used. A server that belongs to one operation isn't used.
 - An example over 100,000 bytes has no lines and spaces added.
-- A description can have `{{name}}` in an address or a value. If you have a variable with this name, its value is sent there, also when it is secret. Look at requests from people you don't know
-  before you send them.
+- A description can have `{{name}}` in an address or a value. If you have a variable with this name, its value is sent there. For a secret one, Vectra
+  [asks](secrets-and-hosts.md) first.
 - An import can't be cancelled.
 - XML bodies without an example are empty. A list in the query has one value.
 
