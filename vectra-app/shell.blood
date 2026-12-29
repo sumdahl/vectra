@@ -37,7 +37,7 @@ pub struct State {
     pub history: History = History {},
     pub sidebar: bool = true,
     pub sidebar_width: f32 = 260.0,
-    pub request_height: f32 = 260.0,
+    pub request_height: f32 = 320.0,
     /// The time now, updated while a send is running.
     pub now: u64 = 0,
     /// Whether a `Look` is on its way, so that there is never more than one.
@@ -65,7 +65,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
                 v.col("request_area", ui.Box { h: .Fixed { pt: s.request_height } }) { mut v =>
                     request_line(tab, s.look, mut v)
-                    v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, mut v) }
+                    v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v) }
                 }
                 divider(mut v, "request_edge", false, s.request_height, s.look.theme, |e, at| .RequestHeight(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }))
                 response_area(tab, s, mut v)

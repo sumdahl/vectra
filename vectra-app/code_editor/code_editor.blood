@@ -276,12 +276,14 @@ pub fn CodeEditor.needs_clipboard(e: CodeEditor) -> bool { !(e.clipboard is .Not
 
 /// Copies, cuts or pastes with the system's clipboard. Returns whether the text changed. Draw the window again after it.
 pub fn CodeEditor.serve_clipboard(mut e: CodeEditor, window: ui.Window) -> bool needs { ui.WindowHost } {
-    if e.clipboard is .Paste {
-        let text = window.clipboard_read()
-        return e.paste(move text)
-    }
+    e.serve_clipboard_with({ => window.clipboard_read() }, { text => window.clipboard_write(text) })
+}
+
+/// Like `serve_clipboard`, for any clipboard.
+pub fn CodeEditor.serve_clipboard_with(mut e: CodeEditor, read: || -> Option<str>, write: |str| -> bool) -> bool {
+    if e.clipboard is .Paste { return e.paste(read()) }
     let text = e.to_copy()
-    let ok = text.is_empty() || window.clipboard_write(text)
+    let ok = text.is_empty() || write(text)
     e.copied(ok)
 }
 

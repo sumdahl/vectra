@@ -36,7 +36,7 @@ pub struct AuthEditor {
 pub struct BodyEditor {
     pub kind: BodyKind = .Empty,
     pub format: vectra.RawFormat = .Json,
-    pub text: ui.TextField = ui.TextField {},
+    pub text: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
     pub fields: Table = Table.new(),
     pub form: Table = Table.new(),
 }
@@ -74,7 +74,7 @@ pub enum EditorMsg {
     Reveal,
     PickBody(BodyKind),
     PickFormat(vectra.RawFormat),
-    BodyText(ui.FieldChange),
+    BodyText(vectra_app.code_editor.Msg),
     BodyFields(TableMsg),
     BodyForm(TableMsg),
     Timeout(ui.FieldChange),
@@ -132,7 +132,7 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
         .Raw { format, text } => {
             b.kind = .Raw
             b.format = format
-            b.text.set(text)
+            b.text = vectra_app.code_editor.CodeEditor.new(text, format is .Json)
         }
         .UrlEncoded { fields } => {
             b.kind = .UrlEncoded
@@ -186,7 +186,7 @@ priv fn saved_auth(a: AuthEditor) -> vectra.Auth {
 priv fn saved_body(b: BodyEditor) -> vectra.Body {
     match b.kind {
         .Empty | .Kept => .Empty
-        .Raw => .Raw { format: b.format, text: b.text.value.clone() }
+        .Raw => .Raw { format: b.format, text: b.text.text() }
         .UrlEncoded => .UrlEncoded { fields: rows_of(b.fields) }
         .Form => .Form { fields: [vectra.FormField {
             name: r.key.value.clone(), value: .Text { text: r.value.value.clone() }
@@ -255,8 +255,11 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
             false
         }
         .PickBody(kind) => set_to(mut e.body.kind, kind)
-        .PickFormat(format) => set_to(mut e.body.format, format)
-        .BodyText(change) => edit_field(mut e.body.text, change)
+        .PickFormat(format) => {
+            e.body.text.set_json(format is .Json)
+            set_to(mut e.body.format, format)
+        }
+        .BodyText(m) => vectra_app.code_editor.update(mut e.body.text, move m)
         .BodyFields(m) => e.body.fields.apply(move m)
         .BodyForm(m) => e.body.form.apply(move m)
         .Timeout(change) => edit_field(mut e.timeout, change)

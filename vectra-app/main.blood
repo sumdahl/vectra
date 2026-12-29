@@ -38,9 +38,9 @@ priv fn run_window() -> u8 needs { ui.WindowHost, Sender, vectra_app.viewer.Prep
         { _, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
     ) {
-        let copied = false
-        runner.with_window(ui.app.MAIN) { mut window => copied = write_copied(window, mut state.tabs.list[state.tabs.active].viewer) }
-        if copied { runner.invalidate(ui.app.MAIN) }
+        let served = false
+        runner.with_window(ui.app.MAIN) { mut window => served = state.tabs.serve_clipboard(window) }
+        if served { runner.invalidate(ui.app.MAIN) }
     }
     0
 }

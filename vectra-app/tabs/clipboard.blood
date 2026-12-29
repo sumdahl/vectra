@@ -1,0 +1,24 @@
+/// Gives the tabs the system's clipboard, which only the window has.
+namespace vectra_app
+
+/// Copies, cuts and pastes what the tabs asked for. Call it after each turn of the runner, and draw the window again when it
+/// returns true.
+fn Tabs.serve_clipboard(mut t: Tabs, window: ui.Window) -> bool needs { ui.WindowHost } {
+    t.serve_clipboard_with({ => window.clipboard_read() }, { text => window.clipboard_write(text) })
+}
+
+/// Like `serve_clipboard`, for any clipboard. It looks at every tab, because the user can change tabs in the same turn.
+fn Tabs.serve_clipboard_with(mut t: Tabs, read: || -> Option<str>, write: |str| -> bool) -> bool {
+    let served = false
+    for tab in mut t.list {
+        if move tab.viewer.take_copied() is .Some(text) {
+            tab.viewer.copy_finished(write(text))
+            served = true
+        }
+        if tab.request.body.text.needs_clipboard() {
+            if tab.request.body.text.serve_clipboard_with(read, write) { tab.edited = true }
+            served = true
+        }
+    }
+    served
+}

@@ -5,7 +5,7 @@ It shares its rows, caret and colours with the [response viewer](viewer.md). Iss
 
 ## Try it
 
-It isn't in the main window until #22. Run `blood run vectra_app.code_editor.program.main -- file.json`, or without a file for an
+The raw body in the [request editor](request-editor.md) uses it. To try it with a file, run `blood run vectra_app.code_editor.program.main -- file.json`, or without a file for an
 empty JSON text. The program never saves, and prints the text when it closes. Ctrl is Cmd on macOS.
 
 | Step | What you should see |
@@ -26,7 +26,7 @@ Automated tests on Linux, through the real `draw` and `update` without a window:
 
 - Every key of the steps above, selecting with the mouse, and what an input method composes.
 - 200 random changes, undone one by one, give back the first text, and redone, the last one. This runs with several seeds.
-- A cut keeps the text when the system refuses it. The clipboard itself isn't tested.
+- A cut keeps the text when the system refuses it. The system's clipboard itself isn't tested.
 - Format changes only white space, as the viewer's tests show. It does nothing to a text with a mistake.
 - Ctrl+Enter still reaches the window while there is a mistake, so sending is never blocked.
 - `./scripts/screens.sh` draws the editor in both themes. The pictures were looked at.

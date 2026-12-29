@@ -16,7 +16,9 @@ Start the test server and Vectra as in [Sending](sending.md). `HTTP` and `EXPIRE
 | 6. Authorization, Basic: `sam` and `pw`. Send `HTTP/basic-auth/sam/pw` | `200 OK`. With a wrong password, `401` |
 | 7. Leave the Authorization tab and come back | The password is dots until you press Show |
 | 8. Body, form-data: add a field. Send to `HTTP/anything` | The response lists the field and `multipart/form-data` |
-| 9. Switch to raw, type `{"n":1.50}`, then switch to form-data and back | Nothing is lost |
+| 9. Switch to raw, type `{"n":1.50}` on several lines, then switch to form-data and back | Nothing is lost. The JSON has colours |
+| 9a. Select a word in the raw body, press Ctrl+X, then Ctrl+V | The word goes and comes back. The tab shows that it was edited |
+| 9b. With the caret in the raw body, press Ctrl+Enter | The request is sent |
 | 10. Settings: turn off Follow redirects. Send `HTTP/redirect/1` | `302`. With it on, `200` |
 | 11. Send `EXPIRED/get` | "The server's certificate isn't trusted" |
 | 12. Turn off Verify the server's certificate, and send again | `200`, and "TLS not verified" beside Send |
@@ -34,13 +36,16 @@ Automated tests on Linux:
 - Form, URL-encoded, raw, params, API key and basic auth arrive at the Go test server as edited.
 - A redirect to another scheme, host or port drops `Authorization`, `Cookie` and the API key's header. More than 10 redirects, or one to a `file:` URL, fails.
 - A bad certificate is accepted only when verification is off for that request.
+- A raw body is saved byte for byte as it was opened, in every format, with line breaks, tabs and characters that can't be seen.
+- A cut or paste in the raw body marks its own tab as edited, also when another tab is shown right after it. The system's
+  clipboard was replaced for this test.
 - Every section was drawn with the real renderer and looked at.
 
 Not checked: the steps above by hand, using it with only the keyboard, a screen reader, macOS and Windows.
 
 ## Known problems
 
-- The raw body is one line until the code editor is ready: #29.
+- The raw body has the limits of the [code editor](code-editor.md), such as `{{variables}}` outside quotes being shown as a mistake.
 - Files, GraphQL, scripts, path variables, HTTP version and cookies can't be edited yet. What a saved request has is kept.
 - A credential typed in the Headers table under a name other than `Authorization` or `Cookie` is sent on when a redirect goes to another host. The API key type is safe.
 - `?flag` is sent as `?flag=`.
@@ -50,4 +55,5 @@ Not checked: the steps above by hand, using it with only the keyboard, a screen 
 ## Where it lives
 
 - `vectra-app/editor/request_editor.blood`: the state. `params.blood`: the URL and table. `view.blood`: what is drawn.
+- `vectra-app/tabs/clipboard.blood`: gives the tabs the system's clipboard.
 - `vectra/prepare_request.blood`: what is sent. `vectra/curl/redirect.blood`: redirects.

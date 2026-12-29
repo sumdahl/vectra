@@ -102,3 +102,53 @@ test "a variable without a value stops the send, and is named" {
         SendWorkers.stop()
     }
 }
+
+/// Presses Ctrl and a letter in the raw body, as the window does.
+priv fn press_in_body(mut t: Tabs, letter: u32) {
+    let event = ui.InputEvent { kind: .Key { key: .Char { ch: letter }, repeat: false }, x: 0.0, y: 0.0, time_ns: 0, mods: ui.Mods { cmd: true }, rect: ui.Rect.new(0.0, 0.0, 400.0, 200.0) }
+    t.edit(.BodyText(.Input { event, grid: vectra_app.viewer.Grid { cols: 80, cell: 8.0, gutter: 40.0 } }))
+}
+
+test "a raw body is kept byte for byte" {
+    for text in ["", "\n", "{\"n\": 1.50,\r\n\t\"b\":[ ]}\r\n", "not json {{x}}", "é 你好 👩‍👩‍👧 \u{feff}\u{200b}", "a\0b\rc\u{2028}d  \n\n"] {
+        for format in FORMATS {
+            let saved = vectra.SavedRequest { body: .Raw { format, text: text.clone() } }
+            assert RequestEditor.open(saved).saved() == saved
+        }
+    }
+}
+
+test "changing the format of a raw body changes only its colours" {
+    let e = RequestEditor.open(vectra.SavedRequest { body: .Raw { format: .Text, text: "{\"a\":1}" } })
+    assert !e.body.text.doc.coloured
+    assert e.apply(.PickFormat(.Json)) && !e.apply(.PickFormat(.Json))
+    assert e.body.text.doc.coloured
+    assert e.apply(.BodyText(.Format))
+    assert e.saved().body == .Raw { format: .Json, text: "{\n  \"a\": 1\n}" }
+    assert e.apply(.PickFormat(.Xml))
+    assert !e.body.text.doc.coloured && !e.apply(.BodyText(.Format))
+}
+
+test "a cut or a paste marks the tab as edited, and a copy doesn't" {
+    let clipboard = ""
+    let t = Tabs.new()
+    t.open_request(vectra.SavedRequest { body: .Raw { format: .Text, text: "one" } })
+    press_in_body(mut t, 'a')
+    press_in_body(mut t, 'c')
+    assert t.serve_clipboard_with({ => .None }, { text => { clipboard = text.clone(); true } })
+    assert clipboard == "one" && !t.current().edited
+    press_in_body(mut t, 'x')
+    assert t.serve_clipboard_with({ => .None }, { _ => false })
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "one" } && !t.current().edited
+    press_in_body(mut t, 'x')
+    assert t.serve_clipboard_with({ => .None }, { _ => true })
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "" } && t.current().edited
+    t.open_request(vectra.SavedRequest { body: .Raw { format: .Text, text: "two" } })
+    press_in_body(mut t, 'v')
+    t.step(false)
+    // The paste belongs to the tab it was pressed in, also when another tab is shown now.
+    assert t.serve_clipboard_with({ => .Some("new ") }, { _ => true })
+    t.step(true)
+    assert t.current().request.saved().body == .Raw { format: .Text, text: "new two" } && t.current().edited
+    assert !t.serve_clipboard_with({ => .None }, { _ => true })
+}

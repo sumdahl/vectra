@@ -33,11 +33,15 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
     }
 }
 
-/// The tabs of the request, and the one that is open.
-fn draw_editor(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+/// The tabs of the request, and the one that is open, `width` points wide.
+fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>) {
     let open = SECTIONS.find_index({ s => s == e.section }) ?? 0
     v.row("sections", ui.Box { pad: ui.Insets.xy(SPACING_3, 0.0) }) { mut v =>
         ui.kit.tabs(mut v, "tabs", [section_label(e, s) for s in SECTIONS], open, .Underline, look.theme, |i| .Show(SECTIONS[i]))
+    }
+    if e.section is .Body && e.body.kind is .Raw {
+        draw_raw(e.body, look, width - 2.0 * SPACING_3, mut v)
+        return
     }
     v.scroll("section", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
         match e.section {
@@ -134,7 +138,23 @@ priv fn auth_line(label: str, text: ui.TextField, field: AuthField, secret: bool
     }
 }
 
-priv fn draw_body(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
+/// The code editor scrolls by itself, so it can't be inside the scrolling part that other sections have.
+priv fn draw_raw(b: BodyEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>) {
+    v.col("raw", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        pick_kind(b, look, mut v)
+        pick_format(b, look, mut v)
+        v.scope("text", |move m: vectra_app.code_editor.Msg| -> EditorMsg { .BodyText(move m) }) { mut v =>
+            vectra_app.code_editor.draw(b.text, look, width, mut v)
+        }
+    }
+}
+
+priv fn pick_format(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let labels = ["JSON", "Text", "JavaScript", "XML", "HTML"]
+    ui.kit.segments(mut v, "format", labels, FORMATS.find_index({ f => f == b.format }) ?? 0, 420.0, look.theme, |i| .PickFormat(FORMATS[i]))
+}
+
+priv fn pick_kind(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
     let kinds: Vec<BodyKind> = [.Empty, .Form, .UrlEncoded, .Raw]
     let labels: Vec<str> = ["none", "form-data", "x-www-form-urlencoded", "raw"]
     if b.kind is .Kept {
@@ -142,16 +162,16 @@ priv fn draw_body(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
         labels.push("as saved")
     }
     ui.kit.segments(mut v, "kind", labels, kinds.find_index({ k => k == b.kind }) ?? 0, 620.0, look.theme, |i| .PickBody(kinds[i]))
+}
+
+priv fn draw_body(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    pick_kind(b, look, mut v)
     match b.kind {
         .Empty => quiet(look, mut v, "help", "This request has no body.")
         .Kept => quiet(look, mut v, "help", "This body has a file or is GraphQL, which can't be edited here yet. It is kept as it was saved.")
         .Form => v.scope("form", |move m| .BodyForm(move m)) { mut v => draw_table(b.form, "Field", look, mut v) }
         .UrlEncoded => v.scope("fields", |move m| .BodyFields(move m)) { mut v => draw_table(b.fields, "Field", look, mut v) }
-        .Raw => {
-            let labels = ["JSON", "Text", "JavaScript", "XML", "HTML"]
-            ui.kit.segments(mut v, "format", labels, FORMATS.find_index({ f => f == b.format }) ?? 0, 420.0, look.theme, |i| .PickFormat(FORMATS[i]))
-            text_input(mut v, "text", "Body", b.text, look.theme, |move change| .BodyText(move change))
-        }
+        .Raw => {}
     }
 }
 
