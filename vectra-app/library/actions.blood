@@ -143,6 +143,7 @@ fn ask(mut s: State, kind: DialogKind) {
     let d = Dialog { kind: kind.clone() }
     match kind {
         .Workspace => d.text.set(if s.library.is_open() { s.library.path } else { "${s.home}/vectra" })
+        .Export { .. } => d.text.set(s.save_folder)
         .Rename { id } => {
             let (name, _) = s.library.about(id)
             d.text.set(name)
@@ -160,7 +161,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } | .TrustRun { .. } | .Cookies | .Code { .. } | .ClearHistory => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .Exported { .. } | .TrustScripts { .. } | .TrustRun { .. } | .Cookies | .Code { .. } | .ClearHistory => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -173,7 +174,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
     }
     let text = std.text.trim(d.text.value)
     match d.kind {
-        .Workspace | .Import => {
+        .Workspace | .Import | .Export { .. } => {
             let .Some(path) = full_path(text, s.home) else {
                 s.library.trouble = .Some(Trouble { title: "Type the whole path", reason: "It starts with / or ~, or with a drive such as C:\\" })
                 s.library.dialog = .Some(move d)
@@ -184,7 +185,14 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
                 s.library.dialog = .Some(move d)
                 return
             }
-            s.library.give(if d.kind is .Import { .Import { path } } else { .Load { path } })
+            match d.kind {
+                .Export { what } => if s.library.export(what) is .Some((name, made)) {
+                    s.library.give(.Export { folder: path.clone(), name, text: made.text.clone(), left_out: made.left_out.clone() })
+                    s.save_folder = path
+                }
+                .Import => s.library.give(.Import { path })
+                _ => s.library.give(.Load { path })
+            }
         }
         .NewCollection => { let _ = s.library.add_collection(vectra.Folder { name: text }) }
         .NewFolder { parent } => { let _ = s.library.add_item(parent, .Folder { folder: vectra.Folder { name: text } }) }
@@ -212,7 +220,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .LeaveSettings => discard_settings(mut s)
         .AbandonFailed => ask(mut s, .Workspace)
         .Quit { .. } => s.quitting = true
-        .LeftOut { .. } | .Cookies => ()
+        .LeftOut { .. } | .Exported { .. } | .Cookies => ()
         .Code { code, .. } => if !code.is_empty() { s.tabs.list[s.tabs.active].viewer.copy_text(code.clone()) }
         .ClearHistory => s.library.give_quietly(.History(.Clear))
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)

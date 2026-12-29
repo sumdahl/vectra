@@ -84,4 +84,17 @@ paths:
     assert code == 1 and "Imported the collection Bin" in out and "Swagger 2.0" in err, (out, err)
     assert json.loads(run("send-saved", work, "Bin/status", "--json")[1])["status"] == 204
     assert json.loads(json.loads(run("send-saved", work, "Bin/echo", "--json")[1])["text"])["json"] == {"word": "hello"}
+    # And back out again, without the secret value.
+    out_file = top / "out.json"
+    code, out, err = run("export", work, "Shop \x1b[31m", "--output", out_file)
+    assert code == 0 and out == "", (code, out, err)
+    assert run("export", work, "Shop \x1b[31m", "--output", out_file)[0] == 1, "a file must not be replaced"
+    again = top / "again"
+    again.mkdir()
+    assert run("import", again, out_file)[0] == 0
+    code, out, err = run("list", again)
+    assert code == 0 and "Get" in out, (code, out, err)
+    code, out, err = run("export", work, "Globals", "--environment")
+    assert code == 0 and json.loads(out)["_postman_variable_scope"] == "globals", (code, out, err)
+    assert run("export", work, "Nothing")[0] == 1
 print("ok: files from Postman and OpenAPI are imported and run")

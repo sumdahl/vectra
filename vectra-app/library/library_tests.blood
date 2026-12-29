@@ -1414,3 +1414,40 @@ test "the request of the open tab is shown as code, with the names of secrets, a
         }
     }
 }
+
+test "a collection, an environment and the globals are exported to new files, without secrets" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        std.sys.Fs.make_dir_all("/out")?
+        std.sys.Fs.make_dir_all("/work")?
+        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let variables: Vec<vectra.Variable> = [vectra.Variable { name: "key", value: "hunter2", secret: true }]
+                d.state.library.globals.environment.variables = variables.clone()
+                d.state.library.environments = [vectra.SavedEnvironment { environment: vectra.Environment { name: "../Local", variables } }]
+                let shop = d.state.library.collections[0].root.id
+                for (what, file) in [(ExportWhat.Collection { id: shop }, "Shop.postman_collection.json"), (.Collection { id: shop }, ""), (.Environment { index: 0 }, ""), (.Globals, "globals.postman_globals.json")] {
+                    click(mut d, .Ask(.Export { what }))
+                    answer(mut d, "/out")
+                    settle(mut d)
+                    let (path, lines): (str, Vec<str>) = if d.state.library.dialog is .Some(shown) && shown.kind is .Exported { path, lines } { (path.clone(), lines.clone()) } else { ("", []) }
+                    assert !path.is_empty()
+                    if !file.is_empty() { assert path == "/out/${file}" }
+                    assert !std.sys.Fs.read_text(path)?.contains("hunter2")
+                    if !(what is .Collection { .. }) { assert lines == ["the value of the secret variable key"] }
+                    click(mut d, .Confirm)
+                }
+                // The second export of the same collection got its own name, and none left the folder.
+                assert std.sys.Fs.list("/out")?.len() == 4 && d.state.save_folder == "/out"
+                assert vectra.import_postman_collection(std.sys.Fs.read_text("/out/Shop.postman_collection.json")?)?.collection == d.state.library.collections[0].root.to_folder()
+                click(mut d, .Ask(.Export { what: .Globals }))
+                answer(mut d, "/nowhere")
+                settle(mut d)
+                assert d.state.library.trouble is .Some(t) && t.reason.contains("/nowhere")
+            }
+        }
+    }
+}

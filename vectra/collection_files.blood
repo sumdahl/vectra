@@ -138,7 +138,7 @@ fn secret_values(folder: str, variables: Vec<Variable>) -> Vec<SecretValue> {
 
 /// The auth as a collection's file has it: a client secret or password that somebody typed in full goes to `secrets`, with the path of
 /// the file as its folder. The older kinds of auth stay as they are.
-priv fn without_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Auth {
+fn without_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Auth {
     match auth {
         .OAuth2 { settings } => {
             let s = settings.clone()
@@ -152,7 +152,7 @@ priv fn without_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) ->
 }
 
 /// `value` when it is empty or the name of a variable. Everything else goes to `secrets`.
-priv fn keep_apart(value: str, name: str, file: str, mut secrets: Vec<SecretValue>) -> str {
+fn keep_apart(value: str, name: str, file: str, mut secrets: Vec<SecretValue>) -> str {
     if value.is_empty() || (next_reference(value, 0) is .Some(n) && n.start == 0 && n.end == value.len()) { return value.clone() }
     secrets.push(SecretValue { folder: file.clone(), name: name.clone(), value: value.clone() })
     ""

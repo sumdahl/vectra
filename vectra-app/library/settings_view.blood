@@ -35,7 +35,9 @@ fn draw_variables(l: Library, s: Settings, look: Look, mut v: ui.View<LibraryMsg
                     ui.kit.section_heading(mut v, "name", s.name.value, look.theme)
                 }
             }
+            if s.target is .Globals { ui.kit.button(mut v, "export", "Export", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Ask(.Export { what: .Globals })) }
             if s.target is .Environment { index: .Some(index) } {
+                ui.kit.button(mut v, "export", "Export", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Ask(.Export { what: .Environment { index } }))
                 ui.kit.button(mut v, "delete", "Delete", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Ask(.DeleteEnvironment { index }))
             }
             ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary, disabled: !s.edited }, look.theme, .SaveSettings)
