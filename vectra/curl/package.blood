@@ -12,5 +12,7 @@ Package {
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
             libs: ["curl"]
         }
+        // `scripts/install_windows.sh` fills these.
+        windows: Link { include_dirs: ["vendor/include"], lib_dirs: ["vendor/lib"] }
     }
 }
