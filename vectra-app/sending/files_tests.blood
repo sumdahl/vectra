@@ -168,7 +168,7 @@ test "a real file is asked about, sent, and asked about again after it changed" 
                     std.sys.write_text("$top/a", text)?
                     tell(mut d, .Send)
                     wait_until_done(mut d)
-                    assert d.state.tabs.current().exchange is .AskingFiles { files } && files[0].file.real == "$top/a" && files[0].changed == changed && files[0].file.to == at
+                    assert d.state.tabs.current().exchange is .AskingFiles { files } && files[0].file.real == std.sys.Fs.resolve("$top/a")? && files[0].changed == changed && files[0].file.to == at
                     tell(mut d, .AllowFiles)
                     wait_until_done(mut d)
                     assert d.state.tabs.current().exchange is .Done { response } && response.status == 200
