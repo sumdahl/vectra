@@ -1,0 +1,61 @@
+namespace vectra_app
+
+/// Waits for the next finished send. A test that never gets one fails here.
+priv fn wait_finished() -> Finished needs { Sender, std.tasks.Tasks } fails { std.NotFound } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..2000 {
+        if move Sender.next_finished() is .Some(done) { return move done }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+    fail std.NotFound {}
+}
+
+test "a send finishes on a worker, and its id says which one it was" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        vectra.TransportControl.respond(vectra.Response { status: 500 })
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let .Some(id) = Sender.start(vectra.Request { url: "http://a.test/" }) else { assert false; return }
+            let done = wait_finished()?
+            assert done.id == id
+            assert done.result is .Ok(r) && r.status == 500
+        }
+    }
+}
+
+test "starting never waits, and cancelling ends a stalled send" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        vectra.TransportControl.delay(std.time.seconds(20))
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let .Some(id) = Sender.start(vectra.Request { url: "http://a.test/" }) else { assert false; return }
+            assert Sender.next_finished() is .None
+            Sender.cancel(id)
+            assert wait_finished()?.result is .Err(.Cancelled)
+        }
+    }
+}
+
+test "stopping ends every running and waiting send" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        vectra.TransportControl.delay(std.time.seconds(20))
+        for _ in 0..5 { assert Sender.start(vectra.Request { url: "http://a.test/" }).is_some() }
+        scope {
+            let worker = fork { SendWorkers.work() }
+            SendWorkers.stop()
+            worker.join_ok()
+        }
+        for _ in 0..5 { assert wait_finished()?.result is .Err(.Cancelled) }
+    }
+}
+
+test "a full queue refuses a send instead of waiting" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        for _ in 0..QUEUE { assert Sender.start(vectra.Request { url: "http://a.test/" }).is_some() }
+        assert Sender.start(vectra.Request { url: "http://a.test/" }).is_none()
+        SendWorkers.stop()
+    }
+}
