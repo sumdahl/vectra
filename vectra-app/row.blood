@@ -1,0 +1,33 @@
+/// A row that Vectra draws itself, for lists that `ui.kit` has no control for.
+namespace vectra_app
+
+@derive(Copy, Eq, Show)
+enum RowState { Normal, Selected, Disabled }
+
+/// One line that can be clicked, or activated with Enter or Space. Its label is its accessible name.
+fn row<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: RowState, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = Palette.of(theme)
+    let disabled = state is .Disabled
+    let selected = state is .Selected
+    let shape = ui.Style { pad: ui.Insets.xy(SPACING_3, 0.0), radius: RADIUS, clip_children: true }
+    let look = if disabled { ui.Style { opacity: DISABLED_OPACITY, ..shape } } else {
+        ui.Style {
+            bg: if selected { .Some(p.hover) } else { .None }
+            hover_bg: .Some(p.hover)
+            pressed_bg: .Some(p.pressed)
+            focus_for: v.scope_id().child(key)
+            ..shape
+        }
+    }
+    let text = v.style(ui.Style { font: body_font(), color: .Some(p.base.text) })
+    v.row(key, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, align: .Center, style: v.style(look) }) { mut v =>
+        if disabled { v.describe(ui.DISABLED, "") } else {
+            v.on_click(move msg)
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+        if selected {
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, MARK_WIDTH, ROW_HEIGHT), fill: p.base.accent })
+        }
+        v.text("label", label, text)
+    }
+}

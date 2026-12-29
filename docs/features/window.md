@@ -17,9 +17,9 @@ Opens a native window titled "Vectra". It is the base for every other screen. Is
 
 ## Known problems
 
-- Always dark. Following the system theme comes with #5.
+- Always dark. The light theme works, but there is no setting for it yet. See [Theme and controls](theme.md).
 - It can't send requests yet.
 
 ## Where it lives
 
-`vectra-app/main.blood` opens the window. `vectra-app/shell.blood` has its state, messages and layout.
+`vectra-app/main.blood` starts the program and `vectra-app/window.blood` opens the window. `vectra-app/shell.blood` has its state, messages and layout.

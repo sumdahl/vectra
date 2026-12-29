@@ -1,0 +1,86 @@
+/// Vectra's colours, type and spacing: the tokens of DESIGN.md sections 3 to 5. No other file contains a colour.
+namespace vectra_app
+
+/// Every colour of one theme. `base` is Blood's own, and the rest is what Vectra adds.
+struct Palette {
+    base: ui.Theme,
+    /// The fill of a hovered or selected part.
+    hover: ui.Color,
+    pressed: ui.Color,
+    /// Behind selected text and search matches.
+    selection: ui.Color,
+    success: ui.Color,
+    warning: ui.Color,
+    danger: ui.Color,
+    info: ui.Color,
+    /// PATCH and code literals, never a status.
+    violet: ui.Color,
+}
+
+priv fn opaque(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn Palette.of(theme: ui.tokens.Theme) -> Palette {
+    let base = match theme { .Dark => ui.Theme.dark(), .Light => ui.Theme.light() }
+    // `ui.kit` shades a hovered or pressed button with white in the dark theme, and with black in the light one.
+    let (shade, selection, violet) = match theme {
+        .Dark => (opaque(0xffffff), opaque(0x2b333f), opaque(0xc0ace8))
+        .Light => (opaque(0x000000), opaque(0xe4ecf4), opaque(0x5f4696))
+    }
+    Palette {
+        hover: ui.Color.over_srgb(base.surface, shade, 0.07)
+        pressed: ui.Color.over_srgb(base.surface, shade, 0.14)
+        selection
+        success: opaque(theme.ink(.Ok).rgb)
+        warning: opaque(theme.ink(.Warn).rgb)
+        danger: opaque(theme.ink(.Danger).rgb)
+        info: opaque(theme.ink(.Link).rgb)
+        violet
+        base
+    }
+}
+
+/// What a piece of code is. The palette decides its colour.
+@derive(Copy, Eq, Show)
+enum CodePart { Plain, Key, Text, Number, Literal, Punctuation, Comment }
+
+fn Palette.code(p: Palette, part: CodePart) -> ui.Color {
+    match part {
+        .Plain => p.base.text
+        .Key => p.info
+        .Text => p.success
+        .Number => p.warning
+        .Literal => p.violet
+        .Punctuation | .Comment => p.base.muted
+    }
+}
+
+/// The spacing scale, in points.
+const SPACING_1: f32 = 4.0
+const SPACING_2: f32 = 8.0
+const SPACING_3: f32 = 12.0
+const SPACING_4: f32 = 16.0
+const SPACING_6: f32 = 24.0
+
+const RADIUS: f32 = 6.0
+const ROW_HEIGHT: f32 = 28.0
+/// The mark on a selected part.
+const MARK_WIDTH: f32 = 2.0
+/// The same as `ui.kit`'s disabled controls.
+const DISABLED_OPACITY: f32 = 0.45
+
+const CODE_SIZE: f32 = 13.0
+const CODE_LINE: f32 = 20.0
+
+/// Body text.
+fn body_font() -> ui.Font { ui.Font { line_height: 20.0, trim_line_height: false, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }
+
+/// Body text that names something.
+fn strong_font() -> ui.Font { ui.Font { face: ui.FACE_MEDIUM, ..body_font() } }
+
+/// Times, sizes and other details.
+fn small_font() -> ui.Font { ui.Font { face: ui.FACE_REGULAR, ..label_font() } }
+
+fn label_font() -> ui.Font { ui.Font { line_height: 16.0, trim_line_height: false, ..ui.Font.sized(12.0, ui.FACE_MEDIUM) } }
+
+/// Code, in `face`: Vectra's own code font, or the system's mono font when that didn't load.
+fn code_font(face: u8) -> ui.Font { ui.Font { line_height: CODE_LINE, trim_line_height: false, ..ui.Font.sized(CODE_SIZE, face) } }
