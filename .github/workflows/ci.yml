@@ -46,6 +46,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: ./scripts/check.sh
       - run: blood build vectra_app.main --release -o "$RUNNER_TEMP/vectra"
+      - run: blood build vectra_cli.main --release -o "$RUNNER_TEMP/vectra-cli"
       - run: ./scripts/test_install.sh
       - name: It installs into a folder, and leaves nothing there when it is removed
         run: |

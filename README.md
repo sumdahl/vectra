@@ -4,7 +4,7 @@ A fast, native desktop API client, written in [Blood](https://github.com/anomaly
 does, without the cloud, the account or the weight.
 
 **It is early**, and nobody has tested it by hand yet. Today it edits and sends HTTP requests in tabs, keeps collections and environments as files in
-a folder, imports from Postman and OpenAPI, writes GraphQL requests with the server's schema, calls gRPC methods, tests MCP servers over HTTP, connects to WebSocket servers, shows server-sent events as they arrive, runs whole collections, runs load tests, exports collections as documentation, keeps examples of answers, and lets shells, CI and AI agents use the same requests and run their tests. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
+a folder, imports from Postman and OpenAPI, writes GraphQL requests with the server's schema, calls gRPC methods, tests MCP servers over HTTP, connects to WebSocket servers, shows server-sent events as they arrive, runs whole collections, runs load tests, exports collections as documentation, keeps examples of answers, answers with them as a mock server, and lets shells, CI and AI agents use the same requests and run their tests. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
 interface, [`docs/features`](docs/features/README.md) what works today, and [`docs/milestones`](docs/milestones/README.md) how to test it.
 
 ## Build it

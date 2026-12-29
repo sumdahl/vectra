@@ -34,6 +34,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Client certificates](client-certificates.md) | #109 | Not yet |
 | [Saved examples](examples.md) | #123 | Not yet |
 | [Load test](load-test.md) | #124 | Not yet |
+| [Mock server](mock-server.md) | #125 | Not yet |
 | [Collection documentation](collection-docs.md) | #121 | Not yet |
 | [MCP servers](mcp-servers.md) | #117 | Not yet |
 | [Event streams](events.md) | #101 | Not yet |
