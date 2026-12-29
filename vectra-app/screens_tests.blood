@@ -668,3 +668,15 @@ test "a gRPC request, its methods and its answers are drawn in both themes" {
         }
     }
 }
+
+@tag("screens")
+test "the end of an export is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for (theme, name) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            let state = with_body("{}", true)
+            state.look.theme = theme
+            state.library.dialog = .Some(Dialog { kind: .Exported { path: "/home/me/Downloads/Shop.postman_collection.json", lines: ["Orders / Watch: a gRPC request", "the value of the secret variable token"] } })
+            save_screen(move state, "exported-${name}", 1000.0, 600.0)?
+        }
+    }
+}
