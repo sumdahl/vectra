@@ -138,6 +138,9 @@ fn Importing.note(mut im: Importing, item: str) {
     }
 }
 
+/// Names something that looks like a secret. It is imported, because the request can need it.
+fn Importing.note_kept(mut im: Importing, what: str) { im.note("$what looks like a secret, and was kept. Look at it before you share the collection") }
+
 /// Notes each field of `object` that isn't in `known`.
 fn Importing.note_others(mut im: Importing, object: std.json.Value, what: str, known: Vec<str>) {
     if object is .Object { keys, .. } {
@@ -207,6 +210,7 @@ priv fn import_folder(object: std.json.Value, depth: u64, mut im: Importing) -> 
         auth: import_auth(object, mut im)
         scripts: import_scripts(object, mut im)
     }
+    im.note_login(folder.auth)
     for i in 0..im.list_len(object, "item") {
         let .Some(item) = element(object, "item", i) else { break }
         if !item.is_object() {
@@ -218,12 +222,17 @@ priv fn import_folder(object: std.json.Value, depth: u64, mut im: Importing) -> 
         if item.get_view("item").is_some() {
             folder.items.push(.Folder(import_folder(item, depth + 1, mut im)?))
         } else {
-            folder.items.push(.Request(import_request(item, mut im)))
+            let request = import_request(item, mut im)
+            for line in request.typed_secrets() { im.note_kept(line) }
+            im.note_login(request.auth)
+            folder.items.push(.Request(request))
         }
         im.place.truncate(depth)
     }
     folder
 }
+
+priv fn Importing.note_login(mut im: Importing, auth: Auth) { for t in typed_login(auth) { im.note_kept("the ${t.name} of the authorization") } }
 
 priv fn import_variables(object: std.json.Value, key: str, mut im: Importing) -> Vec<Variable> {
     let variables: Vec<Variable> = []

@@ -20,7 +20,7 @@ priv fn import_files(workspace: str, files: [str], json: bool) -> u8 needs { std
         for r in results {
             if r.error is .Some(why) { std.sys.Stdio.eprintln("vectra-cli: ${vectra.agent.one_line(r.file)}: ${vectra.agent.one_line(why)}") } else {
                 print(if r.kind == "globals" { "Imported the globals\n" } else { "Imported the ${r.kind} ${vectra.agent.one_line(r.name)}\n" })
-                for item in r.left_out { std.sys.Stdio.eprintln("  left out: ${vectra.agent.one_line(item)}") }
+                for item in r.left_out { std.sys.Stdio.eprintln("  left out, changed or to look at: ${vectra.agent.one_line(item)}") }
             }
         }
     }

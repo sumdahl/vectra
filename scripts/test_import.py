@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as top:
     # The bad files don't stop the good ones.
     code, out, err = run("import", work, *[top / f"{n}.json" for n in ("bad", "shop", "old", "missing", "env")])
     assert code == 1 and "Imported the collection Shop" in out and "Imported the environment Local" in out, (out, err)
-    assert "isn't valid JSON" in err and "v2.1" in err and "missing.json: it can't be read" in err and "left out: Users / Get" in err, err
+    assert "isn't valid JSON" in err and "v2.1" in err and "missing.json: it can't be read" in err and "to look at: Users / Get" in err, err
     assert not [p for p, text in files_in(work).items() if b"s3ssion-1" in text] and "s3ssion-1" not in out + err
     kept = tomllib.loads(next(p for p in work.rglob("Get.toml")).read_text())["examples"]
     assert [(e["name"], e["status"], e["body"]) for e in kept] == [("An example", 201, '{"again": "{{sid}}", "id": 7}')], kept
