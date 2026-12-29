@@ -9,7 +9,7 @@ pub layer Transport.SignedIn: vectra.Transport needs { vectra.Transport, Tokens,
     fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
         let vectra.Login.OAuth { settings } = request.login else { return vectra.Transport.send(request, cancel)? }
         let key = TokenKey.of(settings, request.url) ?? fail .InvalidUrl { url: request.url.clone() }
-        // Without this, a redirect to a refused file would come after the token was asked for.
+        // Without this, a refused file or secret would be found only after the token was asked for.
         vectra.Transport.check_files(request)?
         let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout }, false, cancel)?
         let signed = request.clone()
@@ -100,6 +100,7 @@ pub layer Sockets.SignedIn: vectra.Sockets needs { vectra.Sockets, vectra.Transp
     fn open(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Socket fails { vectra.SocketError } {
         let vectra.Login.OAuth { settings } = request.login else { return vectra.Sockets.open(request, cancel)? }
         let key = TokenKey.of(settings, vectra.http_url_of(request.url) ?? "") ?? fail .Failed { error: .InvalidUrl { url: request.url.clone() } }
+        vectra.check_secrets(request) catch { error => fail .Failed { error } }
         let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout }, false, cancel) catch { error => fail .Failed { error } }
         let signed = request.clone()
         signed.login = .Nothing

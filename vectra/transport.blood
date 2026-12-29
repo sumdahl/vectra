@@ -19,6 +19,9 @@ pub struct Request {
     pub form_boundary: str = "",
     /// Whether `files` may be read.
     pub file_use: FileUse = .Refused,
+    /// The secrets that are in it, and where they may go. Whoever makes a request decides that. With an empty list, no secret is sent.
+    pub secrets: Vec<SecretValue> = [],
+    pub allowed: Vec<AllowedSecret> = [],
     /// How long the whole exchange may take.
     pub timeout: std.time.Duration = std.time.seconds(30),
     /// The largest body to accept, in bytes, after decompression.
@@ -97,6 +100,8 @@ pub enum SendError {
     Cancelled,
     /// The user has to pick these files first. None was sent to the host that they name, but an earlier one may have redirected there.
     FilesNotPicked { files: Vec<AskedFile> },
+    /// The user has to allow these secrets first. None was sent to these hosts, but an earlier host may have redirected there.
+    SecretsNotAllowed { secrets: Vec<AskedSecret> },
     /// `path` is as the request has it.
     BadFile { path: str, problem: BodyFileProblem },
     /// The user has to log in first, in a browser.
@@ -110,6 +115,6 @@ pub enum SendError {
 pub shareable service Transport {
     /// Sends `request` and waits for the whole response. Cancelling `cancel` from another thread ends the wait.
     fn send(request: Request, cancel: std.tasks.CancelSource) -> Response fails { SendError };
-    /// Fails if `send` would fail because of a file. For what has to happen before a send, such as its scripts.
+    /// Fails if `send` would fail because of a file or a secret. For what has to happen before a send, such as its scripts.
     fn check_files(request: Request) fails { SendError };
 }

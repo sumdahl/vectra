@@ -63,6 +63,8 @@ pub struct FilledText {
     pub text: str,
     /// The text holds the value of a secret variable, so it must be masked when shown.
     pub has_secret: bool = false,
+    /// The secret variables in it, also those inside other variables, each once.
+    pub secrets: Vec<SecretValue> = [],
     pub problems: Vec<VariableProblem> = [],
 }
 
@@ -103,7 +105,7 @@ priv fn last_enabled(rows: Vec<Variable>, name: str) -> Option<Variable> {
 pub fn Variables.fill(variables: Variables, text: str) -> FilledText {
     let filling = Filling {}
     let filled = fill_text(variables, mut filling, text)
-    FilledText { text: filled, has_secret: filling.has_secret, problems: filling.problems }
+    FilledText { text: filled, has_secret: !filling.secrets.is_empty(), secrets: filling.secrets, problems: filling.problems }
 }
 
 /// Fills the method, URL, headers and body of `request`. A body that isn't UTF-8 is binary, and stays as it is.
@@ -122,7 +124,7 @@ pub fn Variables.fill_request(variables: Variables, request: Request) -> FilledR
     }
     FilledRequest {
         request: Request { method, url, headers, body, timeout: request.timeout, max_body: request.max_body }
-        has_secret: filling.has_secret
+        has_secret: !filling.secrets.is_empty()
         problems: filling.problems
     }
 }
@@ -134,12 +136,14 @@ priv struct Filling {
     /// The variables being worked out, outermost first.
     open: Vec<str> = [],
     added: u64 = 0,
-    has_secret: bool = false,
+    secrets: Vec<SecretValue> = [],
     problems: Vec<VariableProblem> = [],
 }
 
 /// A variable's value with its own variables filled in.
-priv struct FilledValue { text: str, has_secret: bool }
+priv struct FilledValue { text: str, secrets: Vec<SecretValue> }
+
+priv fn Filling.add_secret(mut filling: Filling, s: SecretValue) { if !filling.secrets.contains(s) { filling.secrets.push(s.clone()) } }
 
 priv fn Filling.report(mut filling: Filling, move problem: VariableProblem) {
     if !filling.problems.contains(problem) { filling.problems.push(problem) }
@@ -197,14 +201,13 @@ priv fn value_of(variables: Variables, mut filling: Filling, name: str) -> Optio
         return .None
     }
 
-    // Only the secrets inside this value decide whether it is secret, so set aside what was seen before it.
-    let seen_before = filling.has_secret
-    filling.has_secret = secret
+    // Only the secrets inside this value belong to it, so set aside what was seen before it.
+    let seen_before = std.mem.replace(mut filling.secrets, [])
     filling.open.push(name.clone())
     let text = fill_text(variables, mut filling, found.variable.value)
     filling.open.truncate(filling.open.len() - 1)
-    let value = FilledValue { text, has_secret: filling.has_secret }
-    filling.has_secret = seen_before
+    if secret { filling.add_secret(SecretValue { name: name.clone(), value: text.clone() }) }
+    let value = FilledValue { text, secrets: std.mem.replace(mut filling.secrets, seen_before) }
     filling.done.insert(name.clone(), value.clone())
     use_value(mut filling, name, value)
 }
@@ -215,6 +218,6 @@ priv fn use_value(mut filling: Filling, name: str, value: FilledValue) -> Option
         return .None
     }
     filling.added += value.text.len()
-    if value.has_secret { filling.has_secret = true }
+    for s in value.secrets { filling.add_secret(s) }
     .Some(value.text.clone())
 }

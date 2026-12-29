@@ -117,10 +117,20 @@ priv fn finish_preparing(saved: SavedRequest, move request: Request, inherited: 
         }
         .OAuth2 { settings } => if !has_header(request.headers, "Authorization") { request.login = .OAuth { settings: fill_login(settings, mut preparing) } }
     }
+    request.secrets = preparing.filling.secrets.clone()
+    // What somebody typed into the login in full isn't in the request's file, so its next version could take it somewhere else.
+    let typed: Vec<(str, str)> = match request.login {
+        .Nothing => []
+        .Digest { password, .. } => [("password", password.clone())]
+        .OAuth { settings } => [("client_secret", settings.client_secret.clone()), ("password", settings.password.clone())]
+    }
+    for (name, value) in typed {
+        if !value.is_empty() && !request.secrets.any({ s => s.value == value }) { request.secrets.push(SecretValue { name: name.clone(), value: value.clone() }) }
+    }
     let problems = preparing.problems
     for setting in unused_settings(saved.settings) { problems.push(.SettingNotUsed { setting }) }
     for problem in preparing.filling.problems { problems.push(.Variable { problem: problem.clone() }) }
-    PreparedRequest { request, has_secret: preparing.filling.has_secret, problems }
+    PreparedRequest { request, has_secret: !preparing.filling.secrets.is_empty(), problems }
 }
 
 /// Fills what the grant uses. The rest is emptied, so that two logins that are the same also look the same.
@@ -143,10 +153,10 @@ priv fn fill_login(s: OAuthSettings, mut p: Preparing) -> OAuthSettings {
     filled
 }
 
-/// What an auth would log in with for `url`, without the rest of a request. `.Nothing` also when a variable has no value.
-pub fn login_for(auth: Auth, url: str, variables: Variables, inherited: Auth) -> (Login, str) {
+/// A request to `url` with only its auth. Its login is `.Nothing` also when a variable has no value.
+pub fn login_for(auth: Auth, url: str, variables: Variables, inherited: Auth) -> Request {
     let prepared = SavedRequest { url: url.clone(), auth: auth.clone() }.prepare(variables, inherited)
-    if prepared.problems.is_empty() { (prepared.request.login.clone(), prepared.request.url.clone()) } else { (.Nothing, "") }
+    if prepared.problems.is_empty() { prepared.request.clone() } else { Request { url: "" } }
 }
 
 /// Splits a URL into the part without its query, which keeps any `#fragment`, and a row for each param. The rows hold the text

@@ -43,6 +43,7 @@ pub struct RunScreen {
     pub time_ms: i64 = 0,
     pub scripts_skipped: bool = false,
     pub files_refused: bool = false,
+    pub secrets_refused: bool = false,
     priv lines: Vec<RunLine> = [],
     /// Which of the lines failed.
     priv failures: Vec<u64> = [],
@@ -75,6 +76,7 @@ fn RunScreen.add(mut r: RunScreen, move line: RunLine) {
     if !line.passed { r.failed += 1 }
     if line.scripts_skipped { r.scripts_skipped = true }
     if line.files_refused { r.files_refused = true }
+    if line.secrets_refused { r.secrets_refused = true }
     if r.lines.len() >= MAX_LINES { return }
     if r.text_size + line.detail.len() > MAX_LINES_TEXT { line.detail = "There are too many results to keep the details of this one." } else { r.text_size += line.detail.len() }
     if !line.passed { r.failures.push(r.lines.len()) }
@@ -189,7 +191,7 @@ priv fn plan_run(s: State) -> RunPlan fails { BadRun } {
         allowed: true, scripts: trust, cookies: if r.cookies { .Keep } else { .Off }
         files: .Picked { folder: s.library.path.clone(), home: s.home.clone(), files: home.picked.clone() }
     }
-    RunPlan { collection: home.root.to_folder(), at, variables, changes: s.library.kept_for(s.library.sent_with(.Some(r.folder))), data, options, policy }
+    RunPlan { collection: home.root.to_folder(), at, variables, changes: s.library.kept_for(s.library.sent_with(.Some(r.folder))), data, options, policy, known: s.library.known_hosts(i) }
 }
 
 /// Gives the worker what the user asked for, and takes its results. Returns whether something changed.
@@ -257,6 +259,7 @@ fn draw_runner(r: RunScreen, look: Look, width: f32, mut v: ui.View<RunMsg>) {
         draw_run_totals(r, look, mut v)
         if r.scripts_skipped { v.text_box("skipped", "Some scripts didn't run, because you don't trust them. Tests are a part of scripts.", .Fill, .Hug, quiet) }
         if r.files_refused { v.text_box("refused", "Some requests weren't sent, because they have files that you didn't allow. Send each one by itself first.", .Fill, .Hug, quiet) }
+        if r.secrets_refused { v.text_box("secrets", "Some requests weren't sent, because a secret would go to a host that you didn't allow. Send each one by itself first.", .Fill, .Hug, quiet) }
         let half = std.f32.floor((width - SPACING_3 * 3.0) / 2.0)
         v.row("results", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
             v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_run_lines(r, look, mut v) }

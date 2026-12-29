@@ -242,10 +242,13 @@ test "hex and base64 become bytes, and mistakes send nothing" {
 }
 
 test "a message fills its variables, and the log never has a secret value" {
-    let s = Session { link: .Open }
+    let s = Session { link: .Open, to: "wss://a.test/chat" }
     let variables = vectra.Variables { environment: [vectra.Variable { name: "token", value: "hunter2", secret: true }, vectra.Variable { name: "who", value: "ann" }] }
     s.composer.set_text("{{who}} {{token}}")
-    s.say(variables)
+    s.say(variables, [vectra.AllowedSecret { secret: "token", to: "https://b.test" }])
+    assert s.orders.is_empty() && s.asked.len() == 1 && s.asked[0].shown == "https://a.test"
+    s.say(variables, [vectra.AllowedSecret { secret: "token", to: "https://a.test" }])
+    assert s.asked.is_empty()
     s.composer.set_text("{{who}}")
     s.say(variables)
     assert s.orders[0] is .Say { message } && message.message == text_message("ann hunter2") && message.shown == text_message("{{who}} {{token}}")

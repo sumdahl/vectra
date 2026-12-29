@@ -53,6 +53,7 @@ priv fn prepare_saved(w: Workspace, path: str, environment: Option<str>, given: 
     if environment is .Some(name) { variables.environment = find_environment(w, name)? }
     let plain = request.prepare(variables, auth)
     variables.local = [v.clone() for v in given]
+    variables.keep_secret()
     let prepared = request.prepare(variables, auth)
     let notes = problem_notes(prepared.problems)?
     if keep_host {

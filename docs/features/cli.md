@@ -77,6 +77,10 @@ hosts with `--allow-host`. Redirects aren't followed then, because one could lea
 could reach another site behind an allowed address. Headers such as `X-Forwarded-Host` and `X-Original-URL` are sent. If a proxy in
 front of your server acts on them, don't rely on the list alone.
 
+**Choose which hosts get your secrets.** A saved request that uses a secret variable or a login is sent only to a host of `--allow-host` or
+`--allow-secret-host`. Otherwise an agent that can write to the workspace could send your token anywhere. A refusal names the secret, the host and the
+flag. The commands `send-saved` and `run` have `--allow-secret-host` too. See [Secrets and new hosts](secrets-and-hosts.md).
+
 **An agent can't send a file of this computer.** That covers every [body with files](body-files.md): in a cURL command or request file that the agent
 writes, in a saved request, and in a `run`. No option turns it on, and what you allowed in the window or with `--allow-file` doesn't count for an agent. It is
 refused before the disk is touched and before a script runs, with the same words whether the file exists or not. A saved request isn't an

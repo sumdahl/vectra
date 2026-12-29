@@ -183,7 +183,7 @@ priv fn Tab.result_now(tab: Tab) -> Option<str> {
         .Answered => return .Some(if tab.call.answer is .Some(a) { vectra.grpc.status_name(a.status) } else { "answered" })
         .Failed { .. } => return .Some("failed")
         .Cancelled { .. } => return .Some("cancelled")
-        .AskingFiles { .. } => return .Some("not sent")
+        .AskingFiles { .. } | .AskingSecrets { .. } => return .Some("not sent")
         .Calling { .. } => return .None
         .Never => ()
     }
@@ -198,7 +198,7 @@ priv fn Tab.result_now(tab: Tab) -> Option<str> {
         .Done { response } => .Some("${response.status}")
         .Failed { .. } => .Some("failed")
         .Cancelled { .. } => .Some("cancelled")
-        .AskingFiles { .. } => .Some("not sent")
+        .AskingFiles { .. } | .AskingSecrets { .. } => .Some("not sent")
         .Idle | .Sending { .. } => .None
     }
 }

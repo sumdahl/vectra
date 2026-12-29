@@ -8,6 +8,8 @@ pub enum CallLink {
     Answered,
     /// The user has to allow these files first. `fetching` is whether they are for the list of methods, and not for a call.
     AskingFiles { files: Vec<vectra.AskedFile>, fetching: bool },
+    /// The same for secrets and the hosts that would get them.
+    AskingSecrets { secrets: Vec<vectra.AskedSecret>, fetching: bool },
     Failed { problem: Problem },
     Cancelled { after: std.time.Duration },
 }
@@ -53,8 +55,16 @@ priv fn call_target(saved: vectra.SavedRequest, variables: vectra.Variables, inh
     (CallTarget { server, schema: schema.clone(), files: files.clone(), written: std.text.trim(saved.url), mask: mask.clone() }, "${request.url}\n${source}")
 }
 
+/// The secrets that a call to `target` would send, and that the user has to allow first. `method` can have some too.
+priv fn secrets_of_call(saved: vectra.SavedRequest, variables: vectra.Variables, inherited: vectra.Auth, allowed: [vectra.AllowedSecret], method: vectra.FilledText) -> Vec<vectra.AskedSecret> {
+    let request = saved.prepare_call(variables, inherited).request
+    request.allowed = allowed.to_vec()
+    request.secrets.append_cloned(method.secrets)
+    secrets_to_ask(request)
+}
+
 /// Starts the call of a tab.
-priv fn call_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, mask: vectra.SecretMask, now: u64) {
+priv fn call_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, allowed: [vectra.AllowedSecret], mask: vectra.SecretMask, now: u64) {
     tab.exchange = .Idle
     tab.response = ResponseView {}
     tab.socket.hide()
@@ -72,6 +82,11 @@ priv fn call_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
     match try call_target(saved, variables, inherited, files, mask) {
         .Err(problem) => tab.call.link = .Failed { problem }
         .Ok((target, from)) => {
+            let asked = secrets_of_call(saved, variables, inherited, allowed, filled)
+            if !asked.is_empty() {
+                tab.call.link = .AskingSecrets { secrets: asked, fetching: false }
+                return
+            }
             let loaded: Option<SchemaId> = if tab.request.body.grpc.loaded is .Some(l) && l.from == from { .Some(l.id) } else { .None }
             let message = (try saved.prepare_call(variables, inherited).request.body.to_str()).ok() ?? ""
             tab.call.order = .Some(.Call { target: target.clone(), loaded, method, message: message.clone() })
@@ -81,7 +96,7 @@ priv fn call_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
 }
 
 /// Asks for the methods of the active tab's request, with everything that a call has. While that goes on, it stops it.
-fn Tabs.fetch_methods(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, mask: vectra.SecretMask) {
+fn Tabs.fetch_methods(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, mask: vectra.SecretMask, allowed: Vec<vectra.AllowedSecret> = []) {
     let i = t.active
     if t.list[i].request.body.grpc.is_fetching() {
         if t.list[i].request.body.grpc.fetching is .Some(id) { t.ended_calls.push(id) }
@@ -96,6 +111,11 @@ fn Tabs.fetch_methods(mut t: Tabs, variables: vectra.Variables, inherited: vectr
     match try call_target(saved, variables, inherited, files, mask) {
         .Err(problem) => t.list[i].request.body.grpc.problem = .Some(problem)
         .Ok((target, from)) => {
+            let asked = secrets_of_call(saved, variables, inherited, allowed, vectra.FilledText { text: "" })
+            if !asked.is_empty() {
+                if t.list[i].call.is_alive() { t.list[i].request.body.grpc.problem = .Some(problem_of(.SecretsNotAllowed { secrets: asked }, "")) } else { t.list[i].call.link = .AskingSecrets { secrets: asked, fetching: true } }
+                return
+            }
             t.list[i].request.body.grpc.fetching_from = from.clone()
             t.list[i].request.body.grpc.orders.push(.Load { target: target.clone() })
         }
@@ -233,6 +253,7 @@ fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
         }
         .Answered => draw_answer(tab, look, width, mut v)
         .AskingFiles { files, fetching } => draw_asked_files(files, look, mut v, .Some(if fetching { "Allow and read" } else { "Allow and call" }))
+        .AskingSecrets { secrets, fetching } => draw_asked_secrets(secrets, if fetching { "Allow and fetch" } else { "Allow and call" }, look, mut v)
         .Failed { problem } => ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme)
         .Cancelled { after } => note(look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
     }

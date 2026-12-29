@@ -14,6 +14,10 @@ fn draw_socket(tab: Tab, look: Look, now: u64, width: f32, height: f32, mut v: u
         draw_link(s, look, now, mut v)
         if s.link is .Open || s.link is .Leaving { draw_composer(s, look, width, if height < ROOMY { SMALL_COMPOSER } else { COMPOSER_HEIGHT }, mut v) }
     }
+    if !s.asked.is_empty() {
+        draw_asked_secrets(s.asked, "Allow and send", look, mut v)
+        return
+    }
     if s.log.len() == 0 { return }
     v.row("messages", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
         v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill, gap: SPACING_1 }) { mut v =>

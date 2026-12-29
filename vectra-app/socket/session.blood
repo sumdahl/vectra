@@ -42,6 +42,10 @@ pub struct Session {
     pub composer: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
     /// Why the message couldn't be sent.
     pub problem: Option<Problem> = .None,
+    /// The secrets in the message that the user has to allow first.
+    pub asked: Vec<vectra.AskedSecret> = [],
+    /// Where the connection goes.
+    priv to: str = "",
     /// The URL as the user wrote it, with its variables not filled in.
     priv written_url: str = "",
     priv id: Option<SocketId> = .None,
@@ -60,6 +64,8 @@ pub fn Session.connect(mut s: Session, request: vectra.Request, url: str, now: u
     s.problem = .None
     s.link = .Connecting { started: now }
     s.written_url = url.clone()
+    s.to = request.url.clone()
+    s.asked = []
     s.orders.push(.Connect { request: request.clone() })
 }
 
@@ -84,11 +90,13 @@ pub fn Session.hide(mut s: Session) {
     s.link = .Never
     s.log = SocketLog {}
     s.problem = .None
+    s.asked = []
 }
 
-/// Sends the message being written, with its variables filled in.
-fn Session.say(mut s: Session, variables: vectra.Variables) {
+/// Sends the message being written, with its variables filled in. `allowed` is where the secrets of the tab may go.
+fn Session.say(mut s: Session, variables: vectra.Variables, allowed: [vectra.AllowedSecret] = []) {
     s.problem = .None
+    s.asked = []
     if !(s.link is .Open) || s.composer.text().is_empty() { return }
     let typed = s.composer.text()
     let filled = variables.fill(typed)
@@ -108,6 +116,8 @@ fn Session.say(mut s: Session, variables: vectra.Variables) {
         s.problem = .Some(Problem { title: "The message is larger than ${size_text(vectra.MAX_SOCKET_MESSAGE)}", help: "" })
         return
     }
+    s.asked = secrets_to_ask(vectra.Request { url: s.to.clone(), secrets: filled.secrets, allowed: allowed.to_vec() })
+    if !s.asked.is_empty() { return }
     // The log shows the names of secret variables, not their values.
     let shown = if filled.has_secret { vectra.SocketMessage.Text { text: typed } } else { message.clone() }
     s.orders.push(.Say { message: Outgoing { message, shown } })
@@ -123,17 +133,18 @@ priv fn message_of(text: str, format: MessageFormat) -> Option<vectra.SocketMess
 /// Handles what the user does with the active tab's connection.
 fn on_socket(mut s: State, move msg: SocketMsg) needs { vectra_app.viewer.Preparer } {
     let (variables, _) = s.library.context(s.tabs.current().node)
-    apply_socket(mut s.tabs.list[s.tabs.active_index()], move msg, variables)
+    let allowed: Vec<vectra.AllowedSecret> = if msg is .Say { s.allowed_of(s.tabs.current()) } else { [] }
+    apply_socket(mut s.tabs.list[s.tabs.active_index()], move msg, variables, allowed)
 }
 
-priv fn apply_socket(mut tab: Tab, move msg: SocketMsg, variables: vectra.Variables) needs { vectra_app.viewer.Preparer } {
+priv fn apply_socket(mut tab: Tab, move msg: SocketMsg, variables: vectra.Variables, allowed: [vectra.AllowedSecret]) needs { vectra_app.viewer.Preparer } {
     match move msg {
-        .Composer(m) => { let _ = vectra_app.code_editor.update(mut tab.socket.composer, move m) }
+        .Composer(m) => { tab.socket.asked = []; let _ = vectra_app.code_editor.update(mut tab.socket.composer, move m) }
         .PickFormat(format) => {
             tab.socket.format = format
             tab.socket.composer.set_json(format is .Json)
         }
-        .Say => tab.socket.say(variables)
+        .Say => tab.socket.say(variables, allowed)
         .Log { event } => if tab.socket.log.input(event) {
             let (body, json) = tab.socket.log.picked_body()
             tab.viewer.open(move body, if json { "application/json" } else { "text/plain" })

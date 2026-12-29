@@ -79,6 +79,8 @@ pub struct SendPolicy {
     pub cookies: CookieUse = .Off,
     /// Which files of this computer a request may send. An agent may send none, not even with a request that the user saved.
     pub files: FileUse = .Refused,
+    /// Which hosts may get the user's secrets.
+    pub secret_hosts: SecretHosts = .Named { hosts: [] },
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -153,6 +155,7 @@ priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: Send
     policy.check(prepared)?
     if !policy.hosts.is_empty() { prepared.follow_redirects = false }
     use_files(mut prepared, policy)?
+    policy.allow_secrets(mut prepared)
     prepared.cookies = prepared.cookies && policy.cookies == .Keep
     if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
     .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
@@ -257,6 +260,7 @@ pub fn send_error_text(error: SendError) -> str {
         .BodyTooLarge { limit } => "the response is larger than ${limit} bytes"
         .Cancelled => "it was cancelled"
         .FilesNotPicked { files } => "it would send ${std.text.join([f.file.real.clone() for f in files], " and ")}. Add --allow-file with the path if you want that"
+        .SecretsNotAllowed { secrets } => "it would send ${std.text.join(["the secret ${s.secret} to ${s.shown}" for s in secrets], " and ")}. Add --allow-secret-host with the host if you want that"
         .BadFile { path, problem } => "the file ${path} can't be sent: ${problem.message()}"
         .LoginNeeded => "this request needs a login in a browser. Get its token in the Authorization tab of Vectra's window. Another program can't use that token"
         .LoginFailed { message } => message.clone()

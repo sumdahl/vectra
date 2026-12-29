@@ -21,6 +21,8 @@ pub struct OpenCollection {
     choice: ScriptChoice = .NotAsked,
     /// The files that its requests may send.
     picked: Vec<vectra.PickedFile> = [],
+    /// Where its secrets may go. `Library.typed` has the typed sites.
+    known: vectra.KnownHosts = vectra.KnownHosts {},
 }
 
 pub enum DialogKind {
@@ -88,6 +90,8 @@ pub struct Library {
     /// The row whose actions are shown.
     pub menu: Option<NodeId> = .None,
     pub trouble: Option<Trouble> = .None,
+    /// The sites that the user typed as values of variables in this workspace.
+    typed: Vec<str> = [],
     /// What scripts set. No file gets it.
     kept: Vec<KeptChange> = [],
     /// The cookies of the dialog, while it is open.
@@ -184,7 +188,7 @@ fn Library.save_environment(mut l: Library, environment: vectra.Environment, ind
         return
     }
     let on_disk = match index { .Some(i) => l.environments[i].on_disk.clone(), .None => vectra.OnDisk {} }
-    l.give(.SaveEnvironment { workspace: l.path.clone(), index, screen, saved: vectra.SavedEnvironment { environment: environment.clone(), on_disk } })
+    l.give(.SaveEnvironment { workspace: l.path.clone(), index, screen, saved: vectra.SavedEnvironment { environment: environment.clone(), on_disk }, typed: l.typed.clone() })
 }
 
 /// Saves the globals. Like an environment, it needs a quiet disk.
@@ -195,7 +199,7 @@ fn Library.save_globals(mut l: Library, variables: Vec<vectra.Variable>) needs {
     }
     let saved = l.globals.clone()
     saved.environment.variables = variables.clone()
-    l.give(.SaveEnvironment { workspace: l.path.clone(), index: .None, screen: .None, saved })
+    l.give(.SaveEnvironment { workspace: l.path.clone(), index: .None, screen: .None, saved, typed: l.typed.clone() })
 }
 
 /// Adds what an import brought to the globals. An open screen would overwrite them with its own.
@@ -344,6 +348,9 @@ pub fn Library.move_node(mut l: Library, id: NodeId, to: NodeId) needs { Keeper 
     l.collections[from].waits_for = .Some(l.collections[target].root.id)
     l.collections[from].changed = true
     if !(l.collections[from].choice is .Trusted) && !scripts_in(vectra.Folder { items: [item_of(node)] }).is_empty() { l.distrust(target) }
+    // Those that didn't move are forgotten when it is saved.
+    let written = l.collections[from].known.written.clone()
+    l.collections[target].known.written.append_cloned(written)
     l.change(to, .Add { node })
 }
 
@@ -387,7 +394,7 @@ fn Library.save(mut l: Library, i: u64) needs { Keeper } {
     l.collections[i].saving = true
     l.collections[i].changed = false
     let saved = vectra.SavedCollection { collection: l.collections[i].root.to_folder(), on_disk: l.collections[i].on_disk.clone() }
-    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, saved, trusted: l.collections[i].choice is .Trusted, picked: l.collections[i].picked.clone() })
+    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, saved, trusted: l.collections[i].choice is .Trusted, picked: l.collections[i].picked.clone(), known: l.known_hosts(i) })
 }
 
 /// Takes finished disk jobs. Returns whether a collection was written, so that tabs can drop their unsaved dot.
@@ -425,7 +432,10 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
     match result {
         .NoWorkspace | .Deleted | .Cookies { .. } | .HistoryRead { .. } | .Recovered { .. } | .UnsavedKept { .. } => ()
         .Failed { title, reason } => l.trouble = .Some(Trouble { title: title.clone(), reason: reason.clone() })
-        .Loaded { path, workspace, trusted } => l.show(path, workspace, trusted)
+        .Loaded { path, workspace, trusted, typed } => {
+            l.show(path, workspace, trusted)
+            l.typed = typed.clone()
+        }
         .CollectionSaved { id, on_disk, error } => {
             let .Some(i) = l.collections.find_index({ c => c.root.id == id }) else { return false }
             // This is kept also after a failure: it says what was written.
@@ -520,7 +530,7 @@ priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, tru
     l.kept = []
     for i in 0..workspace.collections.len() {
         let saved = workspace.collections[i].clone()
-        l.collections.push(OpenCollection { root: Node.of_folder(saved.collection, mut l.ids), on_disk: saved.on_disk, choice: if trusted[i].scripts { .Trusted } else { .NotAsked }, picked: trusted[i].files.clone() })
+        l.collections.push(OpenCollection { root: Node.of_folder(saved.collection, mut l.ids), on_disk: saved.on_disk, choice: if trusted[i].scripts { .Trusted } else { .NotAsked }, picked: trusted[i].files.clone(), known: trusted[i].known.clone() })
     }
     l.environments = workspace.environments.clone()
     l.globals = workspace.globals.clone()
