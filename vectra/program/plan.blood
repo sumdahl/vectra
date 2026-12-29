@@ -1,0 +1,95 @@
+/// What exactly would be started, and whether the user allowed exactly that.
+namespace vectra.program
+
+/// What the user has to see and allow before the program starts. It has names in the place of secret values.
+@derive(std.Eq, std.Show)
+pub struct AskedProgram {
+    /// The full path of the program that was found.
+    pub program: str,
+    /// The file behind `program`, when that is a link. Empty otherwise.
+    pub real: str,
+    pub arguments: Vec<str>,
+    pub folder: str,
+    pub environment: Vec<ShownValue>,
+    /// The secrets that it gets, by name: those in the command, and those that the call sends it.
+    pub secrets: Vec<str>,
+    /// What to remember when the user allows it.
+    pub grants: Vec<str>,
+}
+
+/// `value` is `.None` when the program gets what this computer has.
+@derive(std.Eq, std.Show)
+pub struct ShownValue { pub name: str, pub value: Option<str>, pub is_set: bool }
+
+/// A program that was looked up, but isn't allowed yet.
+pub struct Plan { priv launch: Launch, priv key: str, priv asked: AskedProgram }
+
+/// Only `Plan.check` makes one, so nothing starts without the user.
+pub struct AllowedLaunch { priv launch: Launch, priv key: str }
+
+@derive(std.Eq, std.Show)
+pub enum PlanError {
+    /// Vectra can't end everything that a program starts on this system.
+    Unsupported,
+    NoFolder { folder: str },
+    NoProgram { command: str },
+}
+
+/// Looks up what `filled` stands for. `shown` is the same with the names of secrets, and `workspace` is where a relative folder starts.
+fn plan(filled: vectra.FilledProgram, shown: vectra.FilledProgram, workspace: str, home: str) -> Plan needs { std.sys.Env, std.sys.Fs } fails { PlanError } {
+    if !is_supported() { fail .Unsupported }
+    let folder = (try std.sys.Fs.resolve(path_from(workspace, home, filled.folder))).ok() ?? fail .NoFolder { folder: shown.folder.clone() }
+    if !((try std.sys.Fs.stat(folder)).ok() is .Some(about) && about.kind == .Dir) { fail .NoFolder { folder: shown.folder.clone() } }
+    let typed = if filled.command.contains("/") { path_from(folder, home, filled.command) } else { filled.command.clone() }
+    let found = std.sys.which(typed, .BinaryOnly) ?? fail .NoProgram { command: shown.command.clone() }
+    // A relative entry in `PATH` would find another program in another folder.
+    if !found.starts_with("/") { fail .NoProgram { command: shown.command.clone() } }
+    let real = (try std.sys.Fs.resolve(found)).ok() ?? fail .NoProgram { command: shown.command.clone() }
+
+    let environment: Vec<str> = []
+    let values: Vec<ShownValue> = []
+    let parts: Vec<str> = [found.clone(), real.clone(), folder.clone(), "${filled.arguments.len()}"]
+    parts.append_cloned(filled.arguments)
+    for i in 0..filled.environment.len() {
+        let e = filled.environment[i]
+        let own = if e.value is .Some(v) { Option.Some(v.clone()) } else { std.sys.Env.var(e.name) }
+        if own is .Some(v) { environment.push("${e.name}=${v}") }
+        // What this computer has isn't in the key, because `PATH` and the like change all the time.
+        parts.push(e.name.clone())
+        parts.push(if e.value is .Some(v) { "=${v}" } else { "" })
+        values.push(ShownValue { name: shown.environment[i].name.clone(), value: shown.environment[i].value.clone(), is_set: own.is_some() })
+    }
+    let mask = vectra.SecretMask.of(vectra.Workspace {})
+    mask.add(filled.secrets)
+    let key = hash_of(parts)
+    let asked = AskedProgram {
+        program: mask.hide(found), real: if real == found { "" } else { mask.hide(real) }, arguments: shown.arguments.clone(), folder: mask.hide(folder)
+        environment: values, secrets: [s.name.clone() for s in filled.secrets], grants: []
+    }
+    Plan { launch: Launch { program: found, arguments: filled.arguments.clone(), folder, environment }, key, asked }
+}
+
+priv fn path_from(start: str, home: str, typed: str) -> str {
+    if typed.is_empty() { return if start.is_empty() { home.clone() } else { start.clone() } }
+    if typed == "~" { return home.clone() }
+    if typed.starts_with("~/") { return "${home}${typed[1..typed.len()]}" }
+    if typed.starts_with("/") { typed.clone() } else { "${if start.is_empty() { home } else { start }}/${typed}" }
+}
+
+/// The length of each part comes first, so that two different lists never give the same text.
+priv fn hash_of(parts: [str]) -> str {
+    let all = ""
+    for p in parts { all.push("${p.len()} ${p}") }
+    std.enc.hex_32(std.hash.blake3(all))
+}
+
+/// Compares with what the user allowed before. `secrets` are the names of those that the call itself sends to the program: a new one asks
+/// again. Any other change of the program, an argument, the folder or the environment gives another key.
+pub fn Plan.check(p: Plan, allowed: [str], secrets: [str]) -> AllowedLaunch fails { AskedProgram } {
+    let grants: Vec<str> = [p.key.clone()]
+    for s in secrets { grants.push("${p.key} ${s}") }
+    if grants.all({ g => allowed.any({ a => a == g }) }) { return AllowedLaunch { launch: p.launch.clone(), key: p.key.clone() } }
+    let asked = p.asked.clone()
+    for s in secrets { if !asked.secrets.contains(s) { asked.secrets.push(s.clone()) } }
+    fail AskedProgram { grants, ..asked }
+}

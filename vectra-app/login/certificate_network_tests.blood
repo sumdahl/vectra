@@ -56,7 +56,7 @@ test "an MCP server that needs a certificate gets it after a question, for conne
         let at = std.json.decode<MutualServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { CallWorkers.work() }
                 defer { CallWorkers.stop(); worker.join_ok() }

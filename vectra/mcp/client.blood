@@ -5,6 +5,9 @@
 /// untrusted: what it may ask is refused, and sizes and counts have limits.
 namespace vectra.mcp
 
+/// The start of the address of a server that is a program. Its `Transport` starts nothing: `vectra.program` does, after the user allowed it.
+pub const PROGRAM: str = "stdio:"
+
 /// The largest message to accept, in bytes, as large as an event may be.
 pub const MAX_MESSAGE: u64 = 16_777_216
 
@@ -13,6 +16,8 @@ priv const MAX_QUESTIONS: u64 = 100
 priv const MAX_SESSION_ID: u64 = 4_096
 /// How long an answer to the server, the notice about a cancelled request, and the end of a session, may take.
 priv const LAST_WORDS_MS: i64 = 2_000
+/// How long a program has to say that it knows the newest version. An older one can leave the question without an answer.
+priv const PROBE_MS: i64 = 10_000
 
 priv const UNSUPPORTED_VERSION: i32 = -32022
 /// What only a server without sessions answers: a header that doesn't fit, a client that can't do enough, and an unknown version.
@@ -88,7 +93,10 @@ pub fn Client.resume(base: vectra.Request, link: Link, first_id: i64) -> Client 
 pub fn Client.connect(base: vectra.Request, first_id: i64, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> Client needs { vectra.Transport } fails { CallError } {
     check_headers(base)?
     let c = Client.resume(base, Link { version: mcp.Version.latest() }, first_id)
-    match try c.ask("server/discover", "", "", [], cancel, tell) {
+    if c.is_program() { c.base.timeout = std.time.Duration { ns: std.num.min(base.timeout.ns, std.time.millis(PROBE_MS).ns) } }
+    let found = try c.ask("server/discover", "", "", [], cancel, tell)
+    c.base.timeout = base.timeout
+    match found {
         .Ok(result) => {
             let value = object_of(result)?
             let theirs = texts_at(value, "supportedVersions")
@@ -100,12 +108,22 @@ pub fn Client.connect(base: vectra.Request, first_id: i64, cancel: std.tasks.Can
         }
         .Err(.Unsupported { theirs }) => c.shake_hands(common_version(theirs)?, cancel, tell)?
         .Err(e) => {
-            if !e.is_from_older() { fail e.plain() }
+            let is_silent = c.is_program() && e is .Call { error: .Send { error: .TimedOut { .. } } }
+            if !e.is_from_older() && !is_silent { fail e.plain() }
             c.shake_hands(mcp.Version.latest_handshake(), cancel, tell)?
         }
     }
     c
 }
+
+/// Like `connect`, for a program that ends when it is asked something that it doesn't know.
+pub fn Client.connect_older(base: vectra.Request, first_id: i64, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> Client needs { vectra.Transport } fails { CallError } {
+    let c = Client.resume(base, Link { version: mcp.Version.latest_handshake() }, first_id)
+    c.shake_hands(mcp.Version.latest_handshake(), cancel, tell)?
+    c
+}
+
+priv fn Client.is_program(c: Client) -> bool { c.base.url.starts_with(PROGRAM) }
 
 /// Whether only a server without the newest version answers like this. Such a server answers in many ways to what it doesn't know, so the
 /// specification says to take any refusal that isn't one of its own.
@@ -192,8 +210,10 @@ fn Client.ask(mut c: Client, method: str, members: str, name: str, more: Vec<vec
     let parts: Vec<str> = if members.is_empty() { [] } else { [members.clone()] }
     if !meta.is_empty() { parts.push("\"_meta\":{${std.text.join(meta, ",")}}") }
     let reply = c.exchange(jsonrpc.Id.int(id), method, "{${std.text.join(parts, ",")}}", headers, cancel, tell) catch { e => {
-        // Without a stream of its own, an older server has to be told. The newer ones see that the connection closes.
-        if e is .Call { error: .Send { error: .Cancelled | .TimedOut { .. } } } && !modern { c.say_cancelled(id, tell) }
+        // An older server and a program have to be told. The newer ones see that the connection closes. The first question may be one that the
+        // server doesn't know, so there is nothing to cancel.
+        let has_to_know = !modern || (c.is_program() && method != "server/discover")
+        if e is .Call { error: .Send { error: .Cancelled | .TimedOut { .. } } } && has_to_know { c.say_cancelled(id, tell) }
         fail e
     } }
     if modern { check_complete(reply.result) catch { error => fail .Call { error } } }
@@ -225,6 +245,7 @@ priv fn Client.exchange(c: Client, id: jsonrpc.Id, method: str, params: str, mor
         match news {
             .Began { .. } => .More
             .Quiet => tell(.Quiet)
+            .Arrived { event } if c.is_program() && event.kind == vectra.PROGRAM_NOTE => tell(.Note { text: event.data.clone() })
             .Arrived { event } => c.hear(mut h, event.data, cancel, tell)
         }
     }

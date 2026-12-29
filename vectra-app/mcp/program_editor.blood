@@ -1,0 +1,108 @@
+/// Writes which program an MCP request starts, when its server isn't at an address.
+namespace vectra_app
+
+pub struct ProgramEditor {
+    /// Whether the server is a program. The other fields stay when it isn't.
+    pub on: bool = false,
+    pub command: ui.TextField = ui.TextField {},
+    pub folder: ui.TextField = ui.TextField {},
+    /// One argument on each line.
+    pub arguments: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
+    pub environment: Table = Table.new(),
+}
+
+pub enum ProgramMsg {
+    Use { program: bool },
+    Command(ui.FieldChange),
+    Folder(ui.FieldChange),
+    Arguments(vectra_app.code_editor.Msg),
+    Environment(TableMsg),
+    /// Ends the program. The window does it, and the next one.
+    Stop,
+    /// Forgets every program that the user allowed for this collection.
+    Forget,
+}
+
+fn ProgramEditor.open(p: vectra.McpProgram) -> ProgramEditor {
+    let e = ProgramEditor { on: true, arguments: vectra_app.code_editor.CodeEditor.new(std.text.join(p.arguments, "\n"), false) }
+    e.command.set(p.command)
+    e.folder.set(p.folder)
+    for row in p.environment { e.environment.add(row.name, row.value, row.description, row.enabled) }
+    e
+}
+
+/// `from` is the program that the editor was opened with.
+fn ProgramEditor.saved(e: ProgramEditor, from: Option<vectra.McpProgram>) -> Option<vectra.McpProgram> {
+    if !e.on { return .None }
+    let old = from ?? vectra.McpProgram { command: "" }
+    let text = e.arguments.text()
+    .Some(vectra.McpProgram {
+        command: kept_text(e.command, old.command), folder: kept_text(e.folder, old.folder)
+        // Nothing written is no argument, and one that is empty can't be told from it.
+        arguments: if text == std.text.join(old.arguments, "\n") { old.arguments.clone() } else { arguments_in(text) }
+        environment: [r.saved() for r in e.environment.filled()]
+    })
+}
+
+/// Every line is one argument, also an empty one. The line break at the end of the last one starts no other.
+fn arguments_in(text: str) -> Vec<str> {
+    if text.is_empty() { return [] }
+    let lines = text.split("\n")
+    if lines[lines.len() - 1].is_empty() { lines[0..lines.len() - 1].to_vec() } else { lines }
+}
+
+fn ProgramEditor.apply(mut e: ProgramEditor, move msg: ProgramMsg) -> bool {
+    match move msg {
+        .Use { program } => {
+            if !set_to(mut e.on, program) { return false }
+            // Most programs need these two to find others and their own files.
+            if program && e.command.value.is_empty() && e.environment.filled().is_empty() {
+                for name in ["PATH", "HOME"] { e.environment.add(name, "") }
+            }
+            true
+        }
+        .Command(change) => edit_field(mut e.command, change)
+        .Folder(change) => edit_field(mut e.folder, change)
+        .Arguments(m) => vectra_app.code_editor.update(mut e.arguments, move m)
+        .Environment(m) => e.environment.apply(move m)
+        .Stop | .Forget => false
+    }
+}
+
+/// What stands in the place of the URL.
+fn ProgramEditor.line(e: ProgramEditor) -> str {
+    let command = std.text.trim(e.command.value)
+    if command.is_empty() { return "Write the program in the Server tab" }
+    one_line("Runs ${command} ${std.text.join(arguments_in(e.arguments.text()), " ")}")
+}
+
+/// The arguments show this many points of their lines, and scroll.
+priv const ARGUMENTS_HEIGHT: f32 = 110.0
+
+/// Draws the choice between an address and a program, and the program. `runs` is whether one may be running.
+fn draw_program(e: ProgramEditor, runs: bool, look: Look, width: f32, mut v: ui.View<ProgramMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    v.row("kind_line", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        ui.kit.segments(mut v, "kind", ["Address", "Program"], if e.on { 1 } else { 0 }, 240.0, look.theme, |i| .Use { program: i == 1 })
+        v.row("space", ui.Box { w: .Fill }) { mut _v => }
+        if runs { ui.kit.button(mut v, "stop", "Stop the program", small, look.theme, .Stop) }
+        if e.on { ui.kit.button(mut v, "forget", "Ask again", small, look.theme, .Forget) }
+    }
+    if !e.on {
+        v.text_box("about", "The server is at the URL above. Choose Program for one that runs on this computer and talks over its input and output.", .Fill, .Hug, quiet)
+        return
+    }
+    if !vectra.program.is_supported() {
+        ui.kit.callout(mut v, "unsupported", .Warn, "Vectra can't start programs on this system yet", "It can't make sure here that everything a program starts ends again. You can still write and save the request.", look.theme)
+    }
+    labelled("Command", look, mut v) { mut v => text_input(mut v, "command", "Such as npx, or the path of a program", e.command, look.theme, |move change| .Command(move change)) }
+    labelled("Folder", look, mut v) { mut v => text_input(mut v, "folder", "The folder of the workspace", e.folder, look.theme, |move change| .Folder(move change)) }
+    v.text_box("arguments_label", "Arguments, one on each line. No shell reads them, so quotes and $$ stay as they are.", .Fill, .Hug, quiet)
+    v.col("arguments", ui.Box { h: .Fixed { pt: ARGUMENTS_HEIGHT } }) { mut v =>
+        v.scope("text", |move m: vectra_app.code_editor.Msg| -> ProgramMsg { .Arguments(move m) }) { mut v => vectra_app.code_editor.draw(e.arguments, look, width, mut v, "Arguments, one on each line") }
+    }
+    v.text_box("environment_label", "Environment. The program gets only these. One without a value gets the value of this computer.", .Fill, .Hug, quiet)
+    v.scope("environment", |move m| .Environment(move m)) { mut v => draw_table(e.environment, "Variable", look, mut v) }
+}

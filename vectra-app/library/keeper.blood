@@ -11,7 +11,7 @@ pub enum DiskJob {
     Load { path: str },
     /// `trusted` is whether its scripts may run, and `picked` the files that it may send. Once it is on the disk, both are remembered for
     /// the next start.
-    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool, picked: Vec<vectra.PickedFile>, known: vectra.KnownHosts },
+    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool, picked: Vec<vectra.PickedFile>, programs: Vec<str>, known: vectra.KnownHosts },
     /// `screen` is the variables screen that asked, if one did.
     SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, typed: Vec<str> = [] },
     Delete { workspace: str, on_disk: vectra.OnDisk },
@@ -116,13 +116,13 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> Di
             if result is .Loaded { .. } { remember(remembered, path) }
             result
         }
-        .SaveCollection { workspace, id, saved, trusted, picked, known } => {
+        .SaveCollection { workspace, id, saved, trusted, picked, programs, known } => {
             let before = saved.on_disk.path.clone()
             let error = (try vectra.Collections.save_collection(workspace, mut saved)).err()
             if error.is_none() {
                 let file = trust_file(remembered)
                 if before != saved.on_disk.path { record_trust(file, workspace, before, .None, []) }
-                record_trust(file, workspace, saved.on_disk.path, if trusted { .Some(scripts_hash(saved.collection)) } else { .None }, picked, vectra.KnownHosts { written: marks_in(saved.collection, known.written), ..known.clone() })
+                record_trust(file, workspace, saved.on_disk.path, if trusted { .Some(scripts_hash(saved.collection)) } else { .None }, picked, vectra.KnownHosts { written: marks_in(saved.collection, known.written), ..known.clone() }, programs)
                 record_typed(file, workspace, known.typed)
             }
             .CollectionSaved { id, on_disk: saved.on_disk.clone(), error: store_reason(error) }

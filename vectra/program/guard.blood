@@ -1,0 +1,206 @@
+/// The process between Vectra and a program: this same program, started with `GUARD_ARGUMENT`. It ends the program and everything that the
+/// program started when Vectra closes the connection, and also when Vectra is gone, because the system closes the pipe then.
+///
+/// Only Linux can do that: there, a process whose parent ended becomes the child of the guard, so none gets away by leaving its group.
+namespace vectra.program
+
+/// `main` gives control to `run_guard` when this is the only argument.
+pub const GUARD_ARGUMENT: str = "--vectra-program-guard"
+
+/// What the guard ends with when the program couldn't be started. Its error output says why.
+pub const NOT_STARTED: u8 = 125
+
+priv const PR_SET_CHILD_SUBREAPER: i32 = 36
+priv const SIGTERM: i32 = 15
+priv const ANY_CHILD: i32 = -1
+priv const MAX_GIVEN: u64 = 16_777_216
+
+/// How often the guard looks whether the program ended by itself. The end of the connection wakes it at once.
+priv const LOOK_EVERY_MS: i32 = 100
+/// How long the program has to end after its input was closed, and then again after the polite signal.
+priv const POLITE_MS: u64 = 2_000
+priv const AFTER_TERM_MS: u64 = 1_000
+
+/// What Blood's own packages have only for a program that may use all of the system's C library. `main` provides it.
+pub extern service System {
+    @target(os = "linux")
+    priv fn prctl(option: i32, ...on: u64) -> i32 = "prctl"
+    @target(os = "linux", os = "macos")
+    priv fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
+    @target(os = "linux", os = "macos")
+    priv fn poll(mut one: Watched, count: std.ffi.CNfds, ms: i32) -> i32 = "poll"
+    @target(os = "linux", os = "macos")
+    priv fn fcntl(fd: i32, command: i32, ...flags: i32) -> i32 = "fcntl"
+    @target(os = "linux", os = "macos")
+    priv fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    @target(os = "linux", os = "macos")
+    priv fn kill(pid: i32, signal: i32) -> i32 = "kill"
+}
+
+priv const F_SETFD: i32 = 2
+priv const FD_CLOEXEC: i32 = 1
+
+/// `struct pollfd`. With no `events`, only the end of the pipe or an error is reported.
+@repr(C)
+@derive(Copy)
+priv struct Watched { fd: i32, events: i16, revents: i16 }
+
+/// Exactly what to start. No shell looks at any of it.
+@derive(std.Eq, std.Json)
+pub struct Launch {
+    /// The full path of the program.
+    pub program: str,
+    pub arguments: Vec<str>,
+    pub folder: str,
+    /// All that it gets, as `NAME=value`.
+    pub environment: Vec<str>,
+}
+
+/// Whether the arguments of this process say that it is a guard.
+pub fn is_guard(arguments: [str]) -> bool { arguments.len() == 1 && arguments[0] == GUARD_ARGUMENT }
+
+/// Whether this system can end everything that a program started.
+pub fn is_supported() -> bool { std.os.target() is .Linux }
+
+/// The whole life of the guard. What to start comes first in its input, and the program gets the rest.
+pub fn run_guard() -> u8 needs { System, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    // Written out, because the compiler leaves out what follows on other systems only like this. They don't have these functions.
+    if !std.os.linux() { return NOT_STARTED }
+    let .Some(launch) = read_launch() else { return NOT_STARTED }
+    // Without this, a process could get away, so nothing starts.
+    if System.prctl(PR_SET_CHILD_SUBREAPER, 1u64) != 0 { return complain("this system can't keep track of what a program starts") }
+    if !keep_files_private() { return complain("the open files of Vectra can't be kept from it") }
+    let command = std.sys.command(launch.program)
+    command.args = launch.arguments.clone()
+    command.cwd = launch.folder.clone()
+    command.env = .Some(launch.environment.clone())
+    // The program has the pipes of the guard itself, so nothing is copied. In a group of its own, it can't signal the guard by accident.
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { e => return complain("${e}") }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(pid) => watch(pid.to_i32())
+        // Only Windows can fail here.
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error } = move e
+            child.abort()
+            complain("${error}")
+        }
+    }
+}
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Vectra couldn't start the program: ${why}")
+    NOT_STARTED
+}
+
+/// What Vectra writes first: the length of the JSON in decimal, a line break, and the JSON.
+priv fn read_launch() -> Option<Launch> needs { System } {
+    let len: u64 = 0
+    loop {
+        let one = read_given(1)?[0]
+        if one == '\n' { break }
+        if one < '0' || one > '9' || len > MAX_GIVEN { return .None }
+        len = len * 10 + (one - '0').to_u64()
+    }
+    if len > MAX_GIVEN { return .None }
+    let text = (try std.bytes.to_str(read_given(len)?)).ok()?
+    (try std.json.decode<Launch>(text)).ok()
+}
+
+/// Exactly this many bytes, because what follows is for the program.
+priv fn read_given(count: u64) -> Option<Vec<u8>> needs { System } {
+    let out = Vec.filled<u8>(count, 0)
+    let at: u64 = 0
+    while at < count {
+        match try System.read(0, mut out[at..count]) {
+            .Ok(n) => {
+                if n <= 0 { return .None }
+                at += n.to_u64()
+            }
+            .Err(e) => if e.code != std.os.EINTR { return .None }
+        }
+    }
+    .Some(out)
+}
+
+/// A graphics driver or another library can have files open that a new program would get.
+priv fn keep_files_private() -> bool needs { System, std.sys.Fs } {
+    let .Some(open) = (try std.sys.Fs.list("/proc/self/fd")).ok() else { return false }
+    for entry in open {
+        // The one of the listing itself is gone already.
+        if (try std.num.parse_i32(entry.name)).ok() is .Some(fd) && fd > 2 { let _ = System.fcntl(fd, F_SETFD, FD_CLOEXEC) }
+    }
+    true
+}
+
+/// Waits for the end of the connection or of the program, and then ends what is left. Returns how the program ended.
+priv fn watch(pid: i32) -> u8 needs { System, std.sys.Clock, std.sys.Fs } {
+    let status: Option<u8> = .None
+    loop {
+        let nobody_left = reap(pid, mut status)
+        if nobody_left || status.is_some() { break }
+        let input = Watched { fd: 0, events: 0, revents: 0 }
+        // It says so also when there still is something to read.
+        if System.poll(mut input, std.ffi.CNfds.from_u64(1), LOOK_EVERY_MS) > 0 && input.revents != 0 { break }
+    }
+    let _ = wait_for_all(pid, mut status, POLITE_MS, true)
+    if !reap(pid, mut status) {
+        for p in descendants() { let _ = System.kill(p, SIGTERM) }
+        let _ = wait_for_all(pid, mut status, AFTER_TERM_MS, false)
+    }
+    // A child of a killed process becomes a child of the guard, so this ends only when nothing is left.
+    let pause: i64 = 2
+    while !reap(pid, mut status) {
+        for p in descendants() { let _ = System.kill(p, std.sys.SIGKILL) }
+        std.time.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 1_000)
+    }
+    status ?? 1
+}
+
+/// Waits until nothing is left, for this long at most. `only_program` stops when the program itself ended.
+priv fn wait_for_all(pid: i32, mut status: Option<u8>, ms: u64, only_program: bool) needs { System, std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    while !reap(pid, mut status) && !(only_program && status.is_some()) && std.sys.Clock.now() < until { std.time.sleep(std.time.millis(10)) }
+}
+
+/// Takes the results of every process that ended. Returns whether none is left.
+priv fn reap(pid: i32, mut status: Option<u8>) -> bool needs { System } {
+    loop {
+        let bits: i32 = 0
+        match try System.waitpid(ANY_CHILD, mut bits, std.sys.WNOHANG) {
+            .Ok(0) => return false
+            .Ok(ended) => if ended == pid {
+                status = .Some(match std.sys.wait_exit(bits) { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 1 })
+            }
+            .Err(e) => if e.code != std.os.EINTR { return true }
+        }
+    }
+}
+
+/// Everything that came from this process, by the parents that the system names.
+priv fn descendants() -> Vec<i32> needs { std.sys.Fs } {
+    let parents: Vec<(i32, i32)> = []
+    for entry in (try std.sys.Fs.list("/proc")).ok() ?? [] {
+        let .Some(pid) = (try std.num.parse_i32(entry.name)).ok() else { continue }
+        let .Some(stat) = (try std.sys.Fs.read_text("/proc/${pid}/stat")).ok() else { continue }
+        if parent_in(stat) is .Some(parent) { parents.push((pid, parent)) }
+    }
+    let .Some(own) = (try std.sys.Fs.read_text("/proc/self/stat")).ok() else { return [] }
+    let .Some(guard) = (try std.num.parse_i32(own.split(" ")[0])).ok() else { return [] }
+    let found: Vec<i32> = [guard]
+    let at: u64 = 0
+    while at < found.len() {
+        for (pid, parent) in parents { if parent == found[at] && !found.contains(pid) { found.push(pid) } }
+        at += 1
+    }
+    found[1..found.len()].to_vec()
+}
+
+/// The parent in `/proc/PID/stat`. The name before it is in brackets and can have anything in it.
+priv fn parent_in(stat: str) -> Option<i32> {
+    let end = stat.rfind(")") ?? return .None
+    let words = stat[end + 1..stat.len()].clone().split(" ")
+    if words.len() < 3 { return .None }
+    (try std.num.parse_i32(words[2])).ok()
+}

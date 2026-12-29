@@ -12,6 +12,8 @@ Package {
         Dep { name: "vectra.grpc", caps: [] }
         Dep { name: "vectra.mcp", caps: [] }
         Dep { name: "vectra.oauth", caps: [.Clock, .Net, .Process, .Random] }
+        // Only the window can start a program. No other package may depend on this one.
+        Dep { name: "vectra.program", caps: [.Env, .Fs, .Process], allow_ffi: true }
         Dep { name: "vectra.script", caps: [.Process], allow_ffi: true }
         Dep { name: "vectra.store", caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

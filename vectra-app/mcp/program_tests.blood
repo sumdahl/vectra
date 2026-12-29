@@ -1,0 +1,241 @@
+/// The question before a program starts, and who can't answer it. Nothing really starts here: `program_network_tests.blood` does that.
+namespace vectra_app
+
+/// A collection as somebody else could have written it. The program's path and its arguments use variables.
+priv fn shop_with_program() -> vectra.Folder {
+    let program = vectra.McpProgram {
+        command: "notes", arguments: ["--user={{who}}", "a \u{202e}b", "--key={{key}}"]
+        environment: [vectra.Row { name: "PATH" }, vectra.Row { name: "NOWHERE" }, vectra.Row { name: "TOKEN", value: "{{key}}" }]
+    }
+    let run = vectra.SavedRequest { name: "Run", method: MCP, body: .Mcp { kind: .Tool, name: "greet", arguments: "{\"with\": \"{{other}}\"}", program: .Some(program) } }
+    vectra.Folder { name: "Shop", variables: [vectra.Variable { name: "who", value: "sam" }], items: [.Request { request: run }] }
+}
+
+priv fn local_values() -> Vec<vectra.Variable> {
+    [vectra.Variable { name: "key", value: "s3cret-value", secret: true }, vectra.Variable { name: "other", value: "0ther-value", secret: true }]
+}
+
+/// Saves the collection in `folder`, and opens it with its request.
+priv fn open_shop_in(mut d: Driver, folder: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, vectra.Collections } fails { vectra.StoreError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let saved = vectra.SavedCollection { collection: shop_with_program() }
+    vectra.Collections.save_collection(folder, mut saved)?
+    reopen(mut d, folder)
+}
+
+priv fn reopen(mut d: Driver, folder: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    open_folder(mut d, folder)
+    d.state.library.globals.environment.variables = local_values()
+    show_named(mut d, "Run")
+}
+
+priv fn put_programs() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/bin")?
+    for name in ["notes", "other"] { std.sys.Fs.write("/bin/${name}", std.bytes.of_str("x"))? }
+}
+
+/// What the tab asks after Send. `.None` when it would start the program. Without a guard that fails.
+priv fn asked_by(mut d: Driver) -> Option<vectra.program.AskedProgram> needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    tell(mut d, .Send)
+    settle_calls(mut d)
+    match d.state.tabs.current().call.link {
+        .AskingProgram { asked, .. } => .Some(asked.clone())
+        .Failed { problem } => { assert problem.title == "The program couldn't be started"; .None }
+        _ => { assert false; .None }
+    }
+}
+
+priv fn allow(mut d: Driver) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    tell(mut d, .AllowProgram)
+    settle_calls(mut d)
+    settle(mut d)
+}
+
+priv fn computer() -> std.sys.EnvMap { (try std.sys.EnvMap.from([("PATH", "relative:/bin")])).ok() ?? std.sys.EnvMap.empty() }
+
+test "the program of a request is edited line by line, and comes back the same from its file" {
+    let program = vectra.McpProgram { command: "npx", arguments: ["-y", "a b", "", "\"$$HOME\""], folder: "tools", environment: [vectra.Row { name: "A", value: "1" }, vectra.Row { name: "B", enabled: false }] }
+    let saved = vectra.SavedRequest { name: "Run", method: MCP, url: "https://a.test", body: .Mcp { kind: .Prompt, name: "x", arguments: "{}", program: .Some(program) } }
+    let e = RequestEditor.open(saved)
+    assert e.saved() == saved && e.runs_program() && e.sections() == [.Body, .Server, .Settings] && e.has_target()
+    assert e.body.mcp.program.line() == "Runs npx -y a b  \"$$HOME\""
+    // The address and the program both stay while the user changes from one to the other.
+    assert e.apply(.Mcp(.Program(.Use { program: false }))) && e.saved().url == "https://a.test" && e.saved().body is .Mcp { program: .None, .. }
+    assert e.apply(.Mcp(.Program(.Use { program: true }))) && e.saved() == saved
+    assert arguments_in("") == [] && arguments_in("a\n\nb\n") == ["a", "", "b"] && arguments_in("\n") == [""]
+    // A new one starts with what most programs need, and nothing else.
+    let new = RequestEditor.open(mcp_request("", "", ""))
+    assert new.apply(.Mcp(.Program(.Use { program: true }))) && [r.key.value.clone() for r in new.body.mcp.program.environment.filled()] == ["PATH", "HOME"] && !new.has_target()
+}
+
+test "nothing starts before the user allowed exactly this program, and that is remembered outside the collection" {
+    if !vectra.program.is_supported() { return }
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        put_programs()?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra.program.Programs.Guarded("", computer()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let calling = fork { CallWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); CallWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); calling.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_shop_in(mut d, "/work")?
+                let asked = asked_by(mut d) ?? fail std.sys.io(.NotFound, "question")
+                assert asked.program == "/bin/notes" && asked.folder == "/work" && asked.arguments == ["--user=sam", "a \u{202e}b", "--key={{key}}"]
+                assert asked.secrets == ["key", "other"] && !"${asked}".contains("value\"") && !"${asked}".contains("s3cret")
+                assert asked.environment[0].is_set && !asked.environment[1].is_set && asked.environment[2].value == .Some("{{key}}")
+                assert quoted(asked.arguments[1]) == "\"a \u{fffd}b\""
+                // Asking twice allows nothing.
+                assert asked_by(mut d).is_some()
+                allow(mut d)
+                assert asked_by(mut d).is_none()
+
+                // A window that starts later knows it. The collection's own files don't.
+                let later = open_driver()
+                reopen(mut later, "/work")
+                assert asked_by(mut later).is_none()
+                let list = std.sys.Fs.read_text(trust_file(REMEMBERED))?
+                assert list.contains(asked.grants[0]) && !list.contains("s3cret") && !list.contains("notes")
+                let copy = open_driver()
+                open_shop_in(mut copy, "/clone")?
+                assert asked_by(mut copy).is_some()
+
+                // Every change asks again: a value, a secret's value, another secret, and each part of the program.
+                reopen(mut d, "/work")
+                assert asked_by(mut d).is_none()
+                d.state.library.globals.environment.variables[0].value = "an0ther-value"
+                assert asked_by(mut d).is_some()
+                d.state.library.globals.environment.variables = local_values()
+                assert asked_by(mut d).is_none()
+                let i = d.state.tabs.active
+                d.state.tabs.list[i].request.body.mcp.arguments = vectra_app.code_editor.CodeEditor.new("{\"with\": \"sam\"}", true)
+                assert asked_by(mut d).is_none()
+                d.state.library.globals.environment.variables.push(vectra.Variable { name: "third", value: "th1rd-value", secret: true })
+                d.state.tabs.list[i].request.body.mcp.arguments = vectra_app.code_editor.CodeEditor.new("{\"with\": \"{{third}}\"}", true)
+                assert asked_by(mut d) is .Some(again) && again.secrets == ["key", "third"]
+                d.state.tabs.list[i].request.body.mcp.arguments = vectra_app.code_editor.CodeEditor.new("{}", true)
+                assert asked_by(mut d).is_none()
+                d.state.tabs.list[i].request.body.mcp.program.command.set("other")
+                assert asked_by(mut d).is_some()
+                d.state.tabs.list[i].request.body.mcp.program.command.set("/bin/notes")
+                assert asked_by(mut d).is_none()
+                d.state.tabs.list[i].request.body.mcp.program.environment.add("LD_PRELOAD", "/tmp/x.so")
+                assert asked_by(mut d).is_some()
+
+                // It can be taken back, for later windows too.
+                reopen(mut d, "/work")
+                tell(mut d, .Editor(.Mcp(.Program(.Forget))))
+                settle(mut d)
+                assert asked_by(mut d).is_some()
+                let later = open_driver()
+                reopen(mut later, "/work")
+                assert asked_by(mut later).is_some()
+            }
+        }
+    }
+}
+
+test "a program that can't be found, or without a name, is a problem and no question" {
+    if !vectra.program.is_supported() { return }
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } {
+        put_programs()?
+        provide { Sender.Threads, vectra.program.Programs.Guarded("", computer()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let calling = fork { CallWorkers.work() }
+                defer { CallWorkers.stop(); calling.join_ok() }
+                for (command, title) in [("nope {{key}}", "There is no such program"), ("notes --flag", "There is no such program"), ("{{gone}}", "The variable gone has no value")] {
+                    let d = open_driver()
+                    d.state.home = "/bin"
+                    d.state.library.globals.environment.variables = local_values()
+                    let program = vectra.McpProgram { command: command.clone() }
+                    d.state.tabs.open_request(vectra.SavedRequest { method: MCP, body: .Mcp { kind: .Tool, name: "a", arguments: "", program: .Some(program) } })
+                    tell(mut d, .Send)
+                    settle_calls(mut d)
+                    assert d.state.tabs.current().call.link is .Failed { problem } && problem.title == title && !problem.detail.contains("s3cret")
+                }
+            }
+        }
+    }
+}
+
+test "the history opens a program as a request that asks, without its arguments and values" {
+    if !vectra.program.is_supported() { return }
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } {
+        put_programs()?
+        provide { Sender.Threads, vectra.program.Programs.Guarded("", computer()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let calling = fork { CallWorkers.work() }
+                defer { CallWorkers.stop(); calling.join_ok() }
+                let d = open_driver()
+                d.state.home = "/bin"
+                let program = vectra.McpProgram { command: "notes", arguments: ["--key=typed"] }
+                // Scripts don't run for a call, so none can change or allow the program.
+                let scripts = vectra.Scripts { pre_request: "evil" }
+                d.state.tabs.open_request(vectra.SavedRequest { method: MCP, url: "https://old.test", scripts, body: .Mcp { kind: .Tool, name: "greet", arguments: "{\"a\": 1}", program: .Some(program) } })
+                assert asked_by(mut d).is_some()
+                assert d.state.library.dialog.is_none() && d.state.tabs.current().has_no_scripts(vectra.Variables {})
+                let entry = d.state.history.all()[0].clone()
+                assert entry.url == "stdio:notes#tool=greet"
+                allow(mut d)
+                tell(mut d, .Reopen { index: 0 })
+                assert d.state.tabs.current().request.runs_program() && d.state.tabs.current().request.body.mcp.name.value == "greet"
+                assert asked_by(mut d) is .Some(asked) && asked.arguments.is_empty()
+            }
+        }
+    }
+}
+
+test "the runner refuses a request with a program, also in a trusted collection" {
+    let variables = vectra.Variables { environment: local_values() }
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let running = fork { RunWork.work() }
+                defer { KeeperWork.finish(); RunWork.stop(); keeping.join_ok(); running.join_ok() }
+                std.sys.Fs.make_dir_all("/work")?
+                let saved = vectra.SavedCollection { collection: shop_with_program() }
+                vectra.Collections.save_collection("/work", mut saved)?
+                let d = open_driver()
+                open_folder(mut d, "/work")
+                d.state.library.collections[0].choice = .Trusted
+                d.state.library.globals.environment.variables = variables.environment.clone()
+                let folder = named(d.state.library, "Shop")
+                click(mut d, .OpenRunner { folder })
+                run_msg(mut d, .Start)
+                wait_for_run(mut d)
+                assert screen(d).failed == 1 && screen(d).lines[0].detail.contains("MCP") && vectra.TransportControl.sent().is_empty()
+            }
+        }
+    }
+}
+
+test "a request that a model wrote can't start its program: the user is asked, and only the window's button allows it" {
+    if !vectra.program.is_supported() { return }
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        put_programs()?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra.program.Programs.Guarded("", computer()), Caller.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let calling = fork { CallWorkers.work() }
+                let assisting = fork { AssistantWork.work() }
+                defer { KeeperWork.finish(); CallWorkers.stop(); AssistantWork.stop(); keeping.join_ok(); calling.join_ok(); assisting.join_ok() }
+                let d = open_driver()
+                d.state.home = "/bin"
+                tell(mut d, .ToggleAssistant)
+                wait_for_model(mut d)
+                add_provider(mut d, "https://ai.test/v1", "")
+                let file = "name = \"Check\"\nmethod = \"MCP\"\nurl = \"\"\n[body]\ntype = \"mcp\"\ntool = \"a\"\ncommand = \"notes\"\n"
+                calls_tool("open-request", "{\"request\":${std.json.encode(file)}}")
+                // Its tool for sending refuses the same request.
+                calls_tool("send", "{\"request\":${std.json.encode(file)}}")
+                says("Done.")
+                ask_model(mut d, "Start it")
+                assert d.state.assistant.asked.is_none() && sent_text(2).contains("only Vectra's window can send")
+                assist(mut d, .Open { turn: 0, part: 0 })
+                assert d.state.tabs.current().request.runs_program() && !d.state.tabs.current().call.is_shown()
+                assert asked_by(mut d) is .Some(asked) && asked.program == "/bin/notes"
+            }
+        } } }
+    }
+}

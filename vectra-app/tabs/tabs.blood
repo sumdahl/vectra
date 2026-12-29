@@ -5,6 +5,9 @@ namespace vectra_app
 @derive(Copy, Eq, Show)
 pub struct TabId { priv n: u64 }
 
+/// A number that no other tab of this window has.
+fn TabId.number(id: TabId) -> u64 { id.n }
+
 pub struct Tab {
     pub id: TabId,
     pub request: RequestEditor = RequestEditor.new(),
@@ -40,6 +43,10 @@ pub struct Tab {
     allowed: Vec<vectra.AllowedSecret> = [],
     /// Whether the user wrote the request here, and not an import, a file from somebody else, or a model.
     by_user: bool = true,
+    /// Whether it ever asked for a program. Then one can be running until `Programs.end`.
+    runs_program: bool = false,
+    /// The programs that the user allowed while the request isn't in a collection.
+    programs: Vec<str> = [],
     priv sent_with: SentWith = SentWith {},
     /// Whether the latest send left out scripts.
     priv refused_scripts: bool = false,
@@ -70,6 +77,14 @@ pub fn Tab.name(t: Tab) -> str {
     let address = rest[rest.len() - 1].split("?")[0].split("#")[0].clone()
     let slash = address.find("/") ?? address.len()
     if slash + 1 < address.len() { address[slash..address.len()].clone() } else { address[0..slash].clone() }
+}
+
+/// Ends the program of the active tab.
+fn Tabs.stop_program(mut t: Tabs) {
+    if !t.current().runs_program { return }
+    t.list[t.active].runs_program = false
+    t.list[t.active].request.body.mcp.forget_server()
+    t.last_calls.push(.Mcp(.End { owner: t.list[t.active].id.n }))
 }
 
 /// Always has at least one tab.
@@ -145,6 +160,8 @@ pub fn Tabs.close(mut t: Tabs, id: TabId) needs { Sender } {
         t.ended_calls.append_copy(tab.unfinished_calls())
         for work in tab.request.body.mcp.orders { if work is .Leave { .. } { t.last_calls.push(.Mcp(work.clone())) } }
         if tab.request.body.mcp.leaving() is .Some(work) { t.last_calls.push(.Mcp(work)) }
+        // Whatever became of the request since, the program ends with its tab.
+        if tab.runs_program { t.last_calls.push(.Mcp(.End { owner: id.n })) }
         let Tab { viewer, .. } = move tab
         t.closed.push(move viewer)
     }
@@ -186,13 +203,13 @@ priv fn edit_tab(mut tab: Tab, move msg: EditorMsg) {
 }
 
 /// Sends the active tab's request, unless it is empty or already being sent.
-pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {}, inherited: vectra.Auth = .NoAuth, scripts: ScriptUse = .Nothing, files: vectra.FileUse = .Refused, mask: Option<vectra.SecretMask> = .None, allowed: Vec<vectra.AllowedSecret> = []) needs { Sender, std.sys.Clock } {
+pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {}, inherited: vectra.Auth = .NoAuth, scripts: ScriptUse = .Nothing, files: vectra.FileUse = .Refused, mask: Option<vectra.SecretMask> = .None, allowed: Vec<vectra.AllowedSecret> = [], programs: Vec<str> = []) needs { Sender, std.sys.Clock } {
     if t.current().request.is_grpc() {
         if t.current().can_send() { call_tab(mut t.list[t.active], variables, inherited, files, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
         return
     }
     if t.current().request.is_mcp() {
-        if t.current().can_send() { ask_mcp(mut t.list[t.active], false, variables, inherited, files, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
+        if t.current().can_send() { ask_mcp(mut t.list[t.active], false, variables, inherited, files, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now(), programs) }
         return
     }
     send_tab(mut t.list[t.active], variables, inherited, scripts, files, allowed)
@@ -200,7 +217,7 @@ pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {},
 
 /// Whether Send does something.
 pub fn Tab.can_send(tab: Tab) -> bool {
-    !std.text.trim(tab.request.url.value).is_empty() && tab.exchange.running().is_none() && !tab.socket.is_alive() && !tab.call.is_alive()
+    tab.request.has_target() && tab.exchange.running().is_none() && !tab.socket.is_alive() && !tab.call.is_alive()
 }
 
 /// Whether Send opens a WebSocket connection or calls gRPC or MCP, which have no scripts.

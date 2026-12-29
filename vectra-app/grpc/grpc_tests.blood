@@ -79,7 +79,7 @@ test "an example never replaces what the user wrote without asking" {
 }
 
 test "a .proto file is read only after the user allowed it, and never by accident" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         write_protos()?
         scope {
             let worker = fork { CallWorkers.work() }
@@ -116,7 +116,7 @@ priv fn open_shop_tab(mut d: Driver) needs { Sender, Caller, Keeper, vectra_app.
 }
 
 test "a method is found, picked and called, and its messages, status and metadata are shown" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { CallWorkers.work() }
             let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -164,7 +164,7 @@ test "a method is found, picked and called, and its messages, status and metadat
 }
 
 test "a wrong message, address or method sends nothing, and secret values aren't shown" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { CallWorkers.work() }
             defer { CallWorkers.stop(); worker.join_ok() }
@@ -201,7 +201,7 @@ test "a wrong message, address or method sends nothing, and secret values aren't
 }
 
 test "Cancel shows at once and the late answer finds no tab, and closing a tab ends its work" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { CallWorkers.work() }
             defer { CallWorkers.stop(); worker.join_ok() }
@@ -275,7 +275,7 @@ test "a gRPC request is saved in a collection, and is the same after a restart" 
 }
 
 test "a call that waits for a free worker says why" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra.program.Programs.Guarded("", std.sys.EnvMap.empty()), Caller.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         d.state.tabs.open_request(grpc_request("http://a.test:1", "shop.Orders/Get", "{}"))
         vectra.TransportControl.delay(std.time.seconds(20))

@@ -44,8 +44,9 @@ pub enum Body {
     /// `shop.v1.Orders/Get`, and `message` is JSON. An older Vectra refuses the whole file.
     Grpc { method: str, message: str, schema: GrpcSchema },
     /// Not a body either: something that the MCP server at `url` offers. `prepare_call` makes it ready. `name` is the address of a
-    /// `Resource`, and `arguments` is JSON, or empty. An older Vectra refuses the whole file.
-    Mcp { kind: McpKind, name: str, arguments: str },
+    /// `Resource`, and `arguments` is JSON, or empty. With `program`, the server is that program instead, and the URL, headers and auth
+    /// don't count. An older Vectra refuses the whole file.
+    Mcp { kind: McpKind, name: str, arguments: str, program: Option<McpProgram> = .None },
 }
 
 @derive(Copy, std.Eq, std.Show)

@@ -51,6 +51,10 @@ fn Tabs.serve_clipboard_with(mut t: Tabs, read: || -> Option<str>, write: |str| 
             if tab.request.body.mcp.arguments.serve_clipboard_with(read, write) { tab.touch() }
             served = true
         }
+        if tab.request.body.mcp.program.arguments.needs_clipboard() {
+            if tab.request.body.mcp.program.arguments.serve_clipboard_with(read, write) { tab.touch() }
+            served = true
+        }
         if tab.request.body.text.needs_clipboard() {
             if tab.request.body.text.serve_clipboard_with(read, write) { tab.touch() }
             served = true

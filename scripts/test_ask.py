@@ -86,6 +86,12 @@ with tempfile.TemporaryDirectory() as top:
     shown = subprocess.run([cli, "send-saved", top, "Shop/Echo", "--env", "Local"], capture_output=True, text=True).stdout
     assert json.loads(shown)["headers"]["X-Token"] == [secret], shown
 
+    # The model can't start a program, with any flag.
+    ran = Path(top) / "ran"
+    (shop / "Program.toml").write_text(f'name = "Program"\nmethod = "MCP"\nurl = ""\n[body]\ntype = "mcp"\ntool = "a"\ncommand = "/usr/bin/touch"\nargs = [{json.dumps(str(ran))}]\n')
+    program = {"path": "Shop/Program"}
+    code, _, err = ask("openai", "--url", url, "--workspace", top, "--allow-send", "--allow-scripts", answers=[("", [("send-saved", program), ("run", {"path": "Shop"})]), ("Done", [])])
+    assert code == 0 and "only Vectra's window can send" in json.dumps(seen[1][2]) and not ran.exists(), (code, err)
     code, _, err = ask("openai", "--url", url, answers=[("", [("list", {})])])
     assert code == 1 and "without finishing" in err and len(seen) == 40, err
 

@@ -1,0 +1,89 @@
+/// An MCP server that is a program on this computer. Nothing here starts it.
+namespace vectra
+
+/// The kind of the events with what a program wrote that isn't a message.
+pub const PROGRAM_NOTE: str = "note"
+
+/// The program as the user wrote it, with its `{{names}}`.
+@derive(std.Eq)
+pub struct McpProgram {
+    /// A name to look up in `PATH`, or a path. No shell looks at it, so it is only the program.
+    pub command: str,
+    /// Each one is exactly one argument.
+    pub arguments: Vec<str> = [],
+    /// Where it runs, from the workspace. Empty is the workspace itself.
+    pub folder: str = "",
+    /// Every variable of its environment. One without a value gets the value that this computer has.
+    pub environment: Vec<Row> = [],
+}
+
+/// One variable for a program. Without `value`, this computer's own value counts.
+@derive(std.Eq, std.Show)
+pub struct ProgramValue { pub name: str, pub value: Option<str> }
+
+/// A program with every variable filled in. It can hold secret values.
+@derive(std.Eq)
+pub struct FilledProgram {
+    pub command: str,
+    pub arguments: Vec<str>,
+    pub folder: str,
+    pub environment: Vec<ProgramValue>,
+    pub secrets: Vec<SecretValue>,
+}
+
+@derive(std.Eq, std.Show)
+pub enum ProgramError {
+    Variable { problem: VariableProblem },
+    NoCommand,
+    /// The system would cut it off there.
+    HasNul,
+    BadName { name: str },
+    TwiceNamed { name: str },
+    /// The user has to be able to read all of it before allowing it.
+    TooLarge,
+}
+
+/// The most arguments, and the most variables of the environment.
+pub const MAX_PROGRAM_PARTS: u64 = 100
+/// The most bytes of everything together.
+priv const MAX_PROGRAM_SIZE: u64 = 32_768
+
+pub fn McpProgram.fill(p: McpProgram, variables: Variables) -> FilledProgram fails { ProgramError } {
+    let out = FilledProgram { command: "", arguments: [], folder: "", environment: [], secrets: [] }
+    out.command = std.text.trim(out.fill_part(variables, p.command)?)
+    if out.command.is_empty() { fail .NoCommand }
+    for a in p.arguments { out.arguments.push(out.fill_part(variables, a)?) }
+    out.folder = std.text.trim(out.fill_part(variables, p.folder)?)
+    for row in p.environment {
+        if !row.enabled || (row.name.is_empty() && row.value.is_empty()) { continue }
+        let name = out.fill_part(variables, row.name)?
+        if name.is_empty() || name.contains("=") { fail .BadName { name: row.name.clone() } }
+        if out.environment.any({ e => e.name == name }) { fail .TwiceNamed { name: row.name.clone() } }
+        let value = if row.value.is_empty() { Option<str>.None } else { Option.Some(out.fill_part(variables, row.value)?) }
+        out.environment.push(ProgramValue { name, value })
+    }
+    let size = out.command.len() + out.folder.len()
+    for a in out.arguments { size += a.len() }
+    for e in out.environment { size += e.name.len() + (if e.value is .Some(v) { v.len() } else { 0 }) }
+    if size > MAX_PROGRAM_SIZE || out.arguments.len() > MAX_PROGRAM_PARTS || out.environment.len() > MAX_PROGRAM_PARTS { fail .TooLarge }
+    out
+}
+
+/// Changes with anything in it, and tells nothing about the values.
+pub fn FilledProgram.mark(p: FilledProgram) -> str {
+    let all = ""
+    let parts: Vec<str> = [p.command.clone(), p.folder.clone(), "${p.arguments.len()}"]
+    parts.append_cloned(p.arguments)
+    for e in p.environment { parts.append_cloned([e.name.clone(), if e.value is .Some(v) { "=${v}" } else { "" }]) }
+    // The length of each part comes first, so that two different lists never give the same text.
+    for part in parts { all.push("${part.len()} ${part}") }
+    std.enc.hex_32(std.hash.blake3(all))
+}
+
+priv fn FilledProgram.fill_part(mut out: FilledProgram, variables: Variables, text: str) -> str fails { ProgramError } {
+    let filled = variables.fill(text)
+    if filled.problems.len() > 0 { fail .Variable { problem: filled.problems[0].clone() } }
+    if filled.text.contains("\u{0}") { fail .HasNul }
+    for s in filled.secrets { if !out.secrets.any({ o => o.name == s.name }) { out.secrets.push(s.clone()) } }
+    filled.text
+}

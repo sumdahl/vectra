@@ -10,6 +10,8 @@ pub enum CallLink {
     AskingFiles { files: Vec<vectra.AskedFile>, fetching: bool },
     /// The same for secrets and the hosts that would get them.
     AskingSecrets { secrets: Vec<vectra.AskedSecret>, fetching: bool },
+    /// The same for the program that is the MCP server. Nothing started yet.
+    AskingProgram { asked: vectra.program.AskedProgram, fetching: bool },
     /// The arguments for an MCP tool don't fit, for these reasons. The user can send them anyway.
     Unfit { reasons: Vec<str> },
     Failed { problem: Problem },
@@ -197,8 +199,8 @@ fn Tabs.serve_calls(mut t: Tabs) -> bool needs { Caller, vectra_app.viewer.Prepa
     t.ended_calls.clear()
     let changed = false
     for tab in mut t.list { if start_calls(mut tab) { changed = true } }
-    // Nobody waits for these.
-    for work in std.mem.replace(mut t.last_calls, []) { let _ = Caller.start(work) }
+    // Nobody waits for these. A program has to end, also when many calls are waiting now.
+    for work in std.mem.replace(mut t.last_calls, []) { if Caller.start(work).is_none() && work is .Mcp(.End { .. }) { t.last_calls.push(work.clone()) } }
     let loaded = false
     // Messages of one call that follow each other go into its log together, which is much quicker.
     let moved: Vec<LogEntry> = []
@@ -286,7 +288,7 @@ priv fn start_calls(mut tab: Tab) -> bool needs { Caller } {
     for work in std.mem.replace(mut tab.request.body.mcp.orders, []) {
         // Without an example, the user writes the arguments.
         let id = Caller.start(.Mcp(work.clone()))
-        if work is .Example { .. } { tab.request.body.mcp.asking_example = id }
+        if work is .Example { .. } { tab.request.body.mcp.asking_example = id } else if work is .End { .. } && id.is_none() { tab.request.body.mcp.orders.push(work.clone()) }
     }
     failed
 }
@@ -312,6 +314,7 @@ priv fn take_call_news(mut tab: Tab, id: CallId, move news: CallNews) needs { ve
         match move news {
             .Answered { answer } => show_answer(mut tab, move answer)
             .AskingFiles { files } => tab.call.link = .AskingFiles { files, fetching: tab.request.is_mcp() && tab.call.listing }
+            .AskingProgram { asked } => tab.call.link = .AskingProgram { asked, fetching: tab.call.listing }
             .Failed { problem } => tab.call.link = .Failed { problem }
             .Loaded { .. } | .Example { .. } | .Mcp(_) | .Open | .Moved { .. } | .NotSaid { .. } => ()
         }
@@ -335,7 +338,7 @@ priv fn take_call_news(mut tab: Tab, id: CallId, move news: CallNews) needs { ve
             // A call that goes on asks for the same files by itself.
             if !tab.call.is_alive() { tab.call.link = .AskingFiles { files, fetching: true } }
         }
-        .Answered { .. } | .Example { .. } | .Mcp(_) | .Open | .Moved { .. } | .NotSaid { .. } => ()
+        .AskingProgram { .. } | .Answered { .. } | .Example { .. } | .Mcp(_) | .Open | .Moved { .. } | .NotSaid { .. } => ()
     }
 }
 
@@ -420,6 +423,7 @@ fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
         .Answered => draw_answer(tab, look, width, mut v)
         .AskingFiles { files, fetching } => draw_asked_files(files, look, mut v, .Some(if fetching { "Allow and read" } else { "Allow and call" }))
         .AskingSecrets { secrets, fetching } => draw_asked_secrets(secrets, if fetching { "Allow and fetch" } else { "Allow and call" }, look, mut v)
+        .AskingProgram { asked, fetching } => draw_asked_program(asked, fetching, look, mut v)
         .Unfit { reasons } => draw_unfit(reasons, look, mut v)
         .Failed { problem } => {
             ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme)

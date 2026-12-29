@@ -72,11 +72,12 @@ priv fn write_body(mut out: str, body: Body) {
             write_field(mut out, "query", query)
             write_optional_field(mut out, "variables", variables)
         }
-        .Mcp { kind, name, arguments } => {
+        .Mcp { kind, name, arguments, program } => {
             write_field(mut out, "type", "mcp")
             // Which of the three it is has to be there, also without a name.
             write_field(mut out, match kind { .Tool => "tool", .Prompt => "prompt", .Resource => "resource" }, name)
             if !arguments.is_empty() && kind != .Resource { write_field(mut out, "arguments", arguments) }
+            if program is .Some(p) { write_program(mut out, p) }
         }
         .Grpc { method, message, schema } => {
             write_field(mut out, "type", "grpc")
@@ -143,12 +144,31 @@ priv fn take_body(mut f: Fields) -> Body fails { CollectionError } {
 }
 
 priv fn take_mcp(mut t: Fields) -> Body fails { CollectionError } {
+    let program = take_program(mut t)?
     match (t.take_text("tool")?, t.take_text("prompt")?, t.take_text("resource")?) {
-        (.Some(name), .None, .None) => .Mcp { kind: .Tool, name, arguments: t.take_text("arguments")? ?? "" }
-        (.None, .Some(name), .None) => .Mcp { kind: .Prompt, name, arguments: t.take_text("arguments")? ?? "" }
-        (.None, .None, .Some(name)) => .Mcp { kind: .Resource, name, arguments: "" }
+        (.Some(name), .None, .None) => .Mcp { kind: .Tool, name, arguments: t.take_text("arguments")? ?? "", program }
+        (.None, .Some(name), .None) => .Mcp { kind: .Prompt, name, arguments: t.take_text("arguments")? ?? "", program }
+        (.None, .None, .Some(name)) => .Mcp { kind: .Resource, name, arguments: "", program }
         _ => fail t.invalid("body")
     }
+}
+
+/// Having it in a file starts nothing: the window asks the user, and nothing else can start it.
+priv fn write_program(mut out: str, p: McpProgram) {
+    write_field(mut out, "command", p.command)
+    if !p.arguments.is_empty() { out.push("args = [${std.text.join([toml.format_toml_string(a) for a in p.arguments], ", ")}]\n") }
+    write_optional_field(mut out, "folder", p.folder)
+    write_rows(mut out, "env", p.environment)
+}
+
+priv fn take_program(mut t: Fields) -> Option<McpProgram> fails { CollectionError } {
+    let command = t.take_text("command")?
+    let p = McpProgram { command: command.clone() ?? "", arguments: t.take_texts("args")?, folder: t.take_text("folder")? ?? "", environment: t.take_rows("env")? }
+    if command.is_none() {
+        if p != (McpProgram { command: "" }) { fail t.invalid("body.command") }
+        return .None
+    }
+    .Some(p)
 }
 
 priv fn take_grpc_schema(mut t: Fields) -> GrpcSchema fails { CollectionError } {

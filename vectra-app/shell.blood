@@ -26,6 +26,8 @@ pub enum Msg {
     /// Allows the files that the active tab asks about, and sends it.
     AllowFiles,
     AllowSecrets,
+    /// Allows the program that the active tab asks about, and starts it.
+    AllowProgram,
     /// Sends the arguments that an MCP tool may not take.
     SendAnyway,
     Cancel,
@@ -155,7 +157,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
                     v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
                         request_line(tab, s.look, mut v)
-                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v, s.choice_of(tab), s.login) }
+                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v, s.choice_of(tab), s.login, tab.runs_program) }
                     }
                     divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
                     response_area(tab, s, tallest + RESPONSE_MIN - request_height, mut v)
@@ -230,7 +232,7 @@ priv fn divider(mut v: ui.View<Msg>, key: str, upright: bool, size: f32, theme: 
 priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
     v.row("request", ui.Box { gap: SPACING_2, align: .Center, pad: ui.Insets.all(SPACING_3) }) { mut v =>
         v.scope("line", |move m| .Editor(move m)) { mut v => draw_method_and_url(tab.request, look, mut v) }
-        if !tab.request.verify_tls { ui.kit.badge(mut v, "tls", "TLS not verified", .Warn, look.theme) }
+        if !tab.request.verify_tls && !tab.request.runs_program() { ui.kit.badge(mut v, "tls", "TLS not verified", .Warn, look.theme) }
         // Send and Cancel share one place and width, so the button doesn't move under the pointer.
         v.row("action", ui.Box { w: .Fixed(88.0) }) { mut v =>
             if tab.socket.link is .Open || tab.socket.link is .Leaving {
@@ -239,7 +241,7 @@ priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
             } else if tab.exchange.running().is_some() || tab.socket.is_alive() || tab.call.is_alive() {
                 ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Cancel)
             } else {
-                let empty = tab.request.url.value.is_empty()
+                let empty = !tab.request.has_target()
                 let word = if vectra.is_socket_url(std.text.trim(tab.request.url.value)) { "Connect" } else { "Send" }
                 ui.kit.button(mut v, "send", word, ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: empty }, look.theme, .Send)
             }
@@ -266,7 +268,7 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
         if tab.exchange.response().is_none() { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
         match tab.exchange {
             .Idle => if tab.request.is_grpc() { note(s.look, mut v, "Call a method to see its answer", "Type the server, fetch its methods and pick one. Then press Send.") }
-                else if tab.request.is_mcp() { note(s.look, mut v, "Send to see the answer", "Type the server's address and press Connect. Then pick something from the list, and press Send.") }
+                else if tab.request.is_mcp() { note(s.look, mut v, "Send to see the answer", "Type the server's address, or pick a program in the Server tab, and press Connect. Then pick something from the list, and press Send.") }
                 else { note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.") }
             .Sending { id, started, previous, .. } => {
                 let elapsed = std.time.Duration { ns: (s.now.saturating_sub(started)).to_i64() }
@@ -394,6 +396,14 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
                 look_again(mut s, mut cmds)
             }
             .Mcp(.Connect) => connect_mcp(mut s, mut cmds)
+            .Mcp(.Program(.Stop)) => {
+                s.tabs.stop_program()
+                look_again(mut s, mut cmds)
+            }
+            .Mcp(.Program(.Forget)) => {
+                forget_programs(mut s)
+                look_again(mut s, mut cmds)
+            }
             .Mcp(m) => {
                 s.tabs.edit(.Mcp(move m))
                 look_again(mut s, mut cmds)
@@ -433,6 +443,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
         .SendAnyway => if s.shows_tabs() && s.tabs.current().call.link is .Unfit { .. } {
             s.tabs.list[s.tabs.active].call.sure = true
             send(mut s, mut cmds)
+        }
+        .AllowProgram => if s.shows_tabs() && s.tabs.current().call.link is .AskingProgram { fetching, .. } {
+            allow_program(mut s)
+            if fetching { connect_mcp(mut s, mut cmds) } else { send(mut s, mut cmds) }
         }
         .AllowSecrets => if s.shows_tabs() {
             allow_secrets(mut s)
@@ -539,7 +553,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
 priv fn connect_mcp(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     s.learn_secrets()
     let (variables, inherited) = s.library.context(s.tabs.current().node)
-    s.tabs.connect_mcp(variables, inherited, s.files_of(s.tabs.current()), s.library.mask(), s.allowed_of(s.tabs.current()), std.sys.Clock.now())
+    s.tabs.connect_mcp(variables, inherited, s.files_of(s.tabs.current()), s.library.mask(), s.allowed_of(s.tabs.current()), std.sys.Clock.now(), s.programs_of(s.tabs.current()))
     look_again(mut s, mut cmds)
 }
 
@@ -566,7 +580,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.s
         }
     }
     s.learn_secrets()
-    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_call() { .Some(s.library.mask()) } else { .None }, s.allowed_of(s.tabs.current()))
+    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_call() { .Some(s.library.mask()) } else { .None }, s.allowed_of(s.tabs.current()), s.programs_of(s.tabs.current()))
     if !already && (s.tabs.current().call.is_alive() || s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
         s.remember_sent()
     }

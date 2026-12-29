@@ -4,10 +4,13 @@ namespace vectra_app
 const TITLE: str = "Vectra"
 
 pub fn main() -> u8 {
+    if provide { std.sys.Host } { vectra.program.is_guard(std.os.args()) } {
+        return provide { std.sys.Host, vectra.program.System } { vectra.program.run_guard() }
+    }
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.curl.Sys, vectra.script.Sys } {
         let started = std.sys.Clock.now()
         provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.oauth.Tokens.InMemory, vectra.oauth.Browser.System } { provide { vectra.oauth.Transport.SignedIn, vectra.oauth.Sockets.SignedIn } {
-            provide { vectra.Secrets.Files, vectra.Collections.Files, Keeper.Thread(remembered_file()), Sender.Threads, Connector.Threads, Caller.Threads, Runner.Thread, Logins.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(provider_file(remembered_file())) } {
+            provide { vectra.Secrets.Files, vectra.Collections.Files, Keeper.Thread(remembered_file()), Sender.Threads, Connector.Threads, vectra.program.Programs.Guarded("/proc/self/exe", std.sys.Env.snapshot()), Caller.Threads, Runner.Thread, Logins.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(provider_file(remembered_file())) } {
                 report_startup(started)
                 let status = scope {
                     let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]

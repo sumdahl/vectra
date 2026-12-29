@@ -31,6 +31,10 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
             v.on_key(.Enter, ui.Mods {}, .Submit)
         }
     }
+    if e.runs_program() {
+        v.text_box("program", e.body.mcp.program.line(), .Fill, .Fixed { pt: FIELD_HEIGHT }, v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, SPACING_1), color: .Some(p.base.muted), font: ui.Font { align: .Left, ..code_font(look.code_face) }, clip_children: true }))
+        return
+    }
     v.row("url_box", ui.Box {}) { mut v =>
         text_input(mut v, "url", if e.is_grpc() { "https:// and the server, or http:// without TLS" } else if e.is_mcp() { "Address of the server, such as https://example.com/mcp" } else { "Enter a URL or paste a cURL command" }, e.url, look.theme, |move change| .Url(move change))
         v.on_key(.Enter, ui.Mods {}, .Submit)
@@ -38,7 +42,7 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
 }
 
 /// The tabs of the request, and the one that is open, `width` points wide. `choice` is whether its scripts may run.
-fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>, choice: ScriptChoice = .Trusted, login: LoginPanel = LoginPanel {}) {
+fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>, choice: ScriptChoice = .Trusted, login: LoginPanel = LoginPanel {}, runs_program: bool = false) {
     let sections = e.sections()
     let open = sections.find_index({ s => s == e.section }) ?? 0
     v.row("sections", ui.Box { pad: ui.Insets.xy(SPACING_3, 0.0) }) { mut v =>
@@ -93,6 +97,7 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
                 draw_auth_fields(e.auth, look, mut v)
             }
             .Body => draw_body(e.body, look, mut v)
+            .Server => v.scope("mcp", |move m| .Mcp(.Program(move m))) { mut v => draw_program(e.body.mcp.program, runs_program, look, width - 2.0 * SPACING_3, mut v) }
             .Scripts => {}
             .Settings => draw_settings(e, look, mut v)
         }
@@ -106,6 +111,7 @@ fn section_label(e: RequestEditor, section: Section) -> str {
         .Headers => counted(if e.is_grpc() { "Metadata" } else { "Headers" }, e.headers)
         .Authorization => if e.auth.kind is .Inherit || e.auth.kind is .NoAuth { "Authorization" } else { "Authorization •" }
         .Body => if e.is_grpc() { "Message" } else if e.is_mcp() { "Call" } else if e.body.kind is .Empty { "Body" } else { "Body •" }
+        .Server => "Server"
         .Scripts => if is_unwritten(e.scripts.pre_request) && is_unwritten(e.scripts.post_response) { "Scripts" } else { "Scripts •" }
         .Settings => if e.verify_tls && e.follow_redirects && e.cookies && e.timeout.value.is_empty() { "Settings" } else { "Settings •" }
     }
@@ -301,6 +307,10 @@ priv fn draw_settings(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
     }
     if !std.text.trim(e.timeout.value).is_empty() && e.timeout_ms().is_none() {
         ui.kit.callout(mut v, "bad_timeout", .Warn, "Type a whole number above 0", "Until then, the request may take 30 seconds.", look.theme)
+    }
+    if e.runs_program() {
+        quiet(look, mut v, "program_help", "Every call may take this long. The program itself keeps running until its tab closes.")
+        return
     }
     v.col("switches", ui.Box { max_w: 640.0, gap: SPACING_1 }) { mut v =>
         if !e.is_grpc() {

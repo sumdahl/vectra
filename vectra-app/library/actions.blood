@@ -270,10 +270,12 @@ priv fn save_as(mut s: State, tab: TabId, name: str, parent: Option<NodeId>) nee
     if s.library.home_of(folder) is .Some(home) {
         add_picked(mut s.library.collections[home].picked, s.tabs.list[i].picked)
         s.library.collections[home].known.allowed.append_cloned(s.tabs.list[i].allowed)
+        add_grants(mut s.library.collections[home].programs, s.tabs.list[i].programs)
         if s.tabs.list[i].by_user { s.library.remember_written(home, request) }
     }
     s.tabs.list[i].picked = []
     s.tabs.list[i].allowed = []
+    s.tabs.list[i].programs = []
     let id = s.library.add_item(folder, .Request { request })
     s.tabs.list[i].node = .Some(id)
     s.tabs.rename_node(id, name)
