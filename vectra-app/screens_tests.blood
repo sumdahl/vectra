@@ -511,3 +511,53 @@ test "globals, the history and a recovered tab are drawn" {
         save_screen(move off, "history-off", 1000.0, 600.0)?
     }
 }
+
+priv fn with_assistant(name: str) -> State {
+    let state = with_body("{\n  \"error\": \"unknown field: colour\"\n}", true)
+    let a = AssistantPanel { shown: true, provider: .Some(ProviderInfo { format: .Anthropic, url: "https://api.anthropic.com/v1", model: "claude-opus-5-6", has_key: true }) }
+    match name {
+        "off" => a.provider = .None
+        "provider" => {
+            let form = ProviderForm { choice: .Some(.Other) }
+            form.address.set("http://localhost:11434/v1")
+            form.model.set("qwen3")
+            a.form = .Some(move form)
+            a.problem = "Type the key too. The saved one is for https://api.anthropic.com/v1, and doesn't go to another address."
+        }
+        _ => {
+            a.turns = [
+                ChatTurn { question: "Which requests do I have?", attached: "", parts: [
+                    .Used { name: "list", arguments: "{}", result: "{\"text\":\"Shop/Users/Add\"}", failed: false }, .Said { text: "You have one saved request: Shop/Users/Add." }
+                ] }
+                ChatTurn { question: "Why does this fail?", attached: "POST https://api.example.com/items/1, status 200, 41 bytes", parts: [
+                    .Said { text: "The server doesn't know the field colour. I'll try it with color." }
+                    .Used { name: "send", arguments: "{\"request\":\"curl https://api.example.com/items\"}", result: "{\"id\":1,\"response\":{\"status\":200,\"text\":\"[]\"}}", failed: false }
+                    .Offered { request: vectra.SavedRequest { name: "Add an item", method: "POST", url: "https://api.example.com/items" }, notes: [] }
+                    .Said { text: "That works. The API calls the field color, so I wrote a request with that name for you to open." }
+                ] }
+            ]
+            a.unfolded = .Some((1, 1))
+            if name == "asks" {
+                a.asked = .Some((3, AskedSend.of(vectra.Request {
+                    method: "POST", url: "https://api.example.com/items", body: std.bytes.of_str("{\"name\":\"Kettle\",\"color\":\"red\"}")
+                    headers: [vectra.Header { name: "Content-Type", value: "application/json" }, vectra.Header { name: "Authorization", value: "Bearer x" }]
+                })))
+            }
+        }
+    }
+    state.assistant = move a
+    state
+}
+
+@tag("screens")
+test "the assistant is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            for (name, w, h) in [("off", 1280.0f32, 800.0f32), ("provider", 1280.0f32, 800.0f32), ("asks", 1400.0f32, 900.0f32), ("answer", 1280.0f32, 800.0f32), ("asks", 640.0f32, 600.0f32)] {
+                let state = with_assistant(name)
+                state.look.theme = theme
+                save_screen(move state, "assistant-${name}-${if w < 800.0 { "narrow-" } else { "" }}${if theme is .Dark { "dark" } else { "light" }}", w, h)?
+            }
+        }
+    }
+}

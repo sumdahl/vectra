@@ -223,6 +223,13 @@ pub fn Viewer.body_text(v: Viewer) -> str {
     if v.binary { "[${vectra_app.size_text(v.body().len())} of ${v.type_name()}]" } else { v.raw.text.clone() }
 }
 
+/// The same, but at most `most` bytes of a text, and whether that is all of it. It never cuts a character.
+pub fn Viewer.body_start(v: Viewer, most: u64) -> (str, bool) {
+    if v.binary { return (v.body_text(), true) }
+    let end = v.raw.text.floor_char_boundary(std.num.min(most, v.raw.text.len()))
+    (v.raw.text[..end].clone(), end == v.raw.text.len())
+}
+
 /// The server's name for the type of the body, or the one its first bytes say.
 fn Viewer.type_name(v: Viewer) -> str {
     if !v.kind.is_empty() { return v.kind.clone() }
