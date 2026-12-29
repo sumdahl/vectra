@@ -828,6 +828,21 @@ test "the end of an export is drawn" {
     }
 }
 
+@tag("screens")
+test "the choice between a Postman file and documentation is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for (theme, name) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            let state = with_body("{}", true)
+            state.look.theme = theme
+            let id = NodeId { n: 1 }
+            let d = Dialog { kind: .Export { what: .Docs { id, format: .Html } } }
+            d.text.set("/home/me/Downloads")
+            state.library.dialog = .Some(move d)
+            save_screen(move state, "export-docs-${name}", 640.0, 600.0)?
+        }
+    }
+}
+
 priv fn with_events(end: Option<EventEnd>, count: u64) -> State {
     let state = State {}
     state.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/orders/events" })

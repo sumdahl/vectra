@@ -32,6 +32,8 @@ For gRPC streams, see steps 18 to 22 of [gRPC](grpc.md).
   has the last id too, so a longer one could fill the memory. An event may have 16 MB. Beyond either, the stream breaks off.
 - **Memory.** The kept start of the stream has a limit too, also when a server sends only comments. The list keeps 10,000 entries or about 32 MB, and drops the oldest. When 2,000 events or 4 MB wait for the window, Vectra stops
   reading, and the server has to wait.
+- **Secrets in many values.** An agent's answer is searched for a secret that is spread over several events. After 500,000 values, or in an event whose values
+  would take more than 256 MB, nobody looked, so that event is hidden from the agent as a whole.
 - **Time.** In the window, a stream has no time limit after it began, because you see it and can stop it. An open gRPC call is the same.
 - **8 streams** can be open at once, of 16 sends. A ninth says so, so that streams never keep normal requests waiting.
 - `vectra-cli` stops after 1,000 events or 30 seconds, and an agent after 100 events or 30 seconds. They can ask for other limits; an agent for at most

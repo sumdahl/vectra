@@ -1,0 +1,49 @@
+/// Reads JSON from somebody else into values, without letting it fill the memory.
+namespace vectra
+
+/// The most memory that the values of one text may take, in bytes. A value can need more than 100 times as much memory as its text.
+pub const MAX_JSON_MEMORY: u64 = 268_435_456
+
+/// What each value takes, measured and rounded up: its place in a list that grew, a list or an object of its own, and a string of its own.
+priv const VALUE_MEMORY: u64 = 64
+priv const LIST_MEMORY: u64 = 256
+priv const TEXT_MEMORY: u64 = 32
+
+@derive(Eq, Show)
+pub enum JsonError { Bad { error: std.json.Bad }, TooManyValues }
+
+/// The words for a server's text that can't be read, after its name.
+pub fn JsonError.reason(e: JsonError) -> str {
+    match e {
+        .Bad { .. } => "can't be read"
+        .TooManyValues => "has too many values. Vectra uses at most ${MAX_JSON_MEMORY / 1_048_576} MB of memory to read one"
+    }
+}
+
+/// The JSON as values. Everything from a server that is read this way goes through here.
+pub fn parse_json(text: str) -> std.json.Value fails { JsonError } {
+    if json_memory(text) > MAX_JSON_MEMORY { fail .TooManyValues }
+    std.json.Value.parse(text) catch { error => fail .Bad { error } }
+}
+
+/// How much memory the values of `text` take at most, or a little more than the limit. It doesn't check that the text is JSON.
+fn json_memory(text: str) -> u64 {
+    let bytes: [u8] = text
+    let size: u64 = VALUE_MEMORY
+    let at: u64 = 0
+    while at < bytes.len() && size <= MAX_JSON_MEMORY {
+        match bytes[at] {
+            '[' | '{' => size += LIST_MEMORY
+            ',' | ':' => size += VALUE_MEMORY
+            '"' => {
+                let from = at
+                at += 1
+                while at < bytes.len() && bytes[at] != '"' { at += if bytes[at] == '\\' { 2 } else { 1 } }
+                size += TEXT_MEMORY + (at - from)
+            }
+            _ => ()
+        }
+        at += 1
+    }
+    size
+}

@@ -19,6 +19,8 @@ pub enum DiskJob {
     Import { path: str },
     /// Writes a new file in the folder.
     Export { folder: str, name: str, text: str, left_out: Vec<str> },
+    /// The same with a collection's documentation. `mask` hides its secrets.
+    ExportDocs { folder: str, collection: vectra.Folder, format: vectra.DocsFormat, mask: vectra.SecretMask },
     /// Fills the cookie jar from its file.
     LoadCookies,
     /// Writes the cookies when they changed. Like the next three, it answers with those that are kept now.
@@ -139,9 +141,10 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> Di
             .Deleted
         }
         .Import { path } => import_file(path)
-        .Export { folder, name, text, left_out } => {
-            let path = save_file(folder, name, std.bytes.of_str(text)) catch { e => return .Failed { title: "Couldn't export it", reason: "${folder}: ${save_problem_text(e)}" } }
-            .Exported { path, left_out }
+        .Export { folder, name, text, left_out } => export_to(folder, name, text, left_out)
+        .ExportDocs { folder, collection, format, mask } => {
+            let made = vectra.export_docs(collection, format, mask)
+            export_to(folder, "${collection.name}${format.ending()}", made.text, made.left_out)
         }
         .LoadCookies => cookies_result(load_cookies(cookie_file(remembered)))
         .SaveCookies => cookies_result(save_cookies(cookie_file(remembered)))
@@ -216,4 +219,9 @@ fn remembered_file() -> str needs { std.sys.Env } {
 priv fn remember(file: str, path: str) needs { std.sys.Fs } {
     if (try file.find("/workspace")).ok() is .Some(_) { std.sys.Fs.make_dir_all(file[0..file.len() - "/workspace".len()].clone()) ?? () }
     std.sys.Fs.write(file, std.bytes.of_str(path)) ?? ()
+}
+
+priv fn export_to(folder: str, name: str, text: str, left_out: Vec<str>) -> DiskResult needs { std.sys.Fs } {
+    let path = save_file(folder, name, std.bytes.of_str(text)) catch { e => return .Failed { title: "Couldn't export it", reason: "${folder}: ${save_problem_text(e)}" } }
+    .Exported { path, left_out: left_out.clone() }
 }

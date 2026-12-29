@@ -61,9 +61,9 @@ priv fn taken(kind: str, name: str) -> vectra.agent.Refused { vectra.agent.Refus
 
 priv fn not_saved(e: vectra.StoreError) -> vectra.agent.Refused { vectra.agent.Refused { message: "${e.path} can't be saved: ${e.reason}" } }
 
-/// Writes one collection or environment. What isn't in the file goes to standard error, so that the output stays a Postman file.
-priv fn export_file(workspace: str, name: str, environment: bool, output: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Collections } {
-    let made = export_named(workspace, name, environment) catch { vectra.agent.Refused { message } => return refuse(message, false) }
+/// Writes one collection or environment. What isn't in the file goes to standard error, so that the output stays a file of its kind.
+priv fn export_file(workspace: str, name: str, environment: bool, docs: Option<str>, output: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Collections } {
+    let made = export_named(workspace, name, environment, docs) catch { vectra.agent.Refused { message } => return refuse(message, false) }
     if output is .Some(file) {
         let written = try {
             let fd = std.sys.Fs.open(file, .CreateNew)?
@@ -77,13 +77,20 @@ priv fn export_file(workspace: str, name: str, environment: bool, output: Option
     SENT
 }
 
-priv fn export_named(workspace: str, name: str, environment: bool) -> vectra.PostmanExport needs { vectra.Collections } fails { vectra.agent.Refused } {
+priv fn export_named(workspace: str, name: str, environment: bool, docs: Option<str>) -> vectra.PostmanExport needs { vectra.Collections } fails { vectra.agent.Refused } {
+    let format: Option<vectra.DocsFormat> = match docs {
+        .None => .None
+        .Some(_) if environment => fail vectra.agent.Refused { message: "--docs is only for collections" }
+        .Some(word) => match word.lower() { "html" => .Some(.Html), "markdown" | "md" => .Some(.Markdown), _ => fail vectra.agent.Refused { message: "--docs takes html or markdown" } }
+    }
     let saved = vectra.agent.load_workspace(workspace)?
     if environment {
         for e in saved.environments { if e.environment.name == name { return vectra.export_postman_environment(e.environment, false) } }
         if name == saved.globals.environment.name { return vectra.export_postman_environment(saved.globals.environment, true) }
     } else {
-        for c in saved.collections { if c.collection.name == name { return vectra.export_postman_collection(c.collection) } }
+        for c in saved.collections { if c.collection.name == name {
+            return if format is .Some(f) { vectra.export_docs(c.collection, f, vectra.SecretMask.of(saved)) } else { vectra.export_postman_collection(c.collection) }
+        } }
     }
     fail vectra.agent.Refused { message: "the workspace has no ${if environment { "environment" } else { "collection" }} ${name}" }
 }

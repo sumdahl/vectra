@@ -1,0 +1,151 @@
+/// The most memory that something from a server takes, measured in this process. Only Linux tells it.
+namespace vectra_app
+
+priv const MB: u64 = 1_048_576
+
+priv fn status_mb(key: str) -> u64 needs { std.sys.Fs } {
+    let text = std.text.from_utf8_lossy((try std.sys.Fs.read("/proc/self/status")).ok() ?? [])
+    for line in text.split("\n") {
+        if (try std.text.strip_prefix(line, key)).ok() is .Some(rest) { return ((try std.text.parse_u64(std.text.trim(rest.replace("kB", "")))).ok() ?? 0) / 1024 }
+    }
+    0
+}
+
+priv fn big(before: str, piece: str, after: str, size: u64) -> str { "${before}${std.text.repeat(piece, size / piece.len())}${after}" }
+
+/// Says how many MB `work` needed at once, above what was in use before it, and whether that is less than `most`.
+priv fn takes_less(most: u64, what: str, work: || -> u64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    // This makes the system forget the highest use so far. Other systems have no such file, and check nothing here.
+    let _ = try std.sys.Fs.write("/proc/self/clear_refs", b"5".to_vec())
+    let before = status_mb("VmRSS:")
+    let made = work()
+    let used = status_mb("VmHWM:").saturating_sub(before)
+    std.sys.Stdio.eprintln("${what}: ${used} MB, made ${made}")
+    used < most
+}
+
+priv fn parse_cost(text: str) -> u64 { if (try vectra.parse_json(text)).ok() is .Some(v) { v.len() } else { 0 } }
+
+test "JSON of 16 MB takes at most about 300 MB, whatever is in it" {
+    provide { std.sys.Host } {
+        for piece in ["0,", "\"\",", "[],", "{\"\":0},", "[[[[0]]]],", "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"] {
+            let text = big("[", piece, "0]", 16 * MB)
+            assert takes_less(300, "a parsed 16 MB of ${piece}", || parse_cost(text))
+            // The largest that isn't refused.
+            let less = big("[", piece, "0]", 3 * MB)
+            assert takes_less(300, "a parsed 3 MB of ${piece}", || parse_cost(less))
+        }
+    }
+}
+
+test "showing a response takes at most 8 times its size and 256 MB more" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let never = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move never)
+        for (before, piece, after) in [("[", "0,", "0]"), ("", "\n", "x"), ("[", "[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]],", "0]")] {
+            let text = big(before, piece, after, 20 * MB)
+            let kept: Vec<vectra_app.viewer.Part> = []
+            assert takes_less(416, "a viewer with 20 MB of ${std.json.encode(piece)}", || {
+                vectra_app.viewer.prepare(std.bytes.of_str(text), "application/json", true, never) { move part => kept.push(move part) }
+                kept.len()
+            })
+        }
+    }
+}
+
+test "a response with invalid bytes in many lines stays in the same limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let never = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move never)
+        let bytes = Vec.filled<u8>(20 * MB, '\n')
+        for i in 0..bytes.len() / 2 { bytes[i * 2] = 255 }
+        let kept: Vec<vectra_app.viewer.Part> = []
+        assert takes_less(416, "a viewer with 20 MB of invalid lines", || {
+            vectra_app.viewer.prepare(bytes.clone(), "application/json", true, never) { move part => kept.push(move part) }
+            kept.len()
+        })
+    }
+}
+
+test "a GraphQL schema with millions of names is refused" {
+    provide { std.sys.Host } {
+        let start = "{\"data\":{\"__schema\":{\"queryType\":{\"name\":\"A\"},\"types\":["
+        for (what, text) in [
+            ("types", big(start, "{\"name\":\"a\"},", "{\"name\":\"A\"}]}}}", 60 * MB))
+            ("fields", big("${start}{\"name\":\"A\",\"fields\":[", "{\"name\":\"a\"},", "{\"name\":\"b\"}]}]}}}", 60 * MB))
+            ("possible types", big("${start}{\"name\":\"A\",\"possibleTypes\":[", "{\"name\":\"a\"},", "{\"name\":\"b\"}]}]}}}", 60 * MB))
+        ] {
+            assert takes_less(300, "a GraphQL schema with many ${what}", || if (try vectra.read_graphql_schema(text)).ok() is .Some(s) { s.types.len() } else { 0 })
+            assert (try vectra.read_graphql_schema(text)) is .Err(.TooLarge)
+        }
+    }
+}
+
+test "looking for spread secrets in many values has a limit, and hides what is over it" {
+    provide { std.sys.Host } {
+        let mask = vectra.SecretMask.of(vectra.Workspace {})
+        mask.add([vectra.SecretValue { name: "s", value: "abcdefgh" }])
+        // The first two are refused as values, the next two have too many of them, and the last two are looked at.
+        for (piece, size, fits) in [("0,", 8 * MB, false), ("{\"\":0},", 8 * MB, false), ("0,", 4 * MB, false), ("{\"\":0},", 4 * MB, false), ("0,", 9 * MB / 10, true), ("{\"\":0},", 3 * MB, true)] {
+            let text = big("[", piece, "0]", size)
+            let out: Vec<str> = []
+            assert takes_less(300, "looking for secrets in ${size} bytes of ${piece}", || {
+                out = mask.hide_spread([("a", "{\"a\": 1}"), ("a", text.clone())])
+                out.len()
+            })
+            assert out[0] == "{\"a\": 1}" && out[1] == if fits { text } else { "[hidden: it has too many values to look for secrets in]" }
+        }
+    }
+}
+
+test "a model's answer of 16 MB takes less than 150 MB" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let never = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move never)
+        let anthropic = big("{\"content\":[", "{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"b\",\"input\":0},", "{}],\"stop_reason\":\"tool_use\"}", 16 * MB)
+        let openai = big("{\"choices\":[{\"message\":{\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"b\"}}", ",{\"id\":\"a\",\"function\":{\"name\":\"b\"}}", "]}}]}", 16 * MB)
+        for (format, body) in [(vectra.assistant.Format.Anthropic, anthropic), (.OpenAi, openai)] {
+            vectra.TransportControl.respond(vectra.Response { status: 200, body: std.bytes.of_str(body) })
+            let c = vectra.assistant.Conversation.new(vectra.assistant.Provider { format, url: "https://a.test", model: "m", key: "k" }, "", [], "q")?
+            assert takes_less(150, "a model's answer", || if (try c.next(never)).ok() is .Some(t) { t.calls.len() } else { 0 })
+        }
+    }
+}
+
+test "a script gets no response that would fill its memory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.script.Sys } { provide { vectra.script.ScriptEngine.QuickJs } {
+        let never = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move never)
+        // JSON writes the byte 1 as six.
+        for (size, fits) in [(90 * MB, false), (30 * MB, true)] {
+            let response = vectra.Response { status: 200, body: Vec.filled<u8>(size, 1) }
+            let input = vectra.ScriptInput { phase: .PostResponse, code: "pm.test('a', () => {})", trust: .Trusted, request: vectra.Request { url: "https://a.test" }, response: .Some(response) }
+            let outcome = Option<vectra.ScriptOutcome>.None
+            assert takes_less(450, "a script with ${size / MB} MB", || {
+                outcome = (try vectra.ScriptEngine.run(input, vectra.ScriptLimits {}, never)).ok()
+                1
+            })
+            let .Some(done) = outcome else { assert false; return }
+            if !fits { assert done.error is .Some(e) && e.message == "the response is too large for a script: as JSON it has more than 200 MB" }
+        }
+    } }
+}
+
+test "a gRPC message with very many fields has a limit" {
+    provide { std.sys.Host } {
+        let s = vectra.grpc.schema_of([vectra.grpc.ProtoFile { path: "a.proto", text: "syntax = \"proto3\"; package a; message M { repeated int32 n = 1; repeated M m = 2; }" }])?
+        for (what, piece) in [("numbers", [8u8, 0].to_vec()), ("messages", [18u8, 0].to_vec())] {
+            // The larger one has more fields than the limit.
+            for (count, fits) in [(900_000u64, true), (20_000_000, false)] {
+                let bytes: Vec<u8> = []
+                for _ in 0..count { bytes.append_copy(piece) }
+                let shown: u64 = 0
+                assert takes_less(300, "a gRPC message with ${count} ${what}", || {
+                    shown = if (try s.to_json("a.M", bytes)).ok() is .Some(t) { t.len() } else { 0 }
+                    shown
+                })
+                assert (shown > count) == fits
+            }
+        }
+    }
+}

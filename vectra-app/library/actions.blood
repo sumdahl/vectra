@@ -8,6 +8,8 @@ pub enum LibraryMsg {
     Ask(DialogKind),
     DialogText(ui.FieldChange),
     PickParent { id: NodeId },
+    /// Another kind of file in the open dialog for an export.
+    PickExport { what: ExportWhat },
     Confirm,
     /// Sends a request whose scripts the user doesn't allow.
     SendWithoutScripts,
@@ -40,7 +42,7 @@ fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
 }
 
 priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
-    if s.library.loading && !(msg is .Confirm || msg is .Dismiss || msg is .DialogText(_) || msg is .PickParent { .. } || msg is .HideTrouble) {
+    if s.library.loading && !(msg is .Confirm || msg is .Dismiss || msg is .DialogText(_) || msg is .PickParent { .. } || msg is .PickExport { .. } || msg is .HideTrouble) {
         s.library.busy()
         return
     }
@@ -52,6 +54,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
             if kind is .Cookies { s.library.give_quietly(.ListCookies) }
             ask(mut s, kind)
         }
+        .PickExport { what } => if s.library.dialog is .Some(d) && d.kind is .Export { .. } { s.library.dialog = .Some(Dialog { kind: .Export { what }, text: d.text.clone() }) }
         .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
         .PickParent { id } => pick_parent(mut s.library.dialog, id)
         .Confirm => confirm(mut s)
@@ -189,8 +192,8 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
                 return
             }
             match d.kind {
-                .Export { what } => if s.library.export(what) is .Some((name, made)) {
-                    s.library.give(.Export { folder: path.clone(), name, text: made.text.clone(), left_out: made.left_out.clone() })
+                .Export { what } => if s.library.export(what, path) is .Some(job) {
+                    s.library.give(job)
                     s.save_folder = path
                 }
                 .Import => s.library.give(.Import { path })

@@ -110,7 +110,7 @@ fn Toolbox.grpc(mut s: Toolbox, arguments: str, cancel: std.tasks.CancelSource) 
 }
 
 /// A hidden message isn't JSON any more, so it becomes a JSON text.
-priv fn shown_message(text: str) -> str { if (try std.json.Value.parse(text)).is_ok() { text.clone() } else { std.json.encode(text) } }
+priv fn shown_message(text: str) -> str { if (try vectra.check_json(text)).is_ok() { text.clone() } else { std.json.encode(text) } }
 
 /// The metadata for an agent. `grpc-message` is left out: it is already in `message`, and here it has an encoding of its own, which could hide
 /// a secret from the mask.

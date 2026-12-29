@@ -127,6 +127,15 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             }
             _ => text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
         }
+        let collection: Option<(NodeId, u64)> = match d.kind {
+            .Export { what: .Collection { id } } => .Some((id, 0))
+            .Export { what: .Docs { id, format } } => .Some((id, if format is .Html { 1 } else { 2 }))
+            _ => .None
+        }
+        if collection is .Some((id, picked)) {
+            let kinds: Vec<ExportWhat> = [.Collection { id }, .Docs { id, format: .Html }, .Docs { id, format: .Markdown }]
+            ui.kit.tabs(mut v, "format", ["Postman", "Web page", "Markdown"], picked, .Pill, look.theme, |i| .PickExport { what: kinds[i] })
+        }
         if (d.kind is .SaveAs { .. } || d.kind is .Move { .. }) && !l.collections.is_empty() {
             v.scroll("folders", ui.Box { h: .Fixed { pt: 160.0 } }) { mut v =>
                 for c in l.collections {
@@ -168,6 +177,7 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
     match kind {
         .Workspace => ("Open a workspace", "The folder that holds your collections. It is made if it doesn't exist.", "Open")
         .Import => ("Import a file", "The path of a collection (v2.1), an environment or globals that Postman exported, or of an OpenAPI 3 description. Vectra asks before scripts run.", "Import")
+        .Export { what: .Docs { format, .. } } => ("Export documentation", "The folder for a new ${if format is .Html { "web page. It works without a network" } else { "Markdown file" }}. Secret values and scripts aren't in it.", "Export")
         .Export { .. } => ("Export for Postman", "The folder for a new file that Postman can import. Secret values aren't in it.", "Export")
         .Exported { path, lines } => ("Exported", if lines.is_empty() { path.clone() } else { "${path}\nNot in it, or good to know:" }, "OK")
         .NewCollection => ("New collection", "Its name.", "Create")

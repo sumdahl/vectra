@@ -60,7 +60,7 @@ Not checked: the steps above by hand, the system's clipboard, a screen reader, m
 - The raw text isn't coloured, and there is no folding yet.
 - Lines wrap in the middle of a word.
 - A selection doesn't scroll by itself while the pointer rests outside the text. Moving the pointer scrolls it.
-- Formatted text over 256 MB is refused, with a notice, and the raw text is shown.
+- Formatted text over 256 MB is refused, with a notice, and the raw text is shown. A response takes at most 8 times its size and 256 MB more, see `SPEC.md`.
 - A screen reader gets the visible part of the text only.
 
 ## Where it lives

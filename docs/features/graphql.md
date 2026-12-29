@@ -54,6 +54,7 @@ Not checked: the steps above by hand, other GraphQL servers, a screen reader, ma
 
 ## Known problems
 
+- A schema with more than 500,000 types, fields, arguments and values isn't read. Vectra says so, and queries can still be written.
 - The query has no colours, and nothing is suggested while typing.
 - Arguments and variables aren't checked against the schema. Only fields and types are.
 - A query with several operations can't be sent, because the one to run can't be chosen. Subscriptions aren't supported.

@@ -32,6 +32,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [OAuth 2.0 and digest](oauth.md) | #96 | Not yet |
 | [AWS, JWT and OAuth 1.0](signing.md) | #109 | Not yet |
 | [Client certificates](client-certificates.md) | #109 | Not yet |
+| [Collection documentation](collection-docs.md) | #121 | Not yet |
 | [MCP servers](mcp-servers.md) | #117 | Not yet |
 | [MCP servers that are programs](mcp-programs.md) | #119 | Not yet |
 | [Event streams](events.md) | #101 | Not yet |

@@ -37,6 +37,8 @@ fragment Type on __Type {
 }
 "
 
+/// The most types, fields, arguments and values to read.
+pub const MAX_SCHEMA_NAMES: u64 = 500_000
 /// How deep lists and `!` can be in each other.
 priv const MAX_WRAPPERS: u64 = 16
 
@@ -85,6 +87,8 @@ pub enum GraphQlSchemaError {
     Refused { message: str },
     /// The answer isn't a schema.
     NotASchema,
+    /// It has more names than `MAX_SCHEMA_NAMES`.
+    TooLarge,
 }
 
 pub fn GraphQlSchema.new(move types: Vec<GraphQlType>, query: str, mutation: str = "", subscription: str = "") -> GraphQlSchema {
@@ -106,7 +110,8 @@ pub fn GraphQlSchema.field_of(s: GraphQlSchema, place: u64, name: str) -> Option
 /// Reads the answer to `GRAPHQL_SCHEMA_QUERY`. Names that GraphQL doesn't allow are left out, so every name here can be
 /// put in a query as it is.
 pub fn read_graphql_schema(body: str) -> GraphQlSchema fails { GraphQlSchemaError } {
-    let found = try { read_schema(std.json.Cursor.new(body))? } catch { _ => fail .NotASchema }
+    let names: u64 = 0
+    let found = try { read_schema(std.json.Cursor.new(body), mut names)? } catch { _ => fail if names > MAX_SCHEMA_NAMES { GraphQlSchemaError.TooLarge } else { GraphQlSchemaError.NotASchema } }
     match move found {
         .Some(schema) => schema
         .None => {
@@ -136,12 +141,19 @@ priv fn first_error(body: std.json.Cursor) -> str fails { std.json.Bad } {
     first.opt_str("message")? ?? ""
 }
 
-priv fn read_schema(body: std.json.Cursor) -> Option<GraphQlSchema> fails { std.json.Bad } {
+/// Counts one more name, and stops the reading at the limit.
+priv fn count_name(mut names: u64) fails { std.json.Bad } {
+    names += 1
+    if names > MAX_SCHEMA_NAMES { fail std.json.Bad { at: 0, field: .None, expected: "fewer names", found: .Other } }
+}
+
+priv fn read_schema(body: std.json.Cursor, mut names: u64) -> Option<GraphQlSchema> fails { std.json.Bad } {
     let .Some(data) = body.opt_field("data")? else { return .None }
     let .Some(schema) = data.opt_field("__schema")? else { return .None }
     let types: Vec<GraphQlType> = []
     let list = schema.field("types")?
     while list.next_elem()? is .Some(item) {
+        count_name(mut names)?
         let name = name_in(item)?
         if name.is_empty() || name.starts_with("__") { continue }
         let kind: GraphQlKind = match item.str_or("kind", "")? {
@@ -153,11 +165,14 @@ priv fn read_schema(body: std.json.Cursor) -> Option<GraphQlSchema> fails { std.
             _ => .Scalar
         }
         let fields: Vec<GraphQlField> = []
-        for key in ["fields", "inputFields", "enumValues"] { read_fields(item, key, mut fields)? }
+        for key in ["fields", "inputFields", "enumValues"] { read_fields(item, key, mut fields, mut names)? }
         let possible: Vec<str> = []
         if item.opt_field("possibleTypes")? is .Some(found) {
-            let names = found
-            while names.next_elem()? is .Some(one) { possible.push(name_in(one)?) }
+            let list = found
+            while list.next_elem()? is .Some(one) {
+                count_name(mut names)?
+                possible.push(name_in(one)?)
+            }
         }
         types.push(GraphQlType { name, kind, description: item.str_or_empty("description")?, fields: move fields, possible: move possible })
     }
@@ -190,9 +205,10 @@ fn is_name_start(b: u8) -> bool { b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A
 
 fn is_name_byte(b: u8) -> bool { is_name_start(b) || (b >= '0' && b <= '9') }
 
-priv fn read_fields(item: std.json.Cursor, key: str, mut out: Vec<GraphQlField>) fails { std.json.Bad } {
+priv fn read_fields(item: std.json.Cursor, key: str, mut out: Vec<GraphQlField>, mut names: u64) fails { std.json.Bad } {
     let .Some(list) = item.opt_field(key)? else { return }
     while list.next_elem()? is .Some(one) {
+        count_name(mut names)?
         let field = GraphQlField { name: name_in(one)?, description: one.str_or_empty("description")? }
         if field.name.is_empty() { continue }
         field.deprecated = one.opt_bool("isDeprecated")? ?? false
@@ -203,7 +219,7 @@ priv fn read_fields(item: std.json.Cursor, key: str, mut out: Vec<GraphQlField>)
             field.required = field.type_text.ends_with("!") && one.opt_field("defaultValue")?.is_none()
         }
         // An argument has none of its own, so this goes one level deep.
-        if key == "fields" { read_fields(one, "args", mut field.args)? }
+        if key == "fields" { read_fields(one, "args", mut field.args, mut names)? }
         out.push(move field)
     }
 }

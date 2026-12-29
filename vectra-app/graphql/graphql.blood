@@ -132,6 +132,9 @@ fn GraphQlEditor.accept(mut g: GraphQlEditor, move result: Result<vectra.GraphQl
         .Err(.Refused { message }) => g.state = .Failed { problem: Problem {
             title: "The server refused to send its schema", help: "Check the authorization. Some servers hide their schema.", detail: message
         } }
+        .Err(.TooLarge) => g.state = .Failed { problem: Problem {
+            title: "The schema is too large", help: "It has more than ${vectra.MAX_SCHEMA_NAMES} types, fields and arguments. You can write queries without it."
+        } }
         .Err(.NotASchema) => g.state = .Failed { problem: Problem {
             title: "The server didn't send a schema", help: "Check that the URL is the one of a GraphQL API."
         } }

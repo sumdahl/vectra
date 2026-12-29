@@ -78,7 +78,8 @@ arguments = '''
 - Sampling, elicitation and roots are refused. A call that needs them ends.
 - The schema check doesn't know `pattern`, `format`, `not`, `if` and `uniqueItems`. It says nothing about those.
 - Sessions aren't ended when Vectra quits or crashes. The server ends them after its own time.
-- One message of 16 MB with millions of small values takes about 500 MB of memory while it is read.
+- A result whose values would take more than 256 MB of memory isn't read, and Vectra says so. Its text is still in the list of messages. It takes millions of values, or
+  about a million lists in 16 MB.
 - A server can close a stream early and expect a client to ask for the rest (`Last-Event-ID`). Vectra says that the stream ended without an answer.
 - The command line, the runner, Postman export and "Code" don't take MCP requests.
 
