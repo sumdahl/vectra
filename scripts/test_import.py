@@ -36,9 +36,10 @@ with tempfile.TemporaryDirectory() as top:
     assert "isn't valid JSON" in err and "v2.1" in err and "missing.json: it can't be read" in err and "left out: Users / Get" in err, err
     assert "\x1b" not in out + err and "t0ken" not in out + err
     # A secret value is only in the private file, which Git ignores and other users can't read.
-    held = [str(p) for p, text in files_in(work).items() if b"t0ken" in text]
+    held = [p.as_posix() for p, text in files_in(work).items() if b"t0ken" in text]
     assert held == [".vectra/secrets.toml"] and (work / ".vectra/.gitignore").read_text() == "*\n", held
-    assert (work / held[0]).stat().st_mode & 0o77 == 0
+    # Windows has other permissions, which this doesn't show.
+    assert os.name == "nt" or (work / held[0]).stat().st_mode & 0o77 == 0
 
     # A second import changes nothing.
     before = files_in(work)

@@ -1,7 +1,7 @@
 # Scripts
 
 Runs Postman-style scripts with the common `pm.*` API before and after a request, in the window and with [`run`](cli.md) on the command line.
-Issues: #49, #64.
+Issues: #49, #64, #66.
 
 ## Try it
 
@@ -21,6 +21,8 @@ Start the [test server](../../testserver/README.md) and Vectra. `SERVER` below i
 | 10. Write `while (true) {}` before the request, send, type somewhere, and press **Cancel** | Typing works. The send stops at once |
 | 11. Send it again and wait | After 5 seconds: the script took too long. Nothing was sent |
 | 12. Write `nope()` before the request, and send | **The request wasn't sent**, with the line and the reason |
+| 13. Write ``Array(4294967295).join('x')`` before the request, and send | After 5 seconds: the script was stopped |
+| 14. Send it again, and `pkill -9` Vectra before it ends | `pgrep -f vectra-script-process` finds nothing |
 
 ## Trust in the window
 
@@ -41,29 +43,57 @@ never written to a file. Saving the environment, or the variables of a folder in
 
 ## What a script can use
 
-- `pm.test`, `pm.test.skip`, tests that are `async`, and tests that take a `done` callback
+- `pm.test`, `pm.test.skip`, tests that are `async`, and tests that take a `done` callback. The first `done` counts
 - `pm.expect` with chai's usual checks. An unknown check fails the test instead of passing silently
 - `pm.response`: `code`, `status`, `responseTime`, `responseSize`, `headers`, `text()`, `json()`, and `to.have.status`, `header`, `body` and `jsonBody`
 - `pm.request`: a pre-request script can change the method, URL, headers and body
 - `pm.environment`, `pm.collectionVariables`, `pm.globals`, `pm.variables`, `pm.iterationData`, `pm.info`
 - `console.log`, `info`, `warn` and `error`, and `await`
 
+## Its own process
+
+Some functions built into the engine never look at the clock, and running out of memory can damage the engine. So each script runs in a new
+process, which Vectra can always end.
+
+- It is the same program, started again with one hidden argument. `shim.c` sees that before `main` starts. On Linux the system finds the
+  program itself, so neither `PATH` nor the working folder can point to another one.
+- It gets no environment variables and no arguments with data. It has only its input, its output and a closed error stream. The script and
+  the request go through its input.
+- It ends when Vectra cancels it, when the script's time is over, and when Vectra itself ends or is killed.
+- The system also limits its processor time, and it can't open files, start processes or write to files.
+- What it writes is only used when it is exactly the expected JSON. Anything else is a script error, and so is a crash.
+
 ## Limits
 
-- 5 seconds and 256 MB for each script. The first 1,000 lines of output and 10,000 characters of each line are kept
-- No files, network, processes or modules. Every script gets a new engine, so nothing stays for the next one
+- 5 seconds and 256 MB for each script. The first 1,000 lines of output and 10,000 characters of each line are kept, and at most 64 MB of results
+- No files, network, processes or modules. Nothing stays for the next script
 - A script that isn't trusted doesn't run
 
 ## Checked
 
-On Linux: endless loops, a slow regular expression, endless promises, deep recursion, too much memory and output, cancelling one of two running scripts,
-and secrets that must stay hidden. The C code was also tried with Clang's address and undefined behaviour checks.
-In the window, tests cover the order of the scripts, the question, sending without scripts, trust after an edit here, after a change on disk, after a copy
-and with a damaged list, variables that stay out of every file, and an endless script that is cancelled while the user types. One test uses a real server.
-**Not checked:** the steps above by hand, macOS, Windows, real scripts from exported Postman collections, and an outside security review.
+On Linux:
+
+- Endless loops, a slow regular expression, endless promises, deep recursion, too much memory and output, and secrets that must stay hidden.
+- 12 scripts that stay inside a built-in function, also while the results are written. Each ends less than 200 ms after its time limit, and
+  the 9 that are stuck before that end less than 200 ms after Cancel. Measured: 110 to 114 ms after the limit, and 1 to 2 ms after Cancel.
+- A process that is killed in the middle of a run gives a script error, and the next request still runs. No process is left after Vectra is
+  killed, stopped or interrupted. `scripts/test_script_process.py` checks this, and what the process gets.
+- `eql`, `throw` and `done` were compared with the real Postman sandbox 6.9.0.
+- The C code with Clang's address and undefined behaviour checks, at about 500 memory limits. They found one error, in quickjs-ng 0.18.0
+  itself: its parser reads outside its memory when that runs out. Only the script's own process can be damaged.
+
+The new process costs about 4 ms for each script with the command line. A script process takes 6 to 7 ms in all there, and 12 to 13 ms with
+the window's program, which loads more libraries.
+- In the window, tests cover the order of the scripts, the question, sending without scripts, trust after an edit here, after a change on disk, after a copy
+  and with a damaged list, variables that stay out of every file, and an endless script that is cancelled while the user types. One test uses a real server.
+
+**Not checked:** the steps above by hand, macOS, real scripts from exported Postman collections, and an outside security review.
 
 ## Known problems
 
+- When a script is stopped inside a built-in function, its earlier tests and changes are lost. The error says so. A script that is stopped
+  anywhere else keeps them.
+- Scripts don't run on Windows yet, and not on Linux without glibc. They fail with a message.
 - In the window, a script of a collection or folder can only be read, in the dialog, and not edited. Edit its `folder.toml` or `collection.toml`.
 - The dialog shows the first 20,000 bytes of code, and says how many scripts are missing.
 - Fetching a GraphQL schema and opening a WebSocket connection run no scripts.
@@ -75,13 +105,16 @@ and with a damaged list, variables that stay out of every file, and an endless s
 - `pm.request.url` is text with `getHost()` and `getPath()`, not Postman's URL object.
 - A script sees a body that isn't text with replacement characters.
 - A script that damages `Object.prototype.toJSON` loses its results, and gets an error.
+- When `done()` is followed by `done(error)`, Postman lists the test twice, as passed and as failed. Vectra lists it once, as passed.
 - When two promises fail and the script handles the first one late, the second failure isn't reported.
-- Stopping a script can take 20 ms, and writing down its results up to half a second more.
+- Dates use the system's time zone, not the `TZ` variable, because the process gets no variables.
+- A program that only starts with `LD_LIBRARY_PATH` can't run scripts, for the same reason.
 
 ## Where it lives
 
 - `vectra/script_engine.blood`: the contract
 - `vectra/script/api.js`: everything a script sees
-- `vectra/script/shim.c`: the limits. `engine.blood`: the Blood side
+- `vectra/script/shim.c`: what the script's process does, and its limits
+- `vectra/script/engine.blood`: starts the process and checks its results
 - `vectra/run.blood`: `ScriptedRequest.send`, the order that the window and the command line share
 - `vectra-app/scripts/`: `trust.blood`, `changes.blood` (variables), `report.blood` (Test Results) and `view.blood` (the editors)

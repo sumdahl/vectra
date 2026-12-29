@@ -22,14 +22,29 @@
   function same(a, b, seen = []) {
     if (Object.is(a, b)) return true;
     if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
-    if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-    if (a instanceof Date) return a.getTime() === b.getTime();
-    if (a instanceof RegExp) return text(a) === text(b);
+    const kind = typeOf(a);
+    if (kind !== typeOf(b)) return false;
+    if (["date", "number", "string", "boolean", "bigint", "symbol"].includes(kind)) return Object.is(a.valueOf(), b.valueOf());
+    if (kind === "regexp") return text(a) === text(b);
+    // Nothing can look into these, so only the same one is equal.
+    if (["promise", "weakmap", "weakset", "weakref"].includes(kind)) return false;
+    if (kind === "error") return a.name === b.name && a.message === b.message && a.code === b.code;
+    if (kind === "arraybuffer") return same(new Uint8Array(a), new Uint8Array(b));
     if (seen.some(([x, y]) => x === a && y === b)) return true;
     const next = [...seen, [a, b]];
-    if (a instanceof Map || a instanceof Set) return same([...a], [...b], next);
-    const names = keys(a);
-    return names.length === keys(b).length && names.every((k) => Object.hasOwn(b, k) && same(a[k], b[k], next));
+    if (kind === "map" || kind === "set") {
+      const left = [...b];
+      return a.size === b.size && [...a].every((x) => { const i = left.findIndex((y) => same(x, y, next)); if (i >= 0) left.splice(i, 1); return i >= 0; });
+    }
+    if (isArray(a)) return a.length === b.length && Array.from(a).every((x, i) => same(x, b[i], next));
+    const names = allKeys(a), others = new Set(allKeys(b));
+    return names.length === others.size && names.every((k) => others.has(k) && same(a[k], b[k], next));
+  }
+  // As chai does, also those of the prototype.
+  function allKeys(o) {
+    const names = Object.getOwnPropertySymbols(o).filter((s) => Object.prototype.propertyIsEnumerable.call(o, s));
+    for (const name in o) names.push(name);
+    return names;
   }
   function typeOf(v) {
     if (v === null) return "null";
@@ -87,10 +102,12 @@
       let error, threw = false;
       try { subject(); } catch (e) { error = e; threw = true; }
       const pattern = typeof wanted === "function" ? message : wanted;
-      let ok = threw && (typeof wanted !== "function" || error instanceof wanted);
+      let ok = threw && (typeof wanted === "function" ? error instanceof wanted : !(wanted instanceof Error) || error === wanted);
       if (ok && typeof pattern === "string") ok = text(error?.message).includes(pattern);
       if (ok && pattern instanceof RegExp) ok = pattern.test(text(error?.message));
-      return check(ok, `to throw${wanted ? " " + show(wanted) : ""}`);
+      check(ok, `to throw${wanted ? " " + show(wanted) : ""}`);
+      subject = error;
+      return self;
     };
     const response = (what) => {
       if (subject?.[RESPONSE] !== true) throw new AssertionError(`${what} is only for pm.response`);
@@ -265,11 +282,13 @@
     if (out.tests.length >= MAX_TESTS) throw new Error(`a script can have at most ${MAX_TESTS} tests`);
     const result = { name: cut(text(name)), passed: false, skipped: false, message: "it didn't finish" };
     out.tests.push(result);
-    const done = (e, failed) => { result.passed = !failed; result.message = failed ? cut(e instanceof Error ? e.message : text(e)) : ""; };
+    let ended = false;
+    // Only the first `done` counts, but an error that is thrown after it still fails the test.
+    const done = (e, failed) => { if (ended && !failed) return; ended = true; result.passed = !failed; result.message = failed ? cut(e instanceof Error ? e.message : text(e)) : ""; };
     try {
       // A function with a parameter calls it when it is ready, as in Postman.
       if (typeof body !== "function") done(null, false);
-      else if (body.length > 0) body((e) => done(e, e !== undefined && e !== null));
+      else if (body.length > 0) body((e) => { if (!ended) done(e, e !== undefined && e !== null); });
       else {
         const returned = body();
         if (typeof returned?.then === "function") returned.then(() => done(null, false), (e) => done(e, true)); else done(null, false);

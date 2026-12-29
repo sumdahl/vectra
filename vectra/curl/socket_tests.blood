@@ -173,7 +173,9 @@ test "each way that a connection can't open is told apart" {
     }
 }
 
+// Windows takes any amount at once on a connection to the same computer, so there it can't get stuck this way.
 @tag("network")
+@target(os: "linux", os: "macos")
 test "a server that doesn't read never makes a step wait" {
     provide { std.sys.Host } {
         let at = addresses()?

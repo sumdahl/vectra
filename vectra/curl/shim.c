@@ -107,6 +107,10 @@ vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const ui
     }
     if (method_len == 4 && !memcmp(method, "HEAD", 4)) SET(CURLOPT_NOBODY, 1L);
     ok = ok && set_text(e, CURLOPT_CUSTOMREQUEST, method, method_len) == CURLE_OK;
+#ifdef _WIN32
+    /* The TLS library in curl for Windows doesn't know the system's trusted certificates by itself. */
+    SET(CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+#endif
     if (ca_len) {
         struct curl_blob blob = {(void *)(uintptr_t)ca, ca_len, CURL_BLOB_COPY};
         SET(CURLOPT_CAINFO_BLOB, &blob);

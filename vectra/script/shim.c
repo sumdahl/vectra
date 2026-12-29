@@ -1,29 +1,48 @@
+/* Each script runs in a process of its own, because some built-in functions of the engine never look at the clock and running out of
+   memory can damage the engine. That process is this same program, started again with one hidden argument. */
+#define _GNU_SOURCE
 #include "shim.h"
 
+#ifdef _WIN32
+/* The parts below need POSIX. Without them no script runs, which is better than one that can't be stopped. */
+bool vectra_script_ready(void) { return false; }
+#else
+
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
 #include <quickjs.h>
 #include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <signal.h>
+#include <sys/prctl.h>
+#endif
 
-enum { COMPLETE = 0, STOPPED = 1, NO_OUTPUT = 2 };
+/* How the process ends. `engine.blood` has the same numbers. */
+enum { COMPLETE = 0, STOPPED = 1, NO_OUTPUT = 2, OVERTIME = 3 };
 
 /* For writing down the results after the script used up its own limits. */
-#define EXTRA_MS 500
+#define EXTRA_MS 100
 #define EXTRA_MEMORY (16u * 1024 * 1024)
+/* How much later the whole process ends, when the engine didn't stop by itself. */
+#define KILL_MS (EXTRA_MS + 10)
 #define MAX_STACK (256u * 1024)
 
-struct vectra_run {
-    int64_t deadline;
-    /* Another thread can set this. Everything else belongs to the thread that runs the script. */
-    atomic_bool stop;
-    int32_t status;
+typedef struct {
+    /* The script's own time, and later that for writing its results. The other thread reads it. */
+    _Atomic int64_t deadline;
+    _Atomic enum { RUNNING, WRITING_RESULTS, SENDING } phase;
     /* A promise that failed with nothing waiting for it, and why.
        ponytail: only the first one is kept. A list is needed if a script handles it late and a second one fails too. */
     JSValue failed, reason;
-    char *out;
-    size_t len;
-};
+} vectra_run;
 
 /* `#embed` keeps the API in a real JavaScript file. JS_Eval needs a zero at the end. */
 static const char API[] = {
@@ -39,7 +58,7 @@ static int64_t now_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static bool out_of_time(const vectra_run *run) { return atomic_load(&run->stop) || now_ms() >= run->deadline; }
+static bool out_of_time(const vectra_run *run) { return now_ms() >= atomic_load(&run->deadline); }
 
 static int interrupt(JSContext *ctx, void *opaque) {
     (void)ctx;
@@ -88,23 +107,30 @@ static JSValue load_api(JSContext *ctx, const char *input, size_t input_len) {
     return finish;
 }
 
-static void keep_output(JSContext *ctx, vectra_run *run, JSValueConst text) {
-    size_t len;
-    const char *s = JS_ToCStringLen(ctx, &len, text);
-    if (!s) return;
-    if ((run->out = malloc(len + 1))) {
-        memcpy(run->out, s, len);
-        run->len = len;
+static bool send_all(const char *text, size_t len) {
+    while (len > 0) {
+        ssize_t n = write(STDOUT_FILENO, text, len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        text += n;
+        len -= (size_t)n;
     }
-    JS_FreeCString(ctx, s);
+    return true;
 }
 
-static void execute(JSRuntime *rt, JSContext *ctx, vectra_run *run, const char *code, size_t code_len, const char *input, size_t input_len, uint64_t max_memory) {
+/* Runs the script and sends its results. How the process has to end. The process frees everything, so this doesn't. */
+static int run_script(vectra_run *run, const char *code, size_t code_len, const char *input, size_t input_len, uint64_t max_memory) {
+    JSRuntime *rt = JS_NewRuntime();
+    if (!rt) return NO_OUTPUT;
+    JS_SetMemoryLimit(rt, max_memory);
+    JS_SetMaxStackSize(rt, MAX_STACK);
+    JS_SetInterruptHandler(rt, interrupt, run);
+    JS_SetHostPromiseRejectionTracker(rt, on_rejection, run);
+    JSContext *ctx = JS_NewContext(rt);
+    if (!ctx) return NO_OUTPUT;
     JSValue finish = load_api(ctx, input, input_len);
-    if (!JS_IsFunction(ctx, finish)) {
-        JS_FreeValue(ctx, finish);
-        return;
-    }
+    if (!JS_IsFunction(ctx, finish)) return NO_OUTPUT;
+
     JSValue error = JS_UNDEFINED;
     /* With this flag the result is a promise, so that a script can use `await`. */
     JSValue result = JS_Eval(ctx, code, code_len, "script", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_ASYNC);
@@ -123,64 +149,100 @@ static void execute(JSRuntime *rt, JSContext *ctx, vectra_run *run, const char *
     JS_FreeValue(ctx, result);
     if (JS_HasException(ctx)) JS_FreeValue(ctx, JS_GetException(ctx));
 
-    run->deadline = now_ms() + EXTRA_MS;
+    atomic_store(&run->deadline, now_ms() + EXTRA_MS);
+    if (in_time) atomic_store(&run->phase, WRITING_RESULTS);
     JS_SetMemoryLimit(rt, max_memory + EXTRA_MEMORY);
     JSValue text = JS_Call(ctx, finish, JS_UNDEFINED, 1, (JSValueConst *)&error);
-    if (JS_IsString(text)) keep_output(ctx, run, text);
-    if (run->out) run->status = in_time ? COMPLETE : STOPPED;
-    JS_FreeValue(ctx, text);
-    JS_FreeValue(ctx, error);
-    JS_FreeValue(ctx, finish);
+    size_t len = 0;
+    const char *out = JS_IsString(text) ? JS_ToCStringLen(ctx, &len, text) : NULL;
+    if (!out) return NO_OUTPUT;
+    atomic_store(&run->phase, SENDING);
+    if (!send_all(out, len)) return NO_OUTPUT;
+    return in_time ? COMPLETE : STOPPED;
 }
 
-/* JS_Eval reads one byte past the end, which has to be zero. */
-static char *with_zero(const uint8_t *text, size_t len) {
-    char *copy = malloc(len + 1);
-    if (!copy) return NULL;
-    if (len) memcpy(copy, text, len);
-    copy[len] = 0;
-    return copy;
-}
-
-vectra_run *vectra_script_open(void) {
-    vectra_run *run = calloc(1, sizeof *run);
-    if (!run) return NULL;
-    atomic_init(&run->stop, false);
-    run->status = NO_OUTPUT;
-    run->failed = run->reason = JS_UNDEFINED;
-    return run;
-}
-
-void vectra_script_run(vectra_run *run, const uint8_t *code, size_t code_len, const uint8_t *input, size_t input_len, int64_t timeout_ms, uint64_t max_memory) {
-    run->deadline = now_ms() + timeout_ms;
-    char *code_text = with_zero(code, code_len);
-    JSRuntime *rt = JS_NewRuntime();
-    if (rt && code_text) {
-        JS_SetMemoryLimit(rt, max_memory);
-        JS_SetMaxStackSize(rt, MAX_STACK);
-        JS_SetInterruptHandler(rt, interrupt, run);
-        JS_SetHostPromiseRejectionTracker(rt, on_rejection, run);
-        JSContext *ctx = JS_NewContext(rt);
-        if (ctx) {
-            execute(rt, ctx, run, code_text, code_len, (const char *)input, input_len, max_memory);
-            JS_FreeContext(ctx);
-        }
+/* Ends the process when the script is stuck inside a built-in function, or when Vectra closed its end of the input or is gone.
+   It is a thread of its own, so nothing in the script can keep it waiting. */
+static void *guard(void *opaque) {
+    vectra_run *run = opaque;
+    for (;;) {
+        int phase = atomic_load(&run->phase);
+        int64_t left = atomic_load(&run->deadline) + KILL_MS - now_ms();
+        if (phase != SENDING && left <= 0) _exit(phase == RUNNING ? OVERTIME : NO_OUTPUT);
+        struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN};
+        /* The deadline moves when the results are written, so this looks again before the new one can be over. */
+        int ready = poll(&input, 1, phase == SENDING ? -1 : left < EXTRA_MS ? (int)left : EXTRA_MS);
+        if (ready > 0 || (ready < 0 && errno != EINTR)) _exit(NO_OUTPUT);
     }
-    if (rt) JS_FreeRuntime(rt);
-    free(code_text);
 }
 
-int32_t vectra_script_status(const vectra_run *run) { return run->status; }
-
-uint64_t vectra_script_len(const vectra_run *run) { return run->len; }
-
-void vectra_script_copy(const vectra_run *run, uint8_t *out, size_t out_len) {
-    if (run->len) memcpy(out, run->out, out_len < run->len ? out_len : run->len);
+static void limit(int what, rlim_t most) {
+    struct rlimit now;
+    if (getrlimit(what, &now)) return;
+    if (now.rlim_max == RLIM_INFINITY || now.rlim_max > most) now.rlim_max = most;
+    now.rlim_cur = now.rlim_max;
+    setrlimit(what, &now);
 }
 
-void vectra_script_close(vectra_run *run) {
-    free(run->out);
-    free(run);
+static void close_other_files(void) {
+#ifdef __linux__
+    if (!close_range(3, ~0u, 0)) return;
+#endif
+    for (int fd = 3, end = (int)sysconf(_SC_OPEN_MAX); fd < end && fd < 65536; fd++) close(fd);
 }
 
-void vectra_script_stop(vectra_run *run) { atomic_store(&run->stop, true); }
+/* Reads `len` bytes and adds the zero that JS_Eval needs. */
+static char *read_text(size_t len) {
+    char *text = malloc(len + 1);
+    if (!text || fread(text, 1, len, stdin) != len) return NULL;
+    text[len] = 0;
+    return text;
+}
+
+/* Never returns. The input is one line with the time in milliseconds, the memory in bytes and the two lengths, then the script and
+   what api.js gets. */
+static _Noreturn void run_and_exit(void) {
+#ifdef __linux__
+    /* `guard` does this too, but the system does it even after the engine damaged this process. */
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
+    close_other_files();
+    if (chdir("/")) _exit(NO_OUTPUT);
+    /* Reads the time zone now, because no file can be opened later. */
+    tzset();
+    static vectra_run run;
+    run.failed = run.reason = JS_UNDEFINED;
+    long long time_ms;
+    unsigned long long max_memory;
+    size_t code_len, input_len;
+    if (scanf("%lld %llu %zu %zu", &time_ms, &max_memory, &code_len, &input_len) != 4 || getchar() != '\n') _exit(NO_OUTPUT);
+    const char *code = read_text(code_len), *input = read_text(input_len);
+    if (!code || !input) _exit(NO_OUTPUT);
+    atomic_store(&run.deadline, now_ms() + time_ms);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, guard, &run)) _exit(NO_OUTPUT);
+    limit(RLIMIT_CORE, 0);
+    limit(RLIMIT_FSIZE, 0);
+    /* Not 0: `poll` refuses to look at more descriptors than this. The three that are open already use up the numbers below it. */
+    limit(RLIMIT_NOFILE, 1);
+    limit(RLIMIT_NPROC, 0);
+    /* The last resort against a script that never ends: the system counts this, whatever happened to the process. */
+    limit(RLIMIT_CPU, (rlim_t)(time_ms / 1000 + 3));
+    _exit(run_script(&run, code, code_len, input, input_len, max_memory));
+}
+
+static bool ready;
+
+bool vectra_script_ready(void) { return ready; }
+
+/* Runs before `main` in every program that has the script engine, so none of them can forget it and open a second window instead.
+   The system passes the arguments here on Linux with glibc and on macOS. Elsewhere `ready` stays false, and no script runs. */
+__attribute__((constructor)) static void start(int argc, char **argv) {
+#if defined(__GLIBC__) || defined(__APPLE__)
+    ready = true;
+    if (argc == 2 && !strcmp(argv[1], VECTRA_SCRIPT_ARGUMENT)) run_and_exit();
+#else
+    (void)argc, (void)argv;
+#endif
+}
+#endif
