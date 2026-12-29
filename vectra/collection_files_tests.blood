@@ -315,3 +315,22 @@ test "any collection written and read back is the same, and writing it again giv
         read == collection && (write_collection(read) ?? CollectionFiles {}) == written
     }
 }
+
+test "a broken file is listed and the rest is still read" {
+    let read = read_intact_files(files_of([
+        ("collection.toml", "name = \"C\"")
+        ("Good.toml", "name = \"Good\"")
+        ("Bad.toml", "name = ")
+        ("Users/folder.toml", "auth = 1")
+        ("Users/In.toml", "name = \"In\"")
+    ]), [])?
+    assert [p.path.clone() for p in read.problems] == ["Bad.toml", "Users/folder.toml"]
+    let users: Item = .Folder(Folder { name: "Users", auth: .NoAuth, items: [request("In")] })
+    assert read.collection == (Folder { name: "C", items: [request("Good"), users] })
+}
+
+test "requests in a folder whose file couldn't be opened send no auth" {
+    let read = read_intact_files(files_of([("In.toml", "name = \"In\"")]), ["collection.toml"])?
+    assert read.collection.auth == .NoAuth
+    assert read.collection.items == [request("In")]
+}
