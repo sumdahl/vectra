@@ -609,6 +609,7 @@ priv fn with_assistant(name: str) -> State {
                 a.asked = .Some((3, AskedSend.of(vectra.Request {
                     method: "POST", url: "https://api.example.com/items", body: std.bytes.of_str("{\"name\":\"Kettle\",\"color\":\"red\"}")
                     headers: [vectra.Header { name: "Content-Type", value: "application/json" }, vectra.Header { name: "Authorization", value: "Bearer x" }]
+                    certificates: vectra.CertificateUse { list: [vectra.ClientCertificate { host: "api.example.com", certificate: "certs/me.pem" }] }
                 })))
             }
         }

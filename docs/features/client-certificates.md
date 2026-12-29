@@ -49,7 +49,7 @@ the server's certificate" in each request's Settings.
 | Redirects? | Another scheme, host or port gets no certificate, not even one that is set up for it |
 | Where is the password? | What you type goes to the private file of [secret values](storage.md). A `{{variable}}` stays in the collection. It opens the key on this computer and goes nowhere, so Vectra doesn't ask which [host may get it](secrets-and-hosts.md) |
 | The command line? | `send-saved`, `run`, `mcp` and `ask` have `--allow-certificate HOST=FILE`, once for each file. `--allow-file` doesn't count |
-| Agents and models? | They can use one that you allowed, with the flag or in the window. They can't add or change one, and never see the password. One that changes the workspace's files can't take a certificate to another host |
+| Agents and models? | They can use one that you allowed, with the flag or in the window. The assistant's box says which host sees it before each request. They can't add or change one, and never see the password. One that changes the workspace's files can't take a certificate to another host |
 | Something is wrong? | The request stops with the reason. It is never sent without the certificate that is set up |
 
 libcurl does the TLS. Vectra reads the files and gives them to it from memory. It always sets a password, also an empty one, so that nothing asks on the terminal.

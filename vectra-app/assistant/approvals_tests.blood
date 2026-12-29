@@ -79,3 +79,17 @@ test "an allowed site gets only the secrets that were in the box, and each new o
         assert ask_with(with_secret("other"), .Refuse) == (true, false)
     } }
 }
+
+test "the box names the hosts that a client certificate is shown to, and an allowed site gets none that wasn't in it" {
+    let plain = vectra.Request { url: "https://a.test/" }
+    let use = vectra.CertificateUse { list: [vectra.ClientCertificate { host: "a.test", certificate: "me.pem" }, vectra.ClientCertificate { host: "login.test:8443", certificate: "me.pem" }] }
+    let with_one = vectra.Request { certificates: use, ..plain.clone() }
+    assert AskedSend.of(with_one).certificates == ["https://a.test"] && AskedSend.of(plain).certificates.is_empty()
+    assert AskedSend.of(vectra.Request { url: "https://b.test/", ..with_one.clone() }).certificates.is_empty() && AskedSend.of(vectra.Request { url: "http://a.test/", ..with_one.clone() }).certificates.is_empty()
+    let login = vectra.Login.OAuth { settings: vectra.OAuthSettings { token_url: "https://login.test:8443/token" } }
+    assert AskedSend.of(vectra.Request { login, ..with_one.clone() }).certificates == ["https://a.test", "https://login.test:8443"]
+    provide { std.tasks.PoolTasks } { provide { Approvals.Shared } {
+        assert ask_with(plain, .Site) == (true, true) && ask_with(plain, .Refuse) == (false, true)
+        assert ask_with(with_one, .Site) == (true, true) && ask_with(with_one, .Refuse) == (false, true)
+    } }
+}

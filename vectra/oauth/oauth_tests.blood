@@ -84,7 +84,7 @@ test "two requests at once fetch one token, and Cancel ends the wait for it" {
         // Nobody finishes this one, so only Cancel can end it.
         let s = settings(.Password)
         let key = TokenKey.of(s, "https://api.test/a")
-        assert key is .Some(k) && Tokens.turn(k, 0) is .Yours { .. }
+        assert key is .Some(k) && Tokens.turn(k, 0, false) is .Yours { .. }
         let cancel = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move cancel)
         let handle = cancel.share()
@@ -152,4 +152,52 @@ test "an answer counts only on this computer, on its path and with its state" {
         ("GET /callback?error=access_denied HTTP/1.1", .Other), ("GET /callback?state=st HTTP/1.1", .Refused { message: "The server's answer has no code" }), ("GET /callback?code=%zz&state=st HTTP/1.1", .Other)
     ]
     for (line, visit) in cases { assert read_visit("${line}\r\nHost: x\r\n\r\n", l) == visit }
+}
+
+test "a new token is fetched when the user asks, also when the old one has no end" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
+        let key = TokenKey { settings: settings(), site: "https://api.test" }
+        Tokens.put(key, Token { access: "old" })
+        vectra.TransportControl.respond(json_answer(200, "{\"access_token\":\"new\"}"))
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        renew(key, true, std.time.seconds(5), vectra.CertificateUse {}, cancel)?
+        assert vectra.TransportControl.sent().len() == 1 && Tokens.turn(key, 0, false) is .Ready { token } && token.access == "new"
+    } }
+}
+
+test "a refresh that fails late doesn't throw away the token of a newer login" {
+    provide { Tokens.InMemory } {
+        let key = TokenKey { settings: settings(.AuthorizationCode), site: "https://api.test" }
+        for late in [Done.Gone, Done.Got { token: Token { access: "late" } }] {
+            Tokens.put(key, Token { access: "old", refresh: "r", ends: .Some(1) })
+            assert Tokens.turn(key, 5, false) is .Yours { .. }
+            Tokens.put(key, Token { access: "new" })
+            Tokens.done(key, late)
+            assert Tokens.turn(key, 5, false) is .Ready { token } && token.access == "new"
+        }
+    }
+}
+
+test "no part of a secret is left where a server's words are cut, nor in the form that a header has" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
+        let s = settings()
+        s.client_secret = "s3cr3t:value"
+        vectra.TransportControl.respond(json_answer(401, "{\"error\":\"invalid_client\",\"error_description\":\"${"x".repeat(293)}s3cr3t:value\"}"))
+        let cut = failed_with(try send_once(api_request(s)))
+        assert cut.contains("xxx") && !cut.contains("s3c")
+        vectra.TransportControl.respond(json_answer(401, "{\"error\":\"invalid_client\",\"error_description\":\"got Basic ${std.enc.base64_str(b"app+1:s3cr3t%3Avalue", .Standard)}\"}"))
+        let coded = failed_with(try send_once(api_request(s)))
+        assert coded.contains("got Basic") && !coded.contains(std.enc.base64_str(b"app+1:s3cr3t%3Avalue", .Standard)[8..24])
+    } }
+}
+
+test "a later answer hides a token that went out with a request that failed" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
+        vectra.TransportControl.respond(json_answer(200, "{\"access_token\":\"t1\"}"))
+        vectra.TransportControl.fail_with(.TimedOut { phase: .Wait })
+        assert (try send_once(api_request(settings()))).is_err()
+        vectra.TransportControl.respond(json_answer(200, "the last request had t1"))
+        assert send_once(vectra.Request { url: "https://api.test/log" })?.tokens == ["t1"]
+    } }
 }
