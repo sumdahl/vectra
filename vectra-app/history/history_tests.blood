@@ -1,0 +1,12 @@
+namespace vectra_app
+
+test "history lists the newest first, skips repeats and forgets the oldest" {
+    let h = History {}
+    h.add("GET", "http://a.test")
+    h.add("GET", "http://a.test")
+    h.add("POST", "http://a.test")
+    assert [s.method.clone() for s in h.all()] == ["POST", "GET"]
+    for i in 0..KEPT * 2 { h.add("GET", "http://a.test/${i}") }
+    assert h.all().len() == KEPT
+    assert h.all()[0].url == "http://a.test/399"
+}

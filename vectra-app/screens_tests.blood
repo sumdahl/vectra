@@ -40,8 +40,14 @@ fn save_picture<Msg>(
 }
 
 priv fn with_url(url: str, move exchange: Exchange) -> State {
-    let state = State { exchange: move exchange }
-    state.url.set(url)
+    let state = State {}
+    state.tabs.open_request("GET", "https://api.example.com/users?page=2")
+    state.tabs.open_request("POST", url)
+    state.tabs.list[state.tabs.active].headers.add("Accept", "application/json", "What the server should send")
+    state.tabs.list[state.tabs.active].headers.add("X-Debug", "1", "", false)
+    state.tabs.list[state.tabs.active].exchange = move exchange
+    state.history.add("GET", "https://api.example.com/users?page=2")
+    state.history.add("POST", url)
     state
 }
 
@@ -63,6 +69,10 @@ test "every state of a send is drawn" {
         save_screen(with_url(url, .Done { response: move broken }), "error-500", 1280.0, 800.0)?
         save_screen(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) }), "failed", 1280.0, 800.0)?
         save_screen(with_url(url, .Done { response: ok.clone() }), "narrow", 640.0, 480.0)?
+        save_screen(with_url(url, .Done { response: ok.clone() }), "middle", 900.0, 600.0)?
+        let many = with_url(url, .Done { response: ok.clone() })
+        for i in 0..17 { many.tabs.open_request("GET", "https://api.example.com/things/${i}") }
+        save_screen(move many, "many-tabs", 1280.0, 800.0)?
         save_screen(in_light(with_url(url, .Done { response: ok.clone() })), "done-light", 1280.0, 800.0)?
         save_screen(in_light(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) })), "failed-light", 1280.0, 800.0)?
     }

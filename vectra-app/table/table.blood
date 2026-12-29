@@ -1,0 +1,90 @@
+/// The key and value table that params, headers, form fields and variables share.
+namespace vectra_app
+
+/// One row while it is being edited.
+pub struct TableRow {
+    /// Stays the same while rows are added, moved and removed.
+    pub id: u64,
+    pub enabled: bool = true,
+    pub key: ui.TextField = ui.TextField {},
+    pub value: ui.TextField = ui.TextField {},
+    pub note: ui.TextField = ui.TextField {},
+}
+
+@derive(Copy, Eq, Show)
+pub enum TableColumn { Key, Value, Note }
+
+pub enum TableMsg {
+    Edit { row: u64, column: TableColumn, change: ui.FieldChange },
+    Toggle { row: u64 },
+    Remove { row: u64 },
+    Move { row: u64, up: bool },
+}
+
+/// Always ends with one empty row, ready for typing.
+pub struct Table { priv rows: Vec<TableRow>, priv next: u64 }
+
+pub fn Table.new() -> Table { Table { rows: [TableRow { id: 0 }], next: 1 } }
+
+/// The rows the user filled in, without the empty one at the end.
+pub fn Table.filled(t: Table) -> [TableRow] { t.rows[0..t.rows.len() - 1] }
+
+/// Applies one edit. Returns whether the content changed, not only the caret.
+pub fn Table.apply(mut t: Table, move msg: TableMsg) -> bool {
+    match move msg {
+        .Edit { row, column, change } => {
+            let .Some(i) = index_of_row(t, row) else { return false }
+            let changed = edit_cell(mut t.rows[i], column, change)
+            if i == t.rows.len() - 1 && !is_blank(t.rows[i]) {
+                t.rows.push(TableRow { id: t.next })
+                t.next += 1
+            }
+            changed
+        }
+        .Toggle { row } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            t.rows[i].enabled = !t.rows[i].enabled
+            true
+        }
+        .Remove { row } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            let _ = t.rows.try_remove(i)
+            true
+        }
+        .Move { row, up } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            let last = t.rows.len() - 2
+            if (up && i == 0) || (!up && i == last) { return false }
+            t.rows.swap(i, if up { i - 1 } else { i + 1 })
+            true
+        }
+    }
+}
+
+priv fn edit_cell(mut row: TableRow, column: TableColumn, change: ui.FieldChange) -> bool {
+    match column {
+        .Key => edit_field(mut row.key, change)
+        .Value => edit_field(mut row.value, change)
+        .Note => edit_field(mut row.note, change)
+    }
+}
+
+/// Applies `change` and returns whether the text is different.
+priv fn edit_field(mut field: ui.TextField, change: ui.FieldChange) -> bool {
+    let before = field.value.clone()
+    let _ = field.apply_change(change)
+    field.value != before
+}
+
+priv fn is_blank(row: TableRow) -> bool { row.key.value.is_empty() && row.value.value.is_empty() && row.note.value.is_empty() }
+
+priv fn index_of_row(t: Table, id: u64) -> Option<u64> {
+    for i in 0..t.rows.len() { if t.rows[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Like `index_of_row`, but not for the empty row at the end, which can't be switched off, moved or removed.
+priv fn filled_index(t: Table, id: u64) -> Option<u64> {
+    let i = index_of_row(t, id)?
+    if i + 1 < t.rows.len() { .Some(i) } else { .None }
+}

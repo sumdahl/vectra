@@ -1,0 +1,110 @@
+namespace vectra_app
+
+priv fn urls(t: Tabs) -> Vec<str> { [tab.url.value.clone() for tab in t.all()] }
+
+priv fn open_at(mut t: Tabs, url: str) -> TabId {
+    let id = t.open()
+    t.list[t.active].url.set(url)
+    id
+}
+
+priv fn collect_all(mut t: Tabs) needs { Sender, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..2000 {
+        t.collect()
+        if !t.is_sending() { return }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+}
+
+test "a new tab opens beside the active one, and stepping goes around" {
+    let t = Tabs.new()
+    let _ = open_at(mut t, "b")
+    let _ = open_at(mut t, "c")
+    t.show(1)
+    let _ = open_at(mut t, "between")
+    assert urls(t) == ["", "b", "between", "c"]
+    assert t.active_index() == 2
+    t.step(true)
+    t.step(true)
+    assert t.active_index() == 0
+    t.step(false)
+    assert t.active_index() == 3
+    t.show(99)
+    assert t.active_index() == 3
+}
+
+test "a tab is named after its path, then its host" {
+    let t = Tabs.new()
+    assert t.current().name() == "New request"
+    for (url, name) in [("https://a.test/users/1?q=2", "/users/1"), ("https://a.test/", "a.test"), ("a.test", "a.test")] {
+        t.list[0].url.set(url)
+        assert t.current().name() == name
+    }
+}
+
+test "closing keeps the neighbour active, and the last tab is replaced by an empty one" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        let t = Tabs.new()
+        let first = t.current().id
+        let b = open_at(mut t, "b")
+        let c = open_at(mut t, "c")
+        t.close(b)
+        assert t.current().id == c
+        t.close(c)
+        assert t.current().id == first
+        t.close(first)
+        assert t.all().len() == 1 && t.current().id != first && t.current().url.value.is_empty()
+        t.close(first)
+        assert t.all().len() == 1
+        SendWorkers.stop()
+    }
+}
+
+test "tabs send at the same time, and each result goes to its own tab" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        vectra.TransportControl.respond(vectra.Response { status: 201 })
+        vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
+        let t = Tabs.new()
+        t.list[0].url.set("http://a.test/")
+        t.send()
+        let _ = open_at(mut t, "http://b.test/")
+        t.send()
+        assert t.is_sending()
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            collect_all(mut t)
+        }
+        assert t.all()[0].exchange is .Done { response } && response.status == 201
+        assert t.all()[1].exchange is .Failed { problem } && problem.title == "Couldn't find the host b.test"
+    }
+}
+
+test "closing a tab cancels its send, and the late result goes nowhere" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        vectra.TransportControl.delay(std.time.seconds(20))
+        let t = Tabs.new()
+        let stalled = open_at(mut t, "http://slow.test/")
+        t.send()
+        t.close(stalled)
+        assert !t.is_sending()
+        scope {
+            let worker = fork { SendWorkers.work() }
+            SendWorkers.stop()
+            worker.join_ok()
+        }
+        t.collect()
+        assert t.all().len() == 1 && t.current().exchange is .Idle
+    }
+}
+
+test "the active tab is always on the page that is shown" {
+    assert visible_tabs(3, 0, 1000.0) == (0, 3)
+    for active in 0..20 {
+        let (first, end) = visible_tabs(20, active, 900.0)
+        assert first <= active && active < end && end <= 20 && end - first == 6
+    }
+    assert visible_tabs(5, 4, 0.0) == (4, 5)
+}
