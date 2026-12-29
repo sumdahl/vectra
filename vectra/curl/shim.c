@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
-#include <sys/select.h>
+#include <poll.h>
 #endif
 
 typedef struct {
@@ -41,8 +41,7 @@ static void nap(int32_t ms) {
 #ifdef _WIN32
     Sleep((DWORD)ms);
 #else
-    struct timeval time = {ms / 1000, (ms % 1000) * 1000};
-    select(0, NULL, NULL, NULL, &time);
+    poll(NULL, 0, ms);
 #endif
 }
 
@@ -300,7 +299,16 @@ int32_t vectra_curl_say(vectra_curl *x, const uint8_t *data, size_t len, int32_t
     return (int32_t)curl_easy_pause(x->easy, CURLPAUSE_CONT);
 }
 
-void vectra_curl_idle(vectra_curl *x, int32_t ms) { curl_multi_poll(x->multi, NULL, 0, ms, NULL); }
+/* libcurl waits with select() on macOS, and the system makes such a wait up to five times as long: 60 to 100 ms instead of 20,
+ * and about 20 instead of 5 (#116). */
+static CURLMcode wait_for_news(vectra_curl *x, int32_t ms) {
+#ifdef __APPLE__
+    if (ms > 4) ms /= 4;
+#endif
+    return curl_multi_poll(x->multi, NULL, 0, ms, NULL);
+}
+
+void vectra_curl_idle(vectra_curl *x, int32_t ms) { wait_for_news(x, ms); }
 
 int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
     int running = 0, left = 0, was_held = x->held;
@@ -317,7 +325,7 @@ int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
         nap(wait_ms);
         return -1;
     }
-    if (running) return curl_multi_poll(x->multi, NULL, 0, wait_ms, NULL) == CURLM_OK ? -1 : CURLE_FAILED_INIT;
+    if (running) return wait_for_news(x, wait_ms) == CURLM_OK ? -1 : CURLE_FAILED_INIT;
     CURLMsg *message = curl_multi_info_read(x->multi, &left);
     return message && message->msg == CURLMSG_DONE ? (int32_t)message->data.result : CURLE_FAILED_INIT;
 }

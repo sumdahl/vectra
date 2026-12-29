@@ -53,7 +53,7 @@ class Page(HTMLParser):
 
 
 def run(*args):
-    done = subprocess.run([cli, *map(str, args)], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([cli, *map(str, args)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     return done.returncode, done.stdout, done.stderr
 
 

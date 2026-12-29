@@ -202,8 +202,8 @@ test "an open exchange that waits for more to say only looks a few times" {
                 looks += 1
                 if std.sys.Clock.now() - since > 1_000_000_000 { .Stop } else { .Go }
             }?
-            // One each 20 ms, and some while it connects.
-            assert looks < 200
+            // One each 20 ms, or each 5 ms on macOS, and some while it connects. Without a wait there are thousands.
+            assert looks < 500
         } }
     }
 }

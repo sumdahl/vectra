@@ -228,24 +228,18 @@ test "an upload that stands still can be cancelled, and a timeout says that it w
                 let short = request.clone()
                 short.timeout = std.time.millis(400)
                 assert (try send(short)) is .Err(.TimedOut { phase: .Upload })
-                // A shared build machine can stand still for a moment, so the best of three counts.
-                let best = std.i64.MAX
-                for _ in 0..3 {
-                    let cancel = std.tasks.CancelSource.new()
-                    defer std.tasks.CancelSource.close(move cancel)
-                    let (result, waited) = scope {
-                        let sending = fork { vectra.Transport.send(request, cancel)? }
-                        let _ = cancel.token().wait_timeout(300_000_000)
-                        let started = std.sys.Clock.now()
-                        cancel.cancel()
-                        let result = sending.join()
-                        (move result, std.sys.Clock.now() - started)
-                    }
-                    assert result is .Err(.Cancelled)
-                    best = std.num.min(best, waited.to_i64())
-                    if best < 100_000_000 { break }
+                let cancel = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move cancel)
+                let (result, waited) = scope {
+                    let sending = fork { vectra.Transport.send(request, cancel)? }
+                    let _ = cancel.token().wait_timeout(300_000_000)
+                    let started = std.sys.Clock.now()
+                    cancel.cancel()
+                    let result = sending.join()
+                    (move result, std.sys.Clock.now() - started)
                 }
-                assert best < 100_000_000
+                assert result is .Err(.Cancelled)
+                assert waited < 100_000_000
             }
         } }
     }
