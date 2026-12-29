@@ -405,8 +405,8 @@ priv fn error_of(code: i32, m: Measured, request: vectra.Request, move detail: s
         // TLS 1.3 has an alert of its own for this, with the number 116. LibreSSL has no words for it. Older versions only say that the handshake
         // failed.
         55 | 56 if message.contains("alert certificate required") || message.contains("reason(1116)") => unusable(vectra.secret_site(request.url), "the server needs one, and none is set up for this host")
-        // Older versions lose that alert when the server closes the connection while they still send.
-        55 if m.tls > 0 && m.first_byte == 0 && request.certificates.for_url(request.url).is_none() => .ConnectionFailed { message: "${message}. Perhaps the server needs a client certificate for ${vectra.secret_site(request.url)}, and none is set up" }
+        // Older versions, and Windows, can lose that alert when the server closes the connection while they still send.
+        52 | 55 | 56 if m.status == 0 && request.url.starts_with("https:") && request.certificates.for_url(request.url).is_none() => .ConnectionFailed { message: "${message}. Perhaps the server needs a client certificate for ${vectra.secret_site(request.url)}, and none is set up" }
         7 | 52 | 55 | 56 => .ConnectionFailed { message }
         23 if m.too_large => .BodyTooLarge { limit: request.max_body }
         28 => .TimedOut { phase: phase_of(m, request.url) }
