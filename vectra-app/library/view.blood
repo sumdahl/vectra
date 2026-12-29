@@ -44,15 +44,20 @@ priv fn draw_node(r: TreeRow, menu: bool, look: Look, mut v: ui.View<LibraryMsg>
         ui.kit.button(mut v, "more", "...", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .ToggleMenu { id })
     }
     if menu {
-        v.row_ix(id.n * 2 + 1, ui.Box { gap: SPACING_1, pad: ui.Insets { left: SPACING_1 + INDENT * r.depth.to_f32(), bottom: SPACING_1 } }) { mut v =>
+        v.col_ix(id.n * 2 + 1, ui.Box { gap: SPACING_1, pad: ui.Insets { left: SPACING_1 + INDENT * r.depth.to_f32(), bottom: SPACING_1 } }) { mut v =>
             v.key(.Escape, ui.Mods {}, .ToggleMenu { id })
             let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
             if r.folder {
-                ui.kit.button(mut v, "request", "+ Request", small, look.theme, .AddRequest { parent: id })
-                ui.kit.button(mut v, "folder", "+ Folder", small, look.theme, .Ask(.NewFolder { parent: id }))
+                v.row("add", ui.Box { gap: SPACING_1 }) { mut v =>
+                    ui.kit.button(mut v, "request", "+ Request", small, look.theme, .AddRequest { parent: id })
+                    ui.kit.button(mut v, "folder", "+ Folder", small, look.theme, .Ask(.NewFolder { parent: id }))
+                }
             }
-            ui.kit.button(mut v, "rename", "Rename", small, look.theme, .Ask(.Rename { id }))
-            ui.kit.button(mut v, "delete", "Delete", small, look.theme, .Ask(.Delete { id }))
+            v.row("change", ui.Box { gap: SPACING_1 }) { mut v =>
+                if r.folder { ui.kit.button(mut v, "settings", "Variables", small, look.theme, .OpenSettings(.Folder { id })) }
+                ui.kit.button(mut v, "rename", "Rename", small, look.theme, .Ask(.Rename { id }))
+                ui.kit.button(mut v, "delete", "Delete", small, look.theme, .Ask(.Delete { id }))
+            }
         }
     }
 }
@@ -91,7 +96,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
-            .Delete { .. } | .CloseTab { .. } => ()
+            .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .Quit { .. } => ()
             .LeftOut { lines } => v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
                 v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             }
@@ -108,7 +113,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             }
         }
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
-            let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .CloseTab { .. } { .Danger } else { .Primary }
+            let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .Quit { .. } { .Danger } else { .Primary }
             ui.kit.button(mut v, "confirm", action, ui.kit.ButtonStyle { kind, disabled: !d.is_ready() }, look.theme, .Confirm)
             if !(d.kind is .LeftOut { .. }) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }
         }
@@ -129,6 +134,9 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
         }
         .SaveAs { .. } => ("Save request", if l.collections.is_empty() { "Its name. It goes in a new collection, My collection." } else { "Its name, and where to keep it." }, "Save")
         .CloseTab { .. } => ("Close without saving?", "The changes in this tab will be lost.", "Close without saving")
+        .DeleteEnvironment { index } => ("Delete ${l.environments[index].environment.name}?", "Its variables and secret values are deleted.", "Delete")
+        .LeaveSettings => ("Close without saving?", "The changes to these variables will be lost.", "Close without saving")
+        .Quit { unsaved } => ("Quit without saving?", if unsaved == 1 { "One tab or screen has changes that aren't saved." } else { "${unsaved} tabs or screens have changes that aren't saved." }, "Quit without saving")
         .LeftOut { .. } => ("Imported, except for these", "Vectra doesn't support them yet, so they were left out.", "OK")
     }
 }

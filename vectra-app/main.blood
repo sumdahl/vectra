@@ -40,7 +40,11 @@ priv fn run_window() -> u8 needs { ui.WindowHost, Sender, Keeper, vectra_app.vie
     let _ = runner.send(mut state, ui.app.MAIN, .Look, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
     while runner.next(
         mut state,
-        { s, mut shell => declare_window(mut shell, TITLE, s.look.theme) },
+        { s, mut shell =>
+            declare_window(mut shell, TITLE, s.look.theme)
+            // The window's own close button asks about unsaved changes too.
+            shell.on_close(.Quit)
+        },
         { _, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
     ) {

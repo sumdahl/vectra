@@ -18,7 +18,7 @@ pub fn NodeIds.take(mut ids: NodeIds) -> NodeId {
     NodeId { n: ids.next - 1 }
 }
 
-pub enum NodeChange { Toggle, Open, Rename { name: str }, Replace { request: vectra.SavedRequest }, Add { node: Node }, Remove }
+pub enum NodeChange { Toggle, Open, Rename { name: str }, Replace { request: vectra.SavedRequest }, Settings { variables: Vec<vectra.Variable>, auth: vectra.Auth }, Add { node: Node }, Remove }
 
 pub fn Node.of_folder(folder: vectra.Folder, mut ids: NodeIds) -> Node {
     let node = Node { id: ids.take(), kind: .Folder { folder: vectra.Folder { items: [], ..folder.clone() } } }
@@ -88,6 +88,13 @@ pub fn Node.request(n: Node, id: NodeId) -> Option<vectra.SavedRequest> {
     .None
 }
 
+/// The folder with this id, without what is in it.
+pub fn Node.folder(n: Node, id: NodeId) -> Option<vectra.Folder> {
+    if n.id == id { return if n.kind is .Folder { folder } { .Some(folder.clone()) } else { .None } }
+    for child in n.children { if child.folder(id) is .Some(found) { return .Some(found.clone()) } }
+    .None
+}
+
 /// How many requests are in `n`.
 pub fn Node.count(n: Node) -> u64 {
     if !n.is_folder() { return 1 }
@@ -104,6 +111,7 @@ pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
             .Open => n.open = true
             .Rename { name } => rename_node(mut n.kind, name)
             .Replace { request } => n.kind = .Request { request: request.clone() }
+            .Settings { variables, auth } => set_folder(mut n.kind, variables, auth)
             .Add { node } => {
                 n.children.push(node.clone())
                 n.open = true
@@ -118,6 +126,14 @@ pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
     }
     for i in 0..n.children.len() { if n.children[i].change(id, change) { return true } }
     false
+}
+
+priv fn set_folder(mut kind: NodeKind, variables: [vectra.Variable], auth: vectra.Auth) {
+    let .Folder { folder } = kind else { return }
+    let whole = folder.clone()
+    whole.variables = [v.clone() for v in variables]
+    whole.auth = auth.clone()
+    kind = .Folder { folder: whole }
 }
 
 priv fn rename_node(mut kind: NodeKind, name: str) {

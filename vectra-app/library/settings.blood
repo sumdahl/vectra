@@ -1,0 +1,158 @@
+/// The screen for the variables of an environment, collection or folder, and for the auth of the last two.
+namespace vectra_app
+
+@derive(Copy)
+pub enum SettingsTarget {
+    /// `.None` is one that hasn't been saved yet.
+    Environment { index: Option<u64> },
+    Folder { id: NodeId },
+}
+
+/// A variable as it was opened, and the text that its field showed. A one-line field can't show a line break, so a value that
+/// nobody edited is saved from here.
+priv struct Opened { row: u64, shown: str, value: str }
+
+pub struct Settings {
+    pub target: SettingsTarget,
+    /// The name of an environment. Folders are renamed in the tree.
+    pub name: ui.TextField = ui.TextField {},
+    pub variables: Table = Table.new(),
+    /// Only its auth is used.
+    pub auth: RequestEditor = RequestEditor.new(),
+    pub edited: bool = false,
+    priv opened: Vec<Opened> = [],
+}
+
+pub enum SettingsMsg { Name(ui.FieldChange), Variables(TableMsg), Auth(EditorMsg) }
+
+pub fn Settings.of_environment(e: vectra.Environment, index: Option<u64>) -> Settings {
+    let s = Settings { target: .Environment { index } }
+    s.name.set(e.name)
+    s.fill(e.variables)
+    s
+}
+
+pub fn Settings.of_folder(f: vectra.Folder, id: NodeId) -> Settings {
+    let s = Settings { target: .Folder { id }, auth: RequestEditor.open(vectra.SavedRequest { auth: f.auth.clone() }) }
+    s.name.set(f.name)
+    s.fill(f.variables)
+    s
+}
+
+priv fn Settings.fill(mut s: Settings, variables: [vectra.Variable]) {
+    s.variables.with_secrets()
+    for v in variables {
+        s.variables.add(v.name, v.value, v.description, v.enabled)
+        if v.secret { s.variables.mark_secret() }
+        let rows = s.variables.filled()
+        let row = rows[rows.len() - 1]
+        s.opened.push(Opened { row: row.id, shown: row.value.value.clone(), value: v.value.clone() })
+    }
+}
+
+/// The variables as they are to be saved.
+pub fn Settings.saved_variables(s: Settings) -> Vec<vectra.Variable> {
+    let out: Vec<vectra.Variable> = []
+    for r in s.variables.filled() {
+        let value = r.value.value.clone()
+        for o in s.opened { if o.row == r.id && o.shown == value { value = o.value.clone() } }
+        out.push(vectra.Variable { name: std.text.trim(r.key.value), value, description: r.note.value.clone(), enabled: r.enabled, secret: r.secret })
+    }
+    out
+}
+
+pub fn Settings.saved_auth(s: Settings) -> vectra.Auth { s.auth.saved().auth }
+
+pub fn Settings.environment(s: Settings) -> vectra.Environment {
+    vectra.Environment { name: std.text.trim(s.name.value), variables: s.saved_variables() }
+}
+
+pub fn Settings.apply(mut s: Settings, move msg: SettingsMsg) {
+    let changed = match move msg {
+        .Name(change) => edit_field(mut s.name, change)
+        .Variables(m) => s.variables.apply(move m)
+        .Auth(m) => s.auth.apply(move m)
+    }
+    if changed { s.edited = true }
+}
+
+fn open_settings(mut s: State, target: SettingsTarget) {
+    match target {
+        .Environment { index } => {
+            let e = match index {
+                .Some(i) => if i < s.library.environments.len() { s.library.environments[i].environment.clone() } else { return }
+                .None => vectra.Environment { name: "New environment" }
+            }
+            s.library.settings = .Some(Settings.of_environment(e, index))
+        }
+        .Folder { id } => if s.library.folder(id) is .Some(folder) { s.library.settings = .Some(Settings.of_folder(folder, id)) }
+    }
+}
+
+/// Closes the screen, or asks when that would lose something. Returns whether it is closed.
+fn leave_settings(mut s: State) -> bool {
+    if s.library.settings is .Some(settings) && settings.edited {
+        ask(mut s, .LeaveSettings)
+        return false
+    }
+    s.library.settings = .None
+    true
+}
+
+fn save_settings(mut s: State) needs { Keeper } {
+    let .Some(settings) = s.library.settings else { return }
+    match settings.target {
+        .Folder { id } => {
+            let change = NodeChange.Settings { variables: settings.saved_variables(), auth: settings.saved_auth() }
+            s.library.change(id, change)
+        }
+        .Environment { index } => {
+            let environment = settings.environment()
+            if environment.name.is_empty() {
+                s.library.trouble = .Some(Trouble { title: "The environment needs a name", reason: "" })
+            } else {
+                s.library.save_environment(environment, index)
+            }
+        }
+    }
+}
+
+/// Drops the unsaved mark once what the screen shows is on the disk.
+fn settle_settings(mut l: Library) {
+    let .Some(settings) = l.settings else { return }
+    let saved = match settings.target {
+        .Folder { id } => match l.folder(id) {
+            .Some(f) => l.is_written(id) && f.variables == settings.saved_variables() && f.auth == settings.saved_auth()
+            .None => {
+                l.settings = .None
+                return
+            }
+        }
+        .Environment { index } => match index {
+            .Some(i) => i < l.environments.len() && !l.unsaved_environment && l.environments[i].environment == settings.environment()
+            .None => false
+        }
+    }
+    if saved { mark_settings_saved(mut l.settings) }
+}
+
+priv fn mark_settings_saved(mut settings: Option<Settings>) {
+    if move std.mem.replace(mut settings, .None) is .Some(s) {
+        s.edited = false
+        settings = .Some(move s)
+    }
+}
+
+fn edit_settings(mut settings: Option<Settings>, move msg: SettingsMsg) {
+    if move std.mem.replace(mut settings, .None) is .Some(s) {
+        s.apply(move msg)
+        settings = .Some(move s)
+    }
+}
+
+/// How many tabs and screens would lose something if the window closed now.
+fn unsaved_count(s: State) -> u64 {
+    let count: u64 = if s.library.settings is .Some(settings) && settings.edited { 1 } else { 0 }
+    for t in s.tabs.all() { if t.edited && !std.text.trim(t.request.url.value).is_empty() { count += 1 } }
+    count
+}
