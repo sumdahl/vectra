@@ -2,8 +2,8 @@
 namespace vectra_app
 
 const ASSISTANT_WIDTH: f32 = 380.0
-/// The most of a response that a question can carry, in bytes.
-priv const MAX_ATTACHED: u64 = 100_000
+/// How much of a response goes to the thread, in bytes. The thread hides the secrets and then keeps less than this.
+priv const MAX_GIVEN: u64 = 200_000
 /// How many questions stay on the screen.
 priv const MAX_TURNS: u64 = 100
 /// A click sooner than this after a question appeared was meant for what was there before.
@@ -75,6 +75,9 @@ pub struct AssistantPanel {
     priv to_give: Vec<AssistantJob> = [],
     priv to_cancel: bool = false,
     priv to_decide: Option<(u64, Decision)> = .None,
+    /// The name of each secret value that a request could use since the window opened, by the value. A response can repeat one long after it
+    /// changed or its folder was closed.
+    priv secrets: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>(),
     /// The question that has no answer yet, and the jobs for the provider.
     priv asking: Option<u64> = .None,
     priv settings: Vec<u64> = [],
@@ -104,15 +107,23 @@ fn State.attachable(s: State) -> Option<str> {
     if tab.exchange is .Done { response } && tab.viewer.is_ready() { .Some("${tab.request.method.value} ${one_line(tab.request.url.value)}, status ${response.status}, ${size_text(response.size)}") } else { .None }
 }
 
+/// Remembers the secrets of the open folder, and what scripts set in the ones that the open tab can use.
+fn State.learn_secrets(mut s: State) {
+    for v in s.library.secrets() { if !v.value.is_empty() { s.assistant.secrets.insert(v.value.clone(), v.name.clone()) } }
+    let (around, v) = s.library.around(s.tabs.current().node)
+    for rows in [around.variables, v.environment, v.global] {
+        for r in rows { if r.secret && !r.value.is_empty() { s.assistant.secrets.insert(r.value.clone(), r.name.clone()) } }
+    }
+}
+
 /// The response as text for a model. Cookies that it sets stay here.
 priv fn State.attachment(s: State) -> str {
     let tab = s.tabs.current()
     if !(tab.exchange is .Done { .. }) || !tab.viewer.is_ready() { return "" }
-    let (body, whole) = tab.viewer.body_start(MAX_ATTACHED)
-    let shown = if whole { body.clone() } else { "${body}\n[The rest is left out]" }
+    let (body, _) = tab.viewer.body_start(MAX_GIVEN)
     if tab.exchange is .Done { response } {
         let headers = ["${h.name}: ${h.value}" for h in response.headers if !std.text.eq_ignore_ascii_case(h.name, "Set-Cookie")]
-        return "Status: ${response.status} ${response.reason}\n${std.text.join(headers, "\n")}\n\n${shown}"
+        return "Status: ${response.status} ${response.reason}\n${std.text.join(headers, "\n")}\n\n${body}"
     }
     ""
 }
@@ -125,6 +136,8 @@ fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { 
             let label = if s.assistant.attach { s.attachable() ?? "" } else { "" }
             let attached = if label.is_empty() { "" } else { s.attachment() }
             let workspace: Option<str> = if s.library.is_open() { .Some(s.library.path.clone()) } else { .None }
+            // A script can have set a secret since the last send.
+            s.learn_secrets()
             s.assistant.ask(question, label, attached, workspace)
         }
         .Open { turn, part } => {
@@ -157,7 +170,10 @@ priv fn AssistantPanel.ask(mut a: AssistantPanel, question: str, label: str, att
     if a.turns.len() >= MAX_TURNS { let _ = a.turns.try_remove(0) }
     a.unfolded = .None
     a.turns.push(ChatTurn { question: question.clone(), attached: label.clone() })
-    a.to_give.push(.Ask { question: question.clone(), attached: attached.clone(), workspace: workspace.clone() })
+    a.to_give.push(.Ask {
+        question: question.clone(), attached: attached.clone(), workspace: workspace.clone()
+        secrets: [vectra.SecretValue { name: name.clone(), value: value.clone() } for (value, name) in a.secrets.entries_cloned()]
+    })
     a.question.set("")
     a.attach = false
     a.problem = ""
@@ -383,9 +399,11 @@ priv fn draw_asked_send(n: u64, send: AskedSend, look: Look, mut v: ui.View<Assi
             v.text_box("odd", "Check the address: it is written in a way that can hide where it goes.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.danger), font: small_font() }))
         }
         if !send.verify_tls { v.text_box("tls", "The server's certificate isn't checked.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.danger), font: small_font() })) }
+        // It stays in sight, whatever is above the body.
+        v.text_box("size", "With ${send.size}", .Fill, .Hug, quiet)
         v.scroll("request", ui.Box { h: .Fixed { pt: 120.0 }, gap: SPACING_1 }) { mut v =>
             v.text_box("line", "${one_line(send.method)} ${safe_lines(send.url)}", .Fill, .Hug, code)
-            if !send.headers.is_empty() { v.text_box("headers", "With the headers ${safe_lines(send.headers)}", .Fill, .Hug, quiet) }
+            if !send.headers.is_empty() { v.text_box("headers", safe_lines(send.headers), .Fill, .Hug, quiet) }
             if !send.body.is_empty() { v.text_box("body", safe_lines(send.body), .Fill, .Hug, code) }
         }
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>

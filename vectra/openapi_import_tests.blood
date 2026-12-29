@@ -125,3 +125,54 @@ test "a hostile description can't use up memory or time, and nothing outside of 
     let notes = std.text.join(left_out(found.notes, found.unlisted), "\n")
     assert notes.contains("http://evil.test/x.yaml, which is outside") && notes.contains("../../etc/passwd, which is outside") && notes.contains("Missing, which isn't in the file")
 }
+
+/// How much text the import wrote.
+priv fn import_size(text: str) -> u64 fails { ImportError } {
+    match import_file(text)? {
+        .Collection { found } => std.json.encode(found.collection.name).len() + text_of(found.collection)
+        .Environment { .. } => 0
+    }
+}
+
+priv fn text_of(f: Folder) -> u64 {
+    let size = f.name.len() + f.description.len()
+    for v in f.variables { size += v.value.len() }
+    for item in f.items {
+        size += match item {
+            .Folder { folder } => text_of(folder)
+            .Request { request } => request.name.len() + request.description.len() + request.url.len() + (if request.body is .Raw { text, .. } { text.len() } else { 0 }) + (if request.auth is .ApiKey { name, .. } { name.len() } else { 0 })
+        }
+    }
+    size
+}
+
+test "a small description can't grow without end" {
+    let long = "d".repeat(300_000)
+    let paths = std.text.join(["\"/p${i}\":{\"$$ref\":\"#/components/pathItems/x\"}" for i in 0..1_000u64], ",")
+    for shared in [
+        "\"description\":\"${long}\""
+        "\"operationId\":\"${long}\""
+        "\"security\":[{\"k\":[]}]"
+        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"properties\":{\"${long}\":{\"type\":\"string\"}}}}}}"
+        "\"requestBody\":{\"content\":{\"application/json\":{\"example\":\"${long}\"}}}"
+        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"type\":\"number\",\"minimum\":1${"0".repeat(300_000)}}}}}"
+    ] {
+        let size = import_size("{\"openapi\":\"3.1.0\",\"paths\":{${paths}},\"components\":{\"securitySchemes\":{\"k\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"${long}\"}},\"pathItems\":{\"x\":{\"get\":{${shared}}}}}}")?
+        assert size > 0 && size < 80_000_000
+    }
+}
+
+test "the variables of a server can't fill each other without end" {
+    let rows = std.text.join(["\"a${i}\":{\"default\":\"{a${i + 1}}{a${i + 1}}\"}" for i in 0..22u64], ",")
+    let size = import_size("{\"openapi\":\"3.1.0\",\"servers\":[{\"url\":\"https://{a0}\",\"variables\":{${rows}}}],\"paths\":{\"/a\":{\"get\":{}}}}")?
+    assert size > 0 && size < 100_000
+}
+
+test "YAML can't repeat a long text without end, or point to nothing" {
+    let many = "openapi: 3.1.0\nx: &a \"${"y".repeat(500_000)}\"\nz: [${"*a,".repeat(600)}]\npaths: {/a: {get: {}}}\n"
+    assert (try import_file(many)).err() is .Some(e) && e.message.contains("repeats")
+    let names = "openapi: 3.1.0\nx: &a \"${"y".repeat(500_000)}\"\nz: [${"{*a : 1},".repeat(600)}]\npaths: {/a: {get: {}}}\n"
+    assert (try import_file(names)).is_err()
+    assert (try import_file("openapi: 3.1.0\nx: *nope\npaths: {/a: {get: {}}}\n")).err() is .Some(e) && e.message.contains("alias")
+    assert (try import_file("openapi: 3.1.0\nx: &a [*a, *a]\npaths: {/a: {get: {}}}\n")).is_err()
+}

@@ -1,0 +1,41 @@
+/// What the permission box says, for requests that try to hide something from the user.
+namespace vectra_app
+
+priv fn asked_for(command: str) -> AskedSend {
+    let (request, _) = vectra.read_request_text(command) catch { _ => { assert false; return AskedSend.of(vectra.Request { url: "" }) } }
+    AskedSend.of(request.prepare(vectra.Variables {}, .NoAuth).request)
+}
+
+test "a site is only allowed for requests as safe as the one that the user saw" {
+    assert asked_for("curl https://a.test/x -d a=1").can_allow_site
+    assert asked_for("curl https://a.test/x --json '{\"payment_method\":1}'").can_allow_site
+    for hidden in [
+        "curl -k https://a.test/x"
+        "curl -X DELETE https://a.test/x"
+        "curl -X POST -H 'X-HTTP-Method-Override: DELETE' https://a.test/x"
+        "curl -X POST -H 'x-http-method: GET' https://a.test/x"
+        "curl -X POST -H 'X-Method-Override: delete' https://a.test/x"
+        "curl -X POST 'https://a.test/x?_method=delete'"
+        "curl -X POST 'https://a.test/x?%5Fmetho%64=delete'"
+        "curl https://a.test/x -d _method=DELETE"
+        "curl https://a.test/x -d 'a=%zz&%5Fmethod=delete'"
+        "curl https://a.test/x --json '{\"_method\":\"DELETE\"}'"
+        "curl -H 'Host: b.test' https://a.test/x"
+    ] { assert !asked_for(hidden).can_allow_site }
+}
+
+test "the values of headers are shown, except those that let their owner in" {
+    let send = asked_for("curl -H 'X-Note: the whole file' -H 'Authorization: Bearer abc' -H 'Cookie: sid=1' https://a.test/ -d hi")
+    assert send.headers.contains("X-Note: the whole file")
+    assert send.headers.contains("Authorization") && send.headers.contains("Cookie") && !send.headers.contains("abc") && !send.headers.contains("sid=1")
+}
+
+test "nothing in the box can hide the rest of the request" {
+    let long = "a".repeat(5_000)
+    let send = asked_for("curl -H 'X-Long: ${long}' 'https://a.test/${long}' -d '${long}'")
+    // The size comes first, so blank lines and long headers can't push it out of sight.
+    assert send.headers.len() < 3_000 && send.url.len() < 3_000 && send.body.len() < 3_000
+    assert send.url.contains("4.8 KB in all") && send.headers.contains("4.9 KB in all") && send.body.contains("4.8 KB in all")
+    let ghost = asked_for("curl https://a.test/ -d 'a\u{e0041}\u{200b}\u{2062}\u{ad}b'")
+    assert ghost.body == "a\u{fffd}\u{fffd}\u{fffd}\u{fffd}b"
+}

@@ -3,26 +3,31 @@ namespace vectra
 
 /// The most values that a file may stand for. In YAML, a small file can repeat its parts without end.
 priv const MAX_YAML_VALUES: u64 = 3_000_000
+/// The most text that those values may have together, in bytes. A long text can be repeated too.
+priv const MAX_YAML_TEXT: u64 = 2 * MAX_POSTMAN_BYTES
+
+@derive(Copy)
+priv struct YamlLeft { values: u64 = MAX_YAML_VALUES, text: u64 = MAX_YAML_TEXT }
 
 /// Text, numbers, `true`, `false` and `null` are read as in JSON, and anything else is text. The failure says what is wrong and where.
 fn value_of_yaml(text: str) -> std.json.Value fails { ImportError } {
     let doc = yaml.parse(text) catch { e => fail ImportError { message: "it isn't valid YAML, at line ${e.line}, column ${e.col}: ${e.msg}" } }
     let .Some(root) = doc.root_id() else { return .Null }
-    let left = MAX_YAML_VALUES
+    let left = YamlLeft {}
     yaml_value(doc, root, 0, mut left)?
 }
 
-priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut left: u64) -> std.json.Value fails { ImportError } {
-    if left == 0 || depth > std.json.MAX_DEPTH { fail ImportError { message: "it is nested too deeply, or repeats its parts too often" } }
-    left -= 1
-    let .Some(node) = doc.resolve(id) else { return .Null }
+priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut left: YamlLeft) -> std.json.Value fails { ImportError } {
+    if left.values == 0 || depth > std.json.MAX_DEPTH { fail too_much_yaml() }
+    left.values -= 1
+    let .Some(node) = doc.resolve(id) else { fail ImportError { message: "it has an alias (such as *name) without an anchor (&name)" } }
     match doc.kind(node) {
         .Map => {
             let object = std.json.object()
             let next = doc.first_child(node)
             while next is .Some(key) {
                 let .Some(value) = doc.next_child(node, key) else { break }
-                let name = if doc.resolve(key) is .Some(k) { doc.as_str(k) ?? "" } else { "" }
+                let name = if doc.resolve(key) is .Some(k) { yaml_text(doc, k, mut left)? } else { "" }
                 object.keys.push(name)
                 object.values.push(yaml_value(doc, value, depth + 1, mut left)?)
                 next = doc.next_child(node, value)
@@ -39,7 +44,7 @@ priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut left: u64) ->
             .List { items }
         }
         _ => {
-            let text = doc.as_str(node) ?? ""
+            let text = yaml_text(doc, node, mut left)?
             if !(doc.scalar_style(node) is .Plain) { return .Str { value: text } }
             match text {
                 "" | "~" | "null" | "Null" | "NULL" => .Null
@@ -50,3 +55,12 @@ priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut left: u64) ->
         }
     }
 }
+
+priv fn yaml_text(doc: yaml.Doc, node: yaml.NodeId, mut left: YamlLeft) -> str fails { ImportError } {
+    let text = doc.as_str(node) ?? ""
+    if text.len() > left.text { fail too_much_yaml() }
+    left.text -= text.len()
+    text
+}
+
+priv fn too_much_yaml() -> ImportError { ImportError { message: "it is nested too deeply, or repeats its parts too often" } }

@@ -159,6 +159,41 @@ test "Cancel ends a run that waits, and closing the window does too" {
     }
 }
 
+test "Cancel is quick while a large data file is read" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let running = fork { RunWork.work() }
+                defer { KeeperWork.finish(); RunWork.stop(); keeping.join_ok(); running.join_ok() }
+                for _ in 0..20 { vectra.TransportControl.respond(vectra.Response { status: 200 }) }
+                vectra.TransportControl.refuse_files(asked("/keys/id", 5))
+                let d = open_shop("Get")?
+                for (name, text) in [("/rows.csv", "who\n${"x\n".repeat(4_900_000)}"), ("/rows.json", "[${"{\"a\":1},".repeat(3_000_000)}{}]")] {
+                    std.sys.write_text(name, text)?
+                    run_msg(mut d, .Data(typed_over(screen(d).data, name)))
+                    with_runner(mut d.state.runner) { mut r => r.iterations.set("") }
+                    let never = std.tasks.CancelSource.new()
+                    // The thread can still be busy with the file before.
+                    for _ in 0..200 {
+                        run_msg(mut d, .Start)
+                        if d.state.library.dialog.is_some() { click(mut d, .SendWithoutScripts) }
+                        let _ = serve_run(mut d.state)
+                        let _ = never.token().wait_timeout(50_000_000)
+                        if screen(d).is_running() { break }
+                    }
+                    std.tasks.CancelSource.close(move never)
+                    assert screen(d).is_running() && screen(d).total == 0
+                    let before = std.sys.Clock.now()
+                    run_msg(mut d, .Cancel)
+                    wait_for_run(mut d)
+                    assert std.sys.Clock.now() - before < 200_000_000 && vectra.TransportControl.sent().is_empty()
+                }
+            }
+        }
+    }
+}
+
 test "a long run keeps its totals, a limited list and little text" {
     let r = RunScreen { folder: NodeId { n: 1 }, name: "x", phase: .Running }
     let line = RunLine { path: "a", iteration: 1, status: .None, time_ms: 2, size: 0, passed: false, tests: 3, failed_tests: 1, scripts_skipped: false, files_refused: false, detail: std.text.repeat("x", 20_000) }
