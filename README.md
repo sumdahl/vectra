@@ -26,7 +26,14 @@ yay -S wgpu-native
 
 If your system has no quickjs-ng 0.18 package, `sudo ./scripts/install_quickjs.sh` builds the official release into `/usr/local`.
 
-Then:
+Then, on Linux, install it for your user, with an entry in the application menu:
+
+```sh
+./scripts/install.sh           # into ~/.local, without root. The first time takes a few minutes
+./scripts/install.sh --remove  # removes it, but not your settings or collections
+```
+
+Or work on it:
 
 ```sh
 blood run vectra_app.main  # run it
