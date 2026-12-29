@@ -316,3 +316,27 @@ test "a password that is typed into a request is named, and kept" {
     // Nothing is changed.
     assert found.collection.items[0] is .Request { request: r } && r.body is .Raw { text, .. } && text.contains("typed-s3cret")
 }
+
+priv fn variable_json(key: str, value: str) -> str { "{\"key\":\"${key}\",\"value\":\"${value}\"}" }
+
+test "variables that look like secrets are named, and nothing is made secret by itself" {
+    for (name, value) in [("token", "abc"), ("API_KEY", "abc"), ("x", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"), ("db", "postgres://u:pw@a.test/x"), ("hook", "https://a.test/?api_key=abc")] {
+        assert Variable { name: name.clone(), value: value.clone() }.looks_secret() && !Variable { name: name.clone(), value: value.clone(), secret: true }.looks_secret() && !Variable { name: name.clone() }.looks_secret()
+    }
+    // An address, a switch, an e-mail address and the name of another variable aren't secrets.
+    for (name, value) in [("token_url", "https://a.test/token"), ("use_session", "true"), ("token", "{{other}}"), ("user", "sam@a.test"), ("host", "a.test")] { assert !Variable { name: name.clone(), value: value.clone() }.looks_secret() }
+
+    let get = "{\"name\":\"Get\",\"request\":{\"url\":\"https://a.test/typed-s3cret\"},\"response\":[{\"name\":\"E\",\"code\":200,\"body\":\"it was typed-s3cret\"}]}"
+    let text = "{\"info\":{\"name\":\"C\",\"schema\":\"${SCHEMA}\"},\"variable\":[${variable_json("token", "typed-s3cret")},${variable_json("host", "a.test")}],\"item\":[{\"name\":\"F\",\"variable\":[${variable_json("password", "inner")}],\"item\":[${get}]}]}"
+    let .Collection { found } = import_file(text)? else { assert false; return }
+    let lines = left_out(found.notes, found.unlisted)
+    assert lines == [
+        "the variable token looks like a secret, and was kept. Look at it before you share the collection", "F: the variable password looks like a secret, and was kept. Look at it before you share the collection"
+        "F / Get: the value of a variable that looks like a secret is typed here too", "F / Get / E: secrets of this workspace. Their names are in their place"
+    ]
+    assert found.collection.variables[0] == Variable { name: "token", value: "typed-s3cret" }
+    assert found.collection.items[0] is .Folder { folder } && folder.items[0] is .Request { request } && request.url == "https://a.test/typed-s3cret" && request.examples[0].body == .Text { text: "it was {{token}}" }
+
+    let .Environment { found: e } = import_file("{\"name\":\"Local\",\"values\":[${variable_json("token", "typed-s3cret")},${variable_json("host", "a.test")}]}")? else { assert false; return }
+    assert left_out(e.notes, e.unlisted) == ["the variable token looks like a secret, and was kept. Look at it before you share the environment"] && !e.environment.variables[0].secret
+}

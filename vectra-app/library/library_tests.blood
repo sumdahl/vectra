@@ -244,6 +244,49 @@ test "a tab with changes asks before it closes" {
     }
 }
 
+test "imported variables that look like secrets become secret with one button, and leave the files" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                std.sys.Fs.write("/c.json", std.bytes.of_str("{\"info\":{\"name\":\"New\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"variable\":[{\"key\":\"token\",\"value\":\"s3cret-one\"},{\"key\":\"host\",\"value\":\"a.test\"}],\"item\":[{\"name\":\"In\",\"variable\":[{\"key\":\"password\",\"value\":\"s3cret-two\"}],\"item\":[]}]}"))?
+                std.sys.Fs.write("/e.json", std.bytes.of_str("{\"name\":\"Staging\",\"values\":[{\"key\":\"token\",\"value\":\"s3cret-three\"},{\"key\":\"host\",\"value\":\"b.test\"}]}"))?
+                std.sys.Fs.write("/g.json", std.bytes.of_str("{\"name\":\"G\",\"_postman_variable_scope\":\"globals\",\"values\":[{\"key\":\"token\",\"value\":\"s3cret-four\"},{\"key\":\"mine_key\",\"value\":\"other\"}]}"))?
+                d.state.library.save_globals([vectra.Variable { name: "mine_key", value: "typed-by-me" }])
+                settle(mut d)
+                for (file, count) in [("/c.json", 2u64), ("/e.json", 1), ("/g.json", 1)] {
+                    click(mut d, .Ask(.Import))
+                    answer(mut d, file)
+                    settle(mut d)
+                    // Nothing is changed by itself.
+                    assert vectra.Collections.load("/work")?.globals.environment.variables.all({ v => !v.secret }) && !d.state.library.collections.any({ c => c.root.to_folder().variables.any({ v => v.secret }) && c.root.name() != "New" })
+                    assert d.state.library.dialog is .Some(dialog) && dialog.kind is .LeftOut { offer: .Some(offer), .. } && offer.names.len() == count
+                    click(mut d, .MakeSecret)
+                    settle(mut d)
+                    assert d.state.library.dialog.is_none() && d.state.library.trouble is .Some(t) && t.reason.contains("Git") && t.title.contains("secret")
+                }
+                let loaded = vectra.Collections.load("/work")?
+                assert loaded.problems.is_empty()
+                for c in loaded.collections { if c.collection.name == "New" {
+                    assert c.collection.variables == [vectra.Variable { name: "token", value: "s3cret-one", secret: true }, vectra.Variable { name: "host", value: "a.test" }]
+                    assert c.collection.items[0] is .Folder { folder } && folder.variables == [vectra.Variable { name: "password", value: "s3cret-two", secret: true }]
+                    for f in c.on_disk.files { assert !std.sys.Fs.read_text("/work/${f.path}")?.contains("s3cret") }
+                } }
+                for e in loaded.environments { if e.environment.name == "Staging" { assert e.environment.variables[0].secret && !e.environment.variables[1].secret && !std.sys.Fs.read_text("/work/${e.on_disk.path}")?.contains("s3cret") } }
+                assert d.state.library.environments.len() == 2
+                // The user's own variable was never named, so it stays as it is.
+                assert loaded.globals.environment.variables == [vectra.Variable { name: "mine_key", value: "typed-by-me" }, vectra.Variable { name: "token", value: "s3cret-four", secret: true }]
+                assert !std.sys.Fs.read_text("/work/globals.toml")?.contains("s3cret")
+            }
+        }
+    }
+}
+
 test "a Postman file is imported, saved and reported" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?

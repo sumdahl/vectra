@@ -79,7 +79,7 @@ pub fn PostmanError.message(e: PostmanError) -> str {
 
 /// What an import left out, one line for each thing.
 pub fn left_out(notes: [ImportNote], unlisted: u64) -> Vec<str> {
-    let lines: Vec<str> = ["${std.text.join(n.place, " / ")}: ${n.item}" for n in notes]
+    let lines: Vec<str> = [if n.place.is_empty() { n.item.clone() } else { "${std.text.join(n.place, " / ")}: ${n.item}" } for n in notes]
     if unlisted > 0 { lines.push("and ${unlisted} more") }
     lines
 }
@@ -139,7 +139,7 @@ fn Importing.note(mut im: Importing, item: str) {
 }
 
 /// Names something that looks like a secret. It is imported, because the request can need it.
-fn Importing.note_kept(mut im: Importing, what: str) { im.note("$what looks like a secret, and was kept. Look at it before you share the collection") }
+fn Importing.note_kept(mut im: Importing, what: str, place: str = "collection") { im.note("$what looks like a secret, and was kept. Look at it before you share the $place") }
 
 /// Notes each field of `object` that isn't in `known`.
 fn Importing.note_others(mut im: Importing, object: std.json.Value, what: str, known: Vec<str>) {
@@ -188,7 +188,7 @@ fn Importing.list_len(mut im: Importing, object: std.json.Value, key: str) -> u6
 }
 
 /// The start of a name, for a note.
-priv fn short_name(name: str) -> str { name[0..name.floor_char_boundary(MAX_NOTE_NAME)].clone() }
+fn short_name(name: str) -> str { name[0..name.floor_char_boundary(MAX_NOTE_NAME)].clone() }
 
 /// An element of the list `key`.
 priv fn element(object: std.json.Value, key: str, i: u64) -> Option<view std.json.Value> from { object } {
