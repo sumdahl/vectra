@@ -65,6 +65,22 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     PreparedRequest { request, has_secret: preparing.filling.has_secret, problems }
 }
 
+/// Splits a URL into the part without its query, which keeps any `#fragment`, and a row for each param. The rows hold the text
+/// as it was written, so preparing them gives the same query. `?flag` becomes `flag` with an empty value.
+pub fn split_url_query(url: str) -> (str, Vec<Row>) {
+    let end = url.find("#") ?? url.len()
+    let start = std.num.min(url.find("?") ?? end, end)
+    let rows: Vec<Row> = []
+    if start < end {
+        for pair in url[start + 1..end].clone().split("&") {
+            if pair.is_empty() { continue }
+            let (name, value) = split_once(pair, "=") ?? (pair.clone(), "")
+            rows.push(Row { name, value })
+        }
+    }
+    ("${url[0..start]}${url[end..url.len()]}", rows)
+}
+
 /// What the parts of one request share while it is prepared.
 priv struct Preparing { variables: Variables, filling: Filling = Filling {}, problems: Vec<PrepareProblem> = [] }
 

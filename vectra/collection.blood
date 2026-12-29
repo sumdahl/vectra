@@ -1,0 +1,45 @@
+/// Saved collections: folders and requests, in the user's order.
+namespace vectra
+
+/// How many folders may be nested inside each other.
+pub const MAX_FOLDER_DEPTH: u64 = 50
+
+/// A folder of requests. A collection is a folder that isn't inside another one.
+@derive(std.Eq)
+pub struct Folder {
+    pub name: str = "",
+    pub description: str = "",
+    pub variables: Vec<Variable> = [],
+    pub auth: Auth = .Inherit,
+    pub scripts: Scripts = Scripts {},
+    pub items: Vec<Item> = [],
+}
+
+@derive(std.Eq)
+pub enum Item { Folder { folder: Folder }, Request { request: SavedRequest } }
+
+/// A named set of variables. The user chooses which one a request uses.
+@derive(std.Eq)
+pub struct Environment { pub name: str = "", pub variables: Vec<Variable> = [] }
+
+/// What a request gets from the folders around it.
+@derive(std.Eq)
+pub struct FolderContext {
+    /// Outermost folder first, so that in `Variables.collection` the closest one counts.
+    pub variables: Vec<Variable> = [],
+    pub auth: Auth = .NoAuth,
+}
+
+/// The variables and auth that apply inside a folder. `path` holds the position of each folder in the one around it.
+pub fn Folder.context_at(collection: Folder, path: [u64]) -> FolderContext {
+    let context = FolderContext {}
+    add_context(collection, path, mut context)
+    context
+}
+
+priv fn add_context(folder: Folder, path: [u64], mut context: FolderContext) {
+    context.variables.append_cloned(folder.variables)
+    if folder.auth != .Inherit { context.auth = folder.auth.clone() }
+    if path.len() == 0 { return }
+    if folder.items.get_view(path[0]) is .Some(.Folder(inner)) { add_context(inner, path[1..path.len()], mut context) }
+}
