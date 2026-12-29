@@ -1393,3 +1393,24 @@ test "two saves in a row, of which the second fails, go back to the first" {
         }
     }
 }
+
+test "the request of the open tab is shown as code, with the names of secrets, and can be copied" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            let d = open_driver()
+            d.state.library.environments = [vectra.SavedEnvironment { environment: vectra.Environment { name: "Local", variables: [vectra.Variable { name: "token", value: "s3cret", secret: true }, vectra.Variable { name: "host", value: "a.test" }] } }]
+            d.state.library.active = .Some(0)
+            d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "https://{{host}}/{{token}}/{{gone}}")))
+            click(mut d, .ShowCode(.Curl))
+            click(mut d, .ShowCode(.Python))
+            let text = ""
+            if d.state.library.dialog is .Some(dialog) && dialog.kind is .Code { language, code, notes } {
+                assert language is .Python && notes.any({ n => n.contains("gone") })
+                text = code.clone()
+            }
+            assert text.contains("https://a.test/{{token}}/{{gone}}") && !text.contains("s3cret")
+            click(mut d, .Confirm)
+            assert d.state.library.dialog.is_none() && d.state.tabs.list[d.state.tabs.active].viewer.take_copied() == .Some(text)
+        }
+    }
+}

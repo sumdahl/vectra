@@ -233,6 +233,7 @@ priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
         }
         v.scope("jar", |move m| .Library(move m)) { mut v =>
             ui.kit.button(mut v, "cookies", "Cookies", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Ask(.Cookies))
+            ui.kit.button(mut v, "code", "Code", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .ShowCode(.Curl))
         }
     }
 }
