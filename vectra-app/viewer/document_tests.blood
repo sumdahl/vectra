@@ -1,11 +1,6 @@
 namespace vectra_app.viewer
 
-fn document(text: str, coloured: bool = false) -> Document {
-    let cancel = std.tasks.CancelSource.new()
-    defer std.tasks.CancelSource.close(move cancel)
-    let .Some(doc) = Document.build(text.clone(), coloured, cancel) else { assert false; return document("") }
-    doc
-}
+fn document(text: str, coloured: bool = false) -> Document { Document.of(text.clone(), coloured) }
 
 /// Every row's text, laid out one character at a time. It is slow, but simple enough to trust.
 priv fn slow_rows(text: str, cols: u64) -> Vec<str> {
@@ -77,7 +72,9 @@ test "moving far down and up stops at the ends" {
 }
 
 priv fn parts(doc: Document, line: u64) -> Vec<(str, vectra_app.CodePart)> {
-    [(doc.text[t.from..t.to].clone(), t.part) for t in doc.tokens(line)]
+    let found: Vec<(str, vectra_app.CodePart)> = []
+    doc.tokens(line, doc.line_start(line), doc.line_end(line)) { t => found.push((doc.text[t.from..t.to].clone(), t.part)) }
+    found
 }
 
 test "JSON tokens are found, also in a line of a million characters" {
@@ -86,8 +83,7 @@ test "JSON tokens are found, also in a line of a million characters" {
     assert parts(doc, 1) == [("\"a \\\" b\\\\\"", .Key), (":", .Punctuation), ("-1.5e3", .Number), (",", .Punctuation)]
     assert parts(doc, 2)[2] == ("true", .Literal)
     assert doc.long.len() == 1 && doc.long[0].line == 3
-    let value = doc.tokens(3)[2]
-    assert value.part == .Text && value.to - value.from == 1_000_002
+    assert parts(doc, 3)[2].1 == .Text && parts(doc, 3)[2].0.len() == 1_000_002
 }
 
 test "building stops when it is cancelled" {
@@ -100,4 +96,21 @@ test "building stops when it is cancelled" {
 test "the cursor moves over a letter and its marks as one" {
     let doc = document("ae\u{301}b")
     assert doc.next(1) == 4 && doc.previous(4) == 1 && doc.next(5) == 5 && doc.previous(0) == 0
+}
+
+test "JSON on one line has the same tokens, and only the ones asked for are visited" {
+    let doc = document("{\"k\" : [-1,true, nope]}", true)
+    assert [p for (_, p) in parts(doc, 0)] == [.Punctuation, .Key, .Punctuation, .Punctuation, .Number, .Punctuation, .Literal, .Punctuation, .Plain,
+        .Punctuation, .Punctuation]
+    let long = document("[${"12,".repeat(5000)}3]", true)
+    let seen: u64 = 0
+    long.tokens(0, 9000, 9030) { _ => seen += 1 }
+    assert seen >= 20 && seen <= 22
+}
+
+test "words end at punctuation, and a line break of two bytes is one step" {
+    let doc = document("ab cd-e, f\r\ng")
+    assert doc.word_after(0) == 2 && doc.word_after(2) == 7 && doc.word_after(7) == 10
+    assert doc.word_before(10) == 9 && doc.word_before(9) == 3 && doc.word_before(3) == 0
+    assert doc.next(10) == 12 && doc.previous(12) == 10
 }

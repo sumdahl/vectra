@@ -22,10 +22,10 @@ fn shown_text(v: Viewer) -> str { v.document().text.clone() }
 
 /// Selects `from..to` and scrolls it into view near the top.
 fn select(mut v: Viewer, from: u64, to: u64) {
-    v.top = v.document().line_start(v.document().line_of(from).saturating_sub(3))
-    v.anchor = from
-    v.cursor = to
-    v.focused = true
+    v.pane.top = v.document().line_start(v.document().line_of(from).saturating_sub(3))
+    v.pane.anchor = from
+    v.pane.cursor = to
+    v.pane.focused = true
 }
 
 fn bench(move viewer: Viewer) -> Bench {
@@ -147,7 +147,7 @@ test "two clicks select a word, and three the line" {
 test "text is selected and copied with the keyboard alone" {
     let b = bench(prepared(b"one two\nthree\nfour"))
     send(mut b, .Focus { id: area() })
-    assert b.viewer.focused
+    assert b.viewer.pane.focused
     press(mut b, .Down)
     press(mut b, .End, ui.Mods { shift: true })
     assert copied(mut b) == "three"
@@ -163,7 +163,7 @@ test "Tab reaches the text and leaves it" {
     let reached = false
     for _ in 0..6 {
         press(mut b, .Tab)
-        if b.viewer.focused { reached = true } else if reached { return }
+        if b.viewer.pane.focused { reached = true } else if reached { return }
     }
     assert false
 }
@@ -174,18 +174,18 @@ test "scrolling stops at both ends, and End shows the last line" {
     let b = bench(prepared(text))
     let (x, y) = point(b, 2, 2)
     send(mut b, .Wheel { x, y, dy: 50.0 })
-    assert b.viewer.document().line_of(b.viewer.top) == 2 && b.viewer.shift == 10.0
+    assert b.viewer.document().line_of(b.viewer.pane.top) == 2 && b.viewer.pane.shift == 10.0
     send(mut b, .Wheel { x, y, dy: -30.0 })
-    assert b.viewer.document().line_of(b.viewer.top) == 1 && b.viewer.shift == 0.0
+    assert b.viewer.document().line_of(b.viewer.pane.top) == 1 && b.viewer.pane.shift == 0.0
     send(mut b, .Wheel { x, y, dy: -1000.0 })
-    assert b.viewer.top == 0 && b.viewer.shift == 0.0
+    assert b.viewer.pane.top == 0 && b.viewer.pane.shift == 0.0
     send(mut b, .Wheel { x, y, dy: 1_000_000.0 })
-    let bottom = b.viewer.top
-    assert b.viewer.document().line_of(bottom) + b.viewer.rows() == 1001
+    let bottom = b.viewer.pane.top
+    assert b.viewer.document().line_of(bottom) + b.viewer.pane.rows() == 1001
     send(mut b, .Wheel { x, y, dy: -1_000_000.0 })
     send(mut b, .Focus { id: area() })
     press(mut b, .End, ui.Mods { cmd: true })
-    assert b.viewer.top == bottom && b.viewer.cursor == text.len()
+    assert b.viewer.pane.top == bottom && b.viewer.pane.cursor == text.len()
 }
 
 test "dragging the scroll bar to the bottom shows the end" {
@@ -196,9 +196,9 @@ test "dragging the scroll bar to the bottom shows the end" {
     send(mut b, .Down { x, y: at.y + 4.0 })
     send(mut b, .Move { x, y: at.bottom() })
     send(mut b, .Up { x, y: at.bottom() })
-    let before = b.viewer.top
+    let before = b.viewer.pane.top
     send(mut b, .Wheel { x, y: at.y + 50.0, dy: 100_000.0 })
-    assert before > 0 && b.viewer.top == before
+    assert before > 0 && b.viewer.pane.top == before
 }
 
 test "a long line wraps and has one number" {
