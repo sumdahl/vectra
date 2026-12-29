@@ -7,9 +7,10 @@ fn draw_environments(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         return
     }
     let quiet = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
-    v.row("actions", ui.Box { gap: SPACING_1 }) { mut v =>
+    v.row("actions", ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
         ui.kit.button(mut v, "new", "New", quiet, look.theme, .OpenSettings(.Environment { index: .None }))
         ui.kit.button(mut v, "import", "Import", quiet, look.theme, .Ask(.Import))
+        draw_work(l, look, mut v)
     }
     row(mut v, "globals", "Globals", if l.settings is .Some(s) && s.target is .Globals { .Selected } else { .Normal }, look.theme, .OpenSettings(.Globals))
     if l.environments.is_empty() { side_note("No environments yet. Each one is a set of variables, such as the address and token of a test server.", look, mut v) }

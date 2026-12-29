@@ -8,7 +8,7 @@ priv const ENVIRONMENTS: str = "environments"
 /// to change one as another program would. The workspace's folder has to be made first.
 pub bundle vectra.Collections.Memory = { std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files }
 
-pub layer vectra.Collections.Files: vectra.Collections needs { std.sys.Fs, vectra.Secrets } {
+pub layer vectra.Collections.Files: vectra.Collections needs { std.sys.Fs, vectra.Secrets, std.tasks.Tasks } {
     fn load(workspace: str) -> vectra.Workspace fails { vectra.StoreError } {
         let root = open_workspace(workspace)?
         let found = vectra.Workspace {}
@@ -245,7 +245,7 @@ priv fn path_for(
 /// Makes the disk hold `out` instead of what `on_disk` lists. It checks every file that it will touch before it changes one.
 priv fn save_files(
     root: str, path: str, name: str, out: vectra.CollectionFiles, mut on_disk: vectra.OnDisk,
-) needs { std.sys.Fs, vectra.Secrets } fails { vectra.StoreError } {
+) needs { std.sys.Fs, vectra.Secrets, std.tasks.Tasks } fails { vectra.StoreError } {
     // The bodies come first, so that a request's file never names one that isn't there yet.
     let paths = [b.path.clone() for b in out.bodies]
     for file in out.files { paths.push(file.path.clone()) }
@@ -282,6 +282,18 @@ priv fn save_files(
     let secrets = [s.clone() for s in out.secrets if !s.value.is_empty()]
     secrets.append_cloned(secrets_of_unread(root, path, wanted, places, on_disk)?)
     save_secrets(root, path, secrets, mut on_disk)?
+    // Nothing is there yet, as after an import: all of it appears together, and much sooner.
+    if changed.len() == paths.len() && !paths.is_empty() && paths[0] != path && kind_at(root, path)?.is_none() {
+        let files = [NewFile { path: b.path.clone(), bytes: b.bytes.clone() } for b in out.bodies]
+        for f in out.files { files.push(NewFile { path: f.path.clone(), bytes: std.bytes.of_str(f.text) }) }
+        if create_folder_with(root, path, files)? {
+            for i in changed {
+                let new = hash_at(out, i)
+                on_disk.files.push(vectra.FileVersion { path: paths[i].clone(), held: new, written: new })
+            }
+            changed = []
+        }
+    }
     for i in changed {
         let count = out.bodies.len()
         if i < count { replace_file(root, paths[i], out.bodies[i].bytes, .Shared)? } else { replace_file(root, paths[i], out.files[i - count].text, .Shared)? }

@@ -287,6 +287,44 @@ test "imported variables that look like secrets become secret with one button, a
     }
 }
 
+test "an import says that it is running, and a change during it isn't lost" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                std.sys.Fs.write("/c.json", std.bytes.of_str("{\"info\":{\"name\":\"Large\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"item\":[${std.text.join(["{\"name\":\"R${i}\",\"request\":{\"url\":\"https://a.test/${i}\"}}" for i in 0..200u64], ",")}]}"))?
+                assert d.state.library.at_work().is_none()
+                click(mut d, .Ask(.Import))
+                answer(mut d, "/c.json")
+                assert d.state.library.at_work() is .Some("Importing...")
+                let get = named(d.state.library, "Get")
+                d.state.library.change(get, .Rename { name: "During" })
+                // The next step comes from the same frame as the first one's answer.
+                let seen: Vec<str> = []
+                while d.state.library.is_waiting() {
+                    let _ = d.state.library.collect()
+                    if d.state.library.at_work() is .Some(text) && !seen.contains(text) { seen.push(text) }
+                }
+                assert seen.contains("Saving...") && d.state.library.at_work().is_none()
+                let loaded = vectra.Collections.load("/work")?
+                assert loaded.problems.is_empty() && loaded.collections.len() == 2
+                for c in d.state.library.collections { let shown = c.root.to_folder(); assert loaded.collections.any({ k => k.collection == shown }) }
+                assert named(d.state.library, "During") == get
+                // One that fails says nothing any more.
+                click(mut d, .Ask(.Import))
+                answer(mut d, "/missing.json")
+                settle(mut d)
+                assert d.state.library.at_work().is_none() && d.state.library.trouble.is_some()
+            }
+        }
+    }
+}
+
 test "a Postman file is imported, saved and reported" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?

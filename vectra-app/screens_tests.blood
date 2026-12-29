@@ -283,6 +283,9 @@ test "the sidebar, its dialogs and its problems are drawn" {
         ask(mut found, .Move { id: found.library.collections[0].root.children[0].id })
         save_screen(move found, "library-move", 1280.0, 800.0)?
         save_screen(with_library(), "library-narrow", 640.0, 480.0)?
+        let busy = with_library()
+        provide { Keeper.Idle } { busy.library.give(.Import { path: "large.json", secrets: [] }) }
+        save_screen(move busy, "library-importing", 1000.0, 600.0)?
     }
 }
 

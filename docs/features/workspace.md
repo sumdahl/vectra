@@ -14,6 +14,9 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
   place is saved before the old one, so a failure leaves two copies and never none.
 - **Ctrl+S** saves the tab. A request that was never saved asks for a name and a folder. "•" on a tab means unsaved changes, and closing such a tab asks first.
 - **Import** reads a Postman collection (v2.1), environment or globals, saves it, and lists what was left out.
+  A new or renamed collection is prepared in the private folder and moved to its place at once, so after a crash all of it is there or nothing. 5,000 requests took
+  0.3 s on a laptop with btrfs, and 6 s before (Issue: #130). Windows can refuse that move while another program reads the new files. Then they are written one after another,
+  which is slow, and a crash can leave a part. The sidebar says "Importing..." and "Saving..." while it runs.
 - The menu beside the tabs picks the environment. A request uses its variables, those of the folders around it, and their auth.
 - **Environments** in the rail lists the environments. A new or existing one opens as a table of variables, with a name, a value, "Secret" and a description.
 - **Variables**, in a folder's or collection's actions, opens the same table and the authorization for requests that inherit it.

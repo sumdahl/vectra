@@ -12,7 +12,7 @@ priv fn collection(name: str) -> vectra.SavedCollection {
 }
 
 test "a workspace on the disk loads back the same, and leaves no temporary files" {
-    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let top = dir.path()
@@ -32,7 +32,7 @@ test "a workspace on the disk loads back the same, and leaves no temporary files
 
 test "only the user can read the secret values" {
     if std.os.target() is .Windows { return }
-    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let top = dir.path()
@@ -45,7 +45,7 @@ test "only the user can read the secret values" {
 
 test "nothing is read or written through a symbolic link" {
     if std.os.target() is .Windows { return }
-    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let top = dir.join("work")?
@@ -85,7 +85,7 @@ test "nothing is read or written through a symbolic link" {
 
 test "secret values aren't written through a linked private folder" {
     if std.os.target() is .Windows { return }
-    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let top = dir.join("work")?
@@ -125,7 +125,7 @@ priv fn save_new(top: str, name: str) needs { vectra.Collections } fails { vectr
 }
 
 test "1,000 requests load in less than 200 ms" {
-    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let top = dir.path()
@@ -145,7 +145,7 @@ test "1,000 requests load in less than 200 ms" {
 
 test "an example's body isn't read or written through a symbolic link" {
     if std.os.target() is .Windows { return }
-    provide { std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let top = dir.join("work")?
@@ -165,7 +165,7 @@ test "an example's body isn't read or written through a symbolic link" {
 }
 
 test "one large body that many examples name can't fill the memory" {
-    provide { std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
         std.sys.Fs.make_dir_all("/work/collections/Shop")?
         std.sys.Fs.write("/work/collections/Shop/collection.toml", std.bytes.of_str("name = \"Shop\""))?
         std.sys.Fs.write("/work/collections/Shop/a.example.txt", std.bytes.of_str("x".repeat(vectra.MAX_EXAMPLE_BODY)))?
@@ -181,7 +181,7 @@ test "one large body that many examples name can't fill the memory" {
 }
 
 test "a body file that a crash left behind is named with what to do about it" {
-    provide { std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
         std.sys.Fs.make_dir_all("/work")?
         let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Shop" } }
         vectra.Collections.save_collection("/work", mut saved)?

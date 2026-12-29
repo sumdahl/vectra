@@ -77,6 +77,9 @@ pub struct Dialog { pub kind: DialogKind, pub text: ui.TextField = ui.TextField 
 
 pub struct Trouble { pub title: str, pub reason: str }
 
+/// A new collection with fewer requests is on the disk before a note about it can be read.
+priv const SLOW_SAVE: u64 = 100
+
 /// A collection that the mock server asked for.
 struct ForMock { id: NodeId, collection: Option<vectra.Folder> }
 
@@ -126,10 +129,19 @@ pub struct Library {
     quiet_jobs: u64 = 0,
     /// How many disk jobs haven't answered yet.
     priv waiting: u64 = 0,
+    /// Whether a file is being imported.
+    priv importing: bool = false,
     priv ids: NodeIds = NodeIds {},
 }
 
 pub fn Library.is_waiting(l: Library) -> bool { l.waiting > 0 }
+
+/// What takes long enough to tell the user about, if anything does.
+fn Library.at_work(l: Library) -> Option<str> {
+    if l.importing { return .Some("Importing...") }
+    for c in l.collections { if c.new && c.saving && c.root.count() >= SLOW_SAVE { return .Some("Saving...") } }
+    .None
+}
 
 /// How many collections have changes that couldn't be saved.
 pub fn Library.failed_count(l: Library) -> u64 {
@@ -203,6 +215,7 @@ pub fn Library.is_open(l: Library) -> bool { !l.path.is_empty() }
 
 pub fn Library.give(mut l: Library, move job: DiskJob) needs { Keeper } {
     if job is .Load { .. } || job is .Resume { l.loading = true }
+    if job is .Import { .. } { l.importing = true }
     Keeper.give(move job)
     l.waiting += 1
 }
@@ -471,6 +484,7 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
             continue
         }
         l.waiting = l.waiting.saturating_sub(1)
+        if result is .Failed { .. } || result is .CollectionImported { .. } || result is .EnvironmentImported { .. } || result is .GlobalsImported { .. } { l.importing = false }
         match move result {
             .Loaded { path, workspace, roots, ids, trusted, typed } => {
                 l.loading = false

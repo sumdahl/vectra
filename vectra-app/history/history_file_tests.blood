@@ -61,7 +61,7 @@ test "history survives a restart without secrets, can be cleared, and writes not
 }
 
 test "two windows share one history, and one that turns it off stops the other" {
-    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, vectra.Collections.Memory } {
         let _ = run_history(sent_now("a"))
         assert kept_urls(run_history(sent_now("b"))) == ["b", "a"] && kept_urls(run_history(.Read)) == ["b", "a"]
         assert !run_history(.Turn { on: false }).on
@@ -71,7 +71,7 @@ test "two windows share one history, and one that turns it off stops the other" 
 }
 
 test "a damaged, huge or old history file is no problem" {
-    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/config/vectra")?
         assert run_history(.Read).trouble.is_none()
         for text in ["", "{", "[]", "{\"sent\":[{\"method\":1}]}", " ".repeat(MAX_HISTORY_FILE + 1)] {
@@ -88,7 +88,7 @@ test "a damaged, huge or old history file is no problem" {
 }
 
 test "a history that can't be read is kept beside the new one, and isn't replaced when it can't be moved" {
-    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/config/vectra")?
         std.sys.Fs.write(HISTORY, b"{\"sent\": half")?
         assert run_history(.Read).trouble is .Some(t) && t.reason.contains("${HISTORY}.damaged")
@@ -136,7 +136,7 @@ test "the history has how each request went, and one entry can be removed" {
 }
 
 test "a result is written down also after the clock was set back, and a file without ids still works" {
-    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, vectra.Collections.Memory } {
         let entry = Sent { method: "GET", url: "a", at: seconds_now() + 100, id: 5 }
         let _ = run_history(.Add { entry: entry.clone() })
         let _ = run_history(.Read)
