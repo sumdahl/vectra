@@ -5,6 +5,8 @@ namespace vectra
 priv const CHECK_WORK: u64 = 3_000_000
 priv const MAX_MISFITS: u64 = 20
 priv const CHECK_LEVELS: u64 = 64
+/// How many bytes to read or write are as much work as one step.
+priv const BYTES_PER_WORK: u64 = 100
 
 /// JSON that fits `schema`, with lines and spaces.
 pub fn schema_example(schema: std.json.Value) -> str {
@@ -47,6 +49,8 @@ priv fn find_misfits(root: std.json.Value, schema: std.json.Value, value: std.js
         .Object { .. } => object_misfits(root, s, value, path, level, mut out, mut w)
         .List { .. } => list_misfits(root, s, value, path, level, mut out, mut w)
         .Str { value: text } => {
+            // Many schemas can look at one long text.
+            if (s.get_view("minLength").is_some() || s.get_view("maxLength").is_some()) && !w.spend(text.len() / BYTES_PER_WORK) { return }
             let length = text.char_count()
             if number_at(s, "minLength") is .Some(least) && length.to_f64() < least { misfit(mut out, path, "is too short") }
             if number_at(s, "maxLength") is .Some(most) && length.to_f64() > most { misfit(mut out, path, "is too long") }
@@ -137,6 +141,7 @@ priv fn kind_text(kind: str) -> str {
 priv fn is_same(a: std.json.Value, b: std.json.Value, mut w: Work) -> bool {
     if a is .Number { .. } && b is .Number { .. } { return a.as_f64() == b.as_f64() }
     if a is .Str { value: x } && b is .Str { value: y } { return x == y }
-    let text = a.encode()
-    w.spend(1 + text.len()) && text == b.encode()
+    if w.left == 0 { return false }
+    let (text, other) = (a.encode(), b.encode())
+    w.spend(1 + (text.len() + other.len()) / BYTES_PER_WORK) && text == other
 }

@@ -2,6 +2,7 @@
 namespace vectra.mcp
 
 priv const MAX_LEVELS: u64 = 64
+priv const MAX_HEADERS: u64 = 100
 priv const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0
 
 /// Why a tool can't be used.
@@ -30,6 +31,7 @@ priv fn find_headers(schema: std.json.Value, path: Vec<str>, reached: bool, leve
         if !reached || path.is_empty() { fail BadHeader { why: "x-mcp-header is at a place where it isn't allowed" } }
         let kind = text_at(schema, "type")
         if kind != "string" && kind != "integer" && kind != "boolean" { fail BadHeader { why: "x-mcp-header is at an argument that isn't a text, a whole number or a yes or no" } }
+        if out.len() == MAX_HEADERS { fail BadHeader { why: "it wants too many headers" } }
         out.push(ParamHeader { name: name.clone(), path: path.clone() })
     }
     for i in 0..keys.len() {

@@ -207,3 +207,26 @@ test "an open exchange that waits for more to say only looks a few times" {
         } }
     }
 }
+
+@tag("network")
+test "without room, an exchange only looks a few times" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            for more_body in [false, true] {
+                let request = vectra.Request { method: if more_body { "POST" } else { "GET" }, url: "${at.https}/vectra/events?count=0&name=full", more_body }
+                let cancel = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move cancel)
+                let looks: u64 = 0
+                let since = std.sys.Clock.now()
+                let _ = vectra.Transport.converse(request, cancel) { news =>
+                    looks += 1
+                    if news is .Began { .. } { .InPieces { limit: .None } }
+                        else if std.sys.Clock.now() - since > 1_500_000_000 { .Stop } else { .Wait }
+                }?
+                // libcurl 8.5 looked hundreds of thousands of times.
+                assert looks < 1_000
+            }
+        } }
+    }
+}

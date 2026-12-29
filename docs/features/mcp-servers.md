@@ -37,9 +37,10 @@ Start the test server and Vectra as in [Sending](sending.md). `HTTP` is the `htt
 - `{{variables}}` count in the URL, the headers, the login, the name and the arguments.
 - A call needs no Connect before it. Without one, Vectra connects and looks for the tool first, to know which arguments it takes. The connection is used
   again until the URL, a header, the login or a setting changes.
-- When a session is over, Vectra opens a new one and calls once more. It ends sessions when the tab closes or the server changes.
+- When a session is over, Vectra opens a new one, and gets the prompt or resource again. **It never calls a tool a second time by itself**: the server's 404 doesn't
+  prove that the tool did nothing, and a second payment does harm. It says so, and Send calls it. Vectra ends sessions when the tab closes or the server changes.
 - **The schema check** knows types, required and unknown fields, lists, enums, lengths and limits. It says where the problem is, and not the value.
-- **What a server says isn't trusted.** One message can have 16 MB. A list can have 100 pages, 5,000 entries and 32 MB. An answer can have 1,000 parts.
+- **What a server says isn't trusted.** One message can have 16 MB. A list can have 100 pages, 5,000 entries and 32 MB, and ends when a cursor comes again. An answer can have 1,000 parts.
   Links are only shown and never opened. Requests from the server get an error back, except `ping`.
 - MCP's own headers, such as `Mcp-Session-Id`, can't be set in Headers. They don't go to another host after a redirect.
 - The history keeps the server and the name, but no arguments. **Scripts** don't run for MCP.
@@ -78,7 +79,8 @@ arguments = '''
 - Sampling, elicitation and roots are refused. A call that needs them ends.
 - The schema check doesn't know `pattern`, `format`, `not`, `if` and `uniqueItems`. It says nothing about those.
 - Sessions aren't ended when Vectra quits or crashes. The server ends them after its own time.
-- In a narrow window, the buttons above a part or message can be cut off.
+- One message of 16 MB with millions of small values takes about 500 MB of memory while it is read.
+- A server can close a stream early and expect a client to ask for the rest (`Last-Event-ID`). Vectra says that the stream ended without an answer.
 - The command line, the runner, Postman export and "Code" don't take MCP requests.
 
 ## Where it lives

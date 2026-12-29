@@ -349,3 +349,15 @@ test "the search follows the text when the way of showing changes" {
     while viewer.is_searching() { viewer.search_more() }
     assert viewer.search.matches.is_empty() && viewer.search.status(viewer.raw.text) == "No matches"
 }
+
+test "every button of the viewer fits beside a list in a narrow window" {
+    for (width, body) in [(250.0f32, b"{\"a\":1}".to_vec()), (380.0, b"{\"a\":1}".to_vec()), (800.0, b"{\"a\":1}".to_vec())] {
+        let b = bench(prepared(body, true))
+        b.scene = ui.Scene.open<Msg>(256, width, HEIGHT)
+        b.scene.prefer(.Instant)
+        frame(mut b)
+        let copy = [ui.key("root").child("viewer").child(line).child("copy_box") for line in ["toolbar", "buttons"]]
+        let at = b.scene.rect_of(copy[0]) ?? b.scene.rect_of(copy[1]) ?? ui.Rect.new(0.0, 0.0, 9_999.0, 0.0)
+        assert at.x + at.w <= width
+    }
+}

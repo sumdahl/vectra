@@ -63,7 +63,8 @@ fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.
             vectra.mcp.check_headers(target.request) catch { e => fail mcp_trouble(e, target) }
             let teller = Teller { n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, mask: target.mask.clone() }
             let known = link.clone()
-            // An old session can be over, and the second try has a new one. The server did nothing for the first.
+            let called = false
+            // An old session can be over, and the second try has a new one.
             for attempt in 0..2 {
                 let start = first_id + attempt.to_i64() * (IDS_PER_WORK / 2).to_i64()
                 let client = if known is .Some(l) { vectra.mcp.Client.resume(target.request, l, start) } else {
@@ -71,7 +72,9 @@ fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.
                     let _ = news.send((CallId { n }, .Mcp(.Linked { link: new.link.clone() })))
                     new
                 }
-                match try call_or_check(mut client, call, sure, target.mask, cancel, { heard => teller.tell(heard, news, backlog) }) {
+                // The specification asks for a new session after a 404, and doesn't say that nothing was done before it. A second payment does harm.
+                if called { fail trouble("The session was over", "Vectra opened a new one, but didn't call the tool again, because the server may have done its work already. Press Send to call it.") }
+                match try call_or_check(mut client, call, sure, mut called, target.mask, cancel, { heard => teller.tell(heard, news, backlog) }) {
                     .Ok(.Unfit { reasons }) => return .Mcp(.Unfit { reasons: reasons.clone() })
                     .Ok(.Answer { answer }) => return .Mcp(.Answered { answer: answer.clone(), time: elapsed(since) })
                     .Err(.SessionOver) if known.is_some() => known = .None
@@ -85,8 +88,8 @@ fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.
 
 priv enum Called { Unfit { reasons: Vec<str> }, Answer { answer: vectra.mcp.Answer } }
 
-/// Calls, or says why the arguments don't fit.
-priv fn call_or_check(mut client: vectra.mcp.Client, call: McpCall, sure: bool, mask: vectra.SecretMask, cancel: std.tasks.CancelSource, tell: |vectra.mcp.News| -> vectra.Watching) -> Called needs { vectra.Transport } fails { vectra.mcp.CallError } {
+/// Calls, or says why the arguments don't fit. `called` is whether a tool may have done something.
+priv fn call_or_check(mut client: vectra.mcp.Client, call: McpCall, sure: bool, mut called: bool, mask: vectra.SecretMask, cancel: std.tasks.CancelSource, tell: |vectra.mcp.News| -> vectra.Watching) -> Called needs { vectra.Transport } fails { vectra.mcp.CallError } {
     let offer = if call.offer.is_some() { call.offer.clone() } else { client.find(call.kind, call.name, cancel, tell)? }
     if !sure && call.kind != .Resource {
         let reasons: Vec<str> = match offer {
@@ -95,6 +98,7 @@ priv fn call_or_check(mut client: vectra.mcp.Client, call: McpCall, sure: bool, 
         }
         if !reasons.is_empty() { return .Unfit { reasons } }
     }
+    called = call.kind == .Tool
     .Answer { answer: client.call(call.kind, call.name, call.arguments, offer, cancel, tell)? }
 }
 

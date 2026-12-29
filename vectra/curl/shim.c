@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/select.h>
+#endif
 
 typedef struct {
     char *data;
@@ -33,6 +36,15 @@ struct vectra_curl {
     char *target; /* The part of the URL that was asked for last. */
     char error[CURL_ERROR_SIZE];
 };
+
+static void nap(int32_t ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timeval time = {ms / 1000, (ms % 1000) * 1000};
+    select(0, NULL, NULL, NULL, &time);
+#endif
+}
 
 static int append(buffer *b, const char *data, size_t len) {
     if (len > b->cap - b->len) {
@@ -291,7 +303,7 @@ int32_t vectra_curl_say(vectra_curl *x, const uint8_t *data, size_t len, int32_t
 void vectra_curl_idle(vectra_curl *x, int32_t ms) { curl_multi_poll(x->multi, NULL, 0, ms, NULL); }
 
 int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
-    int running = 0, left = 0;
+    int running = 0, left = 0, was_held = x->held;
     /* While sending is paused, libcurl 8.5 doesn't send what it still has of the last part over TLS. Asking again for more makes it do that. */
     if (x->more_body && x->starved) {
         x->starved = 0;
@@ -299,6 +311,12 @@ int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
     }
     if (curl_multi_perform(x->multi, &running) != CURLM_OK) return CURLE_FAILED_INIT;
     if (running && x->starved && !x->more_body) return -1;
+    /* While receiving is paused, libcurl 8.5 still wakes up for what the server sends, again and again. A caller that made
+     * no room since the last step has none. */
+    if (running && was_held && x->held) {
+        nap(wait_ms);
+        return -1;
+    }
     if (running) return curl_multi_poll(x->multi, NULL, 0, wait_ms, NULL) == CURLM_OK ? -1 : CURLE_FAILED_INIT;
     CURLMsg *message = curl_multi_info_read(x->multi, &left);
     return message && message->msg == CURLMSG_DONE ? (int32_t)message->data.result : CURLE_FAILED_INIT;

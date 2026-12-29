@@ -149,7 +149,7 @@ test "a server that always has one more page is left after a while" {
         c.link.prompts = false
         c.link.resources = false
         let endless: Vec<vectra.Response> = []
-        for i in 0..200 { endless.push(result_of(10 + i.to_i64(), r#"{"tools":[{"name":"a"}],"nextCursor":"x"}"#)) }
+        for i in 0..200 { endless.push(result_of(10 + i.to_i64(), "{\"tools\":[{\"name\":\"a\"}],\"nextCursor\":\"${i}\"}")) }
         let found = list(c, endless).result?
         assert found.cut && found.all.len() == MAX_PAGES && vectra.TransportControl.sent().len() == MAX_PAGES
     }
@@ -266,4 +266,47 @@ test "arguments that a schema wants in a header are sent there too" {
     for text in bad { assert (try param_headers(std.json.Value.parse(text)?)).is_err() }
     // Only a value, and an argument with that name.
     for text in [r#"{"default":{"x-mcp-header":1}}"#, r#"{"properties":{"x-mcp-header":{"type":"string"}}}"#] { assert param_headers(std.json.Value.parse(text)?)?.is_empty() }
+}
+
+test "a cursor that comes again ends a list" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let c = modern_client()
+        c.link.prompts = false
+        c.link.resources = false
+        let pages = ["x", "y", "x", "y", "x"]
+        let found = list(c, [result_of(10 + i.to_i64(), "{\"tools\":[{\"name\":\"t${i}\"}],\"nextCursor\":\"${pages[i]}\"}") for i in 0..pages.len()]).result?
+        assert found.cut && [o.name.clone() for o in found.all] == ["t0", "t1", "t2"] && vectra.TransportControl.sent().len() == 3
+    }
+}
+
+test "long texts about a server are cut, and a tool with very many headers can't be used" {
+    let long = std.text.repeat("ü", 100_000)
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let link = connect([result_of(1, "{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}},\"instructions\":\"${long}\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"${long}\"}}}")]).result?.link
+        assert link.instructions.len() <= 4_000 && link.name.len() <= 4_000 && link.instructions.starts_with("üü")
+    }
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let c = modern_client()
+        c.link.prompts = false
+        c.link.resources = false
+        let many = std.text.join(["\"p${i}\":{\"type\":\"string\",\"x-mcp-header\":\"H${i}\"}" for i in 0..1_000u64], ",")
+        let tools = "{\"name\":\"t\",\"title\":\"${long}\",\"description\":\"${long}\"},{\"name\":\"u\",\"inputSchema\":{\"properties\":{${many}}}}"
+        let found = list(c, [result_of(10, "{\"tools\":[${tools}]}")]).result?
+        assert found.all.len() == 1 && found.all[0].title.len() <= 4_000 && found.all[0].about.len() <= 4_000
+        assert found.left_out == ["u: it wants too many headers"]
+    }
+}
+
+test "a server that doesn't take the answer to its question gets no more of them" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let asks: Vec<str> = []
+        for i in 0..20 { asks.push("{\"jsonrpc\":\"2.0\",\"id\":${i + 500},\"method\":\"ping\"}") }
+        asks.push(r#"{"jsonrpc":"2.0","id":10,"result":{"content":[]}}"#)
+        vectra.TransportControl.respond(stream_of(asks))
+        for _ in 0..20 { vectra.TransportControl.fail_with(.TimedOut { phase: .Wait }) }
+        // The answer to the call still counts.
+        assert call(old_client(), "t", "{}", .None, []).result.is_ok()
+        let sent = vectra.TransportControl.sent()
+        assert sent.len() == 2 && sent[1].timeout.ns <= 2_000_000_000
+    }
 }

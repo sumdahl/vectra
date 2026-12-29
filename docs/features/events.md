@@ -74,7 +74,6 @@ Not checked: the steps above by hand, a screen reader, compressed streams, strea
 - A secret that is spread in another way isn't found, such as in turns over two places in the JSON, or backwards. An event is also hidden when it only
   happens to complete a secret.
 - An agent and `vectra-cli` get the events at the end, not one by one.
-- In a narrow window, "Copy all" of the picked event is cut off.
 - The collection runner and `run` stop a stream after 1,000 events or 30 seconds, and this can't be changed.
 
 ## Where it lives

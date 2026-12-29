@@ -4,10 +4,13 @@ namespace vectra_app.viewer
 /// Shown for a character that would be invisible or could reorder the text around it.
 priv const HIDDEN: str = "\u{fffd}"
 
+/// What the mode, a short note and the buttons need beside each other.
+priv const TOOLBAR_WIDTH: f32 = 420.0
+
 /// Draws `s`, `width` points wide, in the height that is left. An image is made to fit `room`, the least height it surely has.
 pub fn draw(s: Viewer, look: vectra_app.Look, width: f32, mut v: ui.View<Msg>, room: f32 = 400.0) {
     v.col("viewer", ui.Box { h: .Fill, gap: vectra_app.SPACING_2 }) { mut v =>
-        toolbar(s, look, mut v)
+        toolbar(s, look, width, mut v)
         if s.mode is .Pretty && s.image_size.is_some() { draw_image(s, width, room, mut v); return }
         if s.search.open { search_bar(s, grid_of(s.document(), look, width, mut v), look, mut v) }
         if s.mode is .Pretty { if s.error is .Some(error) {
@@ -86,27 +89,38 @@ priv fn draw_image(s: Viewer, width: f32, room: f32, mut v: ui.View<Msg>) {
     v.describe_label("Image, ${w} by ${h} pixels")
 }
 
-priv fn toolbar(s: Viewer, look: vectra_app.Look, mut v: ui.View<Msg>) {
-    let p = vectra_app.Palette.of(look.theme)
+/// Without room for both, the buttons get a line of their own.
+priv fn toolbar(s: Viewer, look: vectra_app.Look, width: f32, mut v: ui.View<Msg>) {
+    let narrow = width < TOOLBAR_WIDTH
     v.row("toolbar", ui.Box { gap: vectra_app.SPACING_3, align: .Center }) { mut v =>
-        if s.pretty.is_some() || s.error.is_some() || s.image_size.is_some() || (s.is_waiting() && !s.binary) {
-            let choice: u64 = if s.mode is .Pretty { 0 } else { 1 }
-            ui.kit.segments(mut v, "mode", if s.binary { ["Image", "Bytes"] } else { ["Pretty", "Raw"] }, choice, 140.0, look.theme, |i| .Show(if i == 0 { .Pretty } else { .Raw }))
-        }
-        let note = if s.copy_failed { "The system didn't take the copy. Select less text: Linux takes up to 4 MB." }
-            else if s.is_waiting() { if s.binary { "Reading the image..." } else { "Formatting..." } }
-            else if s.binary { about_binary(s) }
-            else if s.damaged { "Some bytes aren't valid UTF-8 and are shown as ${HIDDEN}" }
-            else { "" }
-        v.text_box("note", note, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: vectra_app.small_font() }))
-        if s.mode is .Pretty && s.image_size.is_some() { return }
-        v.row("find_box", ui.Box { w: .Fixed(64.0) }) { mut v =>
-            ui.kit.button(mut v, "find", "Find", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, look.theme, .Find)
-        }
-        let (from, to) = s.pane.selection()
-        v.row("copy_box", ui.Box { w: .Fixed(120.0) }) { mut v =>
-            ui.kit.button(mut v, "copy", if from == to { "Copy all" } else { "Copy selection" }, ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Copy)
-        }
+        draw_mode(s, look, mut v)
+        if !narrow { draw_buttons(s, look, mut v) }
+    }
+    if narrow { v.row("buttons", ui.Box { gap: vectra_app.SPACING_3, align: .Center }) { mut v => draw_buttons(s, look, mut v) } }
+}
+
+priv fn draw_mode(s: Viewer, look: vectra_app.Look, mut v: ui.View<Msg>) {
+    let p = vectra_app.Palette.of(look.theme)
+    if s.pretty.is_some() || s.error.is_some() || s.image_size.is_some() || (s.is_waiting() && !s.binary) {
+        let choice: u64 = if s.mode is .Pretty { 0 } else { 1 }
+        ui.kit.segments(mut v, "mode", if s.binary { ["Image", "Bytes"] } else { ["Pretty", "Raw"] }, choice, 140.0, look.theme, |i| .Show(if i == 0 { .Pretty } else { .Raw }))
+    }
+    let note = if s.copy_failed { "The system didn't take the copy. Select less text: Linux takes up to 4 MB." }
+        else if s.is_waiting() { if s.binary { "Reading the image..." } else { "Formatting..." } }
+        else if s.binary { about_binary(s) }
+        else if s.damaged { "Some bytes aren't valid UTF-8 and are shown as ${HIDDEN}" }
+        else { "" }
+    v.text_box("note", note, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: vectra_app.small_font() }))
+}
+
+priv fn draw_buttons(s: Viewer, look: vectra_app.Look, mut v: ui.View<Msg>) {
+    if s.mode is .Pretty && s.image_size.is_some() { return }
+    v.row("find_box", ui.Box { w: .Fixed(64.0) }) { mut v =>
+        ui.kit.button(mut v, "find", "Find", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, look.theme, .Find)
+    }
+    let (from, to) = s.pane.selection()
+    v.row("copy_box", ui.Box { w: .Fixed(120.0) }) { mut v =>
+        ui.kit.button(mut v, "copy", if from == to { "Copy all" } else { "Copy selection" }, ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Copy)
     }
 }
 

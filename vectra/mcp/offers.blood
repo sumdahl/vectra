@@ -6,6 +6,11 @@ priv const MAX_OFFERS: u64 = 5_000
 /// The most bytes that all pages may have together.
 priv const MAX_LISTED: u64 = 33_554_432
 priv const MAX_LEFT_OUT: u64 = 50
+/// The most bytes to keep of a text that is only shown.
+priv const MAX_SHOWN: u64 = 4_000
+
+/// The start of `text`. The window looks at these again and again, so a very long one would make it slow.
+priv fn shown_part(text: str) -> str { text[0..text.floor_char_boundary(std.num.min(MAX_SHOWN, text.len()))].clone() }
 
 @derive(std.Eq)
 pub struct Offer {
@@ -55,6 +60,7 @@ pub fn Client.find(mut c: Client, kind: vectra.McpKind, name: str, cancel: std.t
 
 priv fn Client.list_pages(mut c: Client, method: str, key: str, kind: vectra.McpKind, mut out: Offers, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) needs { vectra.Transport } fails { CallError } {
     let cursor: Option<str> = .None
+    let seen: Vec<str> = []
     for _ in 0..MAX_PAGES {
         let result = c.ask(method, if cursor is .Some(at) { "\"cursor\":${std.json.encode(at)}" } else { "" }, "", [], cancel, tell) catch { e => fail e.plain() }
         let page = object_of(result)?
@@ -66,7 +72,9 @@ priv fn Client.list_pages(mut c: Client, method: str, key: str, kind: vectra.Mcp
         }
         // Only a missing cursor is the end. An empty one isn't.
         let .Some(.Str { value }) = page.get_view("nextCursor") else { return }
-        if out.bytes > MAX_LISTED { out.cut = true; return }
+        // The same cursor again leads to the same pages again.
+        if out.bytes > MAX_LISTED || seen.contains(value) { out.cut = true; return }
+        seen.push(value.clone())
         cursor = .Some(value.clone())
     }
     out.cut = true
@@ -80,7 +88,7 @@ priv fn Offers.take(mut o: Offers, kind: vectra.McpKind, item: std.json.Value) {
     if name.is_empty() { return }
     let title = text_at(item, "title")
     if title.is_empty() && kind == .Resource { title = text_at(item, "name") }
-    let offer = Offer { kind, name, title, about: text_at(item, "description"), template: !template.is_empty() }
+    let offer = Offer { kind, name, title: shown_part(title), about: shown_part(text_at(item, "description")), template: !template.is_empty() }
     match kind {
         .Tool => {
             if item.get_view("inputSchema") is .Some(s) {

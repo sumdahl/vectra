@@ -11,7 +11,7 @@ pub const MAX_MESSAGE: u64 = 16_777_216
 /// How often a server may ask something during one request.
 priv const MAX_QUESTIONS: u64 = 100
 priv const MAX_SESSION_ID: u64 = 4_096
-/// How long the notice about a cancelled request, and the end of a session, may take.
+/// How long an answer to the server, the notice about a cancelled request, and the end of a session, may take.
 priv const LAST_WORDS_MS: i64 = 2_000
 
 priv const UNSUPPORTED_VERSION: i32 = -32022
@@ -154,7 +154,7 @@ priv fn link_of(version: mcp.Version, session: str, value: std.json.Value, info:
     }
     let can = value.get_view("capabilities")
     Link {
-        version, session: session.clone(), name, instructions: text_at(value, "instructions")
+        version, session: session.clone(), name: shown_part(name), instructions: shown_part(text_at(value, "instructions"))
         tools: has(can, "tools"), prompts: has(can, "prompts"), resources: has(can, "resources"), logs: has(can, "logging"), agreed: true
     }
 }
@@ -212,7 +212,8 @@ priv fn check_complete(result: str) fails { CallError } {
 }
 
 /// What a request heard so far.
-priv struct Hearing { id: jsonrpc.Id, answer: Option<jsonrpc.Response> = .None, broken: Option<str> = .None, questions: u64 = 0 }
+/// `deaf` is whether the server didn't take the answer to a question.
+priv struct Hearing { id: jsonrpc.Id, answer: Option<jsonrpc.Response> = .None, broken: Option<str> = .None, questions: u64 = 0, deaf: bool = false }
 
 /// Sends one request in a POST of its own, and waits for its answer. Everything else that arrives is told.
 priv fn Client.exchange(c: Client, id: jsonrpc.Id, method: str, params: str, more: Vec<vectra.Header>, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> Reply needs { vectra.Transport } fails { AskError } {
@@ -284,23 +285,27 @@ priv fn Client.hear(c: Client, mut h: Hearing, text: str, cancel: std.tasks.Canc
                 h.broken = .Some("The server asked more than ${MAX_QUESTIONS} questions during one request.")
                 return .Stop
             }
-            c.answer(request, cancel, tell)
+            // Each answer that isn't taken costs time, and the time limit of the request doesn't count meanwhile.
+            if !h.deaf { h.deaf = !c.answer(request, cancel, tell) }
             wanted
         }
     }
 }
 
-/// Refuses what a server asks, because Vectra says that it can do none of it. Only a `ping` gets a yes.
-priv fn Client.answer(c: Client, request: jsonrpc.Request, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) needs { vectra.Transport } {
+/// Refuses what a server asks, because Vectra says that it can do none of it. Only a `ping` gets a yes. Returns whether the server took it.
+priv fn Client.answer(c: Client, request: jsonrpc.Request, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> bool needs { vectra.Transport } {
     if c.link.version.era() is .Modern {
         let _ = tell(.Note { text: "A server can't ask like this in ${c.link.version.to_str()}. It gets no answer." })
-        return
+        return true
     }
     let is_ping = request.method == "ping"
     let answer = if is_ping { jsonrpc.Response { id: request.id.clone(), outcome: .Result { raw: "{}" } } }
         else { jsonrpc.Response.err(request.id.clone(), jsonrpc.RpcError.new(jsonrpc.ERR_METHOD_NOT_FOUND, "Vectra doesn't support this")) }
-    let sent = if (try jsonrpc.encode_response(answer)).ok() is .Some(text) { (try c.post(text, if is_ping { "result" } else { "error" }, id_text(request.id), cancel, tell)).is_ok() } else { false }
+    let quick = c.clone()
+    quick.base.timeout = std.time.millis(LAST_WORDS_MS)
+    let sent = if (try jsonrpc.encode_response(answer)).ok() is .Some(text) { (try quick.post(text, if is_ping { "result" } else { "error" }, id_text(request.id), cancel, tell)).is_ok() } else { false }
     if !sent { let _ = tell(.Note { text: "The answer couldn't be sent." }) }
+    sent
 }
 
 priv fn Client.notify(c: Client, method: str, params: str, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) needs { vectra.Transport } fails { CallError } {

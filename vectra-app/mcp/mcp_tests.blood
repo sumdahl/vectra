@@ -220,3 +220,37 @@ test "what a server says about a failure is one safe line" {
     let problem = mcp_problem(.Refused { code: 1, message: "a\nb\u{202e}c" }, to)
     assert !problem.help.contains("\n") && !problem.help.contains("\u{202e}")
 }
+
+test "a tool isn't called again after a lost session, because the server may have done its work" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+        scope {
+            let worker = fork { CallWorkers.work() }
+            defer { CallWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            d.state.tabs.open_request(mcp_request("http://a.test/mcp", "pay", "{}"))
+            let tools = "{\"tools\":[{\"name\":\"pay\",\"inputSchema\":{\"type\":\"object\"}}]}"
+            vectra.TransportControl.respond(vectra.Response { status: 400 })
+            vectra.TransportControl.respond(hello(10_001, "s1"))
+            vectra.TransportControl.respond(vectra.Response { status: 202 })
+            vectra.TransportControl.respond(json_result(10_002, tools))
+            vectra.TransportControl.respond(json_result(10_003, "{\"content\":[]}"))
+            tell(mut d, .Send)
+            settle_calls(mut d)
+            assert d.state.tabs.current().call.link is .Answered && tool_calls() == 1
+            vectra.TransportControl.respond(json_result(20_000, tools))
+            // The payment went through, and then something on the way said 404.
+            vectra.TransportControl.respond(vectra.Response { status: 404 })
+            vectra.TransportControl.respond(vectra.Response { status: 400 })
+            vectra.TransportControl.respond(hello(25_001, "s2"))
+            vectra.TransportControl.respond(vectra.Response { status: 202 })
+            vectra.TransportControl.respond(json_result(25_002, tools))
+            vectra.TransportControl.respond(json_result(25_003, "{\"content\":[]}"))
+            tell(mut d, .Send)
+            settle_calls(mut d)
+            assert tool_calls() == 2
+            assert d.state.tabs.current().call.link is .Failed { problem } && problem.title == "The session was over"
+        }
+    } }
+}
+
+priv fn tool_calls() -> u64 needs { vectra.TransportControl } { vectra.TransportControl.sent().count({ r => std.text.from_utf8_lossy(r.body).contains("tools/call") }) }

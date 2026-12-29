@@ -27,3 +27,19 @@ test "a schema that points to itself or has very many forms ends soon" {
     let _ = misfits_of(r##"{"allOf":[{"$ref":"#"},{"$ref":"#"},{"$ref":"#"}]}"##, "1")?
     let _ = misfits_of(r##"{"anyOf":[{"items":{"$ref":"#"},"type":"array"},{"allOf":[{"$ref":"#"},{"$ref":"#"}]}]}"##, "[[[[1]]]]")?
 }
+
+test "a schema with many choices for a large value ends soon" {
+    provide { std.sys.Clock.Live } {
+        let large = "[${std.text.join(["\"0123456789\"" for _ in 0..200_000u64], ",")}]"
+        let text = "\"${std.text.repeat("x", 4_000_000)}\""
+        for (schema, value) in [
+            ("{\"enum\":[${std.text.join(["{}" for _ in 0..200_000u64], ",")}]}", large)
+            ("{\"allOf\":[${std.text.join(["{\"minLength\":1}" for _ in 0..200_000u64], ",")}]}", text)
+        ] {
+            let (s, v) = (std.json.Value.parse(schema)?, std.json.Value.parse(value)?)
+            let since = std.sys.Clock.now()
+            let _ = schema_misfits(s, v)
+            assert std.sys.Clock.now() - since < 5_000_000_000
+        }
+    }
+}
