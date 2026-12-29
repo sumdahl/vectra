@@ -23,7 +23,7 @@ pub enum PrepareProblem {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum Setting { FollowRedirects, VerifyTls, HttpVersion, Cookies }
+pub enum Setting { HttpVersion, Cookies }
 
 /// Fills the variables, adds the rows that are switched on to the URL, headers and body, and applies the auth.
 /// `inherited` is the auth of the closest folder that has its own. It counts only when the request inherits.
@@ -40,6 +40,7 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     let (content_type, body) = prepare_body(saved.body, mut preparing)
     if !content_type.is_empty() { add_missing_header(mut headers, "Content-Type", content_type) }
 
+    let credentials: Vec<str> = []
     match (if saved.auth == .Inherit { inherited } else { saved.auth }) {
         .Inherit | .NoAuth => ()
         .Basic { username, password } => {
@@ -51,13 +52,20 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
         .ApiKey { name, value, place } => {
             let row = Row { name: name.clone(), value: value.clone() }
             match place {
-                .Header => add_missing_header(mut headers, preparing.fill(row.name), preparing.fill(row.value))
+                .Header => {
+                    let header = preparing.fill(row.name)
+                    credentials.push(header.clone())
+                    add_missing_header(mut headers, header, preparing.fill(row.value))
+                }
                 .Query => url = add_query(url, encode_param(row, mut preparing))
             }
         }
     }
 
-    let request = Request { method: preparing.fill(saved.method), url, headers, body }
+    let request = Request {
+        method: preparing.fill(saved.method), url, headers, body, credentials,
+        follow_redirects: saved.settings.follow_redirects ?? true, verify_tls: saved.settings.verify_tls ?? true,
+    }
     if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
     let problems = preparing.problems
     for setting in unused_settings(saved.settings) { problems.push(.SettingNotUsed { setting }) }
@@ -72,8 +80,6 @@ priv fn Preparing.fill(mut p: Preparing, text: str) -> str { fill_text(p.variabl
 
 priv fn unused_settings(settings: RequestSettings) -> Vec<Setting> {
     let unused: Vec<Setting> = []
-    if settings.follow_redirects.is_some() { unused.push(.FollowRedirects) }
-    if settings.verify_tls.is_some() { unused.push(.VerifyTls) }
     if settings.http_version.is_some() { unused.push(.HttpVersion) }
     if settings.cookies.is_some() { unused.push(.Cookies) }
     unused

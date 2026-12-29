@@ -16,6 +16,12 @@ pub struct Request {
     pub timeout: std.time.Duration = std.time.seconds(30),
     /// The largest body to accept, in bytes, after decompression.
     pub max_body: u64 = 104_857_600,
+    /// Whether to go where a 301, 302, 303, 307 or 308 points. Otherwise it is returned like any other response.
+    pub follow_redirects: bool = false,
+    /// Headers that a redirect to another scheme, host or port never gets, besides `Authorization` and `Cookie`.
+    pub credentials: Vec<str> = [],
+    /// Whether the server must prove who it is.
+    pub verify_tls: bool = true,
 }
 
 @derive(Copy, std.Eq, std.Show)

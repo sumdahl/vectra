@@ -16,7 +16,7 @@ void vectra_curl_cleanup(void);
 
 vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len,
                               const uint8_t *body, size_t body_len, const uint8_t *ca, size_t ca_len,
-                              int64_t timeout_ms, uint64_t max_body);
+                              int64_t timeout_ms, uint64_t max_body, int32_t verify_tls);
 void vectra_curl_close(vectra_curl *x);
 
 /* `line` is a header as libcurl takes it. These return a CURLcode. */
@@ -28,7 +28,7 @@ int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms);
 
 void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len);
 
-/* `part` is 0 for the headers, 1 for the body and 2 for the error message. */
+/* `part` is 0 for the headers, 1 for the body, 2 for the error message and 3 for the full URL that a redirect points to. */
 uint64_t vectra_curl_len(vectra_curl *x, int32_t part);
 void vectra_curl_copy(vectra_curl *x, int32_t part, uint8_t *out, size_t out_len);
 

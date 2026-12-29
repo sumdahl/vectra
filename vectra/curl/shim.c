@@ -73,7 +73,7 @@ void vectra_curl_cleanup(void) { curl_global_cleanup(); }
 
 vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len,
                               const uint8_t *body, size_t body_len, const uint8_t *ca, size_t ca_len,
-                              int64_t timeout_ms, uint64_t max_body) {
+                              int64_t timeout_ms, uint64_t max_body, int32_t verify_tls) {
     vectra_curl *x = calloc(1, sizeof *x);
     if (!x) return NULL;
     x->max_body = max_body;
@@ -96,6 +96,8 @@ vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const ui
     SET(CURLOPT_HEADERDATA, x);
     SET(CURLOPT_WRITEFUNCTION, on_body);
     SET(CURLOPT_WRITEDATA, x);
+    SET(CURLOPT_SSL_VERIFYPEER, verify_tls ? 1L : 0L);
+    SET(CURLOPT_SSL_VERIFYHOST, verify_tls ? 2L : 0L);
     if (body_len) {
         SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)body_len);
         SET(CURLOPT_COPYPOSTFIELDS, (const char *)body);
@@ -166,8 +168,10 @@ void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len) {
 static buffer part_of(vectra_curl *x, int32_t part) {
     if (part == 0) return x->head;
     if (part == 1) return x->body;
-    size_t len = strlen(x->error);
-    return (buffer){x->error, len, len};
+    char *found = x->error;
+    if (part == 3 && (curl_easy_getinfo(x->easy, CURLINFO_REDIRECT_URL, &found) != CURLE_OK || !found)) return (buffer){0};
+    size_t len = strlen(found);
+    return (buffer){found, len, len};
 }
 
 uint64_t vectra_curl_len(vectra_curl *x, int32_t part) { return part_of(x, part).len; }

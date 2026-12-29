@@ -130,5 +130,6 @@ test "the timeout is used, and settings that a request can't carry yet are repor
     let settings = RequestSettings { timeout: .Some(TimeoutMs(1500)), verify_tls: .Some(false), cookies: .Some(true) }
     let prepared = SavedRequest { url: "a.test", settings }.prepare(Variables {}, .NoAuth)
     assert prepared.request.timeout == std.time.millis(1500)
-    assert prepared.problems == [.SettingNotUsed { setting: .VerifyTls }, .SettingNotUsed { setting: .Cookies }]
+    assert prepared.request.follow_redirects && !prepared.request.verify_tls
+    assert prepared.problems == [.SettingNotUsed { setting: .Cookies }]
 }

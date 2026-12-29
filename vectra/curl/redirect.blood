@@ -1,0 +1,56 @@
+/// Following a redirect. libcurl isn't asked to, because it would pass a custom credential header on to another host.
+namespace vectra.curl
+
+priv const MAX_REDIRECTS: u64 = 10
+
+priv fn is_redirect(status: u16) -> bool { status == 301 || status == 302 || status == 303 || status == 307 || status == 308 }
+
+/// The request to send to `target`, after `request` was answered with `status`.
+priv fn redirected(request: vectra.Request, status: u16, target: str) -> vectra.Request {
+    let next = request.clone()
+    next.url = target.clone()
+    if origin_of(request.url) != origin_of(target) {
+        next.headers = [h.clone() for h in request.headers if !is_credential(h.name, request.credentials)]
+    }
+    // Browsers do the same: 303 always becomes a GET, and 301 and 302 do so for a POST.
+    let to_get = if status == 303 { request.method != "HEAD" } else { status < 303 && request.method == "POST" }
+    if to_get {
+        next.method = "GET"
+        next.body = []
+        next.headers = [h.clone() for h in next.headers if !h.name.lower().starts_with("content-")]
+    }
+    next
+}
+
+priv fn is_credential(name: str, others: [str]) -> bool {
+    for known in ["Authorization", "Proxy-Authorization", "Cookie"] { if std.text.eq_ignore_ascii_case(name, known) { return true } }
+    for other in others { if std.text.eq_ignore_ascii_case(name, other) { return true } }
+    false
+}
+
+/// The scheme, host and port of `url`, with the port always written out.
+priv fn origin_of(url: str) -> str {
+    let scheme = if url.lower().starts_with("https:") { "https" } else { "http" }
+    let start = match (try url.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
+    let authority = url[start..url.len()].clone().split("/")[0].split("?")[0].split("#")[0].clone()
+    let parts = authority.split("@")
+    let host = parts[parts.len() - 1].lower()
+    let ends = host.split("]")
+    let has_port = ends[ends.len() - 1].contains(":")
+    let port = if has_port { "" } else if scheme == "https" { ":443" } else { ":80" }
+    "$scheme://$host$port"
+}
+
+priv fn length(t: vectra.Timings) -> std.time.Duration {
+    std.time.Duration { ns: t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns }
+}
+
+priv fn add_timings(a: vectra.Timings, b: vectra.Timings) -> vectra.Timings {
+    vectra.Timings {
+        dns: std.time.Duration { ns: a.dns.ns + b.dns.ns }
+        connect: std.time.Duration { ns: a.connect.ns + b.connect.ns }
+        tls: std.time.Duration { ns: a.tls.ns + b.tls.ns }
+        wait: std.time.Duration { ns: a.wait.ns + b.wait.ns }
+        download: std.time.Duration { ns: a.download.ns + b.download.ns }
+    }
+}

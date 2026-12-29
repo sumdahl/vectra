@@ -10,6 +10,7 @@ priv const RUNNING: i32 = -1
 priv const HEAD: i32 = 0
 priv const BODY: i32 = 1
 priv const ERROR: i32 = 2
+priv const REDIRECT: i32 = 3
 
 /// What libcurl measured. Times are microseconds since the start, and zero for a phase that wasn't reached.
 @derive(Copy)
@@ -32,32 +33,51 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys } {
 
     fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
         if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
-        check(request)?
-        let ms = std.num.max(request.timeout.ns / 1_000_000, 1)
-        let .Some(x) = Sys.open(request.method, request.url, request.body, ca_pem, ms, request.max_body) else {
-            fail .Other { message: "libcurl couldn't prepare the request" }
+        let next = request.clone()
+        let left = std.num.max(request.timeout.ns / 1_000_000, 1)
+        let spent = vectra.Timings {}
+        for _ in 0..MAX_REDIRECTS + 1 {
+            let (response, target) = exchange(next, ca_pem, left, cancel)?
+            left = std.num.max(left - length(response.timings).ns / 1_000_000, 1)
+            spent = add_timings(spent, response.timings)
+            if !request.follow_redirects || target.is_empty() || !is_redirect(response.status) {
+                response.timings = spent
+                return response
+            }
+            next = redirected(next, response.status, target)
         }
-        defer Sys.close(x)
-        for line in header_lines(request) {
-            if Sys.add_header(x, line) != 0 { fail .Other { message: "libcurl refused a header" } }
-        }
-        if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
-
-        let code = RUNNING
-        while code == RUNNING {
-            if cancel.is_cancelled() { fail .Cancelled }
-            code = Sys.step(x, STEP_MS)
-        }
-        let measured = measure(x)
-        if code != 0 { fail error_of(code, measured, request, std.text.from_utf8_lossy(part(x, ERROR))) }
-        vectra.Response {
-            status: measured.status.to_u16()
-            version: version_of(measured.version)
-            headers: parse_headers(std.text.from_utf8_lossy(part(x, HEAD)))
-            body: part(x, BODY)
-            timings: timings_of(measured)
-        }
+        fail .Other { message: "the server redirected more than ${MAX_REDIRECTS} times" }
     }
+}
+
+/// One request and its response, with the URL that the response redirects to, or an empty text.
+priv fn exchange(request: vectra.Request, ca_pem: str, ms: i64, cancel: std.tasks.CancelSource) -> (vectra.Response, str) needs { Sys } fails { vectra.SendError } {
+    check(request)?
+    let verify: i32 = if request.verify_tls { 1 } else { 0 }
+    let .Some(x) = Sys.open(request.method, request.url, request.body, ca_pem, ms, request.max_body, verify) else {
+        fail .Other { message: "libcurl couldn't prepare the request" }
+    }
+    defer Sys.close(x)
+    for line in header_lines(request) {
+        if Sys.add_header(x, line) != 0 { fail .Other { message: "libcurl refused a header" } }
+    }
+    if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
+
+    let code = RUNNING
+    while code == RUNNING {
+        if cancel.is_cancelled() { fail .Cancelled }
+        code = Sys.step(x, STEP_MS)
+    }
+    let measured = measure(x)
+    if code != 0 { fail error_of(code, measured, request, std.text.from_utf8_lossy(part(x, ERROR))) }
+    let response = vectra.Response {
+        status: measured.status.to_u16()
+        version: version_of(measured.version)
+        headers: parse_headers(std.text.from_utf8_lossy(part(x, HEAD)))
+        body: part(x, BODY)
+        timings: timings_of(measured)
+    }
+    (response, std.text.from_utf8_lossy(part(x, REDIRECT)))
 }
 
 priv fn start_libcurl() -> i32 needs { Sys } { Sys.init() }
