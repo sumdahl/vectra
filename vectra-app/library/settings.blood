@@ -10,10 +10,14 @@ pub enum SettingsTarget {
 
 /// A variable as it was opened, and the text that its field showed. A one-line field can't show a line break, so a value that
 /// nobody edited is saved from here.
-priv struct Opened { row: u64, shown: str, value: str }
+priv struct Opened { row: u64, shown: str, value: str, shown_note: str, note: str }
 
 pub struct Settings {
     pub target: SettingsTarget,
+    /// Tells this screen from others, also from another one for a new environment.
+    pub screen: Option<NodeId> = .None,
+    /// What is on the disk for a folder.
+    pub original: vectra.Folder = vectra.Folder {},
     /// The name of an environment. Folders are renamed in the tree.
     pub name: ui.TextField = ui.TextField {},
     pub variables: Table = Table.new(),
@@ -34,6 +38,7 @@ pub fn Settings.of_environment(e: vectra.Environment, index: Option<u64>) -> Set
 
 pub fn Settings.of_folder(f: vectra.Folder, id: NodeId) -> Settings {
     let s = Settings { target: .Folder { id }, auth: RequestEditor.open(vectra.SavedRequest { auth: f.auth.clone() }) }
+    s.original = f.clone()
     s.name.set(f.name)
     s.fill(f.variables)
     s
@@ -46,7 +51,7 @@ priv fn Settings.fill(mut s: Settings, variables: [vectra.Variable]) {
         if v.secret { s.variables.mark_secret() }
         let rows = s.variables.filled()
         let row = rows[rows.len() - 1]
-        s.opened.push(Opened { row: row.id, shown: row.value.value.clone(), value: v.value.clone() })
+        s.opened.push(Opened { row: row.id, shown: row.value.value.clone(), value: v.value.clone(), shown_note: row.note.value.clone(), note: v.description.clone() })
     }
 }
 
@@ -55,8 +60,13 @@ pub fn Settings.saved_variables(s: Settings) -> Vec<vectra.Variable> {
     let out: Vec<vectra.Variable> = []
     for r in s.variables.filled() {
         let value = r.value.value.clone()
-        for o in s.opened { if o.row == r.id && o.shown == value { value = o.value.clone() } }
-        out.push(vectra.Variable { name: std.text.trim(r.key.value), value, description: r.note.value.clone(), enabled: r.enabled, secret: r.secret })
+        let note = r.note.value.clone()
+        for o in s.opened {
+            if o.row != r.id { continue }
+            if o.shown == value { value = o.value.clone() }
+            if o.shown_note == note { note = o.note.clone() }
+        }
+        out.push(vectra.Variable { name: std.text.trim(r.key.value), value, description: note, enabled: r.enabled, secret: r.secret })
     }
     out
 }
@@ -77,13 +87,16 @@ pub fn Settings.apply(mut s: Settings, move msg: SettingsMsg) {
 }
 
 fn open_settings(mut s: State, target: SettingsTarget) {
+    let screen = s.library.ids.take()
     match target {
         .Environment { index } => {
             let e = match index {
                 .Some(i) => if i < s.library.environments.len() { s.library.environments[i].environment.clone() } else { return }
                 .None => vectra.Environment { name: "New environment" }
             }
-            s.library.settings = .Some(Settings.of_environment(e, index))
+            let opened = Settings.of_environment(e, index)
+            opened.screen = .Some(screen)
+            s.library.settings = .Some(move opened)
         }
         .Folder { id } => if s.library.folder(id) is .Some(folder) { s.library.settings = .Some(Settings.of_folder(folder, id)) }
     }
@@ -99,6 +112,15 @@ fn leave_settings(mut s: State) -> bool {
     true
 }
 
+/// Closes the screen without its changes, also when a save of them failed.
+fn discard_settings(mut s: State) {
+    if s.library.settings is .Some(settings) && settings.target is .Folder { id } && !s.library.is_written(id) {
+        let change = NodeChange.Settings { variables: settings.original.variables.clone(), auth: settings.original.auth.clone() }
+        s.library.revert(id, change)
+    }
+    s.library.settings = .None
+}
+
 fn save_settings(mut s: State) needs { Keeper } {
     let .Some(settings) = s.library.settings else { return }
     match settings.target {
@@ -111,7 +133,7 @@ fn save_settings(mut s: State) needs { Keeper } {
             if environment.name.is_empty() {
                 s.library.trouble = .Some(Trouble { title: "The environment needs a name", reason: "" })
             } else {
-                s.library.save_environment(environment, index)
+                s.library.save_environment(environment, index, settings.screen)
             }
         }
     }
@@ -129,7 +151,7 @@ fn settle_settings(mut l: Library) {
             }
         }
         .Environment { index } => match index {
-            .Some(i) => i < l.environments.len() && !l.unsaved_environment && l.environments[i].environment == settings.environment()
+            .Some(i) => i < l.environments.len() && l.environments[i].environment == settings.environment()
             .None => false
         }
     }
@@ -139,6 +161,8 @@ fn settle_settings(mut l: Library) {
 priv fn mark_settings_saved(mut settings: Option<Settings>) {
     if move std.mem.replace(mut settings, .None) is .Some(s) {
         s.edited = false
+        s.original.variables = s.saved_variables()
+        s.original.auth = s.saved_auth()
         settings = .Some(move s)
     }
 }
@@ -152,7 +176,21 @@ fn edit_settings(mut settings: Option<Settings>, move msg: SettingsMsg) {
 
 /// How many tabs and screens would lose something if the window closed now.
 fn unsaved_count(s: State) -> u64 {
-    let count: u64 = if s.library.settings is .Some(settings) && settings.edited { 1 } else { 0 }
-    for t in s.tabs.all() { if t.edited && !std.text.trim(t.request.url.value).is_empty() { count += 1 } }
+    let count: u64 = s.library.failed_count() + (if s.library.settings is .Some(settings) && settings.edited { 1 } else { 0 })
+    for t in s.tabs.all() { if t.would_lose() { count += 1 } }
     count
+}
+
+/// Quits once every save has finished, or asks when something isn't saved. Asking for it again doesn't wait any longer.
+fn request_quit(mut s: State) {
+    let waiting = s.library.is_waiting()
+    if waiting && !s.closing {
+        s.closing = true
+        s.library.trouble = .Some(Trouble { title: "Saving before Vectra closes", reason: "Quit again to stop waiting." })
+        return
+    }
+    if s.closing && !waiting && s.library.trouble is .Some(t) && t.title.starts_with("Saving before") { s.library.trouble = .None }
+    s.closing = false
+    let unsaved = unsaved_count(s) + (if waiting { 1 } else { 0 })
+    if unsaved == 0 { s.quitting = true } else { ask(mut s, .Quit { unsaved }) }
 }

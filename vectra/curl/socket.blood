@@ -146,6 +146,6 @@ priv fn pull(x: Handle, mut wire: vectra.SocketWire) -> i64 needs { Sys } {
 /// where a page chooses what is sent, depend on it.
 priv fn random_mask() -> [u8; 4] needs { std.sys.Clock, std.sys.Random } {
     let now = std.sys.Clock.now()
-    let bytes = std.sys.Random.bytes(4) catch { _ => [((now >> (8 * i)) & 0xFF).to_u8() for i in 0..4] }
+    let bytes = std.sys.Random.bytes(4) catch { std.os.Errno { .. } => [((now >> (8 * i)) & 0xFF).to_u8() for i in 0..4] }
     [bytes[0], bytes[1], bytes[2], bytes[3]]
 }

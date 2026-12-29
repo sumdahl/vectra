@@ -1,0 +1,73 @@
+namespace vectra
+
+priv fn shop_workspace() -> Workspace {
+    let users = Folder { name: "Users", variables: [Variable { name: "who", value: "sam" }], items: [
+        .Request { request: SavedRequest { name: "Add", method: "POST", url: "http://{{host}}/{{who}}/{{id}}" } }
+        .Request { request: SavedRequest { name: "Twice", url: "http://a.test" } }
+        .Request { request: SavedRequest { name: "Twice", url: "http://a.test" } }
+        .Request { request: SavedRequest { name: "Glued", url: "http://a.test{{id}}" } }
+    ] }
+    let shop = Folder { name: "Shop", auth: .Bearer { token: "{{token}}" }, items: [.Folder { folder: users }] }
+    let env = Environment { name: "Local", variables: [Variable { name: "host", value: "a.test" }, Variable { name: "token", value: "hunter2", secret: true }] }
+    Workspace { collections: [SavedCollection { collection: shop }], environments: [SavedEnvironment { environment: env }] }
+}
+
+priv fn saved_send(path: str, given: [Variable], environment: Option<str> = .Some("Local")) -> Command {
+    .SendSaved { workspace: shop_workspace(), path: path.clone(), environment: environment.clone(), variables: [v.clone() for v in given] }
+}
+
+test "list names everything and shows no secret or URL" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let .Text { text, .. } = run(.List { workspace: shop_workspace() }, SendPolicy {})? else { assert false; return }
+        assert text.contains("request POST Shop/Users/Add\n") && text.contains("environment Local: host, token (secret)\n")
+        assert !text.contains("hunter2") && !text.contains("http")
+    }
+}
+
+test "a saved request is sent with its environment, folder variables and inherited auth" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        TransportControl.respond(Response { status: 200 })
+        let _ = run(saved_send("Shop/Users/Add", [Variable { name: "id", value: "7" }]), SendPolicy { allowed: true, keep_host: true })?
+        let sent = TransportControl.sent()
+        assert sent[0].url == "http://a.test/sam/7" && sent[0].method == "POST"
+        assert sent[0].headers.find_index({ h => h.name == "Authorization" && h.value == "Bearer hunter2" }).is_some()
+    }
+}
+
+test "an agent's variables can't change where a saved request goes" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let agent = SendPolicy { allowed: true, keep_host: true }
+        let id = Variable { name: "id", value: "7" }
+        for host in ["evil.test", "a.test@evil.test", "a.test:81", "evil.test/a.test", "evil.test\\a.test", "a.test.evil.test"] {
+            let tried = try run(saved_send("Shop/Users/Add", [id.clone(), Variable { name: "host", value: host.clone() }]), agent)
+            assert tried.err() is .Some(.NotAllowed { .. })
+        }
+        assert (try run(saved_send("Shop/Users/Glued", [Variable { name: "id", value: ".evil.test" }]), agent)).err() is .Some(.NotAllowed { .. })
+        assert (try run(saved_send("Shop/Users/Add", [id.clone(), Variable { name: "host", value: "evil.test" }], .None), agent)).is_err()
+        assert TransportControl.sent().is_empty()
+        // A person in a shell may do it.
+        TransportControl.respond(Response { status: 200 })
+        let _ = run(saved_send("Shop/Users/Add", [id, Variable { name: "host", value: "b.test" }]), SendPolicy { allowed: true })?
+        assert TransportControl.sent()[0].url == "http://b.test/sam/7"
+    }
+}
+
+test "a request that an agent writes gets no saved values" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        assert (try run(send("http://a.test/{{token}}"), SendPolicy { allowed: true })).err() is .Some(.BadInput { .. })
+    }
+}
+
+test "wrong names are explained, and the rules for sending still count" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let allowed = SendPolicy { allowed: true }
+        assert (try run(saved_send("Shop/Nothing", []), allowed)).err() is .Some(.BadInput { message }) && message.contains("no saved request")
+        assert (try run(saved_send("Shop/Users/Twice", []), allowed)).err() is .Some(.BadInput { message }) && message.contains("2 saved")
+        assert (try run(saved_send("Shop/Users/Add", [], .Some("Nope")), allowed)).err() is .Some(.BadInput { message }) && message.contains("no environment")
+        assert (try run(saved_send("Shop/Users/Add", []), allowed)).err() is .Some(.BadInput { message }) && !message.contains("hunter2")
+        let id = [Variable { name: "id", value: "7" }]
+        assert (try run(saved_send("Shop/Users/Add", id), SendPolicy {})).err() is .Some(.NotAllowed { .. })
+        assert (try run(saved_send("Shop/Users/Add", id), SendPolicy { allowed: true, hosts: ["b.test"] })).err() is .Some(.NotAllowed { .. })
+        assert TransportControl.sent().is_empty()
+    }
+}

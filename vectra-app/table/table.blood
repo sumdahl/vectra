@@ -11,6 +11,8 @@ pub struct TableRow {
     pub key: ui.TextField = ui.TextField {},
     pub value: ui.TextField = ui.TextField {},
     pub note: ui.TextField = ui.TextField {},
+    /// What the row was filled with. A field shows only one line of it.
+    priv from: vectra.Row = vectra.Row {},
 }
 
 @derive(Copy, Eq, Show)
@@ -46,9 +48,18 @@ pub fn Table.mark_secret(mut t: Table) { if t.rows.len() > 1 { t.rows[t.rows.len
 /// The rows the user filled in, without the empty one at the end.
 pub fn Table.filled(t: Table) -> [TableRow] { t.rows[0..t.rows.len() - 1] }
 
+/// The row as it is saved and sent. A text that wasn't edited is exactly as it was added, with its line breaks.
+pub fn TableRow.saved(row: TableRow) -> vectra.Row {
+    vectra.Row {
+        name: kept_text(row.key, row.from.name), value: kept_text(row.value, row.from.value)
+        description: kept_text(row.note, row.from.description), enabled: row.enabled
+    }
+}
+
 /// Adds a filled row at the end.
 pub fn Table.add(mut t: Table, key: str, value: str, note: str = "", enabled: bool = true) {
-    let row = TableRow { id: t.next, enabled }
+    let from = vectra.Row { name: key.clone(), value: value.clone(), description: note.clone(), enabled }
+    let row = TableRow { id: t.next, enabled, from }
     row.key.set(key)
     row.value.set(value)
     row.note.set(note)
@@ -105,6 +116,12 @@ priv fn edit_cell(mut row: TableRow, column: TableColumn, change: ui.FieldChange
         .Value => edit_field(mut row.value, change)
         .Note => edit_field(mut row.note, change)
     }
+}
+
+/// The text of `field`, which was filled with `from`. A field turns line breaks and tabs into spaces, so while it still shows
+/// the same, the text is `from`.
+fn kept_text(field: ui.TextField, from: str) -> str {
+    if field.value == ui.field_single_line(from) { from.clone() } else { field.value.clone() }
 }
 
 /// Applies `change` and returns whether the text is different.

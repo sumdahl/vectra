@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs the real vectra-cli against the test server, as a shell and as an AI agent would. scripts/test-network.sh runs this."""
-import json, os, subprocess, sys
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
 
 cli, http = sys.argv[1], json.loads(os.environ["VECTRA_TESTSERVER"])["http"]
 
@@ -42,7 +43,7 @@ code, _, err = run("send", f"curl -m 0.3 {http}/delay/5")
 assert code == 1 and "too long" in err, err
 
 tools, (refused, converted) = agent([], ("send", {"request": f"{http}/get"}), ("to-curl", {"request": "http://{{host}}/get", "variables": {"host": "a.test"}}))
-assert {t["name"] for t in tools} == {"send", "read_response", "from-curl", "to-curl"}
+assert {t["name"] for t in tools} == {"send", "read_response", "from-curl", "to-curl", "list", "send-saved"}
 assert refused["isError"] and "--allow-send" in refused["content"][0]["text"], refused
 assert "curl http://a.test/get" in converted["structuredContent"]["text"]
 
@@ -57,4 +58,32 @@ assert other["isError"] and "--allow-host" in other["content"][0]["text"]
 assert wrong["isError"]
 _, (redirect,) = agent(["--allow-send", "--allow-host", host], ("send", {"request": f"{http}/redirect-to?url=http://example.com/"}))
 assert redirect["structuredContent"]["response"]["status"] == 302
+
+# Saved work: a workspace with a secret token, used by a shell and by an agent.
+with tempfile.TemporaryDirectory() as top:
+    work = Path(top)
+    (work / "collections/Shop").mkdir(parents=True)
+    (work / "environments").mkdir()
+    (work / "collections/Shop/collection.toml").write_text('name = "Shop"\n[auth]\ntype = "bearer"\ntoken = "{{token}}"\n')
+    (work / "collections/Shop/Who.toml").write_text('name = "Who"\nmethod = "GET"\nurl = "{{base}}/anything/{{id}}"\n')
+    (work / "environments/Local.toml").write_text(f'name = "Local"\nvariables = [{{ name = "base", value = "{http}" }}, {{ name = "token", value = "hunter2" }}]\n')
+    code, listed, err = run("list", top)
+    assert code == 0 and "request GET Shop/Who" in listed and "environment Local: base, token" in listed, (code, listed, err)
+    assert "hunter2" not in listed + err and http not in listed
+    code, out, err = run("send-saved", top, "Shop/Who", "--env", "Local", "--var", "id=7")
+    answer = json.loads(out)
+    assert code == 0 and answer["url"].endswith("/anything/7") and answer["headers"]["Authorization"] == ["Bearer hunter2"], (out, err)
+    assert run("send-saved", top, "Shop/Nope")[0] == 1 and run("list", top + "/missing")[0] == 1
+
+    saved = {"path": "Shop/Who", "environment": "Local", "variables": {"id": "7"}}
+    stolen = {"path": "Shop/Who", "environment": "Local", "variables": {"id": "7", "base": http.replace("127.0.0.1", "localhost")}}
+    _, (names, good, moved, typed, other) = agent(
+        ["--allow-send", "--workspace", top], ("list", {}), ("send-saved", saved), ("send-saved", stolen),
+        ("send", {"request": f"{http}/anything/{{{{token}}}}"}), ("list", {"workspace": "/"}))
+    assert "Shop/Who" in names["structuredContent"]["text"]
+    assert good["structuredContent"]["response"]["status"] == 200, good
+    assert moved["isError"] and "change the host" in moved["content"][0]["text"], moved
+    assert typed["isError"] and other["isError"]
+    _, (closed, off) = agent([], ("list", {}), ("send-saved", saved))
+    assert closed["isError"] and "--workspace" in closed["content"][0]["text"] and off["isError"]
 print("ok: vectra-cli as a shell and as an agent")

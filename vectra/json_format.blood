@@ -24,8 +24,22 @@ priv enum Expect { Value, FirstItem, FirstKey, Key, Colon, Separator, End }
 /// `text` with a line for each member and item, indented by two spaces. Numbers, strings, the order of keys and repeated keys
 /// stay exactly as they are. `limit` is the longest result to accept.
 pub fn format_json(text: str, cancel: std.tasks.CancelSource, limit: u64 = MAX_FORMATTED) -> str fails { FormatError } {
-    let bytes: [u8] = text
     let out = std.bytes.Bytes.with_capacity(std.num.min(text.len() + text.len() / 2, limit))
+    walk(text, cancel, limit, true, mut out)?
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Finds the first mistake in `text`, if it isn't JSON.
+pub fn check_json(text: str) fails { FormatError } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    let nothing = std.bytes.Bytes.new()
+    walk(text, never, 0, false, mut nothing)?
+}
+
+/// Goes through `text` token by token, and writes the formatted text to `out` when `write` is set.
+priv fn walk(text: str, cancel: std.tasks.CancelSource, limit: u64, write: bool, mut out: std.bytes.Bytes) fails { FormatError } {
+    let bytes: [u8] = text
     // Whether each open bracket is a `{`.
     let open: Vec<bool> = []
     let expect: Expect = .Value
@@ -38,7 +52,7 @@ pub fn format_json(text: str, cancel: std.tasks.CancelSource, limit: u64 = MAX_F
         at = from
         let token = std.json.lex(bytes, mut at)
         if expect is .End {
-            if from == text.len() { return std.bytes.Bytes.into_str_lossy(move out) }
+            if from == text.len() { return }
             fail invalid(text, from, "the end of the text")
         }
         let is_close = token is .Close | .CloseList
@@ -66,16 +80,20 @@ pub fn format_json(text: str, cancel: std.tasks.CancelSource, limit: u64 = MAX_F
         let own_line = if is_close { expect is .Separator } else { expect is .FirstItem | .FirstKey }
         let indent = if own_line { open.len() * 2 + 1 } else { 0 }
         let space: u64 = if token is .Colon { 1 } else { 0 }
-        if out.len() + indent + (at - from) + space > limit { fail .TooLarge }
-        if own_line { new_line(mut out, open.len()) }
-        out.push_bytes(bytes[from..at])
+        if write {
+            if out.len() + indent + (at - from) + space > limit { fail .TooLarge }
+            if own_line { new_line(mut out, open.len()) }
+            out.push_bytes(bytes[from..at])
+        }
         expect = match token {
             .Open => { open.push(true); .FirstKey }
             .OpenList => { open.push(false); .FirstItem }
-            .Colon => { out.push_byte(' '); .Value }
+            .Colon => { if write { out.push_byte(' ') }; .Value }
             .Comma => {
-                if out.len() + open.len() * 2 + 1 > limit { fail .TooLarge }
-                new_line(mut out, open.len())
+                if write {
+                    if out.len() + open.len() * 2 + 1 > limit { fail .TooLarge }
+                    new_line(mut out, open.len())
+                }
                 if open[open.len() - 1] { .Key } else { .Value }
             }
             _ => if expect is .Key || (expect is .FirstKey && !is_close) { .Colon } else if open.is_empty() { .End } else { .Separator }

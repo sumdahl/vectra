@@ -11,6 +11,9 @@ pub enum LibraryMsg {
     Confirm,
     Dismiss,
     AddRequest { parent: NodeId },
+    Duplicate { id: NodeId },
+    Search(ui.FieldChange),
+    ClearSearch,
     ToggleEnvironments,
     /// 0 is no environment.
     PickEnvironment { index: u64 },
@@ -22,11 +25,15 @@ pub enum LibraryMsg {
 }
 
 fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
+    if s.library.loading && !(msg is .Confirm || msg is .Dismiss || msg is .DialogText(_) || msg is .PickParent { .. } || msg is .HideTrouble) {
+        s.library.busy()
+        return
+    }
     if !(msg is .ToggleMenu { .. }) { s.library.menu = .None }
     match move msg {
         .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else if leave_settings(mut s) { show_request(mut s, id) }
         .ToggleMenu { id } => s.library.menu = if s.library.menu == .Some(id) { .None } else { .Some(id) }
-        .Ask(kind) => if !(kind is .Workspace) || leave_settings(mut s) { ask(mut s, kind) }
+        .Ask(kind) => if kind is .Workspace { ask_workspace(mut s) } else { ask(mut s, kind) }
         .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
         .PickParent { id } => pick_parent(mut s.library.dialog, id)
         .Confirm => confirm(mut s)
@@ -35,6 +42,9 @@ fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
             let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: "New request" } })
             show_request(mut s, id)
         }
+        .Duplicate { id } => { let _ = s.library.duplicate(id) }
+        .Search(change) => { let _ = edit_field(mut s.library.search, change) }
+        .ClearSearch => s.library.search.set("")
         .ToggleEnvironments => s.library.environments_open = !s.library.environments_open
         .PickEnvironment { index } => {
             s.library.environments_open = false
@@ -75,11 +85,28 @@ priv fn pick_parent(mut dialog: Option<Dialog>, id: NodeId) {
     }
 }
 
+/// Asks for a workspace, once nothing of the open one can get lost.
+priv fn ask_workspace(mut s: State) {
+    if s.library.is_waiting() {
+        s.library.busy()
+    } else if leave_settings(mut s) {
+        ask(mut s, if s.library.failed_count() > 0 { .AbandonFailed } else { .Workspace })
+    }
+}
+
+/// The whole path that the user typed, with `~` for the home folder. A relative one would depend on where Vectra was started.
+fn full_path(typed: str, home: str) -> Option<str> {
+    if typed == "~" { return .Some(home.clone()) }
+    if typed.starts_with("~/") || typed.starts_with("~\\") { return .Some("${home}${typed[1..typed.len()]}") }
+    let drive = typed.len() > 2 && typed.byte(1) == ':' && (typed.byte(2) == '/' || typed.byte(2) == '\\')
+    if typed.starts_with("/") || typed.starts_with("\\\\") || drive { .Some(typed.clone()) } else { .None }
+}
+
 /// Opens a dialog, with a name to start from.
 fn ask(mut s: State, kind: DialogKind) {
     let d = Dialog { kind: kind.clone() }
     match kind {
-        .Workspace => d.text.set(if s.library.is_open() { s.library.path } else { s.home })
+        .Workspace => d.text.set(if s.library.is_open() { s.library.path } else { "${s.home}/vectra" })
         .Rename { id } => {
             let (name, _) = s.library.about(id)
             d.text.set(name)
@@ -96,7 +123,8 @@ fn ask(mut s: State, kind: DialogKind) {
 /// Whether the dialog has what it needs.
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .Quit { .. } | .LeftOut { .. } => true
+        .Move { .. } => d.parent.is_some()
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -109,8 +137,19 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
     }
     let text = std.text.trim(d.text.value)
     match d.kind {
-        .Workspace => s.library.give(.Load { path: text })
-        .Import => s.library.give(.Import { path: text })
+        .Workspace | .Import => {
+            let .Some(path) = full_path(text, s.home) else {
+                s.library.trouble = .Some(Trouble { title: "Type the whole path", reason: "It starts with / or ~, or with a drive such as C:\\" })
+                s.library.dialog = .Some(move d)
+                return
+            }
+            if s.library.is_waiting() {
+                s.library.busy()
+                s.library.dialog = .Some(move d)
+                return
+            }
+            s.library.give(if d.kind is .Import { .Import { path } } else { .Load { path } })
+        }
         .NewCollection => { let _ = s.library.add_collection(vectra.Folder { name: text }) }
         .NewFolder { parent } => { let _ = s.library.add_item(parent, .Folder { folder: vectra.Folder { name: text } }) }
         .Rename { id } => {
@@ -122,10 +161,20 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
             // Their tabs stay open as unsaved requests, so that a wrong click loses nothing.
             detach_tabs(mut s, true)
         }
+        .Move { id } => if d.parent is .Some(to) { s.library.move_node(id, to) }
         .SaveAs { tab } => save_as(mut s, tab, text, d.parent)
-        .CloseTab { tab } => s.tabs.close(tab)
+        .CloseTab { tab } => {
+            if s.tabs.all().find_index({ t => t.id == tab }) is .Some(i) {
+                // A save that failed left the change in the tree. The next save would write it.
+                if s.tabs.list[i].before is .Some(request) && s.tabs.list[i].node is .Some(id) && !s.library.is_written(id) {
+                    s.library.revert(id, .Replace { request: request.clone() })
+                }
+            }
+            s.tabs.close(tab)
+        }
         .DeleteEnvironment { index } => s.library.delete_environment(index)
-        .LeaveSettings => s.library.settings = .None
+        .LeaveSettings => discard_settings(mut s)
+        .AbandonFailed => ask(mut s, .Workspace)
         .Quit { .. } => s.quitting = true
         .LeftOut { .. } => ()
     }
@@ -146,6 +195,10 @@ priv fn save_as(mut s: State, tab: TabId, name: str, parent: Option<NodeId>) nee
 
 /// Saves the active tab where it belongs, or asks where that is.
 fn save_tab(mut s: State) needs { Keeper } {
+    if s.library.loading {
+        s.library.busy()
+        return
+    }
     if s.library.settings.is_some() {
         save_settings(mut s)
         return
@@ -157,6 +210,7 @@ fn save_tab(mut s: State) needs { Keeper } {
     let tab = s.tabs.active_index()
     if s.tabs.list[tab].node is .Some(id) {
         let request = s.tabs.list[tab].request.saved()
+        if s.tabs.list[tab].before.is_none() { s.tabs.list[tab].before = s.library.request(id) }
         s.library.change(id, .Replace { request })
     } else {
         ask(mut s, .SaveAs { tab: s.tabs.list[tab].id })
@@ -166,7 +220,7 @@ fn save_tab(mut s: State) needs { Keeper } {
 /// Closes a tab, after asking when that would lose something.
 fn close_tab(mut s: State, id: TabId) needs { Sender } {
     let .Some(i) = s.tabs.all().find_index({ t => t.id == id }) else { return }
-    if s.tabs.list[i].edited && !std.text.trim(s.tabs.list[i].request.url.value).is_empty() {
+    if s.tabs.list[i].would_lose() {
         s.tabs.show(i)
         ask(mut s, .CloseTab { tab: id })
     } else {
@@ -194,6 +248,7 @@ fn collect_library(mut s: State) needs { Keeper } {
         if !s.tabs.list[i].edited { continue }
         if s.tabs.list[i].node is .Some(id) && s.library.is_written(id) && s.library.request(id) == .Some(s.tabs.list[i].request.saved()) {
             s.tabs.list[i].edited = false
+            s.tabs.list[i].before = .None
         }
     }
 }

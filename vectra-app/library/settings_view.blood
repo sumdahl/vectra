@@ -3,7 +3,7 @@ namespace vectra_app
 /// The list of environments in the sidebar.
 fn draw_environments(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     if !l.is_open() {
-        draw_collections(l, look, mut v)
+        draw_collections(l, .None, look, mut v)
         return
     }
     let quiet = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
@@ -44,6 +44,7 @@ fn draw_variables(l: Library, s: Settings, look: Look, mut v: ui.View<LibraryMsg
             v.col("all", ui.Box { gap: SPACING_3 }) { mut v =>
                 if s.target is .Folder { .. } {
                     ui.kit.section_heading(mut v, "auth_heading", "Authorization, for requests that inherit it", look.theme)
+                    v.text_box("auth_help", "What you type here goes into a file that Git sees. For a password or token, add a secret variable below and write {{its name}} here.", .Fill, .Hug, words)
                     v.scope("auth", |move m| .Settings(.Auth(move m))) { mut v => draw_auth(s.auth.auth, look, mut v) }
                 }
                 ui.kit.section_heading(mut v, "variables_heading", "Variables", look.theme)

@@ -1,0 +1,91 @@
+/// Commands for the saved work in a workspace. The caller loads the workspace, because this package can't read the disk.
+namespace vectra
+
+/// What is in a workspace, one line each. It has names and methods, but no URL, header or value, because those can hold secrets.
+priv fn list_workspace(w: Workspace) -> (str, Vec<str>) {
+    let out = ""
+    for c in w.collections { for (path, r) in saved_requests(c.collection) { out.push("request ${r.method} ${path}\n") } }
+    for e in w.environments {
+        let names = [if v.secret { "${v.name} (secret)" } else { v.name.clone() } for v in e.environment.variables if v.enabled]
+        out.push("environment ${e.environment.name}: ${std.text.join(names, ", ")}\n")
+    }
+    (out, ["${p.path} couldn't be loaded" for p in w.problems])
+}
+
+/// Every request in `collection` with its path: the names of the collection, the folders and the request, with `/` between them.
+priv fn saved_requests(collection: Folder) -> Vec<(str, SavedRequest)> {
+    let found: Vec<(str, SavedRequest)> = []
+    for (path, at) in saved_places(collection) { if request_at(collection, at) is .Some(r) { found.push((path.clone(), r)) } }
+    found
+}
+
+priv fn saved_places(collection: Folder) -> Vec<(str, Vec<u64>)> {
+    let found: Vec<(str, Vec<u64>)> = []
+    add_places(collection, collection.name, [], mut found)
+    found
+}
+
+priv fn add_places(folder: Folder, path: str, at: [u64], mut found: Vec<(str, Vec<u64>)>) {
+    for i in 0..folder.items.len() {
+        let here: Vec<u64> = [n for n in at]
+        here.push(i)
+        match folder.items[i] {
+            .Folder { folder: inner } => add_places(inner, "${path}/${inner.name}", here, mut found)
+            .Request { request } => found.push(("${path}/${request.name}", here))
+        }
+    }
+}
+
+priv fn request_at(folder: Folder, at: [u64]) -> Option<SavedRequest> {
+    if at.len() == 0 || at[0] >= folder.items.len() { return .None }
+    match folder.items[at[0]] {
+        .Folder { folder: inner } => request_at(inner, at[1..at.len()])
+        .Request { request } => if at.len() == 1 { .Some(request.clone()) } else { .None }
+    }
+}
+
+/// The saved request at `path`, ready to send. `given` wins over every saved variable. With `keep_host`, it can't change where the
+/// request goes: a request can carry a saved token, and an agent that chose the host could collect it.
+priv fn prepare_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], keep_host: bool) -> (Request, Vec<str>) fails { CommandError } {
+    let (request, variables, auth) = find_saved(w, path)?
+    if environment is .Some(name) { variables.environment = find_environment(w, name)? }
+    let plain = request.prepare(variables, auth)
+    variables.local = [v.clone() for v in given]
+    let prepared = request.prepare(variables, auth)
+    let notes = problem_notes(prepared.problems)?
+    if keep_host {
+        let target = url_target(plain.request.url)
+        if target.contains("{{") { fail .NotAllowed { message: "the host of this request needs a variable from an environment" } }
+        if target != url_target(prepared.request.url) { fail .NotAllowed { message: "these variables would change the host that this request goes to" } }
+    }
+    (prepared.request, notes)
+}
+
+priv fn find_saved(w: Workspace, path: str) -> (SavedRequest, Variables, Auth) fails { CommandError } {
+    let wanted = std.text.trim(path)
+    let found: Vec<(SavedRequest, Variables, Auth)> = []
+    for c in w.collections {
+        for (name, at) in saved_places(c.collection) {
+            if name != wanted { continue }
+            let around = c.collection.context_at(at)
+            if request_at(c.collection, at) is .Some(r) { found.push((r, Variables { collection: around.variables.clone() }, around.auth.clone())) }
+        }
+    }
+    if found.len() > 1 { fail .BadInput { message: "${found.len()} saved requests have the path ${wanted}. Rename one" } }
+    if found.is_empty() { fail .BadInput { message: "there is no saved request ${wanted}. Use list to see them" } }
+    found[0].clone()
+}
+
+priv fn find_environment(w: Workspace, name: str) -> Vec<Variable> fails { CommandError } {
+    let found = [e.environment.variables.clone() for e in w.environments if e.environment.name == name]
+    if found.len() > 1 { fail .BadInput { message: "${found.len()} environments are called ${name}. Rename one" } }
+    if found.is_empty() { fail .BadInput { message: "there is no environment ${name}. Use list to see them" } }
+    found[0].clone()
+}
+
+/// The scheme, user, host and port of `url`, as they are written.
+priv fn url_target(url: str) -> str {
+    let head = std.text.skip_bytes(url, 0, { b => b != '/' && b != '?' && b != '#' && b != '\\' })
+    if !(url[0..head].ends_with(":") && url[head..url.len()].starts_with("//")) { return url[0..head].lower() }
+    url[0..std.text.skip_bytes(url, head + 2, { b => b != '/' && b != '?' && b != '#' && b != '\\' })].lower()
+}

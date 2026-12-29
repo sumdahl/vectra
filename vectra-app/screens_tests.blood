@@ -110,6 +110,28 @@ test "every state of the viewer is drawn in both themes" {
 }
 
 @tag("screens")
+test "the code editor is drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for name in ["editor-valid-dark", "editor-valid-light", "editor-mistake-dark", "editor-mistake-light"] {
+            let text = if name.contains("valid") {
+                "{\n  \"name\": \"item\",\n  \"price\": 12.50,\n  \"live\": true,\n  \"tags\": [\"a\", null]\n}"
+            } else { "{\"name\" : \"item\", \"price\": 12.50,\n\t\"live\": yes,\n  \"open" }
+            let state = vectra_app.code_editor.program.State { editor: vectra_app.code_editor.CodeEditor.new(text, true) }
+            if name.ends_with("light") { state.look.theme = .Light }
+            state.editor.pane.focused = true
+            state.editor.pane.anchor = 4
+            state.editor.pane.cursor = 22
+            let shell = open_screen(760.0, 240.0, mut state.look)
+            defer shell.close()
+            let scene = ui.Scene.open<vectra_app.code_editor.program.Msg>(256, 760.0, 240.0)
+            scene.prefer(.Instant)
+            let kind = scene.step_host_with(state, mut shell, vectra_app.code_editor.program.draw)
+            save_picture(mut shell, mut scene, kind, name)?
+        }
+    }
+}
+
+@tag("screens")
 test "every control is drawn in both themes" {
     provide { std.sys.Host, ui.WindowHost } {
         for name in ["controls-dark", "controls-light"] {
@@ -139,6 +161,15 @@ test "every section of the request editor is drawn" {
             e.section = section
             state.tabs.list[state.tabs.active].request = move e
             save_screen(move state, "editor-${name}", 1280.0, 800.0)?
+        }
+        for (theme, w) in [(ui.tokens.Theme.Dark, 1280.0f32), (ui.tokens.Theme.Light, 700.0f32)] {
+            let raw = with_url(url, .Idle)
+            raw.tabs.list[raw.tabs.active].request = RequestEditor.open(vectra.SavedRequest {
+                method: "POST", url: url.clone(), body: .Raw { format: .Json, text: "{\n  \"title\": \"Notes\",\n  \"price\": 1.50,\n  \"tags\": [\"a\", null, true]\n}" }
+            })
+            raw.look.theme = theme
+            raw.tabs.list[raw.tabs.active].request.section = .Body
+            save_screen(move raw, if w > 1000.0 { "editor-raw" } else { "editor-raw-narrow" }, w, 800.0)?
         }
         let picking = with_url(url, .Idle)
         picking.tabs.list[picking.tabs.active].request.methods_open = true
@@ -179,6 +210,12 @@ test "the sidebar, its dialogs and its problems are drawn" {
         trouble.library.environments_open = true
         trouble.library.trouble = .Some(Trouble { title: "Couldn't save Shop API", reason: "shop-api/health.toml: another program changed it. Open the workspace again to see its version" })
         save_screen(move trouble, "library-trouble", 1280.0, 800.0)?
+        let found = with_library()
+        found.library.menu = .None
+        found.library.search.set("item")
+        found.tabs.list[found.tabs.active].node = .Some(found.library.collections[0].root.children[0].children[1].id)
+        ask(mut found, .Move { id: found.library.collections[0].root.children[0].id })
+        save_screen(move found, "library-move", 1280.0, 800.0)?
         save_screen(with_library(), "library-narrow", 640.0, 480.0)?
     }
 }

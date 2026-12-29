@@ -63,6 +63,7 @@ Not checked: the steps above by hand, the system's clipboard, a screen reader, m
 ## Where it lives
 
 - `vectra/json_format.blood`: the formatter.
-- `vectra-app/viewer/document.blood`: lines, rows and wrapping. `viewer.blood`: state and input. `draw.blood`: painting.
+- `vectra-app/viewer/document.blood`: lines, rows and wrapping. `pane.blood`: caret, selection and scrolling.
+  `viewer.blood`: the state. `draw.blood`: painting.
 - `vectra-app/viewer/preparer.blood`: the worker threads. `program.blood`: the program that shows a file.
 - `scripts/budgets/viewer.py` and `vectra-app/viewer/budget_tests.blood`: the measurements.

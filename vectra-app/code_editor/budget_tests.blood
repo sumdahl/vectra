@@ -1,0 +1,56 @@
+/// Times typing in 1 MB bodies. `scripts/budgets/editor.py` runs this and judges the times.
+namespace vectra_app.code_editor
+
+priv const SIZE: u64 = 1_048_576
+
+/// About `SIZE` bytes of JSON records, each on its own line or all on one.
+priv fn records(lines: bool) -> str {
+    let out = "["
+    let i: u64 = 0
+    while out.len() < SIZE {
+        if i > 0 { out.push(if lines { ",\n " } else { "," }) }
+        out.push("{\"id\":${i},\"name\":\"item ${i}\",\"price\":12.50,\"live\":true,\"tags\":[\"a\",\"b\"]}")
+        i += 1
+    }
+    out.push("]")
+    out
+}
+
+/// Prints how long `input` takes until its frame is drawn by the real renderer.
+priv fn timed(name: str, mut b: Bench, input: ui.Input) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    let started = std.sys.Clock.now()
+    b.scene.input_with(mut b.state, input, show, hear)
+    let kind = b.scene.step_host_with(b.state, mut b.shell, show)
+    let _ = b.shell.present_offscreen(mut b.scene, kind, false)
+    std.sys.Stdio.eprintln("${name}-ns ${std.sys.Clock.now() - started}")
+}
+
+@tag("budget")
+test "time to type in 1 MB" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for name in ["lines", "line"] {
+            let shell = ui.Window.open(1280.0, 800.0, "Vectra", .Dark, .Headless {})
+            assert shell.is_open()
+            let b = Bench {
+                state: Edited { editor: CodeEditor.new(records(name == "lines"), true) }
+                scene: ui.Scene.open<Heard>(256, 1280.0, 800.0)
+                shell: move shell
+            }
+            b.scene.prefer(.Instant)
+            timed("warm", mut b, .Tick { now_ns: 0 })
+            timed("warm", mut b, .Focus { id: area() })
+            // At the start, in the middle and at the end. In a string the text stays valid, so all of it is checked each time.
+            let middle = b.state.editor.doc.text.len() / 2
+            let string = middle + (b.state.editor.doc.text[middle..].find("item") ?? 0)
+            for at in [0u64, string, b.state.editor.doc.text.len()] {
+                b.state.editor.pane.cursor = at
+                b.state.editor.pane.anchor = at
+                for _ in 0..60 { timed("${name}-type", mut b, .Commit { text: "x" }) }
+                for _ in 0..10 { timed("${name}-type", mut b, .Key { key: .Backspace }) }
+                for _ in 0..10 { timed("${name}-type", mut b, .Key { key: .Enter }) }
+                timed("${name}-undo", mut b, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            }
+            b.shell.close()
+        }
+    }
+}
