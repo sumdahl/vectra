@@ -165,8 +165,9 @@ test "two sends at the same time don't affect each other" {
 
 test "only the last response's headers are kept" {
     let head = "HTTP/1.1 100 Continue\r\nX-Interim: 1\r\n\r\nHTTP/1.1 200 OK\r\nA: b:c\r\nEmpty:\r\n\r\nTrailer: 1\r\n\r\n"
-    let headers = parse_headers(head)
-    assert headers == [vectra.Header { name: "A", value: "b:c" }, vectra.Header { name: "Empty", value: "" }]
+    let fields = parse_headers(head)
+    assert fields.trailers == [vectra.Header { name: "Trailer", value: "1" }]
+    assert fields.headers == [vectra.Header { name: "A", value: "b:c" }, vectra.Header { name: "Empty", value: "" }]
     assert last_head_size(head) == "HTTP/1.1 200 OK\r\nA: b:c\r\nEmpty:\r\n\r\n".len()
     assert last_head_size("HTTP/1.1 200 OK\r\n") == 17 && last_head_size("") == 0
 }

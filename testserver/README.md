@@ -17,6 +17,7 @@ only on this computer, on free ports.
 | `https` | TLS 1.2 or 1.3, HTTP/2 or HTTP/1.1 |
 | `tls12`, `tls13` | Only that TLS version |
 | `expired`, `untrusted`, `wrong_host` | A bad certificate, for the reason in its name |
+| `grpc`, `grpcs` | gRPC's own `grpc.testing.TestService`, without and with TLS. It answers reflection. The paths below aren't there |
 
 Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) endpoints, and these:
 

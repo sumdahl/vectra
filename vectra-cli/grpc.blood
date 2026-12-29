@@ -1,0 +1,164 @@
+/// Calls gRPC methods from the command line.
+namespace vectra_cli
+
+/// The largest schema file to read.
+priv const MAX_SCHEMA_FILE: u64 = 67_108_864
+
+priv enum SchemaSource { Server, Proto { file: str, root: Option<str> }, Descriptors { file: str } }
+
+@derive(std.Json)
+priv struct MethodJson { method: str, input: str, output: str, sends_stream: bool, gets_stream: bool }
+
+@derive(std.Json)
+priv struct MethodsJson { methods: Vec<MethodJson> }
+
+/// `messages` are JSON as text, because a schema can make numbers that not every JSON reader keeps.
+@derive(std.Json)
+priv struct GrpcJson { status: u64, status_name: str, message: str, time_ms: i64, headers: Vec<HeaderJson>, trailers: Vec<HeaderJson>, messages: Vec<str> }
+
+priv fn grpc_server(url: str, metadata: [str], timeout_ms: u32, insecure: bool) -> vectra.grpc.Server fails { Refused } {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        fail Refused { message: "write the server with http:// or https://, such as https://${one_line(url)}. http has no TLS" }
+    }
+    let headers: Vec<vectra.Header> = []
+    for text in metadata {
+        let at = text.find("=") ?? 0
+        if at == 0 { fail Refused { message: "write metadata as NAME=VALUE" } }
+        headers.push(vectra.Header { name: text[0..at].clone(), value: text[at + 1..text.len()].clone() })
+    }
+    vectra.grpc.Server { url: url.clone(), metadata: headers, timeout: std.time.millis(timeout_ms.to_i64()), verify_tls: !insecure }
+}
+
+/// Lists the methods, prints an example, or calls `method`. The exit code tells whether the server's status was OK.
+priv fn grpc(server: vectra.grpc.Server, from: SchemaSource, method: str, data: Option<str>, example: bool, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport } fails { Refused } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let schema = match from {
+        .Server => server.schema(service_in(method), cancel) catch { e => fail Refused { message: reflection_problem(e) } }
+        .Proto { file, root } => proto_schema(file, root)?
+        .Descriptors { file } => {
+            let found = vectra.grpc.Schema.new()
+            let bytes = std.sys.Fs.read_regular_bounded(file, MAX_SCHEMA_FILE) catch { _ => fail Refused { message: "the file ${file} can't be read" } }
+            found.add_set(bytes.view_of()) catch { _ => fail Refused { message: "${file} isn't a descriptor set" } }
+            found
+        }
+    }
+    if method.is_empty() {
+        list_methods(schema, json)
+        return SENT
+    }
+    let .Some(m) = schema.method(method) else { fail Refused { message: "there is no method ${one_line(method)}. Run this without a method to list them all" } }
+    if example {
+        let text = schema.example(m.input)
+        print("${pretty(text, cancel)}\n")
+        return SENT
+    }
+    let messages = read_messages(schema, m, read_data(data)?)?
+    let answer = vectra.grpc.Call { server: server.clone(), path: "${m.service}/${m.name}", messages }.send(cancel) catch { e => fail Refused { message: call_problem(e) } }
+    let shown: Vec<str> = []
+    for bytes in answer.messages {
+        shown.push(schema.to_json(m.output, bytes) catch { e => fail Refused { message: "the answer doesn't fit ${m.output}: ${e}" } })
+    }
+    let name = vectra.grpc.status_name(answer.status)
+    let t = answer.timings
+    let time_ms = (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+    if json {
+        print("${std.json.encode(GrpcJson { status: answer.status, status_name: name, message: answer.message.clone(), time_ms, headers: headers_json(answer.headers), trailers: headers_json(answer.trailers), messages: shown })}\n")
+    } else {
+        for text in shown { print("${pretty(text, cancel)}\n") }
+        std.sys.Stdio.eprintln("${name}${if answer.message.is_empty() { "" } else { ": ${one_line(answer.message)}" }}, ${time_ms} ms, ${shown.len()} messages")
+    }
+    if answer.status == 0 { SENT } else { BAD_STATUS }
+}
+
+priv fn pretty(text: str, cancel: std.tasks.CancelSource) -> str { vectra.format_json(text, cancel) ?? text }
+
+priv fn headers_json(headers: Vec<vectra.Header>) -> Vec<HeaderJson> { [HeaderJson { name: h.name.clone(), value: h.value.clone() } for h in headers] }
+
+/// `shop.v1.Orders/Get` and `shop.v1.Orders.Get` are both in `shop.v1.Orders`.
+priv fn service_in(method: str) -> str {
+    let plain = method.replace("/", ".")
+    let parts: Vec<str> = [p.clone() for p in plain.split(".") if !p.is_empty()]
+    if parts.is_empty() { "" } else { std.text.join(parts[0..parts.len() - 1].to_vec(), ".") }
+}
+
+priv fn list_methods(schema: vectra.grpc.Schema, json: bool) needs { std.sys.Stdio } {
+    let all = [MethodJson { method: "${m.service}/${m.name}", input: m.input.clone(), output: m.output.clone(), sends_stream: m.sends_stream, gets_stream: m.gets_stream } for m in schema.methods]
+    if json {
+        print("${std.json.encode(MethodsJson { methods: all })}\n")
+        return
+    }
+    for m in all {
+        print("${one_line(m.method)}  ${if m.sends_stream { "stream " } else { "" }}${one_line(m.input)} -> ${if m.gets_stream { "stream " } else { "" }}${one_line(m.output)}\n")
+    }
+}
+
+priv fn read_data(data: Option<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
+    let .Some(text) = data else { return "" }
+    if text == "-" { return read_source("-")? }
+    if text.starts_with("@") {
+        let file = text[1..text.len()].clone()
+        return std.sys.Fs.read_text(file) catch { _ => fail Refused { message: "the file ${file} can't be read" } }
+    }
+    text.clone()
+}
+
+/// The messages to send. Only a method that takes a stream can have more or fewer than one.
+priv fn read_messages(schema: vectra.grpc.Schema, m: vectra.grpc.Method, text: str) -> Vec<Vec<u8>> fails { Refused } {
+    let parts: Vec<str> = [if text.trim().is_empty() { "{}" } else { text.clone() }]
+    if m.sends_stream && text.trim().starts_with("[") {
+        let value = std.json.Value.parse(text) catch { e => fail Refused { message: "the messages aren't JSON: ${e}" } }
+        parts.clear()
+        if value is .List { items } { for i in 0..items.len() { parts.push(std.json.encode(items[i])) } }
+    }
+    let out: Vec<Vec<u8>> = []
+    for part in parts { out.push(schema.from_json(m.input, part) catch { e => fail Refused { message: e.message() } }) }
+    out
+}
+
+/// The path of `file` inside `folder`, as an import writes it. Anything else stays as it is.
+priv fn below(file: str, folder: str) -> str {
+    let start = if folder.ends_with("/") || folder.ends_with("\\") { folder.len() } else { folder.len() + 1 }
+    if start >= file.len() || !file.starts_with(folder) || (file.byte(start - 1) != '/' && file.byte(start - 1) != '\\') { return file.clone() }
+    let rest = file[start..file.len()].clone()
+    rest.replace("\\", "/")
+}
+
+/// The schema in `file` and everything that it imports from `root`.
+priv fn proto_schema(file: str, root: Option<str>) -> vectra.grpc.Schema needs { std.sys.Fs } fails { Refused } {
+    let folder = root ?? std.path.parent(file) ?? "."
+    let first = match root { .Some(r) => below(file, r), .None => std.path.file_name(file) ?? file.clone() }
+    let files: Vec<vectra.grpc.ProtoFile> = []
+    let names: Vec<str> = [first]
+    let next: u64 = 0
+    while next < names.len() {
+        let name = names[next].clone()
+        next += 1
+        // A file from somebody else can't make this read anything outside the folder.
+        if name.starts_with("/") || name.contains("\\") || name.split("/").any({ p => p == ".." }) { fail Refused { message: "the import ${one_line(name)} leaves the folder" } }
+        let text = std.sys.Fs.read_text(std.path.join(folder, name)) catch { _ => fail Refused { message: "${one_line(name)} can't be read in ${folder}. Name the folder where imports start with --proto-root" } }
+        let read = vectra.grpc.ProtoFile { path: name, text }
+        for i in read.imports() { if !names.contains(i) { names.push(i.clone()) } }
+        files.push(read)
+        if files.len() > 2_000 { fail Refused { message: "the file imports more than 2,000 others" } }
+    }
+    vectra.grpc.schema_of(files) catch { e => fail Refused { message: e.message() } }
+}
+
+priv fn call_problem(e: vectra.grpc.CallError) -> str {
+    match e {
+        .Send { error } => vectra.send_error_text(error)
+        .NotGrpc { status } => "the server answered with HTTP status ${status}, and not with gRPC. Check the address"
+        .Broken { reason } => one_line(reason)
+        .Reserved { name } => "gRPC sets ${name} itself"
+    }
+}
+
+priv fn reflection_problem(e: vectra.grpc.ReflectionError) -> str {
+    match e {
+        .Call { error } => call_problem(error)
+        .NotOffered => "the server doesn't tell its schema. Give it with --proto or --descriptors"
+        .Refused { status, message } => "the server didn't give its schema: ${vectra.grpc.status_name(status)}: ${one_line(message)}"
+        .Broken { reason } => one_line(reason)
+    }
+}

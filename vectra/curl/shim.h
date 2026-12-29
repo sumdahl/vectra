@@ -26,6 +26,8 @@ void vectra_curl_close(vectra_curl *x);
 
 /* `line` is a header as libcurl takes it. These return a CURLcode. */
 int32_t vectra_curl_add_header(vectra_curl *x, const uint8_t *line, size_t len);
+/* Speaks HTTP/2 without asking the server first. */
+int32_t vectra_curl_plain_http2(vectra_curl *x);
 int32_t vectra_curl_start(vectra_curl *x);
 
 /* Works for up to `wait_ms`. Returns -1 while it is running, then a CURLcode. */

@@ -1,0 +1,104 @@
+/// Asks a server for its own schema, with gRPC's reflection service.
+namespace vectra.grpc
+
+/// The most files to ask for.
+priv const MAX_FILES: u64 = 2_000
+
+@derive(std.Eq, std.Show)
+pub enum ReflectionError {
+    Call { error: CallError },
+    /// The server doesn't tell its schema.
+    NotOffered,
+    Refused { status: u64, message: str },
+    Broken { reason: str },
+}
+
+/// The schema of the service `only`, or of every service when it is empty.
+pub fn Server.schema(server: Server, only: str, cancel: std.tasks.CancelSource) -> Schema needs { vectra.Transport } fails { ReflectionError } {
+    // Older servers only have the second name.
+    for version in ["v1", "v1alpha"] {
+        return server.schema_with(version, only, cancel) catch {
+            e => {
+                if e is .NotOffered { continue }
+                fail e
+            }
+        }
+    }
+    fail .NotOffered
+}
+
+priv fn Server.schema_with(server: Server, version: str, only: str, cancel: std.tasks.CancelSource) -> Schema needs { vectra.Transport } fails { ReflectionError } {
+    let schema = Schema {}
+    let services: Vec<str> = []
+    if only.is_empty() {
+        for answer in server.ask(version, [question(7, "")], cancel)? { add_services(answer, mut services)? }
+        services.retain({ s => !s.starts_with("grpc.reflection.") })
+    } else { services.push(only.clone()) }
+    if services.is_empty() { return schema }
+    for answer in server.ask(version, [question(4, s) for s in services], cancel)? { schema.add_answer(answer)? }
+    // Most servers send every file that is needed. Some send one, and have to be asked for the others by name.
+    let asked: Vec<str> = []
+    for _ in 0..MAX_FILES {
+        let missing: Vec<str> = []
+        for n in schema.needs { if !schema.files.contains(n) && !asked.contains(n) && !missing.contains(n) { missing.push(n.clone()) } }
+        if missing.is_empty() { break }
+        if schema.files.len() + missing.len() > MAX_FILES { fail .Broken { reason: "The schema has more than ${MAX_FILES} files." } }
+        for answer in server.ask(version, [question(3, n) for n in missing], cancel)? { schema.add_answer(answer)? }
+        for n in missing { asked.push(n.clone()) }
+    }
+    schema
+}
+
+/// A `ServerReflectionRequest` with this one field.
+priv fn question(field: u32, text: str) -> Vec<u8> {
+    let w = proto.Writer.new()
+    put_piece(mut w, field, std.bytes.of_str(text))
+    w.finish()
+}
+
+/// Sends all questions in one call, and returns the answers.
+priv fn Server.ask(server: Server, version: str, move questions: Vec<Vec<u8>>, cancel: std.tasks.CancelSource) -> Vec<Vec<u8>> needs { vectra.Transport } fails { ReflectionError } {
+    let call = Call { server: server.clone(), path: "grpc.reflection.${version}.ServerReflection/ServerReflectionInfo", messages: questions }
+    let answer = call.send(cancel) catch {
+        // A web server answers 404 for an unknown path.
+        error => {
+            if error is .NotGrpc { status } && status == 404 { fail .NotOffered }
+            fail .Call { error }
+        }
+    }
+    if answer.status == 12 { fail .NotOffered }
+    if answer.status != 0 { fail .Refused { status: answer.status, message: answer.message.clone() } }
+    answer.messages.clone()
+}
+
+priv fn broken(error: proto.Error) -> ReflectionError { .Broken { reason: "The server's schema can't be read: ${error}" } }
+
+/// The pieces of field `number` in a message.
+priv fn pieces(bytes: [u8], number: u32) -> Vec<Vec<u8>> fails { proto.Error } {
+    let out: Vec<Vec<u8>> = []
+    let r = proto.Reader.new(bytes, limits())?
+    while r.next(bytes)? is .Some(f) { if f.number() == number { out.push(r.bytes(bytes, f)?) } }
+    out
+}
+
+priv fn refuse_error(answer: [u8]) fails { ReflectionError } {
+    for e in pieces(answer, 7) catch { e => fail broken(e) } {
+        let status = first_number(e, 1) catch { e => fail broken(e) }
+        let message = first_text(e, 2) catch { e => fail broken(e) }
+        fail .Refused { status, message }
+    }
+}
+
+priv fn add_services(answer: [u8], mut out: Vec<str>) fails { ReflectionError } {
+    refuse_error(answer)?
+    for list in pieces(answer, 6) catch { e => fail broken(e) } {
+        for service in pieces(list, 1) catch { e => fail broken(e) } { out.push(first_text(service, 1) catch { e => fail broken(e) }) }
+    }
+}
+
+priv fn Schema.add_answer(mut s: Schema, answer: [u8]) fails { ReflectionError } {
+    refuse_error(answer)?
+    for files in pieces(answer, 4) catch { e => fail broken(e) } {
+        for file in pieces(files, 1) catch { e => fail broken(e) } { s.add_file(file) catch { e => fail broken(e) } }
+    }
+}

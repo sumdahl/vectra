@@ -24,6 +24,9 @@ pub struct Request {
     pub verify_tls: bool = true,
     /// Whether to send and keep cookies, if the program keeps any. A `Cookie` header in `headers` is sent instead of the kept ones.
     pub cookies: bool = true,
+    /// Whether to speak HTTP/2 from the first byte over plain `http`, as gRPC does. A server without HTTP/2 then can't be reached.
+    /// With TLS, both sides always agree on the version.
+    pub plain_http2: bool = false,
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -46,6 +49,8 @@ pub struct Response {
     pub version: HttpVersion = .Http1_1,
     /// In the order received. Repeated names are kept.
     pub headers: Vec<Header> = [],
+    /// Headers that came after the body.
+    pub trailers: Vec<Header> = [],
     pub body: Vec<u8> = [],
     pub timings: Timings = Timings {},
     /// The size of the status line and the headers, in bytes. HTTP/2 and later send them smaller than this.

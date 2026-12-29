@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mccutchen/go-httpbin/v2/httpbin"
+	"google.golang.org/grpc"
 )
 
 // addresses is what the server prints when it is ready.
@@ -20,6 +21,8 @@ type addresses struct {
 	Expired   string `json:"expired"`
 	Untrusted string `json:"untrusted"`
 	WrongHost string `json:"wrong_host"`
+	GRPC      string `json:"grpc"`
+	GRPCS     string `json:"grpcs"`
 	// CA is the PEM certificate to trust. Every address except Untrusted chains to it.
 	CA string `json:"ca"`
 }
@@ -27,6 +30,8 @@ type addresses struct {
 type server struct {
 	addresses addresses
 	running   []*http.Server
+	// These don't use net/http.
+	runningGRPC []*grpc.Server
 }
 
 func start() (*server, error) {
@@ -52,6 +57,13 @@ func start() (*server, error) {
 			s.close()
 			return nil, err
 		}
+	}
+	if s.addresses.GRPC, err = s.listenGRPC(nil); err == nil {
+		s.addresses.GRPCS, err = s.listenGRPC(serverTLS(certs.valid, tls.VersionTLS12, tls.VersionTLS13))
+	}
+	if err != nil {
+		s.close()
+		return nil, err
 	}
 	return s, nil
 }
@@ -81,6 +93,9 @@ func (s *server) listen(handler http.Handler, config *tls.Config) (string, error
 func (s *server) close() {
 	for _, srv := range s.running {
 		srv.Close()
+	}
+	for _, srv := range s.runningGRPC {
+		srv.Stop()
 	}
 }
 

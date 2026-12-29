@@ -192,7 +192,7 @@ priv fn escape_in(request: Request) -> Option<str> {
     .None
 }
 
-fn send_error_text(error: SendError) -> str {
+pub fn send_error_text(error: SendError) -> str {
     match error {
         .InvalidUrl { .. } => "the URL isn't valid"
         .HostNotFound { host } => "the host ${host} wasn't found"

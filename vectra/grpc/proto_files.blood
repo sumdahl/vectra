@@ -1,0 +1,48 @@
+/// Reads a schema from `.proto` files.
+namespace vectra.grpc
+
+pub struct ProtoFile {
+    /// The path that other files import it with, such as `shop/order.proto`.
+    pub path: str,
+    pub text: str,
+}
+
+/// The files that `file` imports. Google's own files, which are built in, aren't listed.
+pub fn ProtoFile.imports(file: ProtoFile) -> Vec<str> {
+    let parsed = proto.gen.parse_proto(file.path, file.text)
+    let .Some(raw) = parsed.raw else { return [] }
+    [i.path.clone() for i in raw.imports if google_file(i.path).is_none()]
+}
+
+/// The schema in `files`, which have to include every file that they import. The failure says what is wrong and where.
+pub fn schema_of(files: [ProtoFile]) -> Schema fails { InputError } {
+    let sources = [proto.gen.SourceFile { path: f.path.clone(), source: f.text.clone() } for f in files]
+    for name in GOOGLE_FILES {
+        if google_file(name) is .Some(text) && !files.any({ f => f.path == name }) { sources.push(proto.gen.SourceFile { path: name.clone(), source: text }) }
+    }
+    let built = proto.gen.build_schema(sources)
+    let .Some(found) = built.schema else { fail InputError { at: "", problem: proto.gen.render_diagnostics(built.diagnostics) } }
+    let schema = Schema {}
+    schema.add_set(proto.gen.encode_descriptor_set(found, proto.gen.EmitProtoOptions {})) catch { e => fail InputError { at: "", problem: "The schema can't be read: ${e}" } }
+    schema
+}
+
+priv const GOOGLE_FILES: [str; 7] = [
+    "google/protobuf/any.proto", "google/protobuf/duration.proto", "google/protobuf/empty.proto", "google/protobuf/field_mask.proto"
+    "google/protobuf/struct.proto", "google/protobuf/timestamp.proto", "google/protobuf/wrappers.proto"
+]
+
+/// What protobuf's own files define, without their comments.
+priv fn google_file(path: str) -> Option<str> {
+    let body = match path {
+        "google/protobuf/any.proto" => "message Any { string type_url = 1; bytes value = 2; }"
+        "google/protobuf/duration.proto" => "message Duration { int64 seconds = 1; int32 nanos = 2; }"
+        "google/protobuf/empty.proto" => "message Empty {}"
+        "google/protobuf/field_mask.proto" => "message FieldMask { repeated string paths = 1; }"
+        "google/protobuf/struct.proto" => "message Struct { map<string, Value> fields = 1; } message Value { oneof kind { NullValue null_value = 1; double number_value = 2; string string_value = 3; bool bool_value = 4; Struct struct_value = 5; ListValue list_value = 6; } } enum NullValue { NULL_VALUE = 0; } message ListValue { repeated Value values = 1; }"
+        "google/protobuf/timestamp.proto" => "message Timestamp { int64 seconds = 1; int32 nanos = 2; }"
+        "google/protobuf/wrappers.proto" => "message DoubleValue { double value = 1; } message FloatValue { float value = 1; } message Int64Value { int64 value = 1; } message UInt64Value { uint64 value = 1; } message Int32Value { int32 value = 1; } message UInt32Value { uint32 value = 1; } message BoolValue { bool value = 1; } message StringValue { string value = 1; } message BytesValue { bytes value = 1; }"
+        _ => return .None
+    }
+    .Some("syntax = \"proto3\"; package google.protobuf; ${body}")
+}

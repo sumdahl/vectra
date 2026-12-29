@@ -96,6 +96,31 @@ pub enum Args {
         @cli.Command(help: "Print the results as JSON")
         json: bool,
     },
+    @cli.Command(help: "Call a gRPC method, or list the methods of a server")
+    Grpc {
+        @cli.Command(positional: true, help: "The server, such as https://api.example.com or http://localhost:50051. http has no TLS")
+        url: str,
+        @cli.Command(positional: true, help: "The method, such as shop.v1.Orders/Get. Without it, the methods are listed")
+        method: Option<str>,
+        @cli.Command(value_name: "JSON", help: "The message, a file with @ in front, or - for standard input. An array has all messages of a stream")
+        data: Option<str>,
+        @cli.Command(help: "Print an example of the message, without calling the method")
+        example: bool,
+        @cli.Command(value_name: "NAME=VALUE", help: "Send this metadata. Can be repeated")
+        metadata: Vec<str>,
+        @cli.Command(value_name: "FILE", help: "Read the schema from this .proto file, not from the server")
+        proto: Option<str>,
+        @cli.Command(value_name: "FOLDER", help: "Where the imports of the .proto file start. Usually its own folder")
+        proto_root: Option<str>,
+        @cli.Command(value_name: "FILE", help: "Read the schema from a file that protoc --include_imports --descriptor_set_out wrote")
+        descriptors: Option<str>,
+        @cli.Command(value_name: "MS", help: "How long the call may take. Usually 30000")
+        timeout: Option<u32>,
+        @cli.Command(help: "Don't check who the server is")
+        insecure: bool,
+        @cli.Command(help: "Print the status, metadata and messages as JSON")
+        json: bool,
+    },
     @cli.Command(help: "Ask an AI model to work with your API. It uses the same tools as an agent over mcp")
     Ask {
         @cli.Command(positional: true, help: "What to do, or - for standard input")
@@ -160,6 +185,11 @@ pub fn main() -> u8 {
                     let options = vectra.RunOptions { iterations: repeat ?? 1, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
                     let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
                     run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off } }, junit, json)
+                }
+                .Grpc { url, method, data, example, metadata, proto, proto_root, descriptors, timeout, insecure, json } => {
+                    let server = grpc_server(url, metadata, timeout ?? 30_000, insecure) catch { Refused { message } => return refuse(message, json) }
+                    let from: SchemaSource = if descriptors is .Some(file) { .Descriptors { file: file.clone() } } else if proto is .Some(file) { .Proto { file: file.clone(), root: proto_root.clone() } } else { .Server }
+                    grpc(server, from, method ?? "", data, example, json) catch { Refused { message } => return refuse(message, json) }
                 }
                 .Ask { question, provider, model, url, key_env, workspace, allow_send, allow_host, allow_scripts } => {
                     let policy = vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, scripts: trust_from(allow_scripts) }
