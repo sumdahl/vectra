@@ -19,6 +19,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Cookies](cookies.md) | #56, #71 | Not yet |
 | [Postman import](postman-import.md) | #16, #65 | Not yet |
 | [OpenAPI import](openapi-import.md) | #84 | Not yet |
+| [Collection runner](runner.md) | #87 | Not yet |
 | [Command line and AI agents](cli.md) | #31, #44, #51, #81 | Not yet |
 | [Response viewer](viewer.md) | #7 | Not yet |
 | [Files in a body](body-files.md) | #58 | Not yet |

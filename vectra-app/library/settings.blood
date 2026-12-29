@@ -106,6 +106,7 @@ fn leave_settings(mut s: State) -> bool {
         return false
     }
     s.library.settings = .None
+    s.runner_shown = false
     true
 }
 

@@ -128,16 +128,21 @@ fn State.choice_of(s: State, tab: Tab) -> ScriptChoice {
     if tab.node is .Some(id) && s.library.home_of(id) is .Some(i) { s.library.collections[i].choice } else { tab.choice }
 }
 
-/// Keeps the user's choice. A collection is saved with it, so that the list has the scripts that are on the disk.
+/// Keeps the user's choice about the scripts of a tab.
 fn State.choose(mut s: State, tab: TabId, choice: ScriptChoice) needs { Keeper } {
     let .Some(at) = s.tabs.all().find_index({ t => t.id == tab }) else { return }
     if s.tabs.list[at].node is .Some(id) && s.library.home_of(id) is .Some(i) {
-        let old = s.library.collections[i].choice
-        s.library.collections[i].choice = choice
-        if (old is .Trusted) != (choice is .Trusted) { s.library.save(i) }
+        s.library.choose(i, choice)
     } else {
         s.tabs.list[at].choice = choice
     }
+}
+
+/// Keeps the user's choice about collection `i`. It is saved with it, so that the list has the scripts that are on the disk.
+fn Library.choose(mut l: Library, i: u64, choice: ScriptChoice) needs { Keeper } {
+    let old = l.collections[i].choice
+    l.collections[i].choice = choice
+    if (old is .Trusted) != (choice is .Trusted) { l.save(i) }
 }
 
 /// The files that a tab may send. As with scripts, the collection decides, or the tab outside of one.
@@ -219,6 +224,11 @@ fn review_text(all: [PlacedScripts]) -> str {
     }
     if left > 0 { out.push("// ${left} more don't fit here. Read them in the files of the collection before you trust them.\n") }
     if all.len() == 0 { out.push("There are no scripts yet.") }
+    safe_lines(out)
+}
+
+/// `out` with a mark in place of every character that could hide or reorder a part of it. Line breaks and tabs stay.
+fn safe_lines(out: str) -> str {
     let plain = ""
     let at: u64 = 0
     while at < out.len() {

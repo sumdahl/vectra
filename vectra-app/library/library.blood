@@ -49,6 +49,8 @@ pub enum DialogKind {
     Cookies,
     /// Asks whether the scripts around a request may run, and shows them in `code`. `send` is whether to send it after that.
     TrustScripts { tab: TabId, name: str, code: str, send: bool },
+    /// The same before a run of `folder`.
+    TrustRun { folder: NodeId, name: str, code: str },
 }
 
 pub struct Dialog { pub kind: DialogKind, pub text: ui.TextField = ui.TextField {}, pub parent: Option<NodeId> = .None }

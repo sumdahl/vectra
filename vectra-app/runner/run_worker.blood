@@ -1,0 +1,168 @@
+/// Runs a collection on a thread of its own, so the window never waits for it.
+namespace vectra_app
+
+/// The largest data file.
+priv const MAX_RUN_DATA: u64 = 67_108_864
+/// How much text of one result is kept.
+priv const MAX_DETAIL: u64 = 20_000
+
+/// What to run, and how.
+pub struct RunPlan {
+    /// The whole collection, and where in it the folder to run is.
+    pub collection: vectra.Folder,
+    pub at: Vec<u64>,
+    pub variables: vectra.Variables,
+    /// What scripts set before.
+    pub changes: Vec<vectra.VariableChange>,
+    /// The whole path of a CSV or JSON file, or an empty text.
+    pub data: str,
+    pub options: vectra.RunOptions,
+    pub policy: vectra.SendPolicy,
+}
+
+/// What the window shows of one request of a run.
+@derive(Eq)
+pub struct RunLine {
+    /// Where the request is in its collection.
+    pub path: str,
+    pub iteration: u32,
+    pub status: Option<u16>,
+    pub time_ms: i64,
+    pub size: u64,
+    pub passed: bool,
+    pub tests: u64,
+    pub failed_tests: u64,
+    pub scripts_skipped: bool,
+    /// Whether a file has to be allowed first.
+    pub files_refused: bool,
+    /// Problems, tests and output, as plain text.
+    pub detail: str,
+}
+
+pub enum RunNews {
+    Started { total: u64 },
+    Line { line: RunLine },
+    /// Nothing comes after it. `problem` is why the run couldn't start, or an empty text.
+    Ended { left: u64, cancelled: bool, problem: str },
+}
+
+/// Starts and cancels runs without waiting for them.
+pub shareable service Runner {
+    /// A number for this run, or `.None` while another one goes on.
+    fn start(plan: RunPlan) -> Option<u64>;
+    fn cancel(run: u64);
+    /// What happened since the last call, each with the number of its run.
+    fn take_news() -> Vec<(u64, RunNews)>;
+}
+
+/// The thread behind `Runner.Thread`. `main` runs `work` and calls `stop` when the window closes.
+pub shareable service RunWork {
+    fn work();
+    fn stop();
+}
+
+priv struct RunJob { n: u64, plan: RunPlan, cancel: std.tasks.CancelSource }
+
+pub layer Runner.Thread: Runner, RunWork needs { vectra.Transport, vectra.ScriptEngine, std.sys.Fs, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<RunJob> = new_run_jobs()
+    defer drop_run_jobs(move jobs)
+    // It has no limit, so that the worker never waits here when the window is closing.
+    let news: std.sync.Channel<(u64, RunNews)> = new_run_news()
+    defer drop_run_news(move news)
+    let running: std.sync.Mutex<Running> = new_running()
+    defer drop_running(move running)
+
+    fn start(plan: RunPlan) -> Option<u64> {
+        let cancel = std.tasks.CancelSource.new()
+        let handle = cancel.share()
+        let n = running.with { mut r =>
+            if r.sends.is_empty() {
+                r.last += 1
+                r.sends.push(Pending { n: r.last, cancel: move handle })
+                r.last
+            } else {
+                std.tasks.CancelSource.close(move handle)
+                0
+            }
+        }
+        if n == 0 {
+            std.tasks.CancelSource.close(move cancel)
+            return .None
+        }
+        match jobs.try_send(RunJob { n, plan: plan.clone(), cancel: move cancel }) {
+            .Ok(_) => .Some(n)
+            .Err(.Full { item } | .Closed { item }) => {
+                close_run_job(move item)
+                forget(running, n)
+                .None
+            }
+        }
+    }
+    fn cancel(run: u64) { running.with { mut r => for send in r.sends { if send.n == run { send.cancel.cancel() } } } }
+    fn take_news() -> Vec<(u64, RunNews)> {
+        let out: Vec<(u64, RunNews)> = []
+        while move news.try_recv().ok() is .Some(one) { out.push(move one) }
+        out
+    }
+    fn work() {
+        loop {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let ended = run_plan(job.n, job.plan, news, job.cancel)
+            let n = job.n
+            close_run_job(move job)
+            // A new run can start as soon as the window knows that this one ended.
+            forget(running, n)
+            let _ = news.send((n, move ended))
+        }
+    }
+    fn stop() {
+        running.with { mut r => for send in r.sends { send.cancel.cancel() } }
+        jobs.close()
+    }
+}
+
+/// Runs everything, and returns the last news.
+priv fn run_plan(n: u64, plan: RunPlan, news: std.sync.Channel<(u64, RunNews)>, cancel: std.tasks.CancelSource) -> RunNews needs { vectra.Transport, vectra.ScriptEngine, std.sys.Fs, std.tasks.Tasks } {
+    let options = plan.options.clone()
+    if !plan.data.is_empty() { options.data = read_data(plan.data) catch { vectra.DataError { message } => return .Ended { left: 0, cancelled: false, problem: message } } }
+    let run = vectra.Run.new(plan.collection.name, plan.collection.requests_in(plan.at, plan.variables), plan.changes, options)
+    let _ = news.send((n, .Started { total: run.total() }))
+    loop {
+        match try run.next(plan.policy, cancel) {
+            .Ok(.Some(step)) => { let _ = news.send((n, .Line { line: line_of(step, plan.collection.name) })) }
+            .Ok(.None) => return .Ended { left: run.left(), cancelled: false, problem: "" }
+            .Err(_) => return .Ended { left: run.left(), cancelled: true, problem: "" }
+        }
+    }
+}
+
+priv fn read_data(path: str) -> Vec<Vec<vectra.Variable>> needs { std.sys.Fs } fails { vectra.DataError } {
+    let real = std.sys.Fs.resolve(path) catch { e => fail vectra.DataError { message: "${path} can't be read: ${e}" } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(real, MAX_RUN_DATA) catch { e => fail vectra.DataError { message: "${path} can't be read, or is larger than 64 MB: ${e}" } }
+    let text = bytes.into_str() catch { _ => fail vectra.DataError { message: "${path} isn't text" } }
+    vectra.read_run_data(text)?
+}
+
+/// Every path starts with the name of the collection, so that is left out.
+priv fn line_of(step: vectra.RunStep, collection: str) -> RunLine {
+    let problem = if step.files_refused { "It has a file that you didn't allow yet. Send this request once by itself, and Vectra asks about the file." } else { std.text.join(step.problems, "\n") }
+    let report = report_of(step, "", [])
+    let failed = step.tests.count({ t => !t.passed && !t.skipped })
+    let detail = if problem.is_empty() { report.text.clone() } else if report.text.is_empty() { problem } else { "${problem}\n\n${report.text}" }
+    if detail.len() > MAX_DETAIL { detail = "${detail[..detail.floor_char_boundary(MAX_DETAIL)]}\nThe rest is too long to show." }
+    RunLine {
+        path: step.path[std.num.min(collection.len() + 1, step.path.len())..].clone(), iteration: step.iteration, status: step.status, time_ms: step.time_ms, size: step.size, passed: step.passed()
+        tests: step.tests.count({ t => !t.skipped }), failed_tests: failed, scripts_skipped: step.scripts_skipped, files_refused: step.files_refused, detail
+    }
+}
+
+priv fn new_run_jobs() -> std.sync.Channel<RunJob> { std.sync.Channel.new<RunJob>(1) }
+priv fn new_run_news() -> std.sync.Channel<(u64, RunNews)> { std.sync.Channel.new<(u64, RunNews)>(0) }
+priv fn drop_run_news(move news: std.sync.Channel<(u64, RunNews)>) { std.sync.Channel.release(move news) }
+
+priv fn close_run_job(move job: RunJob) {
+    let RunJob { cancel, .. } = move job
+    std.tasks.CancelSource.close(move cancel)
+}
+
+priv fn drop_run_jobs(move jobs: std.sync.Channel<RunJob>) { std.sync.Channel.close_drain(move jobs) { move job => close_run_job(move job) } }

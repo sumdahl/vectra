@@ -35,6 +35,8 @@ pub struct RunStep {
     pub notes: Vec<str> = [],
     /// Whether it has scripts that the user didn't allow.
     pub scripts_skipped: bool = false,
+    /// Whether it wasn't sent because it has a file that the user didn't allow.
+    pub files_refused: bool = false,
 }
 
 @derive(std.Eq)
@@ -72,6 +74,55 @@ pub struct ScriptedResult {
     pub error: Option<CommandError> = .None,
 }
 
+/// A run that goes one request at a time, so that whoever runs it can show each result. What scripts set counts for the rest of the run,
+/// and is never saved.
+pub struct Run {
+    pub name: str,
+    priv items: Vec<ScriptedRequest>,
+    priv changes: Vec<VariableChange>,
+    priv options: RunOptions,
+    priv iterations: u32,
+    /// How many requests are done.
+    priv done: u64 = 0,
+    priv stopped: bool = false,
+}
+
+/// `changes` is what scripts set before the run.
+pub fn Run.new(name: str, items: [ScriptedRequest], changes: [VariableChange], options: RunOptions) -> Run {
+    let iterations = options.iterations ?? std.num.min(std.num.max(options.data.len(), 1), 4_294_967_295).to_u32()
+    Run { name: name.clone(), items: [i.clone() for i in items], changes: [c.clone() for c in changes], options: options.clone(), iterations }
+}
+
+/// How many requests the whole run has.
+pub fn Run.total(r: Run) -> u64 { r.items.len() * r.iterations.to_u64() }
+
+/// How many requests weren't sent.
+pub fn Run.left(r: Run) -> u64 { r.total() - r.done }
+
+/// Waits for the delay, and sends the next request. `.None` at the end. It fails only when `cancel` ends it.
+pub fn Run.next(mut r: Run, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Option<RunStep> needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+    if r.stopped || r.done >= r.total() { return .None }
+    if r.done > 0 && cancel.token().wait_timeout(r.options.delay.ns.to_u64()) { fail .NoResponse { error: .Cancelled } }
+    let at = r.done % r.items.len()
+    let iteration = r.done / r.items.len()
+    // `pm.variables` counts for one iteration, so that it can't hide the next row.
+    if at == 0 { r.changes.retain({ c => !(c.scope is .Local) }) }
+    let item = r.items[at].clone()
+    item.iteration = iteration.to_u32() + 1
+    item.iterations = r.iterations
+    if !r.options.data.is_empty() { item.variables.data = r.options.data[std.num.min(iteration, r.options.data.len() - 1)].clone() }
+    let ScriptedResult { step, changes, error, .. } = item.send(r.changes, policy, cancel)
+    r.changes = move changes
+    if error is .Some(e) {
+        step.problems.push(e.message())
+        step.files_refused = e is .NoResponse { error: .FilesNotPicked { .. } }
+    }
+    if cancel.is_cancelled() { fail .NoResponse { error: .Cancelled } }
+    r.done += 1
+    r.stopped = r.options.stop_at_failure && !step.passed()
+    .Some(step)
+}
+
 priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], options: RunOptions, policy: SendPolicy, cancel: std.tasks.CancelSource) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
     let variables = Variables { local: [v.clone() for v in given] }
     let items = find_run(w, path, variables)?
@@ -79,34 +130,28 @@ priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Var
         let saved_environment = find_environment(w, name)?
         for i in 0..items.len() { items[i].variables.environment = saved_environment.clone() }
     }
-    // What scripts set counts for the rest of the run, and is never saved.
-    let changes: Vec<VariableChange> = []
-    let report = RunReport { name: std.text.trim(path) }
-    let iterations = options.iterations ?? std.num.max(options.data.len(), 1).to_u32()
-    let total = items.len() * iterations.to_u64()
-    for iteration in 1..iterations + 1 {
-        // `pm.variables` counts for one iteration, so that it can't hide the next row.
-        changes.retain({ c => !(c.scope is .Local) })
-        for i in 0..items.len() {
-            items[i].iteration = iteration
-            items[i].iterations = iterations
-            if !options.data.is_empty() { items[i].variables.data = options.data[std.num.min(iteration.to_u64(), options.data.len()) - 1].clone() }
-        }
-        for item in items {
-            if !report.steps.is_empty() && cancel.token().wait_timeout(options.delay.ns.to_u64()) { fail .NoResponse { error: .Cancelled } }
-            let ScriptedResult { step, changes: now, error, .. } = item.send(changes, policy, cancel)
-            changes = move now
-            if error is .Some(e) { step.problems.push(e.message()) }
-            if cancel.is_cancelled() { fail .NoResponse { error: .Cancelled } }
-            let stop = options.stop_at_failure && !step.passed()
-            report.steps.push(move step)
-            if stop {
-                report.left = total - report.steps.len()
-                return report
-            }
+    let run = Run.new(std.text.trim(path), items, [], options)
+    let steps: Vec<RunStep> = []
+    while run.next(policy, cancel)? is .Some(step) { steps.push(step.clone()) }
+    RunReport { name: run.name.clone(), steps, left: run.left() }
+}
+
+/// The requests in the folder at `at`, or the one that is there, in the user's order. `at` has an index for each level.
+pub fn Folder.requests_in(collection: Folder, at: [u64], variables: Variables) -> Vec<ScriptedRequest> {
+    let items: Vec<ScriptedRequest> = []
+    for (path, place) in saved_places(collection) {
+        if !is_inside(place, at) { continue }
+        if request_at(collection, place) is .Some(saved) {
+            items.push(ScriptedRequest { path: path.clone(), saved: saved.clone(), around: collection.context_at(place), variables: variables.clone() })
         }
     }
-    report
+    items
+}
+
+priv fn is_inside(place: [u64], folder: [u64]) -> bool {
+    if place.len() < folder.len() { return false }
+    for i in 0..folder.len() { if place[i] != folder[i] { return false } }
+    true
 }
 
 /// The requests at `path` or inside it, in the user's order.

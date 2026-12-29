@@ -63,6 +63,7 @@ priv fn draw_node(r: TreeRow, menu: bool, active: bool, look: Look, mut v: ui.Vi
                 v.row("add", ui.Box { gap: SPACING_1 }) { mut v =>
                     ui.kit.button(mut v, "request", "+ Request", small, look.theme, .AddRequest { parent: id })
                     ui.kit.button(mut v, "folder", "+ Folder", small, look.theme, .Ask(.NewFolder { parent: id }))
+                    ui.kit.button(mut v, "run", "Run", small, look.theme, .OpenRunner { folder: id })
                 }
             }
             v.row("change", ui.Box { gap: SPACING_1 }) { mut v =>
@@ -109,7 +110,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     ui.kit.dialog(mut v, "dialog", true, title, look.theme, .Dismiss) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
         // Enter must not allow scripts by accident.
-        let about_scripts = d.kind is .TrustScripts { .. }
+        let about_scripts = d.kind is .TrustScripts { .. } || d.kind is .TrustRun { .. }
         if !about_scripts { v.key(.Enter, ui.Mods {}, .Confirm) }
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
@@ -119,7 +120,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
                 v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             }
             .Cookies => draw_cookies(l, look, mut v)
-            .TrustScripts { code, .. } => v.scroll("code", ui.Box { h: .Fixed { pt: 220.0 } }) { mut v =>
+            .TrustScripts { code, .. } | .TrustRun { code, .. } => v.scroll("code", ui.Box { h: .Fixed { pt: 220.0 } }) { mut v =>
                 v.text_box("text", code, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
             }
             _ => text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
@@ -139,10 +140,13 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .AbandonFailed || d.kind is .Quit { .. } { .Danger } else { .Primary }
             ui.kit.button(mut v, "confirm", action, ui.kit.ButtonStyle { kind, disabled: !d.is_ready() }, look.theme, .Confirm)
             if d.kind is .TrustScripts { send, .. } && send { ui.kit.button(mut v, "without", "Send without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
+            if d.kind is .TrustRun { .. } { ui.kit.button(mut v, "without", "Run without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
             if !(d.kind is .LeftOut { .. } || d.kind is .Cookies) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }
         }
     }
 }
+
+priv const SCRIPTS_CAN: str = "Scripts are programs. These can read your variables with their secret values, read responses, and change what is sent and where to. They can't open files or connect by themselves. Trust them only if you know who wrote them. When they change outside Vectra, it asks again."
 
 /// The title, the explanation and the button of a dialog.
 fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
@@ -170,9 +174,10 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
         .Cookies => ("Cookies", "Servers set these, and Vectra sends them back to the same site. The values can be as good as a password.", "Close")
         .TrustScripts { name, send, .. } => (
             if name.is_empty() { "Run the scripts of this request?" } else { "Run the scripts of ${name}?" },
-            "Scripts are programs. These can read your variables with their secret values, read responses, and change what is sent and where to. They can't open files or connect by themselves. Trust them only if you know who wrote them. When they change outside Vectra, it asks again.",
+            SCRIPTS_CAN,
             if send { "Trust and send" } else { "Trust" }
         )
+        .TrustRun { name, .. } => ("Run the scripts of ${name}?", SCRIPTS_CAN, "Trust and run")
     }
 }
 

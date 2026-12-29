@@ -403,6 +403,42 @@ test "scripts, the question about them, and their results are drawn" {
     }
 }
 
+/// A run of two iterations, where some requests failed.
+priv fn with_run(phase: RunPhase) -> State {
+    let state = State {}
+    let r = RunScreen { folder: NodeId { n: 1 }, name: "Shop", phase, total: 40, scripts_skipped: false, files_refused: true }
+    r.iterations.set("2")
+    r.delay.set("0")
+    if !(phase is .Ready) {
+        for i in 0..32u64 {
+            let bad = i % 7 == 3
+            r.add(RunLine {
+                path: "Users/${["Log in", "Get the profile", "Change the address", "Upload a photo", "Log out"][i % 5]}", iteration: (i / 20).to_u32() + 1, status: if bad { .Some(500) } else { .Some(200) }
+                time_ms: 20 + (i * 37 % 90).to_i64(), size: 1200, passed: !bad, tests: 2, failed_tests: if bad { 1 } else { 0 }, scripts_skipped: false, files_refused: false
+                detail: "1 passed, 1 failed, 0 skipped\nFAIL  the status is 200\n      expected 500 to equal 200\nPASS  it is JSON"
+            })
+        }
+        r.picked = .Some(3)
+    }
+    state.runner = .Some(move r)
+    state.runner_shown = true
+    state
+}
+
+@tag("screens")
+test "the runner is drawn before, during and after a run" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let end = if theme is .Dark { "dark" } else { "light" }
+            for (name, phase, w, h) in [("ready", RunPhase.Ready, 1280.0f32, 800.0f32), ("running", .Running, 1280.0f32, 800.0f32), ("ended", .Ended { cancelled: false, left: 0 }, 1280.0f32, 800.0f32), ("narrow", .Ended { cancelled: true, left: 8 }, 640.0f32, 480.0f32)] {
+                let state = with_run(phase)
+                state.look.theme = theme
+                save_screen(move state, "runner-${name}-${end}", w, h)?
+            }
+        }
+    }
+}
+
 @tag("screens")
 test "the cookies are drawn, hidden and shown" {
     provide { std.sys.Host, ui.WindowHost } {
