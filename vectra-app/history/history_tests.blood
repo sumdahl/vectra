@@ -38,3 +38,16 @@ test "entries leave the history after 30 days" {
     let sent = [Sent { method: "GET", url: "new", at: now - 29 * DAY }, Sent { method: "GET", url: "old", at: now - 31 * DAY }, Sent { method: "GET", url: "future", at: now + DAY }]
     assert ["${s.url} ${s.at == now}" for s in still_kept(sent, now)] == ["new false", "future true"]
 }
+
+test "the search finds words in any order, in the method, the URL and the result" {
+    let h = History {}
+    for (method, url, result) in [("GET", "http://a.test/users", "200"), ("POST", "http://a.test/users", "404"), ("GET", "http://b.test/Orders", "failed")] {
+        h.add(method, url)
+        set_result(mut h.sent, Sent { method: method.clone(), url: url.clone(), result: result.clone() })
+    }
+    for (words, found) in [("", 3u64), ("users", 2), ("USERS get", 1), ("404", 1), ("orders FAILED", 1), ("  a.test   post ", 1), ("nothing", 0)] {
+        h.clear_search()
+        h.edit_search(typed(words))
+        assert h.found_count() == found
+    }
+}

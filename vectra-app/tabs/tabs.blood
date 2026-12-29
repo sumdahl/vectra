@@ -32,6 +32,8 @@ pub struct Tab {
     pub choice: ScriptChoice = .Trusted,
     /// The files that the user allowed while the request isn't in a collection.
     picked: Vec<vectra.PickedFile> = [],
+    /// The latest send in the history, until it is known how it went.
+    logged: Option<Sent> = .None,
     priv sent_with: SentWith = SentWith {},
     /// Whether the latest send left out scripts.
     priv refused_scripts: bool = false,

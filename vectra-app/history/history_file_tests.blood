@@ -86,3 +86,34 @@ test "a damaged, huge or old history file is no problem" {
         assert run_history(sent_now("x".repeat(MAX_KEPT_URL + 1))).sent.is_empty()
     }
 }
+
+test "the history has how each request went, and one entry can be removed" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/config/vectra")?
+        // From a version that didn't know results.
+        std.sys.Fs.write(HISTORY, std.bytes.of_str("{\"sent\":[{\"method\":\"PUT\",\"url\":\"http://old.test/\",\"at\":${seconds_now() - 60}}]}"))?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                d.state.library.give_quietly(.History(.Read))
+                settle_cookies(mut d)
+                vectra.TransportControl.respond(vectra.Response { status: 404, body: b"s3cret from the server".to_vec() })
+                send_to(mut d, "http://a.test/")
+                settle_cookies(mut d)
+                vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
+                send_to(mut d, "http://b.test/")
+                settle_cookies(mut d)
+                assert ["${s.url} ${s.result}" for s in d.state.history.all()] == ["http://b.test/ failed", "http://a.test/ 404", "http://old.test/ "]
+                assert !std.sys.Fs.read_text(HISTORY)?.contains("s3cret")
+                tell(mut d, .ForgetSent { entry: d.state.history.all()[1].clone() })
+                settle_cookies(mut d)
+                assert [s.url.clone() for s in d.state.history.all()] == ["http://b.test/", "http://old.test/"]
+                assert !std.sys.Fs.read_text(HISTORY)?.contains("a.test")
+            }
+        }
+    }
+}

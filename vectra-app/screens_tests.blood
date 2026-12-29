@@ -493,6 +493,10 @@ test "globals, the history and a recovered tab are drawn" {
             let state = with_body("{}", true)
             state.look.theme = theme
             state.area = .History
+            for (n, method, url, result) in [(1i64, "DELETE", "{{base}}/orders/7", "cancelled"), (2, "POST", "https://api.example.com/items?color=red&size=large", "404"), (3, "GRPC", "https://grpc.example.com/shop.v1.Orders/Get", "OK"), (4, "GET", "https://api.example.com/users", "200")] {
+                state.history.add(method, url, 1_798_000_000 + n * 60)
+                set_result(mut state.history.sent, Sent { method: method.clone(), url: url.clone(), at: 1_798_000_000 + n * 60, result: result.clone() })
+            }
             state.library.trouble = .Some(Trouble { title: "2 unsaved tabs are back", reason: "Vectra stopped last time before they were saved." })
             save_screen(move state, "history-${name}", 1280.0, 800.0)?
             let globals = with_body("{}", true)
