@@ -145,9 +145,10 @@ priv fn run_and_report(command: vectra.Command, policy: vectra.SendPolicy, junit
 priv fn show_report(r: vectra.RunReport, json: bool) -> u8 needs { std.sys.Stdio } {
     let summary = RunJson.of(r)
     if json { print("${std.json.encode(summary)}\n") } else {
+        let many = summary.steps.any({ s => s.iteration > 1 })
         for s in summary.steps {
             let result = match s.status { .Some(status) => "${status}, ${s.time_ms} ms, ${s.size} bytes", .None => "no response" }
-            print("${one_line(s.path)}: ${result}\n")
+            print("${one_line(s.path)}${if many { " (${s.iteration})" } else { "" }}: ${result}\n")
             for t in s.tests {
                 let mark = if t.skipped { "skip" } else if t.passed { "ok  " } else { "FAIL" }
                 print("  ${mark} ${one_line(t.name)}${if t.passed { "" } else { ": ${one_line(t.message)}" }}\n")
@@ -198,6 +199,12 @@ priv fn read_variables(given: [str]) -> Vec<vectra.Variable> fails { Refused } {
         variables.push(vectra.Variable { name: text[0..at].clone(), value: text[at + 1..text.len()].clone() })
     }
     variables
+}
+
+priv fn read_rows(data: Option<str>) -> Vec<Vec<vectra.Variable>> needs { std.sys.Fs, std.sys.Stdio } fails { Refused } {
+    let .Some(file) = data else { return [] }
+    let text = read_source(file)?
+    vectra.read_run_data(text) catch { e => fail Refused { message: one_line(e.message) } }
 }
 
 priv fn load_workspace(path: str) -> vectra.Workspace needs { vectra.Collections } fails { Refused } {

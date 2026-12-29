@@ -85,6 +85,8 @@ pub enum Args {
         allow_scripts: bool,
         @cli.Command(help: "Keep cookies during the run, so that a login works for the requests after it")
         cookies: bool,
+        @cli.Command(value_name: "FILE", help: "Run once for each row of this CSV or JSON file, with its values as variables")
+        data: Option<str>,
         @cli.Command(value_name: "N", help: "Repeat the whole run")
         repeat: Option<u32>,
         @cli.Command(help: "Stop after the first request that fails")
@@ -179,10 +181,11 @@ pub fn main() -> u8 {
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
                     show(vectra.Command.SendSaved { workspace: loaded, path: path.clone(), environment: env.clone(), variables }, json, fail)
                 }
-                .Run { workspace, path, env, var, allow_scripts, cookies, repeat, bail, delay, junit, json } => {
+                .Run { workspace, path, env, var, allow_scripts, cookies, data, repeat, bail, delay, junit, json } => {
                     let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
-                    let options = vectra.RunOptions { iterations: repeat ?? 1, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
+                    let rows = read_rows(data) catch { Refused { message } => return refuse(message, json) }
+                    let options = vectra.RunOptions { iterations: repeat, data: rows, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
                     let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
                     run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off } }, junit, json)
                 }

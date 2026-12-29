@@ -22,7 +22,7 @@ priv const SPARE_TIME: std.time.Duration = std.time.seconds(5)
 
 /// What `api.js` gets.
 @derive(std.Json)
-priv struct InputJson { phase: str, name: str, variables: ScopesJson, request: RequestJson, response: Option<ResponseJson> }
+priv struct InputJson { phase: str, name: str, variables: ScopesJson, request: RequestJson, response: Option<ResponseJson>, iteration: u32, iterations: u32 }
 
 @derive(std.Json)
 priv struct NamedJson { name: str, value: str }
@@ -143,7 +143,7 @@ priv fn input_json(input: vectra.ScriptInput) -> InputJson {
     let v = input.variables
     InputJson {
         phase: if input.phase == .PreRequest { "prerequest" } else { "test" }
-        name: input.name.clone()
+        name: input.name.clone(), iteration: input.iteration, iterations: input.iterations
         variables: ScopesJson {
             local: scope_json(v.local, v.secrets), data: scope_json(v.data, v.secrets), environment: scope_json(v.environment, v.secrets),
             collection: scope_json(v.collection, v.secrets), global: scope_json(v.global, v.secrets),

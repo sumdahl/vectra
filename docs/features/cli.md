@@ -1,6 +1,6 @@
 # Command line and AI agents
 
-Use Vectra without its window: from a shell, in CI, or as tools for an AI agent. Issues: #31, #44, #51.
+Use Vectra without its window: from a shell, in CI, or as tools for an AI agent. Issues: #31, #44, #51, #81.
 
 ## Use it
 
@@ -35,6 +35,10 @@ own, both before and after sending. What a script sets with `pm.environment.set`
 - `--allow-scripts` lets scripts run. **Read scripts from other people first.** Without it, no test is checked, and the last line says so.
 - `--cookies` keeps [cookies](cookies.md) during the run, so that a login works for the requests after it.
 - `--bail` stops after the first failure, `--repeat N` repeats the run, and `--delay MS` waits between requests.
+- `--data FILE` runs once for each row of a CSV file, which has names in its first line, or of a JSON list of objects. The values are variables, and
+  scripts read them with `pm.iterationData`. They count before the environment and the collection, and after `--var`. Every value is text. With
+  `--repeat`, that many rows are used, and the last one again when there are too few. An agent can't use a data file.
+- What `pm.variables.set` sets counts for one repetition.
 - A 404 or 500 isn't a failure unless a test says so.
 
 ## Connect an AI agent
@@ -87,6 +91,7 @@ front of your server acts on them, don't rely on the list alone.
 | 10. Give a saved request the script `pm.test("ok", () => pm.response.to.have.status(200))` in its file, and use `run` with `--allow-scripts` | `ok   ok`, and exit code 0 |
 | 11. Change 200 to 201 and run it again | `FAIL`, with both numbers, and exit code 4 |
 | 12. Run it without `--allow-scripts` | The last line says that the scripts didn't run |
+| 13. Write `who` and two names below each other in `rows.csv`, use `{{who}}` in the request, and add `--data rows.csv` | The request is sent twice, once with each name |
 
 It passes when every step matches.
 

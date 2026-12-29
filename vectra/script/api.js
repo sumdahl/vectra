@@ -304,7 +304,7 @@
   const missing = (what) => () => { throw new Error(`Vectra doesn't support ${what} yet`); };
   const pm = {
     test, expect, environment, collectionVariables, globals, variables, iterationData, request, response,
-    info: Object.freeze({ eventName: input.phase === "prerequest" ? "prerequest" : "test", iteration: 0, iterationCount: 1, requestName: input.name }),
+    info: Object.freeze({ eventName: input.phase === "prerequest" ? "prerequest" : "test", iteration: input.iteration - 1, iterationCount: input.iterations, requestName: input.name }),
     sendRequest: missing("pm.sendRequest"), visualizer: { set: missing("pm.visualizer") }, cookies: { get: missing("pm.cookies"), jar: missing("pm.cookies") },
   };
   const define = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });

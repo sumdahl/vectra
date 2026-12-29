@@ -1,0 +1,22 @@
+namespace vectra
+
+priv fn shown(text: str) -> str {
+    match try read_run_data(text) {
+        .Ok(rows) => std.text.join([std.text.join(["${v.name}=${v.value}" for v in row], ",") for row in rows], ";")
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "CSV and JSON files give the same kind of rows" {
+    assert shown("name,age\nsam,3\nkim,4\n") == "name=sam,age=3;name=kim,age=4"
+    assert shown("\u{feff} name ,note\r\n\"a \"\"b\"\", c\",\"two\r\nlines\"\r\n\r\nx,") == "name=a \"b\", c,note=two\r\nlines;name=x,note="
+    assert shown(" [{\"name\":\"sam\",\"age\":3.10,\"tags\":[1,\"a\"],\"no\":null},{}]") == "name=sam,age=3.10,tags=[1,\"a\"],no=null;"
+}
+
+test "a data file that can't be used is explained" {
+    assert shown("") == "the data file has no rows" && shown("name\n") == "the data file has no rows" && shown("[]") == "the data file has no rows"
+    assert shown("a,b\n\"x\ny\",2\n1\n") == "line 4 of the data file has 1 values, and the first line has 2 names"
+    assert shown("a,\n1,2") == "column 2 of the data file has no name in line 1" && shown("a,a\n1,2") == "the data file has two columns with the name a"
+    assert shown("a\n\"x").contains("never closed") && shown("a\n1\nx\"y").contains("line 3")
+    assert shown("[1]") == "row 1 of the data file isn't an object" && shown("[{").contains("isn't valid JSON")
+}

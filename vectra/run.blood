@@ -1,9 +1,11 @@
 /// Runs saved requests one after another, with their scripts and tests.
 namespace vectra
 
-@derive(Copy)
 pub struct RunOptions {
-    pub iterations: u32 = 1,
+    /// How often to run. Without a number, once for each row of `data`, or once.
+    pub iterations: Option<u32> = .None,
+    /// The variables of each iteration. When there are more iterations than rows, the last row is used again.
+    pub data: Vec<Vec<Variable>> = [],
     /// Whether to stop after the first request that fails.
     pub stop_at_failure: bool = false,
     /// How long to wait between two requests.
@@ -12,7 +14,7 @@ pub struct RunOptions {
 
 impl std.Eq for RunOptions {
     fn eq(a: RunOptions, b: RunOptions) -> bool {
-        a.iterations == b.iterations && a.stop_at_failure == b.stop_at_failure && a.delay.ns == b.delay.ns
+        a.iterations == b.iterations && a.data == b.data && a.stop_at_failure == b.stop_at_failure && a.delay.ns == b.delay.ns
     }
 }
 
@@ -56,6 +58,9 @@ pub struct ScriptedRequest {
     pub around: FolderContext = FolderContext {},
     /// The other variables, as they are before a script runs.
     pub variables: Variables = Variables {},
+    /// Which repetition of a run this is, from 1, and how many there are.
+    pub iteration: u32 = 1,
+    pub iterations: u32 = 1,
 }
 
 /// What came of a request that was sent with its scripts. After an error it has everything up to that point.
@@ -77,13 +82,20 @@ priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Var
     // What scripts set counts for the rest of the run, and is never saved.
     let changes: Vec<VariableChange> = []
     let report = RunReport { name: std.text.trim(path) }
-    let total = items.len() * options.iterations.to_u64()
-    for iteration in 1..options.iterations + 1 {
+    let iterations = options.iterations ?? std.num.max(options.data.len(), 1).to_u32()
+    let total = items.len() * iterations.to_u64()
+    for iteration in 1..iterations + 1 {
+        // `pm.variables` counts for one iteration, so that it can't hide the next row.
+        changes.retain({ c => !(c.scope is .Local) })
+        for i in 0..items.len() {
+            items[i].iteration = iteration
+            items[i].iterations = iterations
+            if !options.data.is_empty() { items[i].variables.data = options.data[std.num.min(iteration.to_u64(), options.data.len()) - 1].clone() }
+        }
         for item in items {
             if !report.steps.is_empty() && cancel.token().wait_timeout(options.delay.ns.to_u64()) { fail .NoResponse { error: .Cancelled } }
             let ScriptedResult { step, changes: now, error, .. } = item.send(changes, policy, cancel)
             changes = move now
-            step.iteration = iteration
             if error is .Some(e) { step.problems.push(e.message()) }
             if cancel.is_cancelled() { fail .NoResponse { error: .Cancelled } }
             let stop = options.stop_at_failure && !step.passed()
@@ -125,7 +137,7 @@ priv fn is_blank(code: str) -> bool { std.text.trim(code).is_empty() }
 /// `changes` is what earlier scripts set, and the result has it too. It waits for the network and the scripts, so don't call it from the
 /// window's thread.
 pub fn ScriptedRequest.send(item: ScriptedRequest, changes: [VariableChange], policy: SendPolicy, cancel: std.tasks.CancelSource) -> ScriptedResult needs { Transport, ScriptEngine } {
-    let result = ScriptedResult { step: RunStep { path: item.path.clone(), iteration: 1 }, changes: [c.clone() for c in changes] }
+    let result = ScriptedResult { step: RunStep { path: item.path.clone(), iteration: item.iteration }, changes: [c.clone() for c in changes] }
     // The result has what happened before the problem, so it is kept.
     send_item(item, mut result, policy, cancel) catch { e => result.error = .Some(e) }
     result
@@ -145,7 +157,7 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
         if is_blank(s.pre_request) { continue }
         let input = ScriptInput {
             phase: .PreRequest, code: s.pre_request.clone(), trust: policy.scripts, name: item.saved.name.clone()
-            variables: item.variables_after(r.changes), request: template.clone()
+            variables: item.variables_after(r.changes), request: template.clone(), iteration: item.iteration, iterations: item.iterations
         }
         if run_script(input, mut r, cancel)? is .Some(request) {
             template = request
@@ -177,6 +189,7 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
         let input = ScriptInput {
             phase: .PostResponse, code: s.post_response.clone(), trust: policy.scripts, name: item.saved.name.clone()
             variables: item.variables_after(r.changes), request: sent.clone(), response: .Some(response.clone())
+            iteration: item.iteration, iterations: item.iterations
         }
         let _ = run_script(input, mut r, cancel)?
     }

@@ -1,0 +1,75 @@
+/// Reads the data file of a run: each row gives the variables of one iteration.
+namespace vectra
+
+/// The most values in one file, over all rows.
+priv const MAX_DATA_VALUES: u64 = 5_000_000
+
+/// Why a data file can't be used.
+@derive(std.Eq, std.Show)
+pub struct DataError { pub message: str }
+
+/// The rows of a CSV file with names in its first line, or of a JSON list of objects. Every value becomes text, as JSON when it is a list
+/// or an object. An empty line in a CSV file isn't a row.
+pub fn read_run_data(text: str) -> Vec<Vec<Variable>> fails { DataError } {
+    // Excel starts its files with this mark.
+    let plain = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() }
+    let rows = if std.text.trim(plain).starts_with("[") { json_rows(plain)? } else { csv_rows(plain)? }
+    if rows.is_empty() { fail DataError { message: "the data file has no rows" } }
+    rows
+}
+
+priv fn json_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
+    let root = std.json.Value.parse(text) catch { e => fail DataError { message: "the data file isn't valid JSON: ${e.format()}" } }
+    let .List { items } = root else { return [] }
+    let rows: Vec<Vec<Variable>> = []
+    let count: u64 = 0
+    for i in 0..items.len() {
+        let .Object { keys, values } = items[i] else { fail DataError { message: "row ${i + 1} of the data file isn't an object" } }
+        count += keys.len()
+        if count > MAX_DATA_VALUES { fail too_much_data() }
+        rows.push([Variable { name: keys[k].clone(), value: match values[k] { .Str { value } => value.clone(), _ => std.json.encode(values[k]) } } for k in 0..keys.len()])
+    }
+    rows
+}
+
+priv fn csv_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
+    let bytes = std.bytes.of_str(text)
+    let options = csv.Options { strict_quotes: true }
+    let cursor = csv.Cursor.new(0, 1)
+    let record = csv.OwnedRecord.new()
+    let names: Vec<str> = []
+    let rows: Vec<Vec<Variable>> = []
+    let count: u64 = 0
+    let line: u64 = 1
+    while (cursor.next_record(bytes, options, mut record) catch { e => fail DataError { message: csv_problem(e) } }) is .Some(row) {
+        let fields = [std.text.from_utf8_lossy(record.field(i)) for i in 0..record.len()]
+        let at = line
+        line = row.line
+        if fields.is_empty() || (fields.len() == 1 && fields[0].is_empty()) { continue }
+        if names.is_empty() {
+            for i in 0..fields.len() {
+                let name = std.text.trim(fields[i]).clone()
+                if name.is_empty() { fail DataError { message: "column ${i + 1} of the data file has no name in line ${at}" } }
+                if names.contains(name) { fail DataError { message: "the data file has two columns with the name ${name}" } }
+                names.push(name)
+            }
+            continue
+        }
+        if fields.len() != names.len() { fail DataError { message: "line ${at} of the data file has ${fields.len()} values, and the first line has ${names.len()} names" } }
+        count += fields.len()
+        if count > MAX_DATA_VALUES { fail too_much_data() }
+        rows.push([Variable { name: names[i].clone(), value: fields[i].clone() } for i in 0..fields.len()])
+    }
+    rows
+}
+
+priv fn too_much_data() -> DataError { DataError { message: "the data file has more than ${MAX_DATA_VALUES} values" } }
+
+priv fn csv_problem(e: csv.Error) -> str {
+    match e {
+        .UnclosedQuote { line, .. } => "a quote in line ${line} of the data file is never closed"
+        .BareQuote { line, .. } | .TrailingAfterQuote { line, .. } => "line ${line} of the data file has a quote in the middle of a value. Put the whole value in quotes, and write a quote in it twice"
+        .FieldTooLarge { line, .. } => "a value in line ${line} of the data file is too large"
+        .TooManyFields { line, .. } => "line ${line} of the data file has too many values"
+    }
+}

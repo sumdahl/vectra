@@ -55,6 +55,20 @@ with tempfile.TemporaryDirectory() as top:
     suite = ElementTree.parse(junit).getroot()
     assert suite.get("tests") == "8" and len(suite.findall(".//failure")) == 2
 
+    # Once for each row, with the row's values in the request and in the scripts.
+    (users / "Row.toml").write_text(request("Row", "GET", "/anything/{{who}}", after="""
+        const at = pm.info.iteration, name = pm.iterationData.get("who");
+        pm.test(`${at + 1} of ${pm.info.iterationCount}`, () => pm.expect(pm.response.json().url).to.include("/anything/" + ["sam", "kim"][at]));
+        pm.test("has its row", () => pm.expect(pm.iterationData.toObject()).to.eql({ who: ["sam", "kim"][at], note: "a,b" }));
+    """))
+    data = Path(top) / "rows.csv"
+    data.write_text('who,note\nsam,"a,b"\nkim,"a,b"\n')
+    code, out, err = run("run", top, "Shop/Users/Row", "--allow-scripts", "--data", str(data))
+    assert code == 0 and "2 of 2" in out and "Shop/Users/Row (2):" in out and "2 requests, 0 failed. 6 tests, 0 failed." in out, (code, out, err)
+    data.write_text("who,note\nsam\n")
+    code, out, err = run("run", top, "Shop/Users/Row", "--data", str(data))
+    assert code == 1 and "line 2 of the data file has 1 values" in err and not out, (code, out, err)
+
     code, out, _ = run("run", top, "Shop/Users/Login", "--var", "nonce=x")
     assert code == 0 and "The scripts of 1 requests didn't run" in out, out
     assert run("run", top, "Shop/Nope", "--allow-scripts")[0] == 1
