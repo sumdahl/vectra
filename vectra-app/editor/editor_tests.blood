@@ -130,10 +130,10 @@ test "pasting cURL into a saved request keeps its name, description and scripts"
     assert t.current().request.saved() == vectra.SavedRequest { name: "Mine", description: "a\nb", url: "http://b.test/", scripts, settings }
 }
 
-test "a cURL command that needs a file isn't sent, and the window says why" {
+test "a cURL command that needs a file in another way isn't sent, and the window says why" {
     provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         defer SendWorkers.stop()
-        for option in ["-d @secret.json", "-F f=@b.png", "-T up.bin", "-H @headers.txt", "-b jar.txt", "--data-urlencode a@b.txt"] {
+        for option in ["-d @secret.json", "-F 'f=<b.png'", "-T up.bin", "-H @headers.txt", "-b jar.txt", "--data-urlencode a@b.txt"] {
             let t = Tabs.new()
             let command = "curl http://a.test/x -d a=1 ${option}"
             paste_url(mut t, command)
@@ -145,6 +145,14 @@ test "a cURL command that needs a file isn't sent, and the window says why" {
         }
         assert vectra.TransportControl.sent().is_empty()
     }
+}
+
+test "a pasted cURL command with files becomes a body with files" {
+    let t = Tabs.new()
+    paste_url(mut t, "curl http://a.test/x -F 'f=@in/b.png' -F a=1")
+    assert t.current().request.body.kind is .Form && t.current().request.saved().body is .Form { fields } && fields[0].value == .File { path: "in/b.png" }
+    paste_url(mut t, "curl http://a.test/x --data-binary @up.bin")
+    assert t.current().request.saved().body == .File { path: "up.bin" }
 }
 
 test "a variable without a value stops the send, and is named" {

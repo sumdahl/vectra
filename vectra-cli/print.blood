@@ -63,15 +63,15 @@ pub fn RunJson.hide(move r: RunJson, mask: vectra.SecretMask) -> RunJson {
 priv fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
 
 priv fn refuse(message: str, json: bool) -> u8 needs { std.sys.Stdio } {
-    if json { print("${std.json.encode(ErrorJson { error: message.clone() })}\n") } else { std.sys.Stdio.eprintln("vectra-cli: ${message}") }
+    if json { print("${std.json.encode(ErrorJson { error: message.clone() })}\n") } else { std.sys.Stdio.eprintln("vectra-cli: ${plain(message)}") }
     FAILED
 }
 
 /// Runs a command and prints its outcome: the result on standard output, and everything about it on standard error.
-priv fn show(command: vectra.Command, json: bool, fail_on_status: bool) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } {
+priv fn show(command: vectra.Command, policy: vectra.SendPolicy, json: bool, fail_on_status: bool) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
-    let outcome = command.run(vectra.SendPolicy { allowed: true }, cancel) catch { e => return refuse(e.message(), json) }
+    let outcome = command.run(policy, cancel) catch { e => return refuse(e.message(), json) }
     match outcome {
         .Ran { report } => show_report(report, json)
         .Text { text, notes } => {
@@ -186,6 +186,17 @@ priv fn read_source(source: str) -> str needs { std.sys.Fs, std.sys.Stdio } fail
     }
     if source.starts_with("curl ") || source.contains("://") { return source.clone() }
     std.sys.Fs.read_text(source) catch { _ => fail Refused { message: "the file ${source} can't be read" } }
+}
+
+/// Lets a request read the files that the user named, which are relative to where the program runs. A relative path in the request starts at
+/// `folder`.
+priv fn allowed_files(paths: [str], folder: str) -> vectra.FileUse needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    let home = "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""}"
+    let files: Vec<vectra.PickedFile> = []
+    for path in paths {
+        files.push(vectra.curl.pick_file(path, ".", home) catch { e => fail Refused { message: vectra.CommandError.message(.NoResponse { error: e }) } })
+    }
+    .Picked { folder: folder.clone(), home, files }
 }
 
 priv const MAX_INPUT: u64 = 67_108_864

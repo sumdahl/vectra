@@ -7,7 +7,7 @@ Package {
     deps: [
         Dep { name: "vectra", caps: [] }
         Dep { name: "vectra.assistant", caps: [] }
-        Dep { name: "vectra.curl", caps: [.Clock, .Random], allow_ffi: true }
+        Dep { name: "vectra.curl", caps: [.Clock, .Fs, .Random], allow_ffi: true }
         Dep { name: "vectra.script", caps: [.Process], allow_ffi: true }
         Dep { name: "vectra.store", caps: [.Fs] }
         Dep { name: "mcp", source: .Blood }

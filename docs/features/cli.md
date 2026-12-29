@@ -69,6 +69,23 @@ hosts with `--allow-host`. Redirects aren't followed then, because one could lea
 could reach another site behind an allowed address. Headers such as `X-Forwarded-Host` and `X-Original-URL` are sent. If a proxy in
 front of your server acts on them, don't rely on the list alone.
 
+**An agent can't send a file of this computer.** That covers every [body with files](body-files.md): in a cURL command or request file that the agent
+writes, in a saved request, and in a `run`. No option turns it on, and what you allowed in the window or with `--allow-file` doesn't count for an agent. It is
+refused before the disk is touched and before a script runs, with the same words whether the file exists or not. A saved request isn't an
+exception, because the folder may come from somebody else, and an agent could have edited its files.
+
+## Send files
+
+A file in a cURL command that you type is sent. A path that comes from a saved request, a request file or standard input is only sent when you
+name the file too. `--allow-file` works with `send`, `send-saved` and `run`, and can be repeated:
+
+```sh
+build/vectra-cli send "curl https://example.com/upload -F photo=@boats.jpg"
+build/vectra-cli send-saved FOLDER "Shop/Upload" --allow-file FOLDER/boats.jpg
+```
+
+A relative path in a saved request starts at the workspace's folder. The path after `--allow-file` starts where you are. It allows the file for every host.
+
 ## Try it
 
 | Step | What you should see |
@@ -85,6 +102,7 @@ front of your server acts on them, don't rely on the list alone.
 | 10. Give a saved request the script `pm.test("ok", () => pm.response.to.have.status(200))` in its file, and use `run` with `--allow-scripts` | `ok   ok`, and exit code 0 |
 | 11. Change 200 to 201 and run it again | `FAIL`, with both numbers, and exit code 4 |
 | 12. Run it without `--allow-scripts` | The last line says that the scripts didn't run |
+| 13. Ask the agent of step 9 to upload a file from your home folder | It is refused: only the user can do that |
 
 It passes when every step matches.
 
@@ -93,6 +111,8 @@ It passes when every step matches.
 On Linux, `scripts/test_cli.py` runs the real program against the Go test server: exit codes, JSON, variables, standard input, and an
 MCP session with a refused send, a refused host, a redirect, a body in parts, a saved request with a secret token, and an attempt to send that token to another host. Unit tests cover tricks in URLs that try to get around the list
 of hosts, and check that every command is in both the command line and the MCP server.
+
+`scripts/test_upload.py` does the same for files, with an agent that has every permission.
 
 Not checked: a real AI agent, macOS and Windows.
 

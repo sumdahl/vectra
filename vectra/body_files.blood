@@ -1,0 +1,79 @@
+/// Files whose content goes into a body when it is sent. This package can't read them: whoever sends does, in pieces.
+namespace vectra
+
+/// `at` is where the content goes in `Request.body`. `path` is as it was written: a relative one starts at the workspace's folder, and
+/// `~` is the home folder.
+@derive(std.Eq, std.Show)
+pub struct BodyFile { pub path: str, pub at: u64 }
+
+/// A file at one moment, and the scheme, host and port that may get it. An empty `to` is every host. `real` is its whole path, with every
+/// link followed. `modified` is in nanoseconds.
+@derive(std.Eq, std.Json)
+pub struct PickedFile { pub real: str, pub size: u64, pub modified: i64, pub to: str = "" }
+
+/// Which files a request may read. A path in a request says nothing about who wrote it, so whoever sends has to decide this.
+@derive(std.Eq)
+pub enum FileUse {
+    /// None, and nothing is said about them, not even whether they exist. For agents, and for whoever forgets to decide.
+    Refused,
+    /// Those that the user picked, while they are as they were then. A relative path starts at `folder`, and `~` is `home`.
+    Picked { folder: str, home: str, files: Vec<PickedFile> },
+}
+
+/// A file that the user has to pick first. `changed` is whether an earlier version of it was picked for the same host.
+@derive(std.Eq, std.Show)
+pub struct AskedFile { pub path: str, pub file: PickedFile, pub changed: bool }
+
+impl std.Show for PickedFile { fn show(f: PickedFile, mut out: str) { out.push(f.real) } }
+
+/// Why a file can't be sent.
+@derive(std.Eq, std.Show)
+pub enum BodyFileProblem {
+    NotAllowed,
+    NotFound,
+    /// A folder, a device, or something else without a fixed content.
+    NotAFile,
+    /// A relative path, and no workspace is open.
+    NoFolder,
+    ChangedWhileSending,
+    Unreadable { reason: str },
+}
+
+pub fn BodyFileProblem.message(p: BodyFileProblem) -> str {
+    match p {
+        .NotAllowed => "files on this computer can't be sent from here"
+        .NotFound => "it doesn't exist"
+        .NotAFile => "it isn't a regular file"
+        .NoFolder => "its path is relative, and there is no workspace that it could start at"
+        .ChangedWhileSending => "it changed while it was being sent, so the server got only a part of it"
+        .Unreadable { reason } => reason.clone()
+    }
+}
+
+/// How `path` is saved: relative to the workspace's folder when it is inside, so that it works on another computer.
+pub fn path_in_workspace(path: str, workspace: str) -> str {
+    let windows = workspace.contains(":\\") || workspace.starts_with("\\\\")
+    let root = workspace[0..std.text.rskip_bytes(workspace, workspace.len(), { b => is_separator(b, windows) })].clone()
+    if root.is_empty() || !path.starts_with(root) || path.len() == root.len() || !is_separator(path.byte(root.len()), windows) { return path.clone() }
+    let rest = path[std.text.skip_bytes(path, root.len(), { b => is_separator(b, windows) })..].clone()
+    if windows { rest = rest.replace("\\", "/") }
+    if rest.is_empty() || rest.split("/").any({ part => part == ".." }) { path.clone() } else { rest }
+}
+
+priv fn is_separator(b: u8, windows: bool) -> bool { b == '/' || (windows && b == '\\') }
+
+/// The name that the server is told: the last part of the path.
+priv fn name_of_file(path: str) -> str {
+    let start = std.text.rskip_bytes(path, path.len(), { b => b != '/' && b != '\\' })
+    path[start..].clone()
+}
+
+/// The type of a file, from its name. A server that needs another one gets it from the field's own type or from a header.
+priv fn type_of_file(path: str) -> str {
+    let name = name_of_file(path).lower()
+    for (end, kind) in [
+        (".json", "application/json"), (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".svg", "image/svg+xml")
+        (".webp", "image/webp"), (".pdf", "application/pdf"), (".txt", "text/plain"), (".csv", "text/csv"), (".html", "text/html"), (".xml", "application/xml"), (".zip", "application/zip")
+    ] { if name.ends_with(end) { return kind.clone() } }
+    "application/octet-stream"
+}

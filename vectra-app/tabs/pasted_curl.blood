@@ -10,7 +10,7 @@ priv fn take_curl(mut tab: Tab, command: str) {
         if !(tab.exchange is .Sending { .. }) { tab.exchange = .Failed { problem } }
         return
     }
-    if (try vectra.parse_curl(text)) is .Ok(import) && (try import.request.body.to_str()).is_ok() { tab.request.take_curl(import) }
+    if (try vectra.parse_curl(text)) is .Ok(import) && (try import.request.body.to_str()).is_ok() { tab.request.take_curl(import.saved()) }
 }
 
 /// Reads a command that was just pasted again, from the clipboard. The URL field turned its line breaks into spaces, also those
@@ -34,7 +34,7 @@ fn curl_problem(text: str) -> Option<Problem> {
     for note in import.notes {
         if note is .FileNotRead { option } {
             return .Some(Problem {
-                title: "The cURL command needs a file", help: "Vectra can't read files for a request yet. Put the content in the command instead of the file's name, and paste it again."
+                title: "The cURL command needs a file", help: "Vectra can send --data-binary @file, -F name=@file and -T file. For other options, put the content in the command and paste it again."
                 detail: "The option ${option} names the file."
             })
         }

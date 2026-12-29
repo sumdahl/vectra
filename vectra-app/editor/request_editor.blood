@@ -8,9 +8,9 @@ pub enum Section { Params, Authorization, Headers, Body, Scripts, Settings }
 
 const SECTIONS: [Section; 6] = [.Params, .Authorization, .Headers, .Body, .Scripts, .Settings]
 
-/// `Kept` is a body that can't be edited here yet. It is sent and saved as it was.
+/// `File` is a body that is one file. `Kept` is one that can't be edited here yet. It is sent and saved as it was.
 @derive(Copy, Eq, Show)
-pub enum BodyKind { Empty, Form, UrlEncoded, Raw, GraphQl, Kept }
+pub enum BodyKind { Empty, Form, UrlEncoded, Raw, File, GraphQl, Kept }
 
 const FORMATS: [vectra.RawFormat; 5] = [.Json, .Text, .JavaScript, .Xml, .Html]
 
@@ -38,7 +38,10 @@ pub struct BodyEditor {
     pub format: vectra.RawFormat = .Json,
     pub text: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
     pub fields: Table = Table.new(),
-    pub form: Table = Table.new(),
+    pub form: Table = Table.with_files(Table.new()),
+    /// The path of the file that is the whole body, and what it was opened with.
+    pub file: ui.TextField = ui.TextField {},
+    priv file_from: str = "",
     pub graphql: GraphQlEditor = GraphQlEditor {},
 }
 
@@ -90,6 +93,7 @@ pub enum EditorMsg {
     BodyText(vectra_app.code_editor.Msg),
     BodyFields(TableMsg),
     BodyForm(TableMsg),
+    BodyFile(ui.FieldChange),
     GraphQl(GraphQlMsg),
     ShowScript(vectra.ScriptPhase),
     /// For the script that is shown.
@@ -164,11 +168,14 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
         .Form { fields } => {
             b.kind = .Form
             for f in fields {
-                // The table has no place for a file or a field's own type.
-                if f.value is .Text { text } && f.content_type.is_empty() {
-                    b.form.add(f.name, text, f.description, f.enabled)
-                } else {
-                    b.kind = .Kept
+                // The table has no place for a field's own type.
+                if !f.content_type.is_empty() { b.kind = .Kept }
+                match f.value {
+                    .Text { text } => b.form.add(f.name, text, f.description, f.enabled)
+                    .File { path } => {
+                        b.form.add(f.name, path, f.description, f.enabled)
+                        b.form.mark_file()
+                    }
                 }
             }
         }
@@ -176,15 +183,19 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
             b.kind = .GraphQl
             b.graphql = GraphQlEditor.open(query, variables)
         }
-        .File { .. } => b.kind = .Kept
+        .File { path } => {
+            b.kind = .File
+            b.file.set(path)
+            b.file_from = path.clone()
+        }
     }
 }
 
 /// Becomes the request of a cURL command. The name, description and scripts stay.
-fn RequestEditor.take_curl(mut e: RequestEditor, import: vectra.CurlImport) {
+fn RequestEditor.take_curl(mut e: RequestEditor, command: vectra.SavedRequest) {
     e = RequestEditor.open(vectra.SavedRequest {
         name: e.from.name.clone(), description: e.from.description.clone(), scripts: e.saved_scripts()
-        ..vectra.SavedRequest.of(import.request)
+        ..command.clone()
     })
 }
 
@@ -257,10 +268,28 @@ priv fn saved_body(b: BodyEditor) -> vectra.Body {
         .Raw => .Raw { format: b.format, text: b.text.text() }
         .GraphQl => .GraphQl { query: b.graphql.query.text(), variables: b.graphql.variables.text() }
         .UrlEncoded => .UrlEncoded { fields: rows_of(b.fields) }
-        .Form => .Form { fields: [vectra.FormField {
-            name: r.name.clone(), value: .Text { text: r.value.clone() }, description: r.description.clone(), enabled: r.enabled
-        } for r in rows_of(b.form)] }
+        .File => .File { path: kept_text(b.file, b.file_from) }
+        .Form => .Form { fields: [form_field_of(r) for r in b.form.filled()] }
     }
+}
+
+priv fn form_field_of(row: TableRow) -> vectra.FormField {
+    let r = row.saved()
+    let value: vectra.FormValue = if row.file { .File { path: r.value.clone() } } else { .Text { text: r.value.clone() } }
+    vectra.FormField { name: r.name.clone(), value, description: r.description.clone(), enabled: r.enabled }
+}
+
+/// Makes the paths of files inside the workspace relative to it, so that they also work in a copy of it.
+fn RequestEditor.shorten_paths(mut e: RequestEditor, workspace: str, home: str) {
+    if workspace.is_empty() || e.body.kind is .Kept { return }
+    shorten_path(mut e.body.file, workspace, home)
+    e.body.form.shorten_paths(workspace, home)
+}
+
+fn shorten_path(mut path: ui.TextField, workspace: str, home: str) {
+    let whole = full_path(path.value, home) ?? return
+    let short = vectra.path_in_workspace(whole, workspace)
+    if short != whole { path.set(short) }
 }
 
 /// The height that the open section needs, in points, or 0 when any will do.
@@ -342,6 +371,7 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         .BodyText(m) => vectra_app.code_editor.update(mut e.body.text, move m)
         .BodyFields(m) => e.body.fields.apply(move m)
         .BodyForm(m) => e.body.form.apply(move m)
+        .BodyFile(change) => edit_field(mut e.body.file, change)
         .GraphQl(m) => e.body.graphql.apply(move m)
         .ShowScript(phase) => {
             e.scripts.phase = phase
