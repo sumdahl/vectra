@@ -1,0 +1,24 @@
+/// An environment as one TOML file, in the same format as a collection's variables. Secret values aren't in it.
+namespace vectra
+
+pub fn write_environment(environment: Environment) -> str {
+    let out = ""
+    write_field(mut out, "name", environment.name)
+    write_tables(mut out, "variables", [variable_text(v) for v in environment.variables])
+    out
+}
+
+/// The values that `write_environment` leaves out.
+pub fn Environment.secrets(environment: Environment) -> Vec<SecretValue> { secret_values("", environment.variables) }
+
+/// Reads an environment. `path` names it if the file doesn't, and is used in errors.
+pub fn read_environment(path: str, text: str, secrets: Vec<SecretValue>) -> Environment fails { CollectionError } {
+    let f = Fields.parse(path, text)?
+    let left = secrets.clone()
+    let environment = Environment {
+        name: f.take_text("name")? ?? file_stem(path)
+        variables: take_variables(mut f, "", mut left)?
+    }
+    f.finish()?
+    environment
+}

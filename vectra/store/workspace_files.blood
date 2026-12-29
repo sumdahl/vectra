@@ -1,0 +1,137 @@
+/// Reads and replaces the files of a workspace. A path here starts at the top of the workspace and uses `/`. No symbolic link in
+/// it is followed, so nothing outside the workspace is read or written.
+///
+/// Each part of a path is checked just before it is used, not held open. A program that swaps a folder for a link in that moment
+/// could still win. It would need to run as the user, and then it can reach the same files itself.
+namespace vectra.store
+
+/// Read and write for the user, read for others.
+priv const SHARED_FILE: u32 = 0o644
+priv const PRIVATE_FILE: u32 = 0o600
+priv const SHARED_FOLDER: u32 = 0o755
+priv const PRIVATE_FOLDER: u32 = 0o700
+
+/// The folder for what belongs to this computer and not in Git.
+priv const PRIVATE: str = ".vectra"
+
+@derive(Copy, std.Eq)
+enum Access { Shared, Private }
+
+fn problem(path: str, reason: vectra.StoreFailure) -> vectra.StoreError { vectra.StoreError { path: path.clone(), reason: reason.clone() } }
+
+fn refused(path: str, error: std.sys.IoError) -> vectra.StoreError {
+    problem(path, .Refused { message: error.kind.message() })
+}
+
+/// The real path of the workspace. The user may pick one through a link.
+fn open_workspace(workspace: str) -> str needs { std.sys.Fs } fails { vectra.StoreError } {
+    let root = std.sys.Fs.resolve(workspace) catch { e => fail refused(workspace, e) }
+    let stat = std.sys.Fs.stat(root) catch { e => fail refused(workspace, e) }
+    if !(stat.kind is .Dir) { fail problem(workspace, .Refused { message: "Not a directory" }) }
+    root
+}
+
+/// What is at `path`, or nothing. It fails if a folder on the way is a link or a file.
+fn kind_at(root: str, path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { vectra.StoreError } {
+    let parts = path.split("/")
+    let at = ""
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part == "." || part == ".." || part.contains("\\") {
+            fail problem(path, .Refused { message: "Invalid path" })
+        }
+        at = if i == 0 { part.clone() } else { "$at/$part" }
+        let stat = std.sys.Fs.stat("$root/$at") catch {
+            std.sys.IoError { kind: .NotFound, .. } => return .None
+            e => fail refused(at, e)
+        }
+        if i + 1 == parts.len() { return .Some(stat.kind) }
+        match stat.kind {
+            .Dir => ()
+            .Symlink => fail problem(at, .Link)
+            _ => fail problem(at, .Refused { message: "Not a directory" })
+        }
+    }
+    .None
+}
+
+/// The text of the file at `path`, or nothing if there is no file.
+fn read_file(root: str, path: str) -> Option<str> needs { std.sys.Fs } fails { vectra.StoreError } {
+    match kind_at(root, path)? {
+        .None => return .None
+        .Some(.Symlink) => fail problem(path, .Link)
+        .Some(_) => ()
+    }
+    .Some(read_listed_file(root, path)?)
+}
+
+/// The text of a file that was just seen in a listing.
+fn read_listed_file(root: str, path: str) -> str needs { std.sys.Fs } fails { vectra.StoreError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", vectra.MAX_COLLECTION_FILE_BYTES) catch {
+        // The only limit that this call checks is the size, and a listing gives nothing but regular files.
+        std.sys.IoError { kind: .Invalid, .. } =>
+            fail problem(path, .Broken { error: .TooLarge { path: path.clone(), limit: vectra.MAX_COLLECTION_FILE_BYTES } })
+        e => fail refused(path, e)
+    }
+    bytes.into_str() catch { _ => fail problem(path, .NotText) }
+}
+
+/// Makes the folder at `path` and those around it, unless they are there.
+fn make_folder(root: str, path: str, access: Access) needs { std.sys.Fs } fails { vectra.StoreError } {
+    match kind_at(root, path)? {
+        .Some(.Dir) => return
+        .Some(.Symlink) => fail problem(path, .Link)
+        .Some(_) => fail problem(path, .Refused { message: "Not a directory" })
+        .None => ()
+    }
+    if parent_of(path) is .Some(parent) { make_folder(root, parent, access)? }
+    let mode = match access { .Shared => SHARED_FOLDER, .Private => PRIVATE_FOLDER }
+    std.sys.Fs.create_dir_mode("$root/$path", mode) catch {
+        // Another save made it a moment ago. The private folder is made before there is a lock to wait for.
+        std.sys.IoError { kind: .Exists, .. } => if !(kind_at(root, path)? is .Some(.Dir)) { fail problem(path, .Link) }
+        e => fail refused(path, e)
+    }
+}
+
+/// Replaces the file at `path`, and makes its folder. After a crash or an error, it holds either the old text or the new text.
+fn replace_file(root: str, path: str, text: str, access: Access) needs { std.sys.Fs } fails { vectra.StoreError } {
+    if parent_of(path) is .Some(parent) { make_folder(root, parent, access)? }
+    let mode = match access { .Shared => SHARED_FILE, .Private => PRIVATE_FILE }
+    try {
+        let file = std.sys.AtomicFile.create("$root/$path", mode)?
+        file.write_all(text) catch {
+            e => {
+                file.abort()
+                fail e
+            }
+        }
+        file.commit_durable(.Ordered)?
+    } catch {
+        e => fail refused(path, e)
+    }
+}
+
+fn parent_of(path: str) -> Option<str> {
+    let parts = path.split("/")
+    if parts.len() < 2 { return .None }
+    .Some(path[0..path.len() - parts[parts.len() - 1].len() - 1].clone())
+}
+
+/// Makes the private folder with a rule that keeps all of it out of Git. The rule is on the disk before this returns, so call it
+/// before writing anything there.
+fn make_private_folder(root: str) needs { std.sys.Fs } fails { vectra.StoreError } {
+    make_folder(root, PRIVATE, .Private)?
+    let rule = "$PRIVATE/.gitignore"
+    match read_file(root, rule)? {
+        .Some("*\n") => ()
+        // Someone changed it, so secrets might not be ignored any more.
+        .Some(_) => fail problem(rule, .ChangedOutside)
+        .None => replace_file(root, rule, "*\n", .Private)?
+    }
+}
+
+/// Waits until no other save, here or in another Vectra, holds the lock called `name`. The caller releases it.
+fn lock_workspace(root: str, name: str) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { vectra.StoreError } {
+    make_private_folder(root)?
+    std.sys.Fs.lock_path("$root/$PRIVATE/$name") catch { e => fail refused("$PRIVATE/$name", e) }
+}

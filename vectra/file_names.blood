@@ -10,6 +10,13 @@ struct FileNames {
     taken: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>(),
 }
 
+/// A file name for `name` that ends in `ending` and isn't one of `taken`.
+pub fn free_file_name(name: str, ending: str, taken: Vec<str>) -> str {
+    let names = FileNames {}
+    for t in taken { names.taken.insert(fold_case(t), 2) }
+    names.take(name, ending)
+}
+
 /// Takes a free file name for `name` that ends in `ending`, such as `Get user 2.toml`.
 fn FileNames.take(mut names: FileNames, name: str, ending: str) -> str {
     let stem = safe_stem(name)
@@ -63,7 +70,8 @@ priv fn is_windows_device(stem: str) -> bool {
     digits.contains(base[3..base.len()].clone())
 }
 
-priv fn fold_case(text: str) -> str {
+/// `text` in one case, to compare names as macOS and Windows do.
+pub fn fold_case(text: str) -> str {
     let out = ""
     for c in text.chars() { std.text.push_char(mut out, std.text.fold_char(std.text.Char(c))) }
     out

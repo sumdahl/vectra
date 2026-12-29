@@ -1,4 +1,4 @@
 Workspace {
-    members: ["vectra", "vectra/curl", "vectra-app"]
+    members: ["vectra", "vectra/curl", "vectra/store", "vectra-app"]
     toolchain: "0.0.26"
 }
