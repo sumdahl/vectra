@@ -1,17 +1,7 @@
-/// The C functions in `shim.c`. Only `ScriptEngine.QuickJs` calls them.
+/// The C function in `shim.c`. Only `ScriptEngine.QuickJs` calls it. The rest of that file is what the script's process runs.
 namespace vectra.script
 
-/// One finished script in C. `run_script` closes it once.
-@derive(Copy)
-@repr(transparent)
-priv struct Handle { priv raw: u64 }
-
 pub shareable extern service Sys {
-    priv fn open() -> Option<Handle> = "vectra_script_open"
-    priv fn run(x: Handle, code: [u8], input: [u8], timeout_ms: i64, max_memory: u64) = "vectra_script_run"
-    priv fn stop(x: Handle) = "vectra_script_stop"
-    priv fn status(x: Handle) -> i32 = "vectra_script_status"
-    priv fn len(x: Handle) -> u64 = "vectra_script_len"
-    priv fn copy(x: Handle, mut out: [u8]) = "vectra_script_copy"
-    priv fn close(x: Handle) = "vectra_script_close"
+    /// Whether this program can start itself as a script's process.
+    priv fn ready() -> bool = "vectra_script_ready"
 }
