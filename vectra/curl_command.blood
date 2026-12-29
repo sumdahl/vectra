@@ -454,7 +454,7 @@ priv fn has_header(headers: Vec<Header>, name: str) -> bool {
 }
 
 /// Whether `text` can be a method or a header's name: a `token` in RFC 9110.
-priv fn is_token(text: str) -> bool {
+pub fn is_token(text: str) -> bool {
     !text.is_empty() && std.text.skip_bytes(text, 0, { b => is_token_byte(b) }) == text.len()
 }
 

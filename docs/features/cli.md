@@ -43,7 +43,8 @@ agents take a configuration like this one:
 **Choose what an agent may reach.** `--allow-send` alone allows every host, including this computer and your local network. Name the
 hosts with `--allow-host`. Redirects aren't followed then, because one could leave the list. A request with a `Host`,
 `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE` or `Trailer` header, or the method CONNECT, is refused too, because it
-could reach another site behind an allowed address.
+could reach another site behind an allowed address. Headers such as `X-Forwarded-Host` and `X-Original-URL` are sent. If a proxy in
+front of your server acts on them, don't rely on the list alone.
 
 ## Try it
 
