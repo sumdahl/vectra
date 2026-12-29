@@ -3,9 +3,17 @@ namespace vectra.grpc
 
 /// How deep an example goes. Many types contain themselves.
 priv const EXAMPLE_DEPTH: u64 = 4
+/// About how long an example gets, in bytes. Types with many fields of each other would make it endless.
+priv const EXAMPLE_SIZE: u64 = 200_000
 
-/// JSON with every field of `type_name`. Of each `oneof` it has the first one.
+/// JSON with every field of `type_name`, unless it gets too long. Of each `oneof` it has the first one.
 pub fn Schema.example(s: Schema, type_name: str) -> str {
+    let left = EXAMPLE_SIZE
+    s.example_at(type_name, 0, mut left)
+}
+
+/// `left` is how long the rest of the example can be.
+priv fn Schema.example_at(s: Schema, type_name: str, depth: u64, mut left: u64) -> str {
     if type_name.starts_with("google.protobuf.") {
         match type_name["google.protobuf.".len()..type_name.len()] {
             "Timestamp" => return "\"2026-01-31T10:00:00Z\""
@@ -21,11 +29,7 @@ pub fn Schema.example(s: Schema, type_name: str) -> str {
             _ => ()
         }
     }
-    s.example_at(type_name, 0)
-}
-
-priv fn Schema.example_at(s: Schema, type_name: str, depth: u64) -> str {
-    let .Some(m) = s.messages.get_cloned(type_name) else { return "{}" }
+    let .Some(m) = s.messages.get_view(type_name) else { return "{}" }
     let parts: Vec<str> = []
     let chosen: Vec<u64> = []
     for f in m.fields {
@@ -34,12 +38,16 @@ priv fn Schema.example_at(s: Schema, type_name: str, depth: u64) -> str {
             chosen.push(group)
         }
         if f.kind == .Message && depth >= EXAMPLE_DEPTH { continue }
-        let one = s.example_of(f, depth)
-        let text = if !f.repeated { one } else if f.kind == .Message && s.messages.get_cloned(f.type_name) is .Some(entry) && entry.is_map {
+        // The name with its quotes, the colon, the comma and a short value.
+        let size = f.json.len() + 10
+        if left < size { break }
+        left -= size
+        let one = s.example_of(f, depth, mut left)
+        let text = if !f.repeated { one } else if f.kind == .Message && s.messages.get_view(f.type_name) is .Some(entry) && entry.is_map {
             let value = "null"
             let key = "key"
             for part in entry.fields {
-                if part.number == 2 { value = s.example_of(part, depth) } else if part.kind == .Bool { key = "true" } else if part.kind != .Text { key = "1" }
+                if part.number == 2 { value = s.example_of(part, depth, mut left) } else if part.kind == .Bool { key = "true" } else if part.kind != .Text { key = "1" }
             }
             "{\"${key}\":${value}}"
         } else { "[${one}]" }
@@ -48,13 +56,13 @@ priv fn Schema.example_at(s: Schema, type_name: str, depth: u64) -> str {
     "{${std.text.join(parts, ",")}}"
 }
 
-priv fn Schema.example_of(s: Schema, f: Field, depth: u64) -> str {
+priv fn Schema.example_of(s: Schema, f: Field, depth: u64, mut left: u64) -> str {
     match f.kind {
         .Text | .Bytes => "\"\""
         .Bool => "false"
         .Int64 | .Uint64 | .Sint64 | .Fixed64 | .Sfixed64 => "\"0\""
-        .Enum => if s.enums.get_cloned(f.type_name) is .Some(e) && e.values.len() > 0 { std.json.encode(e.values[0].0) } else { "0" }
-        .Message => if f.type_name.starts_with("google.protobuf.") { s.example(f.type_name) } else { s.example_at(f.type_name, depth + 1) }
+        .Enum => if s.enums.get_view(f.type_name) is .Some(e) && e.values.len() > 0 { std.json.encode(e.values[0].0) } else { "0" }
+        .Message => s.example_at(f.type_name, depth + 1, mut left)
         _ => "0"
     }
 }

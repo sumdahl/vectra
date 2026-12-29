@@ -24,7 +24,7 @@ priv fn scripted_workspace() -> Workspace {
 priv struct How { policy: SendPolicy = RUNS, options: RunOptions = RunOptions {}, given: Vec<Variable> = [] }
 
 priv fn run_at(path: str, how: How = How {}) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
-    let command = Command.Run { workspace: scripted_workspace(), path: path.clone(), environment: .Some("Local"), variables: how.given.clone(), options: how.options }
+    let command = Command.Run { workspace: scripted_workspace(), path: path.clone(), environment: .Some("Local"), variables: how.given.clone(), options: how.options.clone() }
     let .Ran { report } = run(command, how.policy)? else { fail .BadInput { message: "not a report" } }
     report.clone()
 }
@@ -98,8 +98,13 @@ test "a failed test or send fails the run, which can stop there or repeat" {
     provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
         ScriptEngineControl.outcome("login after", tests(false))
         answer(1)
-        let stopped = run_at("Shop", How { options: RunOptions { stop_at_failure: true, iterations: 2 } })?
+        let stopped = run_at("Shop", How { options: RunOptions { stop_at_failure: true, iterations: .Some(2) } })?
         assert !stopped.passed() && stopped.steps.len() == 1 && stopped.left == 5 && stopped.steps[0].problems.is_empty()
+
+        // The most repetitions that there can be.
+        answer(1)
+        let most = run_at("Shop", How { options: RunOptions { stop_at_failure: true, iterations: .Some(std.u32.MAX) } })?
+        assert most.steps.len() == 1 && most.left == 3 * std.u32.MAX.to_u64() - 1
 
         // Nothing is prepared for the third send, so it fails.
         answer(2)
@@ -107,7 +112,7 @@ test "a failed test or send fails the run, which can stop there or repeat" {
         assert all.steps.len() == 3 && all.steps[2].problems.len() == 1 && all.steps[2].status.is_none()
 
         answer(2)
-        let twice = run_at("Shop/Last", How { options: RunOptions { iterations: 2, delay: std.time.millis(1) } })?
+        let twice = run_at("Shop/Last", How { options: RunOptions { iterations: .Some(2), delay: std.time.millis(1) } })?
         assert twice.passed() && [s.iteration for s in twice.steps] == [1, 2]
     }
 }
@@ -180,4 +185,24 @@ test "the JUnit report counts tests, and escapes what a server or script wrote" 
         </testsuite>
 
         """
+}
+
+test "each row of the data gives its variables to one iteration" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let rows: Vec<Vec<Variable>> = [[Variable { name: "host", value: "one.test" }, Variable { name: "who", value: "kim" }], [Variable { name: "host", value: "two.test" }]]
+        answer(3)
+        // What `pm.variables` sets in one iteration doesn't hide the next row.
+        ScriptEngineControl.outcome("shop after", sets(.Local, "host", "local.test"))
+        let report = run_at("Shop/Users/Me", How { options: RunOptions { data: rows.clone(), iterations: .Some(3) } })?
+        assert [s.iteration for s in report.steps] == [1, 2, 3]
+        assert [r.url.clone() for r in TransportControl.sent()] == ["http://one.test/kim", "http://two.test/sam", "http://two.test/sam"]
+        let last = ScriptEngineControl.ran()[ScriptEngineControl.ran().len() - 1]
+        assert last.iteration == 3 && last.iterations == 3 && last.variables.data == rows[1]
+        answer(2)
+        assert run_at("Shop/Users/Me", How { options: RunOptions { data: rows.clone() } })?.steps.len() == 2
+        // Data counts after what the caller gave, and can't move an agent's request.
+        answer(1)
+        let agent = SendPolicy { allowed: true, keep_host: true }
+        assert !run_at("Shop/Users/Me", How { policy: agent, options: RunOptions { data: rows, iterations: .Some(1) } })?.passed()
+    }
 }

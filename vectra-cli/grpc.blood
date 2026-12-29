@@ -1,8 +1,10 @@
 /// Calls gRPC methods from the command line.
 namespace vectra_cli
 
-/// The largest schema file to read.
+/// The most bytes to read of a schema, from one file or from many.
 priv const MAX_SCHEMA_FILE: u64 = 67_108_864
+/// The most JSON to show for one answer, in bytes.
+priv const MAX_SHOWN: u64 = 268_435_456
 
 priv enum SchemaSource { Server, Proto { file: str, root: Option<str> }, Descriptors { file: str } }
 
@@ -70,8 +72,14 @@ priv fn call_grpc(server: vectra.grpc.Server, schema: vectra.grpc.Schema, m: vec
     let messages = read_messages(schema, m, data)?
     let answer = vectra.grpc.Call { server: server.clone(), path: "${m.service}/${m.name}", messages }.send(cancel) catch { e => fail Refused { message: call_problem(e) } }
     let shown: Vec<str> = []
+    let size: u64 = 0
     for bytes in answer.messages {
-        shown.push(schema.to_json(m.output, bytes) catch { e => fail Refused { message: "the answer doesn't fit ${m.output}: ${e}" } })
+        let text = schema.to_json(m.output, bytes) catch {
+            e => fail (if e is .TooLarge { too_large() } else { Refused { message: "the answer doesn't fit ${m.output}: ${e}" } })
+        }
+        size += text.len()
+        if size > MAX_SHOWN { fail too_large() }
+        shown.push(text)
     }
     let t = answer.timings
     GrpcJson {
@@ -80,6 +88,8 @@ priv fn call_grpc(server: vectra.grpc.Server, schema: vectra.grpc.Schema, m: vec
         headers: headers_json(answer.headers), trailers: headers_json(answer.trailers), messages: shown
     }
 }
+
+priv fn too_large() -> Refused { Refused { message: "the answer is too large to show as JSON" } }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -104,15 +114,20 @@ fn Server.grpc(mut s: Server, arguments: str) -> mcp.Tool.Result needs { vectra.
         return structured(s.keep(s.mask.hide(listed)))?
     }
     let .Some(m) = schema.method(args.method) else { fail Refused { message: "there is no method with this name. Leave method out to list them all" } }
-    if args.example { return structured(s.keep(schema.example(m.input)))? }
+    if args.example { return structured(s.keep(s.mask.hide(schema.example(m.input))))? }
     let answer = call_grpc(server, schema, m, args.data, cancel)?
     let part = s.keep(s.mask.hide("[${std.text.join(answer.messages, ",")}]"))
     structured(GrpcSentJson {
         id: part.id, status_name: answer.status_name.clone(), message: s.mask.hide(answer.message), time_ms: answer.time_ms
-        headers: [HeaderJson { name: s.mask.hide(h.name), value: s.mask.hide(h.value) } for h in answer.headers]
-        trailers: [HeaderJson { name: s.mask.hide(h.name), value: s.mask.hide(h.value) } for h in answer.trailers]
+        headers: s.hide_metadata(answer.headers), trailers: s.hide_metadata(answer.trailers)
         size: part.size, text: part.text.clone(), next: part.next
     })?
+}
+
+/// The metadata for an agent. `grpc-message` is left out: it is already in `message`, and here it has an encoding of its own, which could hide
+/// a secret from the mask.
+priv fn Server.hide_metadata(s: Server, headers: Vec<HeaderJson>) -> Vec<HeaderJson> {
+    [HeaderJson { name: s.mask.hide(h.name), value: s.mask.hide(h.value) } for h in headers if !std.text.eq_ignore_ascii_case(h.name, "grpc-message")]
 }
 
 priv fn pretty(text: str, cancel: std.tasks.CancelSource) -> str { vectra.format_json(text, cancel) ?? text }
@@ -176,7 +191,9 @@ priv fn below(file: str, folder: str) -> str {
 priv fn proto_schema(file: str, root: Option<str>) -> vectra.grpc.Schema needs { std.sys.Fs } fails { Refused } {
     let folder = root ?? std.path.parent(file) ?? "."
     let first = match root { .Some(r) => below(file, r), .None => std.path.file_name(file) ?? file.clone() }
+    let real_folder = std.sys.Fs.resolve(folder) catch { _ => fail Refused { message: "the folder ${folder} can't be read" } }
     let files: Vec<vectra.grpc.ProtoFile> = []
+    let size: u64 = 0
     let names: Vec<str> = [first]
     let next: u64 = 0
     while next < names.len() {
@@ -184,13 +201,26 @@ priv fn proto_schema(file: str, root: Option<str>) -> vectra.grpc.Schema needs {
         next += 1
         // A file from somebody else can't make this read anything outside the folder.
         if name.starts_with("/") || name.contains("\\") || name.split("/").any({ p => p == ".." }) { fail Refused { message: "the import ${one_line(name)} leaves the folder" } }
-        let text = std.sys.Fs.read_text(std.path.join(folder, name)) catch { _ => fail Refused { message: "${one_line(name)} can't be read in ${folder}. Name the folder where imports start with --proto-root" } }
+        let real = std.sys.Fs.resolve(std.path.join(folder, name)) catch { _ => fail unreadable_proto(name, folder) }
+        // A link can leave the folder too. The user named the first file, so that one can be anywhere.
+        if next > 1 && below(real, real_folder) == real { fail Refused { message: "the import ${one_line(name)} is a link that leaves the folder" } }
+        let bytes = std.sys.Fs.read_regular_bounded(real, MAX_SCHEMA_FILE) catch { _ => fail unreadable_proto(name, folder) }
+        size += bytes.len()
+        if size > MAX_SCHEMA_FILE { fail Refused { message: "the file and its imports have more than ${MAX_SCHEMA_FILE} bytes" } }
+        let text = bytes.to_str() catch { _ => fail unreadable_proto(name, folder) }
         let read = vectra.grpc.ProtoFile { path: name, text }
-        for i in read.imports() { if !names.contains(i) { names.push(i.clone()) } }
+        for i in read.imports() {
+            if names.contains(i) { continue }
+            if names.len() > 2_000 { fail Refused { message: "the file imports more than 2,000 others" } }
+            names.push(i.clone())
+        }
         files.push(read)
-        if files.len() > 2_000 { fail Refused { message: "the file imports more than 2,000 others" } }
     }
     vectra.grpc.schema_of(files) catch { e => fail Refused { message: e.message() } }
+}
+
+priv fn unreadable_proto(name: str, folder: str) -> Refused {
+    Refused { message: "${one_line(name)} can't be read in ${folder}. Name the folder where imports start with --proto-root" }
 }
 
 priv fn call_problem(e: vectra.grpc.CallError) -> str {

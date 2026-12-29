@@ -64,6 +64,36 @@ test "other ways to write the same JSON are read" {
     }
 }
 
+test "times of every year that JSON can hold are read and shown" {
+    let s = known_schema()?
+    for time in ["0001-01-01T00:00:00Z", "1677-01-01T00:00:00Z", "1969-12-31T23:59:59.500Z", "2000-02-29T12:00:00Z", "2300-03-01T01:02:03.000000004Z", "9999-12-31T23:59:59.999999999Z"] {
+        let json = "{\"at\":\"${time}\"}"
+        assert s.to_json("t.All", s.from_json("t.All", json)?)? == json
+    }
+    assert s.from_json("t.All", "{\"at\":\"0001-01-01T00:00:00Z\"}")? == [0xCA, 1, 11, 8, 0x80, 0x92, 0xB8, 0xC3, 0x98, 0xFE, 0xFF, 0xFF, 0xFF, 1]
+    for time in ["0000-12-31T23:59:59Z", "9999-12-31T23:59:59-01:00", "\u{e9}\u{e9}26-01-31T10:00:00Z", "2026-02-30T00:00:00Z"] {
+        assert problem_with("{\"at\":\"${time}\"}")?.starts_with("at: This has to be a time")
+    }
+}
+
+test "a number is never sent as another one" {
+    for (text, whole) in [("9007199254740993.0", "9007199254740993"), ("1.8446744073709551615e19", "18446744073709551615"), ("-1.50e1", "-15"), ("0.0", "0"), ("-0", "0"), ("100e-2", "1"), ("0e9", "0")] {
+        assert whole_number(text) == whole
+    }
+    for text in ["1.5", "1e-400", "1.00000000000000000001", "1e99999999999999999999", "1e9223372036854775807", ".5", "e", "1e", "1.2.3", "-", "x.y"] {
+        assert whole_number(text) == text
+    }
+    assert problem_with("{\"byId\":{\"1\":\"x\",\"1\":\"y\"}}")? == "byId: The key \"1\" is there twice."
+    assert problem_with("{\"anyJson\":{\"a\":1e400}}")? == "anyJson.a: This number is too large."
+}
+
+test "an empty Any and Any with Google's types are read and shown" {
+    let s = known_schema()?
+    for json in ["{}", "{\"@type\":\"x/google.protobuf.Duration\",\"value\":\"1s\"}", "{\"@type\":\"x/t.All\",\"fInt32\":1}", "{\"@type\":\"x/google.protobuf.Empty\"}"] {
+        assert s.to_json("google.protobuf.Any", s.from_json("google.protobuf.Any", json)?)? == json
+    }
+}
+
 test "broken and deeply nested bytes are errors" {
     let s = known_schema()?
     assert (try s.to_json("t.All", [0x8A, 0x01, 0x05])).is_err()

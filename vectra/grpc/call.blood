@@ -82,6 +82,9 @@ priv fn read_answer(response: vectra.Response) -> Answer fails { CallError } {
     }
 }
 
+/// The most messages in one answer. Empty ones are only 5 bytes long.
+priv const MAX_MESSAGES: u64 = 1_000_000
+
 /// Each message has a byte that says whether it is compressed, and its length in 4 bytes.
 priv fn read_messages(body: [u8]) -> Vec<Vec<u8>> fails { CallError } {
     let out: Vec<Vec<u8>> = []
@@ -94,6 +97,7 @@ priv fn read_messages(body: [u8]) -> Vec<Vec<u8>> fails { CallError } {
         for i in 1..5 { size = (size << 8) | body[at + i].to_u64() }
         at += 5
         if size > body.len - at { fail .Broken { reason: "The answer ended in the middle of a message." } }
+        if out.len() == MAX_MESSAGES { fail .Broken { reason: "The answer has more than ${MAX_MESSAGES} messages." } }
         out.push(body[at..at + size].to_vec())
         at += size
     }

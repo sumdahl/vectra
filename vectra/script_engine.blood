@@ -17,6 +17,9 @@ pub struct ScriptInput {
     pub request: Request,
     /// The answer. `.None` before sending.
     pub response: Option<Response> = .None,
+    /// Which repetition of a run this is, from 1, and how many there are.
+    pub iteration: u32 = 1,
+    pub iterations: u32 = 1,
 }
 
 /// How much one script may use.
