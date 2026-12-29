@@ -1,0 +1,489 @@
+/// Turns a cURL command into a request, and a request into a cURL command. The command is only read, never run.
+namespace vectra
+
+/// The longest cURL command to read, in bytes.
+pub const MAX_CURL_BYTES: u64 = 16_777_216
+
+/// Why a command can't become a request.
+@derive(std.Eq, std.Show)
+pub enum CurlError {
+    /// The first word isn't `curl`.
+    NotCurl,
+    NoUrl,
+    TooLong { limit: u64 },
+    /// The quote or bracket that opens at this byte never closes.
+    Unclosed { at: u64 },
+    /// It was copied for the Windows command prompt. "Copy as cURL (bash)" works.
+    WindowsQuoting,
+    /// The option needs a value, and the command ends there.
+    MissingValue { option: str },
+}
+
+/// Something in a cURL command that isn't in the request. It holds names, never values, because a value may be a secret.
+@derive(std.Eq, std.Show)
+pub enum CurlNote {
+    Unsupported { option: str },
+    /// The value of this option couldn't be read.
+    InvalidValue { option: str },
+    /// The option names a file. Vectra doesn't read it, so its content is missing.
+    FileNotRead { option: str },
+    /// A shell would have replaced this, such as `$TOKEN`. The request has it as written.
+    NotReplaced { text: str },
+    /// An argument that is neither an option nor the first URL.
+    ExtraArgument,
+    /// The text after the end of the command, such as a pipe or a second command.
+    RestNotRead,
+}
+
+/// A request read from a cURL command.
+@derive(std.Eq)
+pub struct CurlImport {
+    pub request: Request,
+    /// Each thing that was left out, once, in the order found.
+    pub notes: Vec<CurlNote> = [],
+}
+
+/// Why a request can't be written as a cURL command.
+@derive(std.Eq, std.Show)
+pub enum CurlExportError {
+    InvalidMethod,
+    InvalidHeader { name: str },
+    /// The time limit isn't above zero. For cURL, zero means no limit.
+    InvalidTimeout,
+    /// The URL or body has a zero byte, which no command line can hold.
+    ZeroByte,
+}
+
+/// Reads a cURL command, such as one copied from a browser or Postman.
+pub fn parse_curl(command: str) -> CurlImport fails { CurlError } {
+    if command.len() > MAX_CURL_BYTES { fail .TooLong { limit: MAX_CURL_BYTES } }
+    let shell = try { split_shell(command)? } catch {
+        ShellError.Unclosed { at } => fail .Unclosed { at }
+        ShellError.WindowsQuoting => fail .WindowsQuoting
+    }
+    if shell.words.is_empty() || !is_curl(shell.words[0]) { fail .NotCurl }
+
+    let reading = CurlReading {}
+    for text in shell.expansions { reading.note(.NotReplaced { text: text.clone() }) }
+    let at: u64 = 1
+    while at < shell.words.len() {
+        at = read_argument(shell.words, at, mut reading)?
+        if reading.ended { break }
+    }
+    if shell.has_more { reading.note(.RestNotRead) }
+    finish_request(move reading)?
+}
+
+/// Writes `request` as a cURL command. Values are written in full: to share one, first fill the request with
+/// `secrets: .KeepName`.
+pub fn Request.to_curl(request: Request) -> str fails { CurlExportError } {
+    if !is_token(request.method) { fail .InvalidMethod }
+    if request.timeout.ns <= 0 { fail .InvalidTimeout }
+    if request.url.contains("\0") || request.body.contains(0) { fail .ZeroByte }
+
+    let has_body = !request.body.is_empty()
+    let defaults = Request { url: "" }
+    // Without this, cURL reads brackets and braces in a URL as a pattern.
+    let is_pattern = std.text.skip_bytes(request.url, 0, { b => !is_curl_pattern(b) }) < request.url.len()
+    let url = quote_shell(request.url)
+    let first = "curl"
+    if is_pattern { first.push(" --globoff") }
+    first.push(if request.url.starts_with("-") { " --url $url" } else { " $url" })
+    let lines: Vec<str> = [first]
+
+    if request.method == "HEAD" && !has_body {
+        lines.push("--head")
+    } else if request.method != (if has_body { "POST" } else { "GET" }) {
+        lines.push("-X ${quote_shell(request.method)}")
+    }
+    for h in request.headers {
+        if !is_token(h.name) || has_control(h.value) { fail .InvalidHeader { name: h.name.clone() } }
+        let line = if h.value.is_empty() { "${h.name};" } else { "${h.name}: ${h.value}" }
+        lines.push("-H ${quote_shell(line)}")
+    }
+    if has_body {
+        // cURL adds a form's type to a body that has none, unless it is told not to.
+        if !has_header(request.headers, "Content-Type") { lines.push("-H 'Content-Type:'") }
+        lines.push("--data-raw ${quote_shell(request.body)}")
+    }
+    if request.timeout != defaults.timeout { lines.push("--max-time ${format_seconds(request.timeout)}") }
+    if request.max_body != defaults.max_body { lines.push("--max-filesize ${request.max_body}") }
+    std.text.join(lines, " \\\n  ")
+}
+
+/// What has been read from a command so far.
+priv struct CurlReading {
+    url: Option<str> = .None,
+    method: Option<str> = .None,
+    headers: Vec<Header> = [],
+    /// Headers that `-H 'Name:'` stops cURL from adding.
+    removed: Vec<str> = [],
+    cookies: Vec<str> = [],
+    data: Option<Vec<u8>> = .None,
+    parts: Vec<MultipartPart> = [],
+    is_json: bool = false,
+    /// `--get`: the data goes in the URL.
+    is_get: bool = false,
+    is_head: bool = false,
+    /// `name:password`, from `--user`.
+    user: Option<str> = .None,
+    /// Another auth scheme was asked for, so the password must not be sent as basic auth.
+    other_auth: bool = false,
+    timeout: Option<std.time.Duration> = .None,
+    max_body: Option<u64> = .None,
+    notes: Vec<CurlNote> = [],
+    /// `--next` starts another request, which isn't read.
+    ended: bool = false,
+}
+
+priv fn CurlReading.note(mut r: CurlReading, move note: CurlNote) {
+    if !r.notes.contains(note) { r.notes.push(note) }
+}
+
+priv fn is_curl(word: Vec<u8>) -> bool { word == b"curl" || word == b"curl.exe" }
+
+/// Reads the argument at `at` and its value, and returns where the next one is.
+priv fn read_argument(words: Vec<Vec<u8>>, at: u64, mut r: CurlReading) -> u64 fails { CurlError } {
+    let word = std.text.from_utf8_lossy(words[at])
+    if word.starts_with("--") && word.len() > 2 {
+        let name = word[2..word.len()].clone()
+        if !takes_value(name) {
+            read_flag(name, word, mut r)
+            return at + 1
+        }
+        if at + 1 == words.len() { fail .MissingValue { option: word } }
+        read_option(name, word, words[at + 1], mut r)
+        return at + 2
+    }
+    if !word.starts_with("-") || word.len() == 1 {
+        if r.url.is_some() { r.note(.ExtraArgument) } else { set_url(words[at], mut r) }
+        return at + 1
+    }
+
+    // Short options can share a dash, and a value can follow its option directly, as in `-sXPOST`.
+    let i: u64 = 1
+    while i < words[at].len() {
+        let letter = words[at][i]
+        i += 1
+        let option = "-${std.text.from_utf8_lossy([letter])}"
+        let .Some(name) = long_name(letter) else {
+            // The rest may be the value of an option that isn't known, so it isn't read as options.
+            r.note(.Unsupported { option })
+            return at + 1
+        }
+        if !takes_value(name) {
+            read_flag(name, option, mut r)
+        } else if i < words[at].len() {
+            read_option(name, option, words[at][i..words[at].len()].to_vec(), mut r)
+            return at + 1
+        } else if at + 1 < words.len() {
+            read_option(name, option, words[at + 1], mut r)
+            return at + 2
+        } else {
+            fail .MissingValue { option }
+        }
+    }
+    at + 1
+}
+
+priv fn set_url(word: Vec<u8>, mut r: CurlReading) {
+    match try word.to_str() {
+        .Ok(url) => r.url = .Some(url)
+        .Err(_) => r.note(.InvalidValue { option: "URL" })
+    }
+}
+
+/// Applies an option that has no value. `option` is how the command wrote it.
+priv fn read_flag(name: str, option: str, mut r: CurlReading) {
+    match name {
+        "get" => r.is_get = true
+        "head" => r.is_head = true
+        "next" => {
+            r.ended = true
+            r.note(.Unsupported { option: option.clone() })
+        }
+        // These ask for what Vectra always does.
+        "compressed" | "globoff" | "basic" => ()
+        "digest" | "ntlm" | "ntlm-wb" | "negotiate" | "anyauth" => {
+            r.other_auth = true
+            r.note(.Unsupported { option: option.clone() })
+        }
+        // cURL has no `--name=value`, so what follows a `=` may be a secret.
+        _ => r.note(.Unsupported { option: option.split("=")[0].clone() })
+    }
+}
+
+/// Applies an option and its value. `option` is how the command wrote it.
+priv fn read_option(name: str, option: str, value: Vec<u8>, mut r: CurlReading) {
+    let starts_file = value.len() > 0 && value[0] == '@'
+    match name {
+        "data" | "data-ascii" | "data-binary" | "json" => {
+            if name == "json" { r.is_json = true }
+            if starts_file { r.note(.FileNotRead { option: option.clone() }) }
+            add_data(if starts_file { b"" } else { value.clone() }, name == "json", mut r)
+            return
+        }
+        "data-raw" => {
+            add_data(value.clone(), false, mut r)
+            return
+        }
+        _ => ()
+    }
+    let .Some(text) = (try value.to_str()).ok() else {
+        r.note(.InvalidValue { option: option.clone() })
+        return
+    }
+    // These become headers, where a line break would start another header.
+    let is_header = name == "user-agent" || name == "referer" || name == "oauth2-bearer" || name == "cookie"
+    if is_header && has_control(text) {
+        r.note(.InvalidValue { option: option.clone() })
+        return
+    }
+    match name {
+        "url" => if r.url.is_some() { r.note(.ExtraArgument) } else { r.url = .Some(text) }
+        "request" => if is_token(text) { r.method = .Some(text) } else { r.note(.InvalidValue { option: option.clone() }) }
+        "header" => if starts_file { r.note(.FileNotRead { option: option.clone() }) } else { read_header(text, option, mut r) }
+        "user-agent" => r.headers.push(Header { name: "User-Agent", value: text })
+        "referer" => {
+            if text.ends_with(";auto") { r.note(.Unsupported { option: "$option ;auto" }) }
+            r.headers.push(Header { name: "Referer", value: std.text.strip_suffix(text, ";auto") ?? text })
+        }
+        "oauth2-bearer" => r.headers.push(Header { name: "Authorization", value: "Bearer $text" })
+        "cookie" => if text.contains("=") { r.cookies.push(text) } else { r.note(.FileNotRead { option: option.clone() }) }
+        "user" => if text.contains(":") {
+            r.user = .Some(text)
+        } else {
+            // cURL would ask for the password.
+            r.note(.InvalidValue { option: option.clone() })
+        }
+        "data-urlencode" => read_encoded_data(text, option, mut r)
+        "form" => read_form(text, option, mut r)
+        "form-string" => match split_once(text, "=") {
+            .Some((field, content)) => r.parts.push(MultipartPart { name: field, content: std.bytes.of_str(content) })
+            .None => r.note(.InvalidValue { option: option.clone() })
+        }
+        "upload-file" => {
+            if r.method.is_none() { r.method = .Some("PUT") }
+            r.note(.FileNotRead { option: option.clone() })
+        }
+        "max-time" => match parse_seconds(text) {
+            .Some(time) => r.timeout = .Some(time)
+            .None => r.note(.InvalidValue { option: option.clone() })
+        }
+        "max-filesize" => match (try std.num.parse_u64(text)).ok() {
+            .Some(limit) => r.max_body = .Some(limit)
+            .None => r.note(.InvalidValue { option: option.clone() })
+        }
+        _ => r.note(.Unsupported { option: option.clone() })
+    }
+}
+
+/// Reads `Name: value`, `Name;` for an empty value, or `Name:` to stop cURL from adding that header.
+priv fn read_header(text: str, option: str, mut r: CurlReading) {
+    match split_once(text, ":") {
+        .Some((name, value)) if is_token(name) && !has_control(value) => if value.trim().is_empty() {
+            r.removed.push(name)
+        } else {
+            // One space belongs to the notation. More would be part of the value.
+            r.headers.push(Header { name, value: std.text.strip_prefix(value, " ") ?? value })
+        }
+        _ => {
+            let name = std.text.strip_suffix(text, ";") ?? ""
+            if is_token(name) {
+                r.headers.push(Header { name, value: "" })
+            } else {
+                r.note(.InvalidValue { option: option.clone() })
+            }
+        }
+    }
+}
+
+/// Adds to the body. cURL joins separate `--data` values with `&`, and `--json` values with nothing.
+priv fn add_data(move value: Vec<u8>, is_json: bool, mut r: CurlReading) {
+    match std.mem.take(mut r.data) {
+        .Some(data) => {
+            if !is_json { data.push('&') }
+            data.push_bytes(value)
+            r.data = .Some(data)
+        }
+        .None => r.data = .Some(value)
+    }
+}
+
+/// Reads `content`, `=content` or `name=content`, and encodes the content. `@` before any `=` names a file.
+priv fn read_encoded_data(text: str, option: str, mut r: CurlReading) {
+    let mark = std.text.skip_bytes(text, 0, { b => b != '=' && b != '@' })
+    if mark < text.len() && text.byte(mark) == '@' {
+        r.note(.FileNotRead { option: option.clone() })
+        add_data(b"", false, mut r)
+        return
+    }
+    let out = ""
+    if mark < text.len() && mark > 0 { out.push(text[0..mark + 1]) }
+    std.url.encode_form(mut out, if mark < text.len() { text[mark + 1..text.len()].clone() } else { text.clone() })
+    add_data(std.bytes.of_str(out), false, mut r)
+}
+
+/// Reads `name=content`, where the content may be quoted and followed by `;type=` and `;filename=`.
+priv fn read_form(text: str, option: str, mut r: CurlReading) {
+    let .Some((name, rest)) = split_once(text, "=") else {
+        r.note(.InvalidValue { option: option.clone() })
+        return
+    }
+    if rest.starts_with("@") || rest.starts_with("<") {
+        r.note(.FileNotRead { option: option.clone() })
+        return
+    }
+    let at: u64 = 0
+    let part = MultipartPart { name, content: std.bytes.of_str(read_form_word(rest, mut at)) }
+    while at < rest.len() {
+        at += 1
+        let start = at
+        let word = read_form_word(rest, mut at)
+        match split_once(word, "=") {
+            .Some(("type", value)) => part.content_type = .Some(value)
+            .Some(("filename", _)) => {
+                // The value may be quoted, and `"` isn't at the start of this word.
+                let from = start + "filename=".len()
+                part.file_name = .Some(read_form_word(rest, mut from))
+                at = from
+            }
+            .Some((other, _)) => r.note(.Unsupported { option: "$option ;${other.trim()}" })
+            .None => r.note(.InvalidValue { option: option.clone() })
+        }
+    }
+    r.parts.push(part)
+}
+
+/// Reads up to the next `;`. A word in double quotes may contain one, and `\"` and `\\`.
+priv fn read_form_word(text: str, mut at: u64) -> str {
+    if at == text.len() || text.byte(at) != '"' {
+        let start = at
+        at = std.text.skip_bytes(text, at, { b => b != ';' })
+        return text[start..at].clone()
+    }
+    let out = std.bytes.Bytes.new()
+    at += 1
+    while at < text.len() && text.byte(at) != '"' {
+        if text.byte(at) == '\\' && at + 1 < text.len() && (text.byte(at + 1) == '"' || text.byte(at + 1) == '\\') { at += 1 }
+        out.push_byte(text.byte(at))
+        at += 1
+    }
+    at = std.text.skip_bytes(text, at, { b => b != ';' })
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn finish_request(move r: CurlReading) -> CurlImport fails { CurlError } {
+    let .Some(url) = r.url.clone() else { fail .NoUrl }
+    if !r.cookies.is_empty() { r.headers.push(Header { name: "Cookie", value: std.text.join(r.cookies, "; ") }) }
+    if r.user.clone() is .Some(user) {
+        if r.other_auth {
+            r.note(.Unsupported { option: "--user" })
+        } else {
+            add_default_header(mut r, "Authorization", "Basic ${std.enc.base64_str(std.bytes.of_str(user), .Standard)}")
+        }
+    }
+
+    let body: Vec<u8> = []
+    if !r.parts.is_empty() {
+        if r.data.is_some() { r.note(.Unsupported { option: "--data with --form" }) }
+        let form = write_multipart(r.parts)
+        body = form.body
+        add_multipart_type(mut r, form.content_type)
+    } else if r.data.clone() is .Some(data) {
+        if r.is_get {
+            match try data.to_str() {
+                .Ok(query) => url = add_query(url, query)
+                .Err(_) => r.note(.InvalidValue { option: "--get" })
+            }
+        } else {
+            body = data
+            let form = "application/x-www-form-urlencoded"
+            add_default_header(mut r, "Content-Type", if r.is_json { "application/json" } else { form })
+            if r.is_json { add_default_header(mut r, "Accept", "application/json") }
+        }
+    }
+    let has_data = r.data.is_some() || !r.parts.is_empty()
+    let method = if r.method.clone() is .Some(m) { m }
+        else if r.is_head { "HEAD" }
+        else if has_data && !r.is_get { "POST" }
+        else { "GET" }
+    let request = Request { method, url, headers: r.headers, body }
+    if r.timeout is .Some(timeout) { request.timeout = timeout }
+    if r.max_body is .Some(max_body) { request.max_body = max_body }
+    CurlImport { request, notes: r.notes }
+}
+
+/// Adds a header that cURL would add by itself, unless the command set or removed it.
+priv fn add_default_header(mut r: CurlReading, name: str, move value: str) {
+    if has_header(r.headers, name) { return }
+    if r.removed.find_index({ n => std.text.eq_ignore_ascii_case(n, name) }).is_some() { return }
+    r.headers.push(Header { name: name.clone(), value })
+}
+
+/// Sets the type of a multipart body. One that was copied without its boundary, as Postman does, gets the boundary.
+priv fn add_multipart_type(mut r: CurlReading, move content_type: str) {
+    for h in mut r.headers {
+        if std.text.eq_ignore_ascii_case(h.name, "Content-Type") {
+            if h.value.starts_with("multipart/") && !h.value.contains("boundary=") {
+                h.value.push(content_type[(content_type.find(";") ?? 0)..content_type.len()])
+            }
+            return
+        }
+    }
+    add_default_header(mut r, "Content-Type", content_type)
+}
+
+/// Adds `query`, which is already encoded, to `url`, before any fragment.
+priv fn add_query(url: str, query: str) -> str {
+    if query.is_empty() { return url.clone() }
+    let end = url.find("#") ?? url.len()
+    let base = url[0..end].clone()
+    let join = if !base.contains("?") { "?" } else if base.ends_with("?") || base.ends_with("&") { "" } else { "&" }
+    "${base}${join}${query}${url[end..url.len()]}"
+}
+
+/// Splits `text` around the first `mark`.
+priv fn split_once(text: str, mark: str) -> Option<(str, str)> {
+    let at = text.find(mark) ?? return .None
+    .Some((text[0..at].clone(), text[at + mark.len()..text.len()].clone()))
+}
+
+priv fn has_header(headers: Vec<Header>, name: str) -> bool {
+    headers.find_index({ h => std.text.eq_ignore_ascii_case(h.name, name) }).is_some()
+}
+
+/// Whether `text` can be a method or a header's name: a `token` in RFC 9110.
+pub fn is_token(text: str) -> bool {
+    !text.is_empty() && std.text.skip_bytes(text, 0, { b => is_token_byte(b) }) == text.len()
+}
+
+priv fn is_token_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || (b < 0x80 && "!#$$%&'*+-.^_`|~".contains(std.text.from_scalar(b.to_u32())))
+}
+
+/// Whether `text` has a control character other than a tab, such as a line break that would start another header.
+priv fn has_control(text: str) -> bool {
+    std.text.skip_bytes(text, 0, { b => (b >= 0x20 && b != 0x7F) || b == '\t' }) < text.len()
+}
+
+priv fn is_curl_pattern(b: u8) -> bool { b == '[' || b == ']' || b == '{' || b == '}' }
+
+/// Reads seconds with up to nine decimals. cURL's zero means no limit, which a request can't say.
+priv fn parse_seconds(text: str) -> Option<std.time.Duration> {
+    let (whole, fraction) = split_once(text, ".") ?? (text.clone(), "")
+    if fraction.len() > 9 { return .None }
+    let digits = "${whole}${fraction}${std.text.repeat("0", 9 - fraction.len())}"
+    if std.text.skip_bytes(digits, 0, { b => std.text.is_ascii_digit(b) }) < digits.len() { return .None }
+    let ns = std.num.parse_i64(digits) ?? return .None
+    if ns == 0 { .None } else { .Some(std.time.Duration { ns }) }
+}
+
+priv fn format_seconds(time: std.time.Duration) -> str {
+    let ns = time.ns.to_u64()
+    let fraction = ""
+    std.text.push_u64_pad_start(mut fraction, ns % 1_000_000_000, 9, std.text.Char('0'))
+    let out = "${ns / 1_000_000_000}.$fraction"
+    let end = std.text.rskip_bytes(out, out.len(), { b => b == '0' })
+    out[0..std.text.rskip_bytes(out, end, { b => b == '.' })].clone()
+}

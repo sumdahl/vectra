@@ -34,7 +34,6 @@ Not checked: the steps above by hand, the middle mouse button and Alt with the a
 
 ## Known problems
 
-- The method can't be changed yet, and there is no body, params or auth: #22.
 - Nothing can be saved yet, so closing a tab loses its request without asking. History is lost when Vectra closes.
 - History keeps the URL, including any key in its query. It is only in memory. It keeps no headers or bodies.
 - Tabs can't be dragged into another order.

@@ -1,0 +1,278 @@
+/// A request while it is being edited. `saved` gives the request to keep or send.
+namespace vectra_app
+
+const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+
+@derive(Copy, Eq, Show)
+pub enum Section { Params, Authorization, Headers, Body, Settings }
+
+const SECTIONS: [Section; 5] = [.Params, .Authorization, .Headers, .Body, .Settings]
+
+/// `Kept` is a body that can't be edited here yet. It is sent and saved as it was.
+@derive(Copy, Eq, Show)
+pub enum BodyKind { Empty, Form, UrlEncoded, Raw, Kept }
+
+const FORMATS: [vectra.RawFormat; 5] = [.Json, .Text, .JavaScript, .Xml, .Html]
+
+@derive(Copy, Eq, Show)
+pub enum AuthKind { Inherit, NoAuth, Basic, Bearer, ApiKey }
+
+@derive(Copy, Eq, Show)
+pub enum AuthField { Username, Password, Token, KeyName, KeyValue }
+
+pub struct AuthEditor {
+    pub kind: AuthKind = .Inherit,
+    pub username: ui.TextField = ui.TextField {},
+    pub password: ui.TextField = ui.TextField {},
+    pub token: ui.TextField = ui.TextField {},
+    pub key_name: ui.TextField = ui.TextField {},
+    pub key_value: ui.TextField = ui.TextField {},
+    pub place: vectra.ApiKeyPlace = .Header,
+    /// Whether secrets are shown. It ends when the user looks at something else.
+    pub reveal: bool = false,
+}
+
+/// Holds the content of every body type, so that switching between them loses nothing.
+pub struct BodyEditor {
+    pub kind: BodyKind = .Empty,
+    pub format: vectra.RawFormat = .Json,
+    pub text: ui.TextField = ui.TextField {},
+    pub fields: Table = Table.new(),
+    pub form: Table = Table.new(),
+}
+
+pub struct RequestEditor {
+    /// What the editor was opened with. It keeps the parts that can't be edited here yet.
+    priv from: vectra.SavedRequest = vectra.SavedRequest {},
+    pub method: ui.TextField,
+    /// Whether the method is typed instead of picked.
+    pub custom_method: bool = false,
+    pub methods_open: bool = false,
+    /// The whole URL, with the params that are switched on.
+    pub url: ui.TextField = ui.TextField {},
+    pub section: Section = .Params,
+    pub params: Table = Table.new(),
+    pub headers: Table = Table.new(),
+    pub auth: AuthEditor = AuthEditor {},
+    pub body: BodyEditor = BodyEditor {},
+    pub timeout: ui.TextField = ui.TextField {},
+    pub follow_redirects: bool = true,
+    pub verify_tls: bool = true,
+}
+
+pub enum EditorMsg {
+    OpenMethods,
+    PickMethod { index: u64 },
+    Method(ui.FieldChange),
+    Url(ui.FieldChange),
+    Show(Section),
+    Params(TableMsg),
+    Headers(TableMsg),
+    PickAuth(AuthKind),
+    Auth { field: AuthField, change: ui.FieldChange },
+    PickPlace(vectra.ApiKeyPlace),
+    Reveal,
+    PickBody(BodyKind),
+    PickFormat(vectra.RawFormat),
+    BodyText(ui.FieldChange),
+    BodyFields(TableMsg),
+    BodyForm(TableMsg),
+    Timeout(ui.FieldChange),
+    ToggleRedirects,
+    ToggleVerify,
+}
+
+pub fn RequestEditor.new() -> RequestEditor { RequestEditor.open(vectra.SavedRequest {}) }
+
+pub fn RequestEditor.open(saved: vectra.SavedRequest) -> RequestEditor {
+    let e = RequestEditor { method: ui.TextField {}, from: saved.clone() }
+    e.method.set(saved.method)
+    e.custom_method = METHODS.find_index({ m => m == saved.method }).is_none()
+    // The URL's own query comes first when it is sent, so its rows come first too.
+    let (base, query) = vectra.split_url_query(saved.url)
+    for row in query { add_row(mut e.params, row) }
+    for row in saved.params { add_row(mut e.params, row) }
+    e.url.set(url_with_params(base, e.params))
+    for row in saved.headers { add_row(mut e.headers, row) }
+    open_auth(mut e.auth, saved.auth)
+    open_body(mut e.body, saved.body)
+    if saved.settings.timeout is .Some(ms) { e.timeout.set("${ms.to_u64()}") }
+    e.follow_redirects = saved.settings.follow_redirects ?? true
+    e.verify_tls = saved.settings.verify_tls ?? true
+    e
+}
+
+priv fn add_row(mut t: Table, row: vectra.Row) { t.add(row.name, row.value, row.description, row.enabled) }
+
+priv fn open_auth(mut a: AuthEditor, auth: vectra.Auth) {
+    match auth {
+        .Inherit => a.kind = .Inherit
+        .NoAuth => a.kind = .NoAuth
+        .Basic { username, password } => {
+            a.kind = .Basic
+            a.username.set(username)
+            a.password.set(password)
+        }
+        .Bearer { token } => {
+            a.kind = .Bearer
+            a.token.set(token)
+        }
+        .ApiKey { name, value, place } => {
+            a.kind = .ApiKey
+            a.key_name.set(name)
+            a.key_value.set(value)
+            a.place = place
+        }
+    }
+}
+
+priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
+    match body {
+        .Empty => b.kind = .Empty
+        .Raw { format, text } => {
+            b.kind = .Raw
+            b.format = format
+            b.text.set(text)
+        }
+        .UrlEncoded { fields } => {
+            b.kind = .UrlEncoded
+            for row in fields { add_row(mut b.fields, row) }
+        }
+        .Form { fields } => {
+            b.kind = .Form
+            for f in fields {
+                // The table has no place for a file or a field's own type.
+                if f.value is .Text { text } && f.content_type.is_empty() {
+                    b.form.add(f.name, text, f.description, f.enabled)
+                } else {
+                    b.kind = .Kept
+                }
+            }
+        }
+        .File { .. } | .GraphQl { .. } => b.kind = .Kept
+    }
+}
+
+pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
+    let saved = e.from.clone()
+    let (base, _) = vectra.split_url_query(std.text.trim(e.url.value))
+    saved.method = std.text.trim(e.method.value)
+    saved.url = base
+    saved.params = rows_of(e.params)
+    saved.headers = rows_of(e.headers)
+    saved.auth = saved_auth(e.auth)
+    if !(e.body.kind is .Kept) { saved.body = saved_body(e.body) }
+    saved.settings.timeout = e.timeout_ms()
+    saved.settings.follow_redirects = if e.follow_redirects { .None } else { .Some(false) }
+    saved.settings.verify_tls = if e.verify_tls { .None } else { .Some(false) }
+    saved
+}
+
+priv fn rows_of(t: Table) -> Vec<vectra.Row> {
+    [vectra.Row { name: r.key.value.clone(), value: r.value.value.clone(), description: r.note.value.clone(), enabled: r.enabled }
+        for r in t.filled()]
+}
+
+priv fn saved_auth(a: AuthEditor) -> vectra.Auth {
+    match a.kind {
+        .Inherit => .Inherit
+        .NoAuth => .NoAuth
+        .Basic => .Basic { username: a.username.value.clone(), password: a.password.value.clone() }
+        .Bearer => .Bearer { token: a.token.value.clone() }
+        .ApiKey => .ApiKey { name: a.key_name.value.clone(), value: a.key_value.value.clone(), place: a.place }
+    }
+}
+
+priv fn saved_body(b: BodyEditor) -> vectra.Body {
+    match b.kind {
+        .Empty | .Kept => .Empty
+        .Raw => .Raw { format: b.format, text: b.text.value.clone() }
+        .UrlEncoded => .UrlEncoded { fields: rows_of(b.fields) }
+        .Form => .Form { fields: [vectra.FormField {
+            name: r.key.value.clone(), value: .Text { text: r.value.value.clone() }
+            description: r.note.value.clone(), enabled: r.enabled
+        } for r in b.form.filled()] }
+    }
+}
+
+/// The typed time limit. `.None` when the field is empty or isn't a number above zero.
+pub fn RequestEditor.timeout_ms(e: RequestEditor) -> Option<vectra.TimeoutMs> {
+    let n = (try std.num.parse_u32(std.text.trim(e.timeout.value))).ok()?
+    vectra.TimeoutMs.check(n)
+}
+
+/// Applies one edit. Returns whether the request changed, not only what is shown.
+pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
+    match move msg {
+        .OpenMethods => {
+            e.methods_open = !e.methods_open
+            false
+        }
+        .PickMethod { index } => {
+            e.methods_open = false
+            e.custom_method = index >= METHODS.len()
+            let before = e.method.value.clone()
+            e.method.set(if e.custom_method { "" } else { METHODS[index] })
+            e.method.value != before
+        }
+        .Method(change) => edit_field(mut e.method, change)
+        .Url(change) => {
+            if !edit_field(mut e.url, change) { return false }
+            let (_, query) = vectra.split_url_query(e.url.value)
+            match_params(mut e.params, query)
+            true
+        }
+        .Show(section) => {
+            e.section = section
+            e.auth.reveal = false
+            false
+        }
+        .Params(m) => {
+            if !e.params.apply(move m) { return false }
+            let (base, _) = vectra.split_url_query(e.url.value)
+            e.url.set(url_with_params(base, e.params))
+            true
+        }
+        .Headers(m) => e.headers.apply(move m)
+        .PickAuth(kind) => {
+            e.auth.reveal = false
+            set_to(mut e.auth.kind, kind)
+        }
+        .Auth { field, change } => {
+            // A secret stays readable while it is typed.
+            if !(field is .Username) && !(field is .KeyName) { e.auth.reveal = true }
+            match field {
+                .Username => edit_field(mut e.auth.username, change)
+                .Password => edit_field(mut e.auth.password, change)
+                .Token => edit_field(mut e.auth.token, change)
+                .KeyName => edit_field(mut e.auth.key_name, change)
+                .KeyValue => edit_field(mut e.auth.key_value, change)
+            }
+        }
+        .PickPlace(place) => set_to(mut e.auth.place, place)
+        .Reveal => {
+            e.auth.reveal = !e.auth.reveal
+            false
+        }
+        .PickBody(kind) => set_to(mut e.body.kind, kind)
+        .PickFormat(format) => set_to(mut e.body.format, format)
+        .BodyText(change) => edit_field(mut e.body.text, change)
+        .BodyFields(m) => e.body.fields.apply(move m)
+        .BodyForm(m) => e.body.form.apply(move m)
+        .Timeout(change) => edit_field(mut e.timeout, change)
+        .ToggleRedirects => {
+            e.follow_redirects = !e.follow_redirects
+            true
+        }
+        .ToggleVerify => {
+            e.verify_tls = !e.verify_tls
+            true
+        }
+    }
+}
+
+priv fn set_to<T: Copy + Eq>(mut slot: T, value: T) -> bool {
+    let changed = slot != value
+    slot = value.clone()
+    changed
+}

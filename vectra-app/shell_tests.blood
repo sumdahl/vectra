@@ -16,7 +16,7 @@ priv fn tell(mut d: Driver, move msg: Msg) needs { Sender, std.sys.Clock } {
 }
 
 priv fn send_to(mut d: Driver, url: str) needs { Sender, std.sys.Clock } {
-    d.state.tabs.set_url(url)
+    d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, url)))
     tell(mut d, .Send)
 }
 
@@ -68,7 +68,7 @@ test "the window still handles input while a send is stalled" {
             assert d.state.tabs.current().exchange is .Sending { .. }
             let started = std.sys.Clock.now()
             tell(mut d, .Look)
-            d.state.tabs.set_url("http://typed-while-sending.test/")
+            d.state.tabs.list[d.state.tabs.active].request.url.set("http://typed-while-sending.test/")
             let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
             assert std.sys.Clock.now() - started < 100_000_000
             tell(mut d, .Cancel)
@@ -194,7 +194,7 @@ test "a send is remembered in the history, and opens again in a new tab" {
         assert d.state.history.all().len() == 1
         tell(mut d, .Reopen { index: 0 })
         assert d.state.tabs.all().len() == 2
-        assert d.state.tabs.current().url.value == "http://a.test/one"
+        assert d.state.tabs.current().request.url.value == "http://a.test/one"
         tell(mut d, .Reopen { index: 9 })
         SendWorkers.stop()
     }
@@ -207,9 +207,9 @@ test "headers that are switched on are sent, in order" {
             let worker = fork { SendWorkers.work() }
             defer { SendWorkers.stop(); worker.join_ok() }
             let d = open_driver()
-            d.state.tabs.list[0].headers.add("X-A", "1")
-            d.state.tabs.list[0].headers.add("X-Off", "2", "", false)
-            d.state.tabs.list[0].headers.add("X-A", "3")
+            d.state.tabs.list[0].request.headers.add("X-A", "1")
+            d.state.tabs.list[0].request.headers.add("X-Off", "2", "", false)
+            d.state.tabs.list[0].request.headers.add("X-A", "3")
             send_to(mut d, "http://a.test/")
             wait_until_done(mut d)
             assert [h.value.clone() for h in vectra.TransportControl.sent()[0].headers] == ["1", "3"]

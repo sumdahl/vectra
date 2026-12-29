@@ -1,10 +1,10 @@
 namespace vectra_app
 
-priv fn urls(t: Tabs) -> Vec<str> { [tab.url.value.clone() for tab in t.all()] }
+priv fn urls(t: Tabs) -> Vec<str> { [tab.request.url.value.clone() for tab in t.all()] }
 
 priv fn open_at(mut t: Tabs, url: str) -> TabId {
     let id = t.open()
-    t.list[t.active].url.set(url)
+    t.list[t.active].request.url.set(url)
     id
 }
 
@@ -39,7 +39,7 @@ test "a tab is named after its path, then its host" {
     let t = Tabs.new()
     assert t.current().name() == "New request"
     for (url, name) in [("https://a.test/users/1?q=2", "/users/1"), ("https://a.test/", "a.test"), ("a.test", "a.test")] {
-        t.list[0].url.set(url)
+        t.list[0].request.url.set(url)
         assert t.current().name() == name
     }
 }
@@ -55,7 +55,7 @@ test "closing keeps the neighbour active, and the last tab is replaced by an emp
         t.close(c)
         assert t.current().id == first
         t.close(first)
-        assert t.all().len() == 1 && t.current().id != first && t.current().url.value.is_empty()
+        assert t.all().len() == 1 && t.current().id != first && t.current().request.url.value.is_empty()
         t.close(first)
         assert t.all().len() == 1
         SendWorkers.stop()
@@ -67,7 +67,7 @@ test "tabs send at the same time, and each result goes to its own tab" {
         vectra.TransportControl.respond(vectra.Response { status: 201 })
         vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
         let t = Tabs.new()
-        t.list[0].url.set("http://a.test/")
+        t.list[0].request.url.set("http://a.test/")
         t.send()
         let _ = open_at(mut t, "http://b.test/")
         t.send()

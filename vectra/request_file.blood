@@ -1,0 +1,180 @@
+/// The TOML file of one saved request.
+namespace vectra
+
+/// Writes `request` as TOML. The same request always gives the same text.
+pub fn write_request(request: SavedRequest) -> str {
+    let out = ""
+    write_field(mut out, "name", request.name)
+    write_optional_field(mut out, "description", request.description)
+    write_field(mut out, "method", request.method)
+    write_field(mut out, "url", request.url)
+    write_rows(mut out, "path_variables", request.path_variables)
+    write_rows(mut out, "params", request.params)
+    write_rows(mut out, "headers", request.headers)
+    write_body(mut out, request.body)
+    write_auth(mut out, request.auth)
+    write_scripts(mut out, request.scripts)
+    write_settings(mut out, request.settings)
+    out
+}
+
+/// Reads a request from the text of a file. `path` is used in errors, and its file name when the request has no name.
+pub fn read_request(path: str, text: str) -> SavedRequest fails { CollectionError } {
+    let f = Fields.parse(path, text)?
+    let request = SavedRequest {
+        name: f.take_text("name")? ?? file_stem(path)
+        description: f.take_text("description")? ?? ""
+        method: f.take_text("method")? ?? "GET"
+        url: f.take_text("url")? ?? ""
+        path_variables: f.take_rows("path_variables")?
+        params: f.take_rows("params")?
+        headers: f.take_rows("headers")?
+        body: take_body(mut f)?
+        auth: f.take_auth()?
+        scripts: f.take_scripts()?
+        settings: take_settings(mut f)?
+    }
+    f.finish()?
+    request
+}
+
+/// The last part of `path`, without `.toml`.
+priv fn file_stem(path: str) -> str {
+    let parts = path.split("/")
+    let last = parts[parts.len() - 1].clone()
+    std.text.strip_suffix(last, ".toml") ?? last
+}
+
+priv fn write_body(mut out: str, body: Body) {
+    if body == .Empty { return }
+    out.push("\n[body]\n")
+    match body {
+        .Empty => ()
+        .Raw { format, text } => {
+            write_field(mut out, "type", "raw")
+            write_field(mut out, "format", raw_format_name(format))
+            write_field(mut out, "text", text)
+        }
+        .UrlEncoded { fields } => {
+            write_field(mut out, "type", "urlencoded")
+            write_rows(mut out, "fields", fields)
+        }
+        .Form { fields } => {
+            write_field(mut out, "type", "form")
+            write_tables(mut out, "fields", [form_field_text(field) for field in fields])
+        }
+        .File { path } => {
+            write_field(mut out, "type", "file")
+            write_field(mut out, "path", path)
+        }
+        .GraphQl { query, variables } => {
+            write_field(mut out, "type", "graphql")
+            write_field(mut out, "query", query)
+            write_optional_field(mut out, "variables", variables)
+        }
+    }
+}
+
+priv fn form_field_text(field: FormField) -> str {
+    let out = "name = ${toml.format_toml_string(field.name)}"
+    match field.value {
+        .Text { text } => out.push(", value = ${toml.format_toml_string(text)}")
+        .File { path } => out.push(", file = ${toml.format_toml_string(path)}")
+    }
+    if !field.content_type.is_empty() { out.push(", content_type = ${toml.format_toml_string(field.content_type)}") }
+    out.push(row_ending(field.description, field.enabled))
+    out
+}
+
+priv fn raw_format_name(format: RawFormat) -> str {
+    match format { .Json => "json", .Text => "text", .JavaScript => "javascript", .Xml => "xml", .Html => "html" }
+}
+
+priv fn raw_format_of(name: str) -> Option<RawFormat> {
+    match name {
+        "json" => .Some(.Json)
+        "text" => .Some(.Text)
+        "javascript" => .Some(.JavaScript)
+        "xml" => .Some(.Xml)
+        "html" => .Some(.Html)
+        _ => .None
+    }
+}
+
+priv fn take_body(mut f: Fields) -> Body fails { CollectionError } {
+    let t = f.take_table("body")?
+    if t.entries.is_empty() { return .Empty }
+    let body: Body = match t.take_text("type")? ?? "" {
+        "raw" => {
+            let name = t.take_text("format")? ?? "text"
+            let text = t.take_text("text")? ?? ""
+            let .Some(format) = raw_format_of(name) else { fail t.invalid("body.format") };
+            .Raw { format, text }
+        }
+        "urlencoded" => .UrlEncoded { fields: t.take_rows("fields")? }
+        "form" => .Form { fields: take_form_fields(mut t)? }
+        "file" => .File { path: t.take_text("path")? ?? "" }
+        "graphql" => .GraphQl { query: t.take_text("query")? ?? "", variables: t.take_text("variables")? ?? "" }
+        _ => fail t.invalid("body.type")
+    }
+    t.finish()?
+    body
+}
+
+priv fn take_form_fields(mut f: Fields) -> Vec<FormField> fails { CollectionError } {
+    let fields: Vec<FormField> = []
+    for table in f.take_tables("fields")? {
+        let t = table.clone()
+        let value: FormValue = match (t.take_text("value")?, t.take_text("file")?) {
+            (.Some(_), .Some(_)) => fail t.invalid("body.fields.file")
+            (.None, .Some(path)) => .File { path }
+            (text, .None) => .Text { text: text ?? "" }
+        }
+        fields.push(FormField {
+            name: t.take_text("name")? ?? "", value
+            content_type: t.take_text("content_type")? ?? ""
+            description: t.take_text("description")? ?? ""
+            enabled: t.take_bool("enabled")? ?? true
+        })
+        t.finish()?
+    }
+    fields
+}
+
+priv fn write_settings(mut out: str, settings: RequestSettings) {
+    if settings == (RequestSettings {}) { return }
+    out.push("\n[settings]\n")
+    if settings.timeout is .Some(ms) { out.push("timeout_ms = ${ms.to_u64()}\n") }
+    if settings.follow_redirects is .Some(on) { out.push("follow_redirects = $on\n") }
+    if settings.verify_tls is .Some(on) { out.push("verify_tls = $on\n") }
+    if settings.http_version is .Some(version) {
+        let name = match version { .Http1_0 => "1.0", .Http1_1 => "1.1", .Http2 => "2", .Http3 => "3" }
+        write_field(mut out, "http_version", name)
+    }
+    if settings.cookies is .Some(on) { out.push("cookies = $on\n") }
+}
+
+priv fn take_settings(mut f: Fields) -> RequestSettings fails { CollectionError } {
+    let t = f.take_table("settings")?
+    let timeout: Option<TimeoutMs> = match t.take("timeout_ms") {
+        .None => .None
+        .Some(.Int(ms)) if ms > 0 && ms <= 0xFFFF_FFFF => TimeoutMs.check(ms.to_u32())
+        .Some(_) => fail t.invalid("settings.timeout_ms")
+    }
+    let http_version: Option<HttpVersion> = match t.take_text("http_version")? {
+        .None => .None
+        .Some("1.0") => .Some(.Http1_0)
+        .Some("1.1") => .Some(.Http1_1)
+        .Some("2") => .Some(.Http2)
+        .Some("3") => .Some(.Http3)
+        .Some(_) => fail t.invalid("settings.http_version")
+    }
+    let settings = RequestSettings {
+        timeout, http_version
+        follow_redirects: t.take_bool("follow_redirects")?
+        verify_tls: t.take_bool("verify_tls")?
+        cookies: t.take_bool("cookies")?
+    }
+    t.finish()?
+    settings
+}

@@ -1,0 +1,42 @@
+/// Keeps the URL and the params table the same.
+namespace vectra_app
+
+/// `base` with the params that are switched on. `base` has no query, but may have a `#fragment`.
+fn url_with_params(base: str, params: Table) -> str {
+    let query = std.text.join([param_text(r.key.value, r.value.value) for r in params.filled() if r.enabled], "&")
+    if query.is_empty() { return base.clone() }
+    let end = base.find("#") ?? base.len()
+    "${base[0..end]}?${query}${base[end..base.len()]}"
+}
+
+/// A row as it is written in a URL. Only what would end the row early is encoded, so the URL stays readable.
+priv fn param_text(name: str, value: str) -> str {
+    let key = name.replace("&", "%26").replace("#", "%23").replace("=", "%3D")
+    if value.is_empty() { return key }
+    "${key}=${value.replace("&", "%26").replace("#", "%23")}"
+}
+
+/// Makes the rows that are switched on equal to `query`. Rows that didn't change keep their description, and rows that
+/// are switched off stay where they are.
+fn match_params(mut t: Table, query: [vectra.Row]) {
+    let at: u64 = 0
+    let gone: Vec<u64> = []
+    for i in 0..t.rows.len() - 1 {
+        if !t.rows[i].enabled { continue }
+        if at < query.len() {
+            let row = query[at]
+            if param_text(t.rows[i].key.value, t.rows[i].value.value) != param_text(row.name, row.value) {
+                t.rows[i].key.set(row.name)
+                t.rows[i].value.set(row.value)
+            }
+        } else {
+            gone.push(t.rows[i].id)
+        }
+        at += 1
+    }
+    for id in gone { let _ = t.apply(.Remove { row: id }) }
+    while at < query.len() {
+        t.add(query[at].name, query[at].value)
+        at += 1
+    }
+}

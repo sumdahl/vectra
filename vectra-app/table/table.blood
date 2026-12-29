@@ -29,6 +29,18 @@ pub fn Table.new() -> Table { Table { rows: [TableRow { id: 0 }], next: 1 } }
 /// The rows the user filled in, without the empty one at the end.
 pub fn Table.filled(t: Table) -> [TableRow] { t.rows[0..t.rows.len() - 1] }
 
+/// Adds a filled row at the end.
+pub fn Table.add(mut t: Table, key: str, value: str, note: str = "", enabled: bool = true) {
+    let row = TableRow { id: t.next, enabled }
+    row.key.set(key)
+    row.value.set(value)
+    row.note.set(note)
+    t.next += 1
+    t.rows.push(move row)
+    let last = t.rows.len() - 1
+    t.rows.swap(last - 1, last)
+}
+
 /// Applies one edit. Returns whether the content changed, not only the caret.
 pub fn Table.apply(mut t: Table, move msg: TableMsg) -> bool {
     match move msg {
