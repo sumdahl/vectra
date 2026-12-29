@@ -62,6 +62,9 @@ pub struct RequestEditor {
     pub url: ui.TextField = ui.TextField {},
     pub section: Section = .Params,
     pub params: Table = Table.new(),
+    /// The values for the `:name` parts of the path. The URL decides which rows there are.
+    pub path: Table = Table.new(),
+    priv path_left: Vec<TableRow> = [],
     pub headers: Table = Table.new(),
     pub auth: AuthEditor = AuthEditor {},
     pub body: BodyEditor = BodyEditor {},
@@ -81,6 +84,7 @@ pub enum EditorMsg {
     Url(ui.FieldChange),
     Show(Section),
     Params(TableMsg),
+    Path(TableMsg),
     Headers(TableMsg),
     PickAuth(AuthKind),
     Auth { field: AuthField, change: ui.FieldChange },
@@ -116,6 +120,8 @@ pub fn RequestEditor.open(saved: vectra.SavedRequest) -> RequestEditor {
     for row in saved.params { add_row(mut e.params, row) }
     e.url.set(url_with_params(base, e.params))
     e.from_url = e.url.value.clone()
+    for row in saved.path_variables { add_row(mut e.path, row) }
+    for name in path_names(base) { if !saved.path_variables.any({ r => r.name == name }) { e.path.add(name, "") } }
     for row in saved.headers { add_row(mut e.headers, row) }
     open_auth(mut e.auth, saved.auth)
     open_body(mut e.body, saved.body)
@@ -195,6 +201,7 @@ pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
     let saved = e.from.clone()
     if e.method.value != ui.field_single_line(e.from.method) { saved.method = std.text.trim(e.method.value) }
     save_url(e, mut saved)
+    saved.path_variables = path_rows(e.path, e.from.path_variables)
     saved.headers = rows_of(e.headers)
     saved.auth = saved_auth(e.auth, e.from.auth)
     if !(e.body.kind is .Kept) { saved.body = saved_body(e.body) }
@@ -297,7 +304,9 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         }
         .Method(change) => edit_field(mut e.method, change)
         .Url(change) => {
+            let typed = !(change.operation is .Paste)
             if !edit_field(mut e.url, change) { return false }
+            match_path(mut e.path, mut e.path_left, path_names(e.url.value), typed)
             let (_, query) = vectra.split_url_query(e.url.value)
             match_params(mut e.params, query)
             true
@@ -312,6 +321,12 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
             let (base, _) = vectra.split_url_query(e.url.value)
             e.url.set(url_with_params(base, e.params))
             true
+        }
+        // The URL has the names, and decides which rows there are.
+        .Path(m) => match move m {
+            .Edit { row, column, change } => !(column is .Key) && filled_index(e.path, row).is_some() && e.path.apply(.Edit { row, column, change: move change })
+            .Toggle { row } => e.path.apply(.Toggle { row })
+            _ => false
         }
         .Headers(m) => e.headers.apply(move m)
         .PickAuth(kind) => {

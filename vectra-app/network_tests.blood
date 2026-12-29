@@ -254,3 +254,20 @@ test "a login's cookie is sent by the next request, also with scripts, and not w
         } } }
     }
 }
+
+@tag("network")
+test "a path variable reaches a real server, encoded once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let saved = vectra.SavedRequest { url: "${http}/anything/:id", path_variables: [vectra.Row { name: "id", value: "a/b 100%" }] }
+                assert echo_of(mut d, saved).contains("/anything/a%2Fb%20100%25\"")
+            }
+        } }
+    }
+}
