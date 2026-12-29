@@ -2,7 +2,7 @@
 Package {
     name: "vectra.curl"
     version: "0.1.0"
-    caps: [.Clock, .Random]
+    caps: [.Clock, .Fs, .Random]
     test_caps: [.Clock, .Env, .Fs, .Random, .Scheduler]
     deps: [Dep { name: "vectra", caps: [] }]
     ffi: Ffi {

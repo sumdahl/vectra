@@ -345,7 +345,7 @@ test "a copy of a trusted folder isn't trusted, and a workspace can't bring its 
                 let list = trust_file(REMEMBERED)
                 let inside = vectra.SavedCollection { collection: scripted_shop() }
                 vectra.Collections.save_collection("/config", mut inside)?
-                record_trust(list, "/config", inside.on_disk.path, .Some(scripts_hash(inside.collection)))
+                record_trust(list, "/config", inside.on_disk.path, .Some(scripts_hash(inside.collection)), [])
                 assert !trusted_later("/config", "Me")
             }
         }

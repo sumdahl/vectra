@@ -178,8 +178,8 @@ priv fn pick_format(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
 }
 
 priv fn pick_kind(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
-    let kinds: Vec<BodyKind> = [.Empty, .Form, .UrlEncoded, .Raw, .GraphQl]
-    let labels: Vec<str> = ["none", "form-data", "x-www-form-urlencoded", "raw", "GraphQL"]
+    let kinds: Vec<BodyKind> = [.Empty, .Form, .UrlEncoded, .Raw, .File, .GraphQl]
+    let labels: Vec<str> = ["none", "form-data", "x-www-form-urlencoded", "raw", "binary", "GraphQL"]
     if b.kind is .Kept {
         kinds.push(.Kept)
         labels.push("as saved")
@@ -190,12 +190,21 @@ priv fn pick_kind(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
     }
 }
 
+priv const PATH_HELP: str = "A path starts with / or ~, or it starts at the workspace's folder. Vectra asks before it reads a file for the first time."
+
 priv fn draw_body(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
     pick_kind(b, look, mut v)
     match b.kind {
         .Empty => quiet(look, mut v, "help", "This request has no body.")
-        .Kept => quiet(look, mut v, "help", "This body has a file, which can't be edited here yet. It is kept as it was saved.")
-        .Form => v.scope("form", |move m| .BodyForm(move m)) { mut v => draw_table(b.form, "Field", look, mut v) }
+        .Kept => quiet(look, mut v, "help", "A field of this form has its own content type, which can't be edited here yet. The form is sent and kept as it was saved.")
+        .Form => {
+            v.scope("form", |move m| .BodyForm(move m)) { mut v => draw_table(b.form, "Field", look, mut v) }
+            if b.form.filled().any({ r => r.file }) { quiet(look, mut v, "paths", PATH_HELP) }
+        }
+        .File => {
+            labelled("File", look, mut v) { mut v => text_input(mut v, "file", "Path of the file", b.file, look.theme, |move change| .BodyFile(move change)) }
+            quiet(look, mut v, "paths", PATH_HELP)
+        }
         .UrlEncoded => v.scope("fields", |move m| .BodyFields(move m)) { mut v => draw_table(b.fields, "Field", look, mut v) }
         .Raw | .GraphQl => {}
     }

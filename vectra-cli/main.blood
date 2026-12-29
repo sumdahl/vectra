@@ -19,6 +19,8 @@ pub enum Args {
         request: str,
         @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
         var: Vec<str>,
+        @cli.Command(value_name: "FILE", help: "Let the request send this file, as it is now. Can be repeated")
+        allow_file: Vec<str>,
         @cli.Command(help: "Print the status, headers and body as JSON")
         json: bool,
         @cli.Command(help: "Exit with 3 when the status is 400 or higher")
@@ -66,6 +68,8 @@ pub enum Args {
         env: Option<str>,
         @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
         var: Vec<str>,
+        @cli.Command(value_name: "FILE", help: "Let the request send this file, as it is now. Can be repeated")
+        allow_file: Vec<str>,
         @cli.Command(help: "Print the status, headers and body as JSON")
         json: bool,
         @cli.Command(help: "Exit with 3 when the status is 400 or higher")
@@ -83,6 +87,8 @@ pub enum Args {
         var: Vec<str>,
         @cli.Command(help: "Run the scripts of these requests. Read scripts from other people first")
         allow_scripts: bool,
+        @cli.Command(value_name: "FILE", help: "Let the request send this file, as it is now. Can be repeated")
+        allow_file: Vec<str>,
         @cli.Command(help: "Keep cookies during the run, so that a login works for the requests after it")
         cookies: bool,
         @cli.Command(value_name: "FILE", help: "Run once for each row of this CSV or JSON file, with its values as variables")
@@ -173,21 +179,23 @@ pub fn main() -> u8 {
             match args {
                 .List { workspace, json } => {
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
-                    show(vectra.Command.List { workspace: loaded }, json, false)
+                    show(vectra.Command.List { workspace: loaded }, vectra.SendPolicy {}, json, false)
                 }
                 .Import { workspace, files, json } => import_files(workspace, files, json)
-                .SendSaved { workspace, path, env, var, json, fail } => {
+                .SendSaved { workspace, path, env, var, allow_file, json, fail } => {
                     let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
-                    show(vectra.Command.SendSaved { workspace: loaded, path: path.clone(), environment: env.clone(), variables }, json, fail)
+                    let files = allowed_files(allow_file, workspace) catch { Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.SendSaved { workspace: loaded, path: path.clone(), environment: env.clone(), variables }, vectra.SendPolicy { allowed: true, files }, json, fail)
                 }
-                .Run { workspace, path, env, var, allow_scripts, cookies, data, repeat, bail, delay, junit, json } => {
+                .Run { workspace, path, env, var, allow_scripts, allow_file, cookies, data, repeat, bail, delay, junit, json } => {
                     let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
+                    let files = allowed_files(allow_file, workspace) catch { Refused { message } => return refuse(message, json) }
                     let rows = read_rows(data) catch { Refused { message } => return refuse(message, json) }
                     let options = vectra.RunOptions { iterations: repeat, data: rows, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
                     let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
-                    run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off } }, junit, json)
+                    run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off }, files }, junit, json)
                 }
                 .Grpc { url, method, data, example, metadata, proto, proto_root, descriptors, timeout, insecure, json } => {
                     let server = grpc_server(url, metadata, timeout ?? 30_000, insecure) catch { Refused { message } => return refuse(message, json) }
@@ -203,19 +211,23 @@ pub fn main() -> u8 {
                 }
                 .Mcp { allow_send, allow_host, workspace, allow_scripts } =>
                     serve(vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, scripts: trust_from(allow_scripts) }, workspace)
-                .Send { request, var, json, fail } => {
+                .Send { request, var, allow_file, json, fail } => {
                     let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let text = read_source(request) catch { Refused { message } => return refuse(message, json) }
-                    show(vectra.Command.Send { request: text, variables }, json, fail)
+                    // The user picked the files in a command that they typed. One from a file or from standard input can be from anybody.
+                    let named = [f.clone() for f in allow_file]
+                    named.append_cloned(vectra.files_in_curl(request))
+                    let files = allowed_files(named, ".") catch { Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.Send { request: text, variables }, vectra.SendPolicy { allowed: true, files }, json, fail)
                 }
                 .FromCurl { command, json } => {
                     let text = read_source(command) catch { Refused { message } => return refuse(message, json) }
-                    show(vectra.Command.FromCurl { command: text }, json, false)
+                    show(vectra.Command.FromCurl { command: text }, vectra.SendPolicy {}, json, false)
                 }
                 .ToCurl { request, var, json } => {
                     let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let text = read_source(request) catch { Refused { message } => return refuse(message, json) }
-                    show(vectra.Command.ToCurl { request: text, variables }, json, false)
+                    show(vectra.Command.ToCurl { request: text, variables }, vectra.SendPolicy {}, json, false)
                 }
             }
         }

@@ -71,6 +71,8 @@ pub struct SendPolicy {
     pub scripts: ScriptTrust = .NotTrusted,
     /// Whether requests share cookies, if the program keeps any.
     pub cookies: CookieUse = .Off,
+    /// Which files of this computer a request may send. An agent may send none, not even with a request that the user saved.
+    pub files: FileUse = .Refused,
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -81,7 +83,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
         .FromCurl { command } => {
             let import = read_curl(command)?
             if (try import.request.body.to_str()).is_err() { fail .BadInput { message: "the body isn't text, so it can't be kept in a request file" } }
-            .Text { text: write_request(SavedRequest.of(import.request)), notes: note_texts(import.notes) }
+            .Text { text: write_request(import.saved()), notes: note_texts(import.notes) }
         }
         .ToCurl { request, variables } => {
             let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
@@ -126,9 +128,17 @@ priv fn check_allowed(policy: SendPolicy) fails { CommandError } {
 priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport } fails { CommandError } {
     policy.check(prepared)?
     if !policy.hosts.is_empty() { prepared.follow_redirects = false }
+    use_files(mut prepared, policy)?
     prepared.cookies = prepared.cookies && policy.cookies == .Keep
     if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
     .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
+}
+
+/// Lets the request read what the policy allows. It refuses before the disk is touched, so that an agent can't learn which files exist.
+priv fn use_files(mut request: Request, policy: SendPolicy) fails { CommandError } {
+    if request.files.is_empty() { return }
+    if policy.files is .Refused { fail .NotAllowed { message: "this request sends a file of the user's computer, and only the user can do that" } }
+    request.file_use = policy.files.clone()
 }
 
 priv const HOST_MOVED: str = "these variables would change the host that this request goes to"
@@ -146,11 +156,11 @@ priv fn prepare_text(text: str, variables: Variables) -> (Request, Vec<str>) fai
     let saved = if trimmed.starts_with("curl ") {
         let import = read_curl(trimmed)?
         for note in import.notes {
-            if note is .FileNotRead { option } { fail .BadInput { message: "${option} names a file, and Vectra doesn't read files for a request yet" } }
+            if note is .FileNotRead { option } { fail .BadInput { message: "${option} names a file in a way that Vectra can't send. It can send --data-binary @file, -F name=@file and -T file" } }
         }
         notes = note_texts(import.notes)
         if (try import.request.body.to_str()).is_err() { fail .BadInput { message: "the body isn't text" } }
-        SavedRequest.of(import.request)
+        import.saved()
     } else if !trimmed.contains("\n") && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         SavedRequest { url: trimmed.clone() }
     } else {
@@ -207,6 +217,8 @@ pub fn send_error_text(error: SendError) -> str {
         .TimedOut { phase } => "it took too long, while in the phase ${phase}"
         .BodyTooLarge { limit } => "the response is larger than ${limit} bytes"
         .Cancelled => "it was cancelled"
+        .FilesNotPicked { files } => "it would send ${std.text.join([f.file.real.clone() for f in files], " and ")}. Add --allow-file with the path if you want that"
+        .BadFile { path, problem } => "the file ${path} can't be sent: ${problem.message()}"
         .Other { message } => message.clone()
     }
 }

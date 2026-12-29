@@ -7,6 +7,8 @@ pub enum Exchange {
     Sending { id: SendId, started: u64, url: str, previous: Option<Completed> },
     Done { response: Completed },
     Failed { problem: Problem },
+    /// The user has to allow these files first.
+    AskingFiles { files: Vec<vectra.AskedFile> },
     Cancelled { after: std.time.Duration },
 }
 
@@ -74,6 +76,8 @@ priv fn problem_of(error: vectra.SendError, written: str) -> Problem {
             title: "The response is larger than ${size_text(limit)}", help: "Vectra stopped the download.",
         }
         .Cancelled => Problem { title: "Cancelled", help: "" }
+        .FilesNotPicked { .. } => Problem { title: "Files have to be allowed first", help: "Press Send again to see them." }
+        .BadFile { path, problem } => Problem { title: "A file can't be sent", help: "${shown_path(path)}: ${problem.message()}." }
         .Other { message } => Problem { title: "The request failed", help: "", detail: message.clone() }
     }
 }
@@ -83,9 +87,17 @@ priv fn doing(phase: vectra.Phase) -> str {
         .Dns => "looking up the host"
         .Connect => "connecting"
         .Tls => "setting up a secure connection"
+        .Upload => "sending the body"
         .Wait => "waiting for the server"
         .Download => "downloading the response"
     }
+}
+
+/// A path on one line. A character that could hide or reorder a part of it is replaced by a mark.
+fn shown_path(path: str) -> str {
+    let out = ""
+    for c in path.chars() { if vectra_app.viewer.is_unsafe(c) { out.push("\u{fffd}") } else { out.push_char(c) } }
+    out
 }
 
 /// `1.2 s` or `142 ms`.
@@ -119,7 +131,10 @@ fn problem_before_sending(prepared: vectra.PreparedRequest) -> Option<Problem> {
 fn problem_with(problem: vectra.PrepareProblem) -> Option<Problem> {
     match problem {
         .Variable { problem: v } => .Some(variable_problem(v))
-        .FileNotRead { path } => .Some(Problem { title: "Sending files isn't supported yet", help: path.clone() })
+        .NoFile { field } => .Some(Problem {
+            title: if field.is_empty() { "The body has no file" } else { "The field ${field} has no file" }
+            help: "Type the file's path in the Body tab."
+        })
         .InvalidGraphQlVariables => .Some(Problem { title: "The GraphQL variables aren't a JSON object", help: "Below the variables in the Body tab it says where the mistake is. An example is {\"id\": 1}." })
         .SettingNotUsed { .. } => .None
     }

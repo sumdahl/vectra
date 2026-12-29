@@ -128,12 +128,10 @@ test "each kind of body is written" {
     let form = body_of(.Form { fields: [
         FormField { name: "a\"\r\n", value: .Text { text: "1" }, content_type: "text/x\r\nY: 1" }
         FormField { name: "off", enabled: false }
-        FormField { name: "f", value: .File { path: "/tmp/f" } }
         FormField {}
     ] })
     assert form.request.body.to_str()? == "--vectra-form-0\r\nContent-Disposition: form-data; name=\"a%22%0D%0A\"\r\nContent-Type: text/xY: 1\r\n\r\n1\r\n--vectra-form-0--\r\n"
-    assert form.problems == [.FileNotRead { path: "/tmp/f" }]
-    assert body_of(.File { path: "b.bin" }).problems == [.FileNotRead { path: "b.bin" }]
+    assert form.request.form_boundary.is_empty()
 }
 
 test "the timeout is used, and settings that a request can't carry yet are reported" {
