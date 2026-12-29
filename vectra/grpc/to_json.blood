@@ -127,7 +127,7 @@ priv fn read_fixed(bytes: [u8]) -> u64 {
     value
 }
 
-priv fn low_i32(bits: u64) -> i32 { std.i32.from_bits((bits & 0xFFFF_FFFF).to_u32()) }
+priv fn low_i32(bits: u64) -> i32 { (bits & 0xFFFF_FFFF).to_u32().to_i32() }
 
 priv fn Schema.show_number(s: Schema, mut out: str, f: Field, bits: u64) {
     let low = (bits & 0xFFFF_FFFF).to_u32()
@@ -137,9 +137,9 @@ priv fn Schema.show_number(s: Schema, mut out: str, f: Field, bits: u64) {
         .Float => show_float(std.f32.from_bits(low).to_f64(), "${std.f32.from_bits(low)}")
         .Int32 | .Sfixed32 => "${low_i32(bits)}"
         .Uint32 | .Fixed32 => "${low}"
-        .Sint32 => "${low_i32((low.to_u64() >> 1) ^ (0 -% (low.to_u64() & 1)))}"
-        .Sint64 => "\"${std.i64.from_bits((bits >> 1) ^ (0 -% (bits & 1)))}\""
-        .Int64 | .Sfixed64 => "\"${std.i64.from_bits(bits)}\""
+        .Sint32 => "${low_i32((low.to_u64() >> 1) ^ 0u64.wrapping_sub(low.to_u64() & 1))}"
+        .Sint64 => "\"${((bits >> 1) ^ 0u64.wrapping_sub(bits & 1)).to_i64()}\""
+        .Int64 | .Sfixed64 => "\"${bits.to_i64()}\""
         .Uint64 | .Fixed64 => "\"${bits}\""
         .Bool => if bits != 0 { "true" } else { "false" }
         .Enum => {
@@ -245,7 +245,7 @@ priv fn seconds_and_nanos(bytes: [u8]) -> (i64, i64) fails { proto.Error } {
 
 priv fn duration_text(seconds: i64, nanos: i64) -> str {
     let sign = if seconds < 0 || nanos < 0 { "-" } else { "" }
-    let part = std.num.abs(nanos)
+    let part = if nanos < 0 { -nanos } else { nanos }
     let whole = "${seconds}".replace("-", "")
     if part == 0 { return "${sign}${whole}s" }
     let digits = "${1_000_000_000 + part}"
