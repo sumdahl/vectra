@@ -1,0 +1,142 @@
+namespace vectra
+
+priv fn row(name: str, value: str) -> Row { Row { name: name.clone(), value: value.clone() } }
+
+priv fn off(name: str, value: str) -> Row { Row { enabled: false, ..row(name, value) } }
+
+priv fn url_of(url: str, params: Vec<Row>) -> str {
+    SavedRequest { url: url.clone(), params: params.clone() }.prepare(Variables {}, .NoAuth).request.url
+}
+
+test "only the rows that are switched on are sent, in order and with repeats" {
+    let saved = SavedRequest {
+        method: "POST"
+        url: "https://a.test/x"
+        params: [row("a", "1"), off("b", "2"), row("a", "3"), Row {}]
+        headers: [row("X-A", "1"), off("X-B", "2"), row("X-A", "3"), Row {}]
+        body: .UrlEncoded { fields: [row("p", "a b&c%20"), off("q", "2"), row("p", "é")] }
+    }
+    let prepared = saved.prepare(Variables {}, .NoAuth)
+    assert prepared == PreparedRequest { request: Request {
+        method: "POST"
+        url: "https://a.test/x?a=1&a=3"
+        headers: [
+            Header { name: "X-A", value: "1" }, Header { name: "X-A", value: "3" }
+            Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }
+        ]
+        body: b"p=a+b%26c%2520&p=%C3%A9"
+    } }
+}
+
+test "params are encoded, and what is already encoded isn't encoded again" {
+    assert url_of("a.test", [row("q", "a b%20c&d=é#+"), row("k=k", "100%")]) == "a.test?q=a%20b%20c%26d=%C3%A9%23+&k%3Dk=100%25"
+    assert url_of("a.test/a b?x=é%C3%A9#top", [row("y", "1")]) == "a.test/a%20b?x=%C3%A9%C3%A9&y=1#top"
+    assert url_of(" http://é.test:80?x=1& ", [row("y", "2")]) == "http://é.test:80?x=1&y=2"
+    assert url_of("a.test\n/b\r\n", []) == "a.test\n/b"
+}
+
+test "path variables replace whole parts of the path once" {
+    let saved = SavedRequest {
+        url: "http://a.test:80/users/:id/:id2/:missing?at=:id"
+        path_variables: [row("id", "a/b?{{x}}"), row("id2", ":id"), row("80", "no")]
+    }
+    let variables = Variables { local: [Variable { name: "x", value: "é" }] }
+    assert saved.prepare(variables, .NoAuth).request.url == "http://a.test:80/users/a%2Fb%3F%C3%A9/:id/:missing?at=:id"
+}
+
+test "variables are filled before anything is encoded" {
+    let saved = SavedRequest {
+        method: "{{m}}", url: "{{base}}/x", params: [row("{{k}}", "{{v}}")], headers: [row("X-{{k}}", "{{v}}")]
+        body: .Raw { format: .Json, text: "{\"v\":\"{{v}}\"}" }
+        auth: .Basic { username: "{{k}}", password: "{{secret}}" }
+    }
+    let variables = Variables { environment: [
+        Variable { name: "m", value: "PUT" }, Variable { name: "base", value: "http://a.test" }
+        Variable { name: "k", value: "key" }, Variable { name: "v", value: "a b" }
+        Variable { name: "secret", value: "pw", secret: true }
+    ] }
+    let prepared = saved.prepare(variables, .NoAuth)
+    assert prepared.has_secret
+    assert prepared.request == Request {
+        method: "PUT", url: "http://a.test/x?key=a%20b", body: b"{\"v\":\"a b\"}"
+        headers: [
+            Header { name: "X-key", value: "a b" }, Header { name: "Content-Type", value: "application/json" }
+            Header { name: "Authorization", value: "Basic a2V5OnB3" }
+        ]
+    }
+}
+
+test "a name that isn't filled stays readable, so a request can be shown without its secrets" {
+    let variables = Variables {
+        local: [Variable { name: "my key", value: "s3cret", secret: true }]
+        secrets: .KeepName
+    }
+    let saved = SavedRequest {
+        url: "a.test", params: [row("k", "{{my key}} é")], body: .UrlEncoded { fields: [row("k", "{{my key}} é")] }
+    }
+    let prepared = saved.prepare(variables, .Bearer { token: "{{my key}}" })
+    assert prepared.request.url == "a.test?k={{my key}}%20%C3%A9"
+    assert prepared.request.body == b"k={{my key}}+%C3%A9"
+    let unknown = saved.prepare(Variables {}, .NoAuth)
+    assert unknown.problems == [.Variable { problem: .Unknown { name: "my key" } }]
+}
+
+test "each kind of auth is applied, and inherited only when the request asks for it" {
+    let saved = SavedRequest { url: "a.test?x=1" }
+    let bearer = Auth.Bearer { token: "t1" }
+    assert saved.prepare(Variables {}, bearer).request.headers == [Header { name: "Authorization", value: "Bearer t1" }]
+    assert SavedRequest { auth: .NoAuth, ..saved.clone() }.prepare(Variables {}, bearer).request.headers.is_empty()
+    assert saved.prepare(Variables {}, .Inherit).request.headers.is_empty()
+    let in_query = Auth.ApiKey { name: "api key", value: "a&b", place: .Query }
+    assert saved.prepare(Variables {}, in_query).request == Request { url: "a.test?x=1&api%20key=a%26b" }
+    let in_header = Auth.ApiKey { name: "X-Key", value: "k", place: .Header }
+    assert saved.prepare(Variables {}, in_header).request.headers == [Header { name: "X-Key", value: "k" }]
+}
+
+test "a header that the request sets wins over one from its body or auth" {
+    let saved = SavedRequest {
+        url: "a.test", auth: .Bearer { token: "t" }
+        headers: [row("authorization", "mine"), row("content-type", "text/x"), off("X-Key", "off")]
+        body: .Raw { format: .Html, text: "<p>" }
+    }
+    assert saved.prepare(Variables {}, .NoAuth).request.headers == [
+        Header { name: "authorization", value: "mine" }, Header { name: "content-type", value: "text/x" }
+    ]
+}
+
+priv fn body_of(move body: Body) -> PreparedRequest {
+    SavedRequest { url: "a.test", body }.prepare(Variables {}, .NoAuth)
+}
+
+test "each kind of body is written" {
+    assert body_of(.Raw { format: .Text, text: "" }).request == Request { url: "a.test" }
+    let graph = body_of(.GraphQl { query: "{ a(x: \"1\") }", variables: "{\"n\": 1}" })
+    assert graph.request.body == b"{\"query\":\"{ a(x: \\\"1\\\") }\",\"variables\":{\"n\": 1}}"
+    let broken = body_of(.GraphQl { query: "{a}", variables: "{}, \"x\": 1" })
+    assert broken.request.body == b"{\"query\":\"{a}\"}"
+    assert broken.problems == [.InvalidGraphQlVariables]
+    let form = body_of(.Form { fields: [
+        FormField { name: "a\"\r\n", value: .Text { text: "1" }, content_type: "text/x\r\nY: 1" }
+        FormField { name: "off", enabled: false }
+        FormField { name: "f", value: .File { path: "/tmp/f" } }
+        FormField {}
+    ] })
+    assert form.request.body.to_str()? == "--vectra-form-0\r\nContent-Disposition: form-data; name=\"a%22%0D%0A\"\r\nContent-Type: text/xY: 1\r\n\r\n1\r\n--vectra-form-0--\r\n"
+    assert form.problems == [.FileNotRead { path: "/tmp/f" }]
+    assert body_of(.File { path: "b.bin" }).problems == [.FileNotRead { path: "b.bin" }]
+}
+
+test "the timeout is used, and settings that a request can't carry yet are reported" {
+    let settings = RequestSettings { timeout: .Some(TimeoutMs(1500)), verify_tls: .Some(false), cookies: .Some(true) }
+    let prepared = SavedRequest { url: "a.test", settings }.prepare(Variables {}, .NoAuth)
+    assert prepared.request.timeout == std.time.millis(1500)
+    assert prepared.problems == [.SettingNotUsed { setting: .VerifyTls }, .SettingNotUsed { setting: .Cookies }]
+}
+
+test "a query split from its URL is sent the same" {
+    let (url, params) = split_url_query("http://a.test/x?a=1%20b&b=c=d&&flag=&a={{v}}#top?no=1")
+    assert url == "http://a.test/x#top?no=1"
+    assert params == [row("a", "1%20b"), row("b", "c=d"), row("flag", ""), row("a", "{{v}}")]
+    assert url_of(url, params) == "http://a.test/x?a=1%20b&b=c=d&flag=&a={{v}}#top?no=1"
+    assert split_url_query("a.test#x?y=1") == ("a.test#x?y=1", [])
+}
