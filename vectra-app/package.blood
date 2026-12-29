@@ -3,9 +3,12 @@ Package {
     name: "vectra-app"
     version: "0.1.0"
     entry: "vectra_app.main"
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "vectra", caps: [] }
+        Dep { name: "vectra.curl", caps: [], allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
     ]
 }

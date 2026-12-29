@@ -145,6 +145,28 @@ reaches people. A test fails if a command is missing from the CLI or the MCP ser
 commands. `Model` is a service with one layer per provider API: Anthropic, OpenAI-compatible (which also covers local servers such
 as Ollama) and Gemini. The user picks the provider, the model and the address. No provider is built in as the default.
 
+### Decision 6: how work runs at the same time
+
+- One thread owns the window and all of its state. It never waits for the network, a file or a script.
+- Eight workers send requests. They take jobs from a bounded queue, and a full queue refuses a new send with a message.
+- Threads share only queues and a small locked table of running sends. No lock is held during a send.
+- Each send has its own id and cancel handle. A result whose id isn't the current one is dropped, so an older or cancelled send
+  can't replace a newer one.
+- The window looks for results only while a send is running, because Blood can't wake a window from another thread on Windows.
+- Closing the window cancels every send and waits for the workers, so none is left running.
+
+## Threat model
+
+| Untrusted | It could try to | Defence |
+|---|---|---|
+| A server's response | Fill memory, freeze the window, or attack the screen that shows it | Size limit, work outside the window's thread, only visible lines laid out, text shown as text |
+| A redirect | Collect credentials, or reach a local file | Credentials dropped for another host, only `http` and `https` |
+| An imported collection, cURL command or OpenAPI file | Run code, send a request, or write outside its folder | Parsed without running anything, scripts not trusted until allowed, file names made safe, depth and size limits |
+| A script | Read files, reach the network, or never end | No files or network of its own, time and memory limits |
+| A variable's value | Add a header or change the request | Line breaks refused in the method, URL and headers |
+| Someone reading the Git repository | Find secrets | Secret values kept outside the collection |
+| Text read by an AI agent | Give it instructions | Treated as data. Sending and changing need permission |
+
 ## Security rules
 
 - Certificates are verified by default. Turning that off is per request and always visible.

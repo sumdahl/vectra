@@ -1,22 +1,142 @@
 namespace vectra_app
 
-test "the window draws the welcome text inside its bounds" {
-    let scene = ui.Scene.open<Msg>(64, WIDTH, HEIGHT)
-    let shell = ui.Window.headless(.Dark)
-    let _ = scene.step_with(State {}, mut shell, ui.OutlineText {}, draw)
-    let .Some(root) = scene.rect_of(ui.key("root")) else { assert false; return }
-    assert root.w == WIDTH && root.h == HEIGHT
-    let .Some(welcome) = scene.rect_of(ui.key("root").child("welcome")) else { assert false; return }
-    assert welcome.w > 0.0 && welcome.h > 0.0
+/// The window without a screen: the real `draw` and `on`, with time and sends under the test's control.
+priv struct Driver { state: State, scene: ui.Scene<Msg>, shell: ui.Window }
+
+priv fn open_driver() -> Driver {
+    let driver = Driver { state: State {}, scene: ui.Scene.open<Msg>(128, WIDTH, HEIGHT), shell: ui.Window.headless(.Dark) }
+    driver.scene.prefer(.Instant)
+    let _ = driver.scene.step_with(driver.state, mut driver.shell, ui.OutlineText {}, draw)
+    driver
 }
 
-test "Ctrl+Q or Cmd+Q quits, and Q alone doesn't" {
-    let state = State {}
-    let scene = ui.Scene.open<Msg>(64, WIDTH, HEIGHT)
+priv fn tell(mut d: Driver, move msg: Msg) needs { Sender, std.sys.Clock } {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut d.state, move msg, mut cmds)
+}
+
+priv fn send_to(mut d: Driver, url: str) needs { Sender, std.sys.Clock } {
+    d.state.url.set(url)
+    tell(mut d, .Send)
+}
+
+/// Looks for results until the send ends.
+priv fn wait_until_done(mut d: Driver) needs { Sender, std.sys.Clock, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..2000 {
+        tell(mut d, .Look)
+        if !(d.state.exchange is .Sending { .. }) { return }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+}
+
+test "the window fills its size and shows where to type" {
+    let d = open_driver()
+    let .Some(root) = d.scene.rect_of(ui.key("root")) else { assert false; return }
+    assert root.w == WIDTH && root.h == HEIGHT
+    let .Some(send) = d.scene.rect_of(ui.key("root").child("request").child("action")) else { assert false; return }
+    assert send.w == 88.0
+}
+
+test "a 500 is shown as a response, and an unknown host as a problem" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        vectra.TransportControl.respond(vectra.Response { status: 500, body: b"broken".to_vec() })
+        vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            send_to(mut d, "http://a.test/")
+            wait_until_done(mut d)
+            assert d.state.exchange is .Done { response } && response.status == 500 && response.text == "broken"
+            send_to(mut d, "http://b.test/")
+            wait_until_done(mut d)
+            assert d.state.exchange is .Failed { problem } && problem.title == "Couldn't find the host b.test"
+        }
+    }
+}
+
+test "the window still handles input while a send is stalled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        vectra.TransportControl.delay(std.time.seconds(20))
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            send_to(mut d, "http://a.test/")
+            assert d.state.exchange is .Sending { .. }
+            let started = std.sys.Clock.now()
+            tell(mut d, .Look)
+            d.state.url.set("http://typed-while-sending.test/")
+            let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+            assert std.sys.Clock.now() - started < 100_000_000
+            tell(mut d, .Cancel)
+            assert d.state.exchange is .Cancelled { .. }
+        }
+    }
+}
+
+test "the result of a cancelled send never replaces a newer one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        scope {
+            let d = open_driver()
+            send_to(mut d, "http://old.test/")
+            tell(mut d, .Cancel)
+            send_to(mut d, "http://new.test/")
+            // The worker starts now, so the cancelled send finishes first, and only the newer one gets this answer.
+            vectra.TransportControl.respond(vectra.Response { status: 201 })
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            wait_until_done(mut d)
+            assert d.state.exchange is .Done { response } && response.status == 201
+            assert [r.url.clone() for r in vectra.TransportControl.sent()] == ["http://old.test/", "http://new.test/"]
+        }
+    }
+}
+
+test "an empty URL sends nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        let d = open_driver()
+        send_to(mut d, "   ")
+        assert d.state.exchange is .Idle
+        SendWorkers.stop()
+    }
+}
+
+test "a long body is cut, and sizes and times read well" {
+    let long = completed(vectra.Response { status: 200, body: Vec.filled<u8>(200_000, 'a') })
+    assert long.cut && long.text.len() == SHOWN && long.size == 200_000
+    assert size_text(512) == "512 B"
+    assert size_text(3_482) == "3.4 KB"
+    assert size_text(10_485_760) == "10.0 MB"
+    assert time_text(std.time.millis(142)) == "142 ms"
+    assert time_text(std.time.millis(1_250)) == "1.2 s"
+}
+
+/// Which messages the shortcuts send.
+priv struct Heard { sends: u64 = 0, quits: u64 = 0, state: State = State {} }
+
+priv fn show(h: Heard, mut v: ui.View<Msg>) { draw(h.state, mut v) }
+
+priv fn hear(mut h: Heard, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Send => h.sends += 1
+        .Quit => h.quits += 1
+        _ => {}
+    }
+    move cmds
+}
+
+test "Ctrl or Cmd with Enter sends, with Q quits, and Q alone does nothing" {
+    let heard = Heard {}
+    let scene = ui.Scene.open<Msg>(128, WIDTH, HEIGHT)
     let shell = ui.Window.headless(.Dark)
-    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
-    scene.input_with(mut state, .Key { key: .Char { ch: 'q' } }, draw, on)
-    assert !scene.quit
-    scene.input_with(mut state, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, draw, on)
-    assert scene.quit
+    let _ = scene.step_with(heard, mut shell, ui.OutlineText {}, show)
+    scene.input_with(mut heard, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, show, hear)
+    assert heard.sends == 1
+    scene.input_with(mut heard, .Key { key: .Char { ch: 'q' } }, show, hear)
+    assert heard.quits == 0
+    scene.input_with(mut heard, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, show, hear)
+    assert heard.quits == 1
 }

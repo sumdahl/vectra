@@ -6,7 +6,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 |---|---|---|
 | [Window](window.md) | #2 | Not yet |
 | [Test server](../../testserver/README.md) | #10 | Not yet |
-| [Sending](sending.md) | #3, #4 | Not yet |
+| [Sending](sending.md) | #3, #4, #6 | Not yet |
 
 ## Template
 

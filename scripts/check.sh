@@ -8,7 +8,7 @@ check() {
 }
 check blood pkg fetch
 check blood check
-check blood test --skip-tag network
+check blood test --skip-tag network,screens
 check ./scripts/test-network.sh
 check blood lint vectra vectra.curl vectra-app
 [ "$failed" -eq 0 ] && echo "All checks passed." || echo "Some checks failed." >&2
