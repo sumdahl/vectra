@@ -20,6 +20,8 @@ On the maintainer's laptop, 2026-12-29, with the screen locked:
 | Slowest frame while 5,000 requests with [examples](examples.md) open, 48 frames, 2026-12-30 | | 6.8 ms | 16 ms |
 | Slowest frame while their folders open, 71 frames | | 5.3 ms | 16 ms |
 | Slowest frame while they scroll, 40 frames | | 5.0 ms | 16 ms |
+| Slowest frame that changes and saves one of them, 11 frames. Before #126 it was 18.4 ms | | 5.7 ms | 16 ms |
+| Slowest frame until that is written, 429 frames | | 5.5 ms | 16 ms |
 
 An impossible limit fails with status 1, and a missing desktop is reported with status 2 instead of passing.
 

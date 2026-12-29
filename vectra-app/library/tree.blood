@@ -4,6 +4,7 @@ namespace vectra_app
 @derive(Copy, Eq, Show)
 pub struct NodeId { priv n: u64 }
 
+@derive(Eq)
 /// A folder's own `items` and a request's own `examples` are empty here: `children` has them. Only a request has examples as children.
 pub enum NodeKind { Folder { folder: vectra.Folder }, Request { request: vectra.SavedRequest }, Example { example: vectra.Example } }
 
@@ -18,14 +19,15 @@ pub fn NodeIds.take(mut ids: NodeIds) -> NodeId {
     NodeId { n: ids.next - 1 }
 }
 
-/// Makes room for `trees`, which were numbered by a counter of their own, and gives them ids that nobody else has.
-fn NodeIds.adopt(mut ids: NodeIds, mut trees: Vec<Node>, own: NodeIds) {
+/// Makes room for `trees`, which were numbered by a counter of their own, and gives them ids that nobody else has. Returns how much higher they are.
+fn NodeIds.adopt(mut ids: NodeIds, mut trees: Vec<Node>, own: NodeIds) -> u64 {
     let by = ids.next
     for t in mut trees { t.shift(by) }
     ids.next += own.next
+    by
 }
 
-priv fn Node.shift(mut n: Node, by: u64) {
+fn Node.shift(mut n: Node, by: u64) {
     n.id = NodeId { n: n.id.n + by }
     for child in mut n.children { child.shift(by) }
 }
@@ -153,6 +155,20 @@ pub fn Node.find(n: Node, id: NodeId) -> Option<Node> {
     .None
 }
 
+/// The node with this id, without what is in it.
+fn Node.bare(n: Node, id: NodeId) -> Option<Node> {
+    if n.id == id { return .Some(Node { id, kind: n.kind.clone(), open: n.open }) }
+    for child in n.children { if child.has(id) { return child.bare(id) } }
+    .None
+}
+
+/// Takes the node with this id out, with everything in it. `n` itself can't be taken out.
+fn Node.take_out(mut n: Node, id: NodeId) -> Option<Node> {
+    if n.children.find_index({ c => c.id == id }) is .Some(i) { return n.children.try_remove(i) }
+    for child in mut n.children { if move child.take_out(id) is .Some(found) { return .Some(move found) } }
+    .None
+}
+
 /// The folder that holds this node.
 pub fn Node.parent_of(n: Node, id: NodeId) -> Option<NodeId> {
     for child in n.children {
@@ -163,14 +179,16 @@ pub fn Node.parent_of(n: Node, id: NodeId) -> Option<NodeId> {
 }
 
 /// The same node with a new name, and new ids for it and everything in it.
-pub fn Node.copied(n: Node, name: str, mut ids: NodeIds) -> Node {
-    let copy = match n.kind {
-        .Folder { .. } => Node.of_folder(n.to_folder(), mut ids)
-        .Request { .. } => if item_of(n) is .Some(.Request { request }) { Node.of_request(request, mut ids) } else { n.clone() }
-        .Example { .. } => Node { id: ids.take(), kind: n.kind.clone() }
-    }
-    rename_node(mut copy.kind, name)
-    copy
+pub fn Node.copied(move n: Node, name: str, mut ids: NodeIds) -> Node {
+    n.renumber(mut ids)
+    rename_node(mut n.kind, name)
+    n
+}
+
+priv fn Node.renumber(mut n: Node, mut ids: NodeIds) {
+    n.id = ids.take()
+    n.open = false
+    for child in mut n.children { child.renumber(mut ids) }
 }
 
 /// The lines for what matches `query` in its name, method or URL, with the folders above it. A folder that matches shows all of it.
@@ -213,10 +231,7 @@ pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
         }
         return true
     }
-    if change is .Remove && n.children.find_index({ c => c.id == id }) is .Some(i) {
-        let _ = n.children.try_remove(i)
-        return true
-    }
+    if change is .Remove { return n.take_out(id).is_some() }
     for i in 0..n.children.len() { if n.children[i].change(id, change) { return true } }
     false
 }

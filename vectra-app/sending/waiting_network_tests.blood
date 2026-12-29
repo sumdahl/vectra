@@ -47,8 +47,12 @@ test "slow requests, streams and calls hold up no other request, no save and no 
                     pause_for(300)
                     let .Some(fast) = Sender.start(vectra.Request { url: "${at.http}/vectra/json?size=100" }) else { assert false; return }
                     let sending = ms_until(|| is_finished(fast))
-                    Keeper.give(.SaveCollection { workspace: "${dir.path()}", id: NodeId { n: 1 }, saved: vectra.SavedCollection { collection: vectra.Folder { name: "Shop" } }, trusted: false, picked: [], known: vectra.KnownHosts {} })
-                    let saving = ms_until(|| Keeper.next_result().is_some())
+                    let ids = NodeIds {}
+                    let shop = vectra.Folder { name: "Shop" }
+                    let id = Node.of_folder(shop, mut ids).id
+                    Keeper.give(.Tree(.Add { folder: shop, ids: NodeIds {} }))
+                    Keeper.give(.SaveCollection { workspace: "${dir.path()}", id, on_disk: vectra.OnDisk {}, trusted: false, picked: [], known: vectra.KnownHosts {} })
+                    let saving = ms_until(|| Keeper.next_result() is .Some(.CollectionSaved { error: .None, .. }))
                     let .Some(first) = slow[0] else { assert false; return }
                     Sender.cancel(first)
                     let cancelling = ms_until(|| is_finished(first))

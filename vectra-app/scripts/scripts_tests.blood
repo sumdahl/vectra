@@ -49,12 +49,18 @@ priv fn trust(mut d: Driver, name: str) needs { Sender, Keeper, vectra_app.viewe
     assert is_trusted(d)
 }
 
-/// Whether a window that starts now may run the scripts of `name` in the workspace.
-priv fn trusted_later(workspace: str, name: str) -> bool needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
-    let d = open_driver()
-    open_folder(mut d, workspace)
-    show_named(mut d, name)
-    is_trusted(d)
+/// Whether a window that starts now may run the scripts of `name` in the workspace. It has its own library thread, like every window.
+priv fn trusted_later(workspace: str, name: str) -> bool needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, vectra.Collections, vectra.CookieControl } {
+    provide { Keeper.Thread(REMEMBERED) } {
+        scope {
+            let keeping = fork { KeeperWork.work() }
+            defer { KeeperWork.finish(); keeping.join_ok() }
+            let d = open_driver()
+            open_folder(mut d, workspace)
+            show_named(mut d, name)
+            is_trusted(d)
+        }
+    }
 }
 
 priv fn write_script(mut d: Driver, phase: vectra.ScriptPhase, text: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {

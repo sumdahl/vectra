@@ -1,0 +1,120 @@
+namespace vectra_app
+
+/// Where a test changes something at random.
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    (d.state >> 33) % sides
+}
+
+priv fn any_node(n: Node, mut dice: Dice) -> Node {
+    let rows = all_rows(n)
+    n.bare(rows[dice.roll(rows.len())].id) ?? n.clone()
+}
+
+/// One change like those of the window.
+priv fn any_change(mut l: Library, mut dice: Dice, step: u64) needs { Keeper } {
+    let c = dice.roll(l.collections.len())
+    let node = any_node(l.collections[c].root, mut dice)
+    let id = node.id
+    match dice.roll(8) {
+        0 => l.change(id, .Rename { name: "Name ${step}" })
+        1 => if node.kind is .Request { .. } { l.change(id, .Replace { request: vectra.SavedRequest { name: "R${step}", url: "http://a.test/${step}" } }) }
+        2 => if node.kind is .Folder { .. } { l.change(id, .Settings { variables: [vectra.Variable { name: "v", value: "${step}" }], auth: .NoAuth, certificates: [] }) }
+        3 => if node.kind is .Folder { .. } { let _ = l.add_item(id, .Request { request: vectra.SavedRequest { name: "New ${step}" } }) }
+        4 => if node.kind is .Request { .. } { let _ = l.add_item(id, .Example { example: vectra.Example { name: "E${step}", body: .Text { text: "${step}" } } }) }
+        // A whole collection too, while there are few.
+        5 => if id != l.collections[c].root.id || l.collections.len() < 4 { let _ = l.duplicate(id) }
+        6 => if l.collections[c].root.count() > 3 && id != l.collections[c].root.id { l.delete(id) }
+        _ => {
+            let t = dice.roll(l.collections.len())
+            let to = any_node(l.collections[t].root, mut dice)
+            l.move_node(id, to.id)
+        }
+    }
+}
+
+test "400 changes at random, in between saves and moves, are on the disk as the window shows them" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let _ = d.state.library.add_collection(vectra.Folder { name: "Second", ..demo() })
+                settle(mut d)
+                let dice = Dice { state: 7 }
+                for step in 0..400u64 {
+                    any_change(mut d.state.library, mut dice, step)
+                    // Some come while a save is running.
+                    if dice.roll(3) == 0 { settle(mut d) } else { tell(mut d, .Look) }
+                    if step % 40 != 39 { continue }
+                    settle(mut d)
+                    assert d.state.library.failed_count() == 0
+                    let loaded = vectra.Collections.load("/work")?
+                    assert loaded.problems.is_empty() && loaded.collections.len() == d.state.library.collections.len()
+                    for c in d.state.library.collections {
+                        let shown = c.root.to_folder()
+                        assert loaded.collections.any({ k => k.collection == shown })
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the log knows what the disk has, whatever happened since" {
+    let ids = NodeIds {}
+    let root = Node.of_folder(demo(), mut ids)
+    let at_first = root.clone()
+    let dice = Dice { state: 3 }
+    for round in 0..200u64 {
+        let log = TreeLog {}
+        root = at_first.clone()
+        for step in 0..12u64 {
+            let node = any_node(root, mut dice)
+            let _ = match dice.roll(4) {
+                0 => log.change(mut root, node.id, .Rename { name: "N${dice.roll(3)}" })
+                1 => log.change(mut root, node.id, .Remove)
+                2 => node.kind is .Folder { .. } && log.change(mut root, node.id, .Add { node: Node { id: ids.take(), kind: .Request { request: vectra.SavedRequest { name: "A${round}-${step}" } } } })
+                _ => {
+                    // Moved, with everything in it.
+                    let moved = root.find(node.id)
+                    let to = any_node(root, mut dice)
+                    if moved is .Some(m) && to.kind is .Folder { .. } && !m.has(to.id) { let _ = log.change(mut root, m.id, .Remove); log.change(mut root, to.id, .Add { node: m }) } else { false }
+                }
+            }
+            for r in all_rows(root) {
+                let now = root.bare(r.id)
+                let was = at_first.bare(r.id)
+                let known: Option<Node> = match log.on_disk(r.id) { .Same => now.clone(), .Was { node: old } => .Some(old), .Missing => .None }
+                assert known.is_some() == was.is_some()
+                if known is .Some(k) && was is .Some(w) { assert k.kind == w.kind }
+            }
+            // It never says that nothing changed when something did.
+            assert !log.is_undone(root) || root.to_folder() == at_first.to_folder()
+        }
+    }
+}
+
+test "a change that is taken back leaves nothing to save" {
+    let ids = NodeIds {}
+    let root = Node.of_folder(demo(), mut ids)
+    let log = TreeLog {}
+    let id = root.children[1].id
+    let new = Node { id: ids.take(), kind: .Request { request: vectra.SavedRequest {} } }
+    let new_id = new.id
+    assert log.is_undone(root)
+    assert log.change(mut root, id, .Rename { name: "Other" }) && log.change(mut root, root.id, .Add { node: new })
+    log.send()
+    assert log.change(mut root, new_id, .Rename { name: "Added" }) && log.change(mut root, new_id, .Remove)
+    assert !log.is_undone(root)
+    assert log.change(mut root, id, .Rename { name: "Get" }) && log.is_undone(root)
+    // The save wrote the other name.
+    log.written()
+    assert !log.is_undone(root)
+}

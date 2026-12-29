@@ -240,7 +240,7 @@ priv fn Library.shows_example(l: Library, x: ExampleScreen) -> bool {
 }
 
 /// Closes the screen without its changes, also when a save of them failed.
-fn Library.discard_example(mut l: Library) {
+fn Library.discard_example(mut l: Library) needs { Keeper } {
     if l.example is .Some(x) && x.node is .Some(id) {
         let newest = l.shows_example(x)
         l.discard(id, newest)

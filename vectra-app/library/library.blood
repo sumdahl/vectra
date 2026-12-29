@@ -9,10 +9,10 @@ pub struct OpenCollection {
     priv saving: bool = false,
     /// Whether something changed that the last save didn't include.
     priv changed: bool = false,
-    /// What the disk holds, while the tree differs from it. `.None` also for a collection that was never written.
-    priv written: Option<Node> = .None,
-    /// What the running save writes, once the tree differs from that too.
-    priv sent: Option<Node> = .None,
+    /// What the disk holds instead, while the tree differs from it.
+    priv log: TreeLog = TreeLog {},
+    /// Whether it was never written.
+    priv new: bool = false,
     /// Whether a save failed after it had written some of its files.
     priv half_written: bool = false,
     /// Another collection that has to be saved first, because something moved there. Until then this one's files keep it.
@@ -134,26 +134,28 @@ fn Library.busy(mut l: Library) {
     l.trouble = .Some(Trouble { title, reason: "Try again in a moment." })
 }
 
-/// Remembers the tree before it changes, when that is what the disk holds or what a running save writes.
-priv fn OpenCollection.remember(mut c: OpenCollection) {
-    if c.changed { return }
-    if c.saving { c.sent = .Some(c.root.clone()) } else { c.written = .Some(c.root.clone()) }
-}
-
 /// Forgets that something changed, when everything was taken back.
 priv fn OpenCollection.settle(mut c: OpenCollection) {
-    if c.saving || c.half_written { return }
-    if c.written is .Some(written) && written.to_folder() == c.root.to_folder() { c.changed = false }
+    if c.saving || c.half_written || c.new || !c.log.is_undone(c.root) { return }
+    c.log = TreeLog {}
+    c.changed = false
+}
+
+/// Changes a node of collection `i`, and tells the thread. Nothing else may change a tree, or a save would write something else than what is shown.
+/// Returns whether the node was found.
+priv fn Library.alter(mut l: Library, i: u64, id: NodeId, change: NodeChange) -> bool needs { Keeper } {
+    let found = l.collections[i].log.change(mut l.collections[i].root, id, change)
+    if found && !(change is .Toggle) && !(change is .Open) { Keeper.give(.Tree(.Change { root: l.collections[i].root.id, id, change: change.clone() })) }
+    found
 }
 
 /// Gives a request, or a folder's variables and auth, back what the disk holds. `newest` is whether the tree has what is given up.
 /// If it doesn't, a running save writes something older that the user did save, and that stays.
-fn Library.discard(mut l: Library, id: NodeId, newest: bool) {
+fn Library.discard(mut l: Library, id: NodeId, newest: bool) needs { Keeper } {
     let .Some(i) = l.home_of(id) else { return }
     if l.collections[i].saving && !newest { return }
     let .Some(change) = l.back_to_disk(id) else { return }
-    l.collections[i].remember()
-    let _ = l.collections[i].root.change(id, change)
+    let _ = l.alter(i, id, change)
     // A save that is running has the change in it, so the file has to be written again.
     if l.collections[i].saving { l.collections[i].changed = true }
     l.collections[i].settle()
@@ -162,23 +164,29 @@ fn Library.discard(mut l: Library, id: NodeId, newest: bool) {
 /// The change that makes a node what it is on the disk, or `.None` when it is that already. Its name stays: that was changed in the
 /// sidebar. A node that moved is still on the disk in its old collection.
 priv fn Library.back_to_disk(l: Library, id: NodeId) -> Option<NodeChange> {
+    let missing = false
     for c in l.collections {
-        let .Some(written) = c.written else { continue }
-        if written.request(id) is .Some(old) {
-            let now = l.request(id)?
-            let request = vectra.SavedRequest { name: now.name.clone(), ..old.clone() }
-            return if request == now { .None } else { .Some(.Replace { request }) }
-        }
-        if written.example(id) is .Some(old) { return if l.example_of(id) == .Some(old.clone()) { .None } else { .Some(.ReplaceExample { example: old.clone() }) } }
-        // A new one that couldn't be saved.
-        if c.root.example(id).is_some() { return .Some(.Remove) }
-        if written.folder(id) is .Some(old) {
-            let now = l.folder(id)?
-            if old.variables == now.variables && old.auth == now.auth && old.certificates == now.certificates { return .None }
-            return .Some(.Settings { variables: old.variables.clone(), auth: old.auth.clone(), certificates: old.certificates.clone() })
+        if c.new { continue }
+        match c.log.on_disk(id) {
+            .Same => ()
+            .Missing => missing = true
+            .Was { node } => return match node.kind {
+                .Request { request: old } => {
+                    let now = l.request(id)?
+                    let request = vectra.SavedRequest { name: now.name.clone(), ..old.clone() }
+                    if request == now { .None } else { .Some(.Replace { request }) }
+                }
+                .Example { example } => if l.example_of(id) == .Some(example.clone()) { .None } else { .Some(.ReplaceExample { example: example.clone() }) }
+                .Folder { folder: old } => {
+                    let now = l.folder(id)?
+                    if old.variables == now.variables && old.auth == now.auth && old.certificates == now.certificates { return .None }
+                    .Some(.Settings { variables: old.variables.clone(), auth: old.auth.clone(), certificates: old.certificates.clone() })
+                }
+            }
         }
     }
-    .None
+    // A new one that couldn't be saved. A request stays, because its tab may be all that the user has.
+    if missing && l.example_of(id).is_some() { .Some(.Remove) } else { .None }
 }
 
 pub fn Library.is_open(l: Library) -> bool { !l.path.is_empty() }
@@ -304,8 +312,7 @@ pub fn Library.change(mut l: Library, id: NodeId, change: NodeChange) needs { Ke
     let .Some(i) = l.home_of(id) else { return }
     // Only the window shows which folders are open.
     let saves = !(change is .Toggle) && !(change is .Open)
-    if saves { l.collections[i].remember() }
-    if l.collections[i].root.change(id, change) && saves { l.save(i) }
+    if l.alter(i, id, change) && saves { l.save(i) }
 }
 
 /// Adds a new item to a folder. Its id.
@@ -315,11 +322,18 @@ pub fn Library.add_item(mut l: Library, parent: NodeId, kind: NodeKind) -> NodeI
     id
 }
 
-pub fn Library.add_collection(mut l: Library, folder: vectra.Folder) -> NodeId needs { Keeper } {
+pub fn Library.add_collection(mut l: Library, move folder: vectra.Folder) -> NodeId needs { Keeper } {
+    let ids = l.ids
     let root = Node.of_folder(folder, mut l.ids)
     root.open = true
+    Keeper.give(.Tree(.Add { folder: move folder, ids }))
+    l.push_new(move root)
+}
+
+/// The thread has to know the collection already. Its id.
+priv fn Library.push_new(mut l: Library, move root: Node) -> NodeId needs { Keeper } {
     let id = root.id
-    l.collections.push(OpenCollection { root })
+    l.collections.push(OpenCollection { root: move root, new: true })
     l.save(l.collections.len() - 1)
     id
 }
@@ -329,13 +343,15 @@ pub fn Library.duplicate(mut l: Library, id: NodeId) -> Option<NodeId> needs { K
     let i = l.home_of(id)?
     let node = l.collections[i].root.find(id)?
     if node.kind is .Example { .. } && !l.has_room_for_example(l.collections[i].root.parent_of(id)?) { return .None }
-    let copy = node.copied("${node.name()} copy", mut l.ids)
+    let ids = l.ids
+    let name = "${node.name()} copy"
+    let copy = move node.copied(name, mut l.ids)
     let new = copy.id
     if l.collections[i].root.parent_of(id) is .Some(parent) {
         l.change(parent, .Add { node: copy })
     } else {
-        l.collections.push(OpenCollection { root: move copy })
-        l.save(l.collections.len() - 1)
+        Keeper.give(.Tree(.Copy { root: id, name, ids }))
+        let _ = l.push_new(move copy)
     }
     .Some(new)
 }
@@ -358,13 +374,11 @@ pub fn Library.move_node(mut l: Library, id: NodeId, to: NodeId) needs { Keeper 
         l.trouble = .Some(Trouble { title: "These collections aren't saved yet", reason: "Move it again when they are." })
         return
     }
-    l.collections[from].remember()
+    let _ = l.alter(from, id, .Remove)
     if from == target {
-        let _ = l.collections[from].root.change(id, .Remove)
         l.change(to, .Add { node })
         return
     }
-    let _ = l.collections[from].root.change(id, .Remove)
     l.collections[from].waits_for = .Some(l.collections[target].root.id)
     l.collections[from].changed = true
     if !(l.collections[from].choice is .Trusted) && !scripts_in(vectra.Folder { items: if item_of(node) is .Some(item) { [item] } else { [] } }).is_empty() { l.distrust(target) }
@@ -396,6 +410,7 @@ pub fn Library.delete(mut l: Library, id: NodeId) needs { Keeper } {
     }
     let on_disk = l.collections[i].on_disk.clone()
     let _ = l.collections.try_remove(i)
+    Keeper.give(.Tree(.Forget { root: id }))
     l.release(id)
     if !on_disk.path.is_empty() { l.give(.Delete { workspace: l.path.clone(), on_disk }) }
 }
@@ -413,8 +428,8 @@ fn Library.save(mut l: Library, i: u64) needs { Keeper } {
     }
     l.collections[i].saving = true
     l.collections[i].changed = false
-    let saved = vectra.SavedCollection { collection: l.collections[i].root.to_folder(), on_disk: l.collections[i].on_disk.clone() }
-    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, saved, trusted: l.collections[i].choice is .Trusted, picked: l.collections[i].picked.clone(), known: l.known_hosts(i) })
+    l.collections[i].log.send()
+    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, on_disk: l.collections[i].on_disk.clone(), trusted: l.collections[i].choice is .Trusted, picked: l.collections[i].picked.clone(), known: l.known_hosts(i) })
 }
 
 /// Takes finished disk jobs. Returns whether a collection was written, so that tabs can drop their unsaved dot.
@@ -451,6 +466,11 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
                 l.show(path, workspace, move roots, ids, trusted)
                 l.typed = move typed
             }
+            .CollectionImported { collection, left_out } => {
+                l.loading = false
+                let _ = l.add_collection(move collection)
+                l.tell_left_out(left_out)
+            }
             other => if l.take_result(other) { written = true }
         }
     }
@@ -461,7 +481,7 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
     // Nothing else runs while a workspace is being opened, so this is its answer.
     l.loading = false
     match result {
-        .NoWorkspace | .Deleted | .Loaded { .. } | .Cookies { .. } | .HistoryRead { .. } | .Recovered { .. } | .UnsavedKept { .. } | .ExampleChecked(_) => ()
+        .NoWorkspace | .Deleted | .Loaded { .. } | .CollectionImported { .. } | .Cookies { .. } | .HistoryRead { .. } | .Recovered { .. } | .UnsavedKept { .. } | .ExampleChecked(_) => ()
         .Failed { title, reason } => l.trouble = .Some(Trouble { title: title.clone(), reason: reason.clone() })
         .CollectionSaved { id, on_disk, error } => {
             let .Some(i) = l.collections.find_index({ c => c.root.id == id }) else { return false }
@@ -469,7 +489,6 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
             let wrote = l.collections[i].on_disk != on_disk
             l.collections[i].on_disk = on_disk.clone()
             l.collections[i].saving = false
-            let sent = std.mem.replace(mut l.collections[i].sent, .None)
             if error is .Some(reason) {
                 if wrote { l.collections[i].half_written = true }
                 l.collections[i].changed = true
@@ -478,7 +497,8 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
                 return false
             }
             l.collections[i].half_written = false
-            l.collections[i].written = move sent
+            l.collections[i].new = false
+            l.collections[i].log.written()
             l.release(id)
             if l.collections[i].changed { l.save(i) }
             return true
@@ -509,10 +529,6 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
                 if screen is .Some(asked) { adopt_environment(mut l.settings, asked, last) }
             }
         }
-        .CollectionImported { collection, left_out } => {
-            let _ = l.add_collection(collection)
-            l.tell_left_out(left_out)
-        }
         .Exported { path, left_out } => l.dialog = .Some(Dialog { kind: .Exported { path: path.clone(), lines: left_out.clone() } })
         .GlobalsImported { variables, left_out } => l.import_globals(variables, left_out)
         .EnvironmentImported { environment, left_out } => {
@@ -527,8 +543,8 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
 fn Library.export(l: Library, what: ExportWhat, folder: str, mask: vectra.SecretMask) -> Option<DiskJob> {
     let (name, made): (str, vectra.PostmanExport) = match what {
         // A large one takes longer than a frame, so the disk's thread makes it.
-        .Docs { id, format } => return .Some(.ExportDocs { folder: folder.clone(), collection: l.collections[l.home_of(id)?].root.to_folder(), format, mask: mask.clone() })
-        .Collection { id } => return .Some(.ExportCollection { folder: folder.clone(), collection: l.collections[l.home_of(id)?].root.to_folder(), mask: mask.clone() })
+        .Docs { id, format } => return .Some(.ExportDocs { folder: folder.clone(), id: l.collections[l.home_of(id)?].root.id, format, mask: mask.clone() })
+        .Collection { id } => return .Some(.ExportCollection { folder: folder.clone(), id: l.collections[l.home_of(id)?].root.id, mask: mask.clone() })
         .Environment { index } => {
             if index >= l.environments.len() { return .None }
             let e = l.environments[index].environment
@@ -551,12 +567,12 @@ priv fn Library.tell_left_out(mut l: Library, lines: [str]) {
     if !lines.is_empty() { l.dialog = .Some(Dialog { kind: .LeftOut { lines: [x.clone() for x in lines] } }) }
 }
 
-priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, move roots: Vec<Node>, ids: NodeIds, trusted: [Trusted]) {
+priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, move roots: Vec<Node>, ids: NodeIds, trusted: [Trusted]) needs { Keeper } {
     l.path = path.clone()
     l.collections = []
     l.kept = []
     l.tree_top = 0.0
-    l.ids.adopt(mut roots, ids)
+    Keeper.give(.Tree(.Adopt { by: l.ids.adopt(mut roots, ids) }))
     let i: u64 = 0
     for root in move roots {
         l.collections.push(OpenCollection { root: move root, on_disk: workspace.collections[i].on_disk.clone(), choice: if trusted[i].scripts { .Trusted } else { .NotAsked }, picked: trusted[i].files.clone(), known: trusted[i].known.clone() })

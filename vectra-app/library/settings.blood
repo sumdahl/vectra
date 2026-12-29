@@ -121,7 +121,7 @@ fn leave_settings(mut s: State) -> bool {
 }
 
 /// Closes the screen without its changes, also when a save of them failed.
-fn discard_settings(mut s: State) {
+fn discard_settings(mut s: State) needs { Keeper } {
     s.library.discard_example()
     if s.library.settings is .Some(settings) && settings.target is .Folder { id } && s.library.folder(id) is .Some(f) {
         s.library.discard(id, is_shown_in(f, settings))

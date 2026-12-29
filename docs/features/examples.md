@@ -79,7 +79,7 @@ An import can't show each example, so it cleans them in the same way, but only l
 ## Known problems
 
 - Bodies can have 1 MB, and a request 100 examples. All of them are in memory while the workspace is open.
-- Each save copies the whole collection, examples too, before the library's thread writes it. With 5,000 requests and 20 MB of examples, that frame takes about 18 ms. More examples take longer.
+- Duplicating or importing a whole collection takes one frame that grows with it: about 12 ms to duplicate 5,000 requests with 20 MB of examples. Changing and saving one doesn't.
 - gRPC, MCP, WebSocket and event streams have no examples.
 - Changes on the screen of an example aren't kept after a crash, as unsaved tabs are.
 - A name that is typed in Rename isn't searched for secrets.

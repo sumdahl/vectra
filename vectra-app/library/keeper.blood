@@ -4,14 +4,19 @@ namespace vectra_app
 /// The largest file to import.
 priv const MAX_IMPORT: u64 = 67_108_864
 
+/// It can't happen while `Library.alter` makes every change. Writing nothing is better than writing something wrong.
+priv const NOT_KEPT: str = "Vectra lost its copy of this collection. Nothing was written. Copy your changes and open the workspace again"
+
 pub enum DiskJob {
     /// Loads the workspace of the last time, if there is one.
     Resume,
     /// Makes the folder when it is missing, loads it, and remembers it for the next start.
     Load { path: str },
-    /// `trusted` is whether its scripts may run, and `picked` the files that it may send. Once it is on the disk, both are remembered for
+    /// Tells the thread what the window did with its trees. It has no answer.
+    Tree(TreeNews),
+    /// Writes the thread's copy of the collection `id`. `trusted` is whether its scripts may run, and `picked` the files that it may send. Once it is on the disk, both are remembered for
     /// the next start.
-    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection, trusted: bool, picked: Vec<vectra.PickedFile>, known: vectra.KnownHosts },
+    SaveCollection { workspace: str, id: NodeId, on_disk: vectra.OnDisk, trusted: bool, picked: Vec<vectra.PickedFile>, known: vectra.KnownHosts },
     /// `screen` is the variables screen that asked, if one did.
     SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, typed: Vec<str> = [] },
     Delete { workspace: str, on_disk: vectra.OnDisk },
@@ -20,9 +25,9 @@ pub enum DiskJob {
     /// Writes a new file in the folder.
     Export { folder: str, name: str, text: str, left_out: Vec<str> },
     /// The same with a collection's documentation. `mask` hides its secrets.
-    ExportDocs { folder: str, collection: vectra.Folder, format: vectra.DocsFormat, mask: vectra.SecretMask },
+    ExportDocs { folder: str, id: NodeId, format: vectra.DocsFormat, mask: vectra.SecretMask },
     /// The same with a collection's Postman file. `mask` hides secrets in its examples.
-    ExportCollection { folder: str, collection: vectra.Folder, mask: vectra.SecretMask },
+    ExportCollection { folder: str, id: NodeId, mask: vectra.SecretMask },
     /// Takes the secrets out of an example. It touches no file, but it can take long.
     CheckExample { screen: NodeId, example: vectra.Example, secrets: Vec<vectra.SecretValue>, guess: bool },
     /// Fills the cookie jar from its file.
@@ -94,9 +99,17 @@ pub layer Keeper.Thread(remembered: str): Keeper, KeeperWork needs { vectra.Coll
             .Some((held, n)) => (.Some(move held), .Some(n))
             .None => (.None, .None)
         }
+        let trees = KeptTrees {}
         loop {
             let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
-            let _ = results.send(run_disk_job(move job, remembered, own))
+            match move job {
+                .Tree(news) => trees.take(move news)
+                other => {
+                    let result = run_disk_job(move other, remembered, own, trees)
+                    if result is .Loaded { roots, .. } { trees.load(roots) }
+                    let _ = results.send(move result)
+                }
+            }
         }
         // A cancelled send can have left a cookie that no job saved yet. The window is gone, so nobody can be told about a failure.
         let _ = save_cookies(cookie_file(remembered))
@@ -111,7 +124,7 @@ priv fn drop_disk_jobs(move jobs: std.sync.Channel<DiskJob>) { std.sync.Channel.
 priv fn drop_disk_results(move results: std.sync.Channel<DiskResult>) { std.sync.Channel.release(move results) }
 
 /// `own` is the number of this window's file for unsaved tabs.
-priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> DiskResult needs { vectra.Collections, vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
+priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>, trees: KeptTrees) -> DiskResult needs { vectra.Collections, vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
     match move job {
         .Resume => {
             let path = std.text.trim(std.sys.Fs.read_text(remembered) ?? "")
@@ -123,7 +136,11 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> Di
             if result is .Loaded { .. } { remember(remembered, path) }
             result
         }
-        .SaveCollection { workspace, id, saved, trusted, picked, known } => {
+        // `work` handles it.
+        .Tree(_) => .Deleted
+        .SaveCollection { workspace, id, on_disk, trusted, picked, known } => {
+            let .Some(collection) = trees.folder(id) else { return .CollectionSaved { id, on_disk, error: .Some(NOT_KEPT) } }
+            let saved = vectra.SavedCollection { collection, on_disk }
             let before = saved.on_disk.path.clone()
             let error = (try vectra.Collections.save_collection(workspace, mut saved)).err()
             if error.is_none() {
@@ -147,11 +164,13 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>) -> Di
         }
         .Import { path, secrets } => import_file(path, mask_of(secrets))
         .Export { folder, name, text, left_out } => export_to(folder, name, text, left_out)
-        .ExportDocs { folder, collection, format, mask } => {
+        .ExportDocs { folder, id, format, mask } => {
+            let .Some(collection) = trees.folder(id) else { return .Failed { title: "Couldn't export it", reason: NOT_KEPT } }
             let made = vectra.export_docs(collection, format, mask)
             export_to(folder, "${collection.name}${format.ending()}", made.text, made.left_out)
         }
-        .ExportCollection { folder, collection, mask } => {
+        .ExportCollection { folder, id, mask } => {
+            let .Some(collection) = trees.folder(id) else { return .Failed { title: "Couldn't export it", reason: NOT_KEPT } }
             let made = vectra.export_postman_collection(collection, mask)
             export_to(folder, "${collection.name}.postman_collection.json", made.text, made.left_out)
         }
