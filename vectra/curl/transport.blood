@@ -99,9 +99,10 @@ priv fn has_control(text: str) -> bool {
     false
 }
 
-/// The headers as libcurl takes them. `Name;` is its form for an empty value, and `Name:` removes one that it would add.
+/// The headers as libcurl takes them. `Name;` is its form for an empty value, and `Name:` removes one that it would add. A value
+/// of only spaces counts as empty in HTTP, and libcurl would read it as the second form.
 priv fn header_lines(request: vectra.Request) -> Vec<str> {
-    let lines = [if h.value.is_empty() { "${h.name};" } else { "${h.name}: ${h.value}" } for h in request.headers]
+    let lines = [if h.value.trim().is_empty() { "${h.name};" } else { "${h.name}: ${h.value}" } for h in request.headers]
     for name in ["Accept", "Content-Type", "Expect"] {
         if !has_header(request.headers, name) { lines.push("${name}:") }
     }

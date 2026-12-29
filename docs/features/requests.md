@@ -15,7 +15,7 @@ There is nothing to see yet. Run `blood test vectra/prepare_request_tests.blood`
 
 ## Known problems
 
-- `Request` has no redirect, TLS, HTTP version or cookie settings yet. They are saved, and reported when they are set.
+- `Request` has no HTTP version or cookie settings yet. They are saved, and reported when they are set.
 - Files in a body aren't read, because this package has no disk access. They are reported, and the body lacks them.
 - A param without `=`, such as `?flag`, is sent as `?flag=` when it is in the table. In the URL itself it stays as written.
 - `+` in a param is sent as it is, so a server may read it as a space. Write `%2B` for a plus sign.
