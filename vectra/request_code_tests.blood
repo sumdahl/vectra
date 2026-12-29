@@ -36,3 +36,8 @@ test "code says what it does in another way" {
     assert (try code_of(Request { url: "http://a.test", files: [BodyFile { path: "/x", at: 0 }] }, .Python)).is_err()
     assert code_of(Request { url: "http://a.test:81?q=1#top", body: b"hi".to_vec(), method: "PUT" }, .Http)?.text == "PUT /?q=1 HTTP/1.1\nHost: a.test:81\nContent-Length: 2\n\nhi"
 }
+
+test "a gRPC call is refused, instead of written as something else" {
+    let saved = SavedRequest { method: "GRPC", url: "https://a.test", body: .Grpc { method: "a.B/C", message: "{}", schema: .Server } }
+    for language in CODE_LANGUAGES { assert (try saved.prepare(Variables {}, .NoAuth).to_code(language)).is_err() }
+}

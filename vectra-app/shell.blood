@@ -38,6 +38,8 @@ pub enum Msg {
     ToggleRunner,
     /// Something in the log or the message of a WebSocket connection.
     Socket(SocketMsg),
+    /// Something in the answer of a gRPC call.
+    Call(CallMsg),
     /// Saves the active tab.
     Save,
     /// Time to look for finished sends, prepared bodies and disk jobs.
@@ -223,7 +225,7 @@ priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
             if tab.socket.link is .Open || tab.socket.link is .Leaving {
                 let off = tab.socket.link is .Leaving
                 ui.kit.button(mut v, "disconnect", "Disconnect", ui.kit.ButtonStyle { kind: .Secondary, fill: true, disabled: off }, look.theme, .Cancel)
-            } else if tab.exchange is .Sending { .. } || tab.socket.is_alive() {
+            } else if tab.exchange is .Sending { .. } || tab.socket.is_alive() || tab.call.is_alive() {
                 ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Cancel)
             } else {
                 let empty = tab.request.url.value.is_empty()
@@ -245,10 +247,15 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
             draw_socket(tab, s.look, s.now, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
             return
         }
+        if tab.call.is_shown() {
+            draw_call(tab, s.look, s.now, workspace_width(s, v.width()) - 2.0 * SPACING_3, mut v)
+            return
+        }
         // A response has its own first line.
         if !(tab.exchange is .Done { .. }) { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
         match tab.exchange {
-            .Idle => note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.")
+            .Idle => if tab.request.is_grpc() { note(s.look, mut v, "Call a method to see its answer", "Type the server, fetch its methods and pick one. Then press Send.") }
+                else { note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.") }
             .Sending { id, started, previous, .. } => {
                 let elapsed = std.time.Duration { ns: (s.now.saturating_sub(started)).to_i64() }
                 if s.waiting.contains(id) {
@@ -282,7 +289,10 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
 /// Where the response of `tab` is in the window, to move the focus there.
 priv fn response_id(tab: Tab) -> ui.Id { ui.key("window").child("root").child("workspace").index(tab.id.n).child("response") }
 
-priv fn search_field(tab: Tab) -> ui.Id { response_id(tab).child("body").child("viewer").child("search").child("field") }
+priv fn search_field(tab: Tab) -> ui.Id {
+    let around = if tab.call.is_shown() && tab.call.part is .Messages && tab.call.has_list() { response_id(tab).child("messages").child("picked") } else { response_id(tab) }
+    around.child("body").child("viewer").child("search").child("field")
+}
 
 priv fn save_name_field(tab: Tab) -> ui.Id {
     response_id(tab).child("save_form").child("save").child("fields").child("name").child("field")
@@ -359,6 +369,14 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
                 s.tabs.fetch_schema(variables, inherited)
                 look_again(mut s, mut cmds)
             }
+            .Grpc(.Fetch) => {
+                fetch_methods(mut s)
+                look_again(mut s, mut cmds)
+            }
+            .Grpc(m) => {
+                s.tabs.edit(.Grpc(move m))
+                look_again(mut s, mut cmds)
+            }
             .ReviewScripts => {
                 ask_trust(mut s, false)
                 cmds.focus(dialog_cancel())
@@ -373,7 +391,11 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
         .Send => if s.shows_tabs() { send(mut s, mut cmds) }
         .AllowFiles => if s.shows_tabs() {
             allow_files(mut s)
-            send(mut s, mut cmds)
+            if s.tabs.current().call.link is .AskingFiles { fetching: true, .. } {
+                s.tabs.list[s.tabs.active].call.link = if s.tabs.current().call.answer.is_some() { .Answered } else { .Never }
+                fetch_methods(mut s)
+                look_again(mut s, mut cmds)
+            } else { send(mut s, mut cmds) }
         }
         .Run(m) => {
             on_run(mut s, m)
@@ -391,6 +413,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             look_again(mut s, mut cmds)
         }
         .Socket(m) => if s.shows_tabs() { on_socket(mut s, move m) }
+        .Call(m) => if s.shows_tabs() {
+            apply_call(mut s.tabs.list[s.tabs.active], move m)
+            look_again(mut s, mut cmds)
+        }
         .Cancel => s.tabs.cancel()
         .Look => {
             s.looking = false
@@ -415,7 +441,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
         }
         .Reopen { index } => if index < s.history.all().len() && leave_settings(mut s) {
             let sent = s.history.all()[index]
-            s.tabs.open_request(vectra.SavedRequest { method: sent.method.clone(), url: sent.url.clone() })
+            s.tabs.open_request(sent.request())
         }
         .KeepHistory { on } => {
             s.history.on = on
@@ -442,12 +468,17 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
     }
 }
 
+priv fn fetch_methods(mut s: State) {
+    let (variables, inherited) = s.library.context(s.tabs.current().node)
+    s.tabs.fetch_methods(variables, inherited, s.files_of(s.tabs.current()), s.library.mask())
+}
+
 priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.sys.Clock } {
     let already = !s.tabs.current().can_send()
     let (around, variables) = s.library.around(s.tabs.current().node)
     variables.collection = around.variables.clone()
     let scripts: ScriptUse = .Nothing
-    if !already && !s.tabs.current().is_for_socket(variables) && (!s.tabs.current().request.saved_scripts().is_empty() || around.scripts.any({ x => !x.is_empty() })) {
+    if !already && !s.tabs.current().has_no_scripts(variables) && (!s.tabs.current().request.saved_scripts().is_empty() || around.scripts.any({ x => !x.is_empty() })) {
         match s.choice_of(s.tabs.current()) {
             .Trusted => scripts = .Run { around: around.clone(), sent_with: s.library.sent_with(s.tabs.current().node) }
             .Without => scripts = .Refused
@@ -459,8 +490,8 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.s
             }
         }
     }
-    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()))
-    if !already && (s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
+    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_grpc() { .Some(s.library.mask()) } else { .None })
+    if !already && (s.tabs.current().call.is_alive() || s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
         s.remember_sent()
     }
     look_again(mut s, mut cmds)

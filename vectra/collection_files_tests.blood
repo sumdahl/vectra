@@ -248,7 +248,7 @@ priv fn draw_auth(mut t: std.Tape) -> Auth {
 }
 
 priv fn draw_body(mut t: std.Tape) -> Body {
-    match t.pick(6) {
+    match t.pick(7) {
         0 => .Empty
         1 => {
             let formats: Vec<RawFormat> = [.Json, .Text, .JavaScript, .Xml, .Html];
@@ -267,7 +267,11 @@ priv fn draw_body(mut t: std.Tape) -> Body {
             .Form { fields }
         }
         4 => .File { path: draw_text(mut t) }
-        _ => .GraphQl { query: draw_text(mut t), variables: draw_text(mut t) }
+        5 => .GraphQl { query: draw_text(mut t), variables: draw_text(mut t) }
+        _ => .Grpc {
+            method: draw_text(mut t), message: draw_text(mut t)
+            schema: match t.pick(3) { 0 => .Server, 1 => .Proto { file: draw_text(mut t), root: draw_text(mut t) }, _ => .Descriptors { file: draw_text(mut t) } }
+        }
     }
 }
 

@@ -1,0 +1,24 @@
+/// What a caller writes for a method: its name, and its messages as JSON.
+namespace vectra.grpc
+
+/// The service in the name of a method: `shop.v1.Orders/Get` and `shop.v1.Orders.Get` are both in `shop.v1.Orders`.
+pub fn service_of(method: str) -> str {
+    let plain = method.replace("/", ".")
+    let parts: Vec<str> = [p.clone() for p in plain.split(".") if !p.is_empty()]
+    if parts.is_empty() { "" } else { std.text.join(parts[0..parts.len() - 1].to_vec(), ".") }
+}
+
+/// The messages in `text`, for `Call.messages`. An empty text is one empty message. Only for a method that takes a stream, an array has any
+/// number of them, and an error says which one it is about.
+pub fn Schema.messages_from_json(s: Schema, m: Method, text: str) -> Vec<Vec<u8>> fails { InputError } {
+    let trimmed = text.trim()
+    if !m.sends_stream || !trimmed.starts_with("[") { return [s.from_json(m.input, if trimmed.is_empty() { "{}" } else { text })?] }
+    let value = std.json.Value.parse(text) catch { e => fail InputError { at: "", problem: "This isn't JSON: ${e}" } }
+    let out: Vec<Vec<u8>> = []
+    if value is .List { items } {
+        for i in 0..items.len() {
+            out.push(s.from_json(m.input, std.json.encode(items[i])) catch { e => fail InputError { at: if e.at.is_empty() { "[${i}]" } else { "[${i}].${e.at}" }, problem: e.problem } })
+        }
+    }
+    out
+}

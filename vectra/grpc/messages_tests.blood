@@ -1,0 +1,12 @@
+namespace vectra.grpc
+
+test "a stream takes an array of messages, and an error says which one is wrong" {
+    let s = schema_of([ProtoFile { path: "a.proto", text: "syntax = \"proto3\"; package a; message M { uint64 n = 1; } service S { rpc One(M) returns (M); rpc Many(stream M) returns (M); }" }])?
+    let (.Some(one), .Some(many)) = (s.method("a.S/One"), s.method("a.S/Many")) else { assert false; return }
+    assert s.messages_from_json(one, " ")? == [[]] && s.messages_from_json(one, "{\"n\":1}")? == [[8, 1]]
+    assert s.messages_from_json(many, "[{\"n\":1},{},{\"n\":18446744073709551615}]")? == [[8, 1], [], [8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1]]
+    assert s.messages_from_json(many, "[]")?.is_empty() && s.messages_from_json(many, "{\"n\":2}")? == [[8, 2]]
+    assert (try s.messages_from_json(many, "[{},{\"n\":\"x\"}]")) is .Err(e) && e.at == "[1].n"
+    assert (try s.messages_from_json(many, "[{},")) is .Err(_) && (try s.messages_from_json(one, "[{}]")) is .Err(_)
+    assert [service_of(m) for m in ["a.b.S/Get", "a.b.S.Get", "/a.b.S/Get", "Get", ""]] == ["a.b.S", "a.b.S", "a.b.S", "", ""]
+}

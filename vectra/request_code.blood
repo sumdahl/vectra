@@ -29,6 +29,7 @@ pub struct CodeError { pub message: str }
 
 /// Writes `prepared` as code. Values are written in full: to share it, first fill the request with `secrets: .KeepName`.
 pub fn PreparedRequest.to_code(prepared: PreparedRequest, language: CodeLanguage) -> RequestCode fails { CodeError } {
+    if prepared.problems.any({ p => p is .GrpcRequest }) { fail CodeError { message: "a gRPC call can't be written as code yet" } }
     let r = prepared.request
     let notes = ["${p}" for p in prepared.problems]
     let text = if language is .Curl {

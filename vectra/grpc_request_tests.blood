@@ -1,0 +1,84 @@
+/// A saved gRPC request: its file, and that nothing sends it as an ordinary request.
+namespace vectra
+
+priv fn pay_request(schema: GrpcSchema = .Server) -> SavedRequest {
+    SavedRequest {
+        name: "Pay", method: "GRPC", url: "{{host}}", headers: [Row { name: "X-Shop", value: "{{shop}}" }], auth: .Bearer { token: "{{token}}" }
+        body: .Grpc { method: "shop.v1.Orders/Pay", message: "{\n  \"id\": \"{{id}}\"\n}", schema: schema.clone() }
+    }
+}
+
+test "a gRPC request is a readable file, and reads back the same" {
+    let text = write_request(pay_request())
+    assert text == r#"name = "Pay"
+method = "GRPC"
+url = "{{host}}"
+headers = [
+  { name = "X-Shop", value = "{{shop}}" },
+]
+
+[body]
+type = "grpc"
+method = "shop.v1.Orders/Pay"
+message = '''
+{
+  "id": "{{id}}"
+}'''
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+"#
+    let schemas: Vec<GrpcSchema> = [.Server, .Proto { file: "api/shop.proto", root: "" }, .Proto { file: "", root: "api" }, .Descriptors { file: "shop.binpb" }]
+    for schema in schemas { assert read_request("Pay.toml", write_request(pay_request(schema)))? == pay_request(schema) }
+    assert write_request(pay_request(.Proto { file: "api/shop.proto", root: "api" })).contains("proto = \"api/shop.proto\"\nproto_root = \"api\"\n")
+}
+
+test "a gRPC file with two sources or an unknown field isn't read" {
+    let head = "url = \"a\"\n[body]\ntype = \"grpc\"\n"
+    for (more, field) in [("proto = \"a\"\ndescriptors = \"b\"", "body.descriptors"), ("proto_root = \"a\"", "body.proto_root"), ("descriptors = \"b\"\nproto_root = \"a\"", "body.proto_root")] {
+        assert (try read_request("a.toml", "${head}${more}")) == .Err(.InvalidField { path: "a.toml", field: field.clone() })
+    }
+    assert (try read_request("a.toml", "${head}stream = true")) == .Err(.UnknownField { path: "a.toml", field: "stream" })
+}
+
+test "only prepare_call gives a gRPC request without a problem, with its variables and auth" {
+    let variables = Variables { environment: [
+        Variable { name: "host", value: "http://a.test:1" }, Variable { name: "shop", value: "s1" }, Variable { name: "token", value: "t", secret: true }, Variable { name: "id", value: "7" }
+    ] }
+    assert pay_request().prepare(variables, .NoAuth).problems == [.GrpcRequest]
+    let ready = pay_request().prepare_call(variables, .NoAuth)
+    assert ready.problems.is_empty() && ready.has_secret && ready.request.url == "http://a.test:1"
+    assert ready.request.headers == [Header { name: "X-Shop", value: "s1" }, Header { name: "Authorization", value: "Bearer t" }]
+    assert (ready.request.body.to_str() ?? "") == "{\n  \"id\": \"7\"\n}"
+    assert pay_request().prepare_call(Variables {}, .NoAuth).problems.len() == 4
+    let inherits = SavedRequest { auth: .Inherit, ..pay_request() }
+    assert inherits.prepare_call(variables, .Bearer { token: "folder" }).request.headers[1].value == "Bearer folder"
+}
+
+test "every command refuses a gRPC request with a clear message, and sends nothing" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let saved = SavedRequest { url: "http://a.test:1", scripts: Scripts { pre_request: "pm.sendRequest('http://a.test')" }, headers: [], auth: .NoAuth
+            body: .Grpc { method: "a.B/C", message: "{}", schema: .Proto { file: "/keys/id", root: "" } }, ..pay_request() }
+        let workspace = Workspace { collections: [SavedCollection { collection: Folder { name: "Shop", items: [.Request { request: saved.clone() }] } }] }
+        let policy = SendPolicy { allowed: true, scripts: .Trusted, files: .Picked { folder: "", home: "", files: [] } }
+        let text = write_request(saved)
+        let commands: Vec<Command> = [
+            .Send { request: text.clone(), variables: [] }, .ToCurl { request: text.clone(), variables: [] }
+            .SendSaved { workspace: workspace.clone(), path: "Shop/Pay", environment: .None, variables: [] }
+        ]
+        for c in commands {
+            match try c.run(policy, cancel) {
+                .Err(e) => { assert e.message() == GRPC_REFUSED }
+                .Ok(_) => { assert false }
+            }
+        }
+        let .Ran { report } = Command.Run { workspace: workspace.clone(), path: "Shop", environment: .None, variables: [], options: RunOptions {} }.run(policy, cancel)? else { assert false; return }
+        assert !report.passed() && report.steps.len() == 1 && report.steps[0].problems == [GRPC_REFUSED]
+        assert TransportControl.sent().is_empty()
+        let .Text { text: listed, .. } = Command.List { workspace }.run(SendPolicy {}, cancel)? else { assert false; return }
+        assert listed == "request GRPC Shop/Pay\n"
+    }
+}

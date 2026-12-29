@@ -74,6 +74,10 @@ fn ResponseView.accept(mut r: ResponseView, move done: vectra_app.viewer.Prepare
 
 /// The viewer of the part that is open.
 fn update_viewer(mut tab: Tab, move msg: vectra_app.viewer.Msg) {
+    if tab.call.is_shown() {
+        if tab.call.part is .Metadata { vectra_app.viewer.update(mut tab.call.metadata, move msg) } else { vectra_app.viewer.update(mut tab.viewer, move msg) }
+        return
+    }
     // Without a response there are only the results of scripts.
     match (if tab.exchange is .Failed { .. } { ResponsePart.Tests } else { tab.response.part }) {
         .Tests => vectra_app.viewer.update(mut tab.response.tests, move msg)
@@ -84,7 +88,7 @@ fn update_viewer(mut tab: Tab, move msg: vectra_app.viewer.Msg) {
 }
 
 fn Tab.is_searching(tab: Tab) -> bool {
-    tab.viewer.is_searching() || tab.response.cookies.is_searching() || tab.response.headers.is_searching() || tab.response.tests.is_searching()
+    tab.viewer.is_searching() || tab.response.cookies.is_searching() || tab.response.headers.is_searching() || tab.response.tests.is_searching() || tab.call.metadata.is_searching()
 }
 
 fn Tab.search_more(mut tab: Tab) {
@@ -92,6 +96,7 @@ fn Tab.search_more(mut tab: Tab) {
     tab.response.cookies.search_more()
     tab.response.headers.search_more()
     tab.response.tests.search_more()
+    tab.call.metadata.search_more()
 }
 
 /// `folder` is the one to suggest for saving. It becomes the one that was used last.

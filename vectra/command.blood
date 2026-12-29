@@ -57,10 +57,13 @@ pub enum CommandError {
 pub fn CommandError.message(e: CommandError) -> str {
     match e {
         .BadInput { message } | .NotAllowed { message } => message.clone()
+        .Incomplete { problem: .GrpcRequest } => GRPC_REFUSED.clone()
         .Incomplete { problem } => "the request isn't complete: ${problem}"
         .NoResponse { error } => send_error_text(error)
     }
 }
+
+const GRPC_REFUSED: str = "this is a gRPC request, which only Vectra's window can send. For a call without the window, use grpc with its server and method"
 
 /// Which requests a program may send.
 @derive(std.Eq)

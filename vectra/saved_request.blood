@@ -40,7 +40,14 @@ pub enum Body {
     File { path: str },
     /// `variables` is JSON text, or empty.
     GraphQl { query: str, variables: str },
+    /// Not a body, but a call: `url` is the server, `headers` is the metadata, and `prepare_call` makes it ready. `method` is like
+    /// `shop.v1.Orders/Get`, and `message` is JSON. An older Vectra refuses the whole file.
+    Grpc { method: str, message: str, schema: GrpcSchema },
 }
+
+/// Where the types of a gRPC request come from. An empty `root` is the folder of `file`, and imports start there.
+@derive(std.Eq)
+pub enum GrpcSchema { Server, Proto { file: str, root: str }, Descriptors { file: str } }
 
 /// What a raw body holds. It sets `Content-Type` unless the request has that header.
 @derive(Copy, std.Eq, std.Show)
