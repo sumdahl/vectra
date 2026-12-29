@@ -30,8 +30,11 @@ priv fn is_credential(name: str, others: [str]) -> bool {
 
 /// The scheme, host and port of `url`, with the port always written out.
 priv fn origin_of(url: str) -> str {
-    let scheme = if url.lower().starts_with("https:") { "https" } else { "http" }
-    let start = match (try url.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
+    // Only what comes before the path can be the scheme. A URL without one can hold another URL in its query.
+    let head = std.text.skip_bytes(url, 0, { b => b != '/' && b != '?' && b != '#' })
+    let has_scheme = url[0..head].ends_with(":") && url[head..url.len()].starts_with("//")
+    let scheme = if has_scheme && url[0..head].lower() == "https:" { "https" } else { "http" }
+    let start = if has_scheme { head + 2 } else { 0 }
     let authority = url[start..url.len()].clone().split("/")[0].split("?")[0].split("#")[0].clone()
     let parts = authority.split("@")
     let host = parts[parts.len() - 1].lower()
