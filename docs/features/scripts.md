@@ -1,7 +1,7 @@
 # Scripts
 
 Runs Postman-style scripts with the common `pm.*` API before and after a request, in the window and with [`run`](cli.md) on the command line.
-Issues: #49, #64, #66.
+Issues: #49, #64, #66, #83.
 
 ## Try it
 
@@ -22,7 +22,7 @@ Start the [test server](../../testserver/README.md) and Vectra. `SERVER` below i
 | 11. Send it again and wait | After 5 seconds: the script took too long. Nothing was sent |
 | 12. Write `nope()` before the request, and send | **The request wasn't sent**, with the line and the reason |
 | 13. Write ``Array(4294967295).join('x')`` before the request, and send | After 5 seconds: the script was stopped |
-| 14. Send it again, and `pkill -9` Vectra before it ends | `pgrep -f vectra-script-process` finds nothing |
+| 14. Send it again, and `pkill -9` Vectra before it ends | `pgrep -f vectra-script-process` finds nothing. On Windows, end Vectra in the Task Manager: no second Vectra stays in its list |
 
 ## Trust in the window
 
@@ -60,8 +60,22 @@ process, which Vectra can always end.
 - It gets no environment variables and no arguments with data. It has only its input, its output and a closed error stream. The script and
   the request go through its input.
 - It ends when Vectra cancels it, when the script's time is over, and when Vectra itself ends or is killed.
-- The system also limits its processor time, and it can't open files, start processes or write to files.
+- The system also limits its processor time. What else it takes away differs, see below.
 - What it writes is only used when it is exactly the expected JSON. Anything else is a script error, and so is a crash.
+
+What the system takes away from the process. A script has no function for any of this, so it only counts when a script finds an error in
+the engine and takes over its process:
+
+| | Linux and macOS | Windows |
+|---|---|---|
+| Start another process | No | No |
+| Write to the user's files | No | No. It runs at the lowest integrity level, "untrusted" |
+| **Read files** | No, it can't open any | **Yes, what the user can read** |
+| **Use the network** | No, it can't open a connection | **Yes** |
+| Memory | The engine's own limit | Also a limit from the system, 144 MB above the engine's and the input |
+| Ends with Vectra | Linux does it. On macOS the process sees it by itself | Windows does it, with a job object |
+
+Windows can only take away files and network when it starts a process in an app container, which Blood's process package can't do.
 
 ## Limits
 
@@ -93,7 +107,10 @@ the window's program, which loads more libraries.
 
 - When a script is stopped inside a built-in function, its earlier tests and changes are lost. The error says so. A script that is stopped
   anywhere else keeps them.
-- Scripts don't run on Windows yet, and not on Linux without glibc. They fail with a message.
+- Scripts don't run on Linux without glibc. They fail with a message.
+- On Windows a script that takes over its process could read the user's files and use the network, see the table above.
+- On Windows, if Vectra is killed in the moment between creating a script's process and putting it in its job, an empty process stays. It never
+  started, so it has no script and no data, and runs nothing.
 - In the window, a script of a collection or folder can only be read, in the dialog, and not edited. Edit its `folder.toml` or `collection.toml`.
 - The dialog shows the first 20,000 bytes of code, and says how many scripts are missing.
 - Fetching a GraphQL schema and opening a WebSocket connection run no scripts.
@@ -114,7 +131,7 @@ the window's program, which loads more libraries.
 
 - `vectra/script_engine.blood`: the contract
 - `vectra/script/api.js`: everything a script sees
-- `vectra/script/shim.c`: what the script's process does, and its limits
+- `vectra/script/shim.c`: what the script's process does. `process_posix.h` and `process_windows.h`: its limits on each system
 - `vectra/script/engine.blood`: starts the process and checks its results
 - `vectra/run.blood`: `ScriptedRequest.send`, the order that the window and the command line share
 - `vectra-app/scripts/`: `trust.blood`, `changes.blood` (variables), `report.blood` (Test Results) and `view.blood` (the editors)

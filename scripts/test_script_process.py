@@ -51,15 +51,14 @@ def look_on_windows(vectra, script, bait):
     assert folder.lower().startswith(system), folder
     assert environment.decode("utf-16-le").strip("\0") == "", environment
     assert script.integrity() == 0
-    # Vectra itself has the bait, so looking for it works. The script's process has its two pipes, the closed error stream, and files that
-    # Windows opens by itself.
+    # Vectra itself has the bait, so looking for it works.
     assert bait.lower() in [f.lower() for f in windows_process.Process(vectra.pid).files()]
-    files = script.files()
-    print("the script's process has", files)
-    assert files.count("pipe") == 2 and all(f in ("pipe", "device") or f.lower().startswith(system) for f in files), files
+    # Its two pipes, the closed error stream, its working folder, and what Windows opens in every process for random numbers.
+    files, own = script.files(), ("pipe", "\\Device\\Null", "\\Device\\CNG", "\\Device\\KsecDD")
+    assert files.count("pipe") == 2 and all(f in own or f.lower().startswith(system) for f in files), files
 
 
-with tempfile.TemporaryDirectory() as top:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as top:
     shop = Path(top) / "collections/Shop"
     shop.mkdir(parents=True)
     (shop / "collection.toml").write_text('name = "Shop"\norder = ["First.toml", "Second.toml"]\n')

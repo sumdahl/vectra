@@ -5,7 +5,7 @@ from ctypes import wintypes as w
 kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 ntdll = ctypes.WinDLL("ntdll")
 ALL_ACCESS, SAME_ACCESS, SNAP_PROCESS = 0x1FFFFF, 2, 2
-DISK, CHAR, PIPE = 1, 2, 3
+DISK, PIPE = 1, 3
 ACCESS_VIOLATION = 0xC0000005
 
 
@@ -20,7 +20,7 @@ def _declare(function, result, *arguments):
 
 for _name, _result, *_arguments in [
     ("OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD), ("CloseHandle", w.BOOL, w.HANDLE), ("GetCurrentProcess", w.HANDLE),
-    ("WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD), ("TerminateProcess", w.BOOL, w.HANDLE, w.UINT),
+    ("K32GetProcessMemoryInfo", w.BOOL, w.HANDLE, ctypes.c_void_p, w.DWORD), ("WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD), ("TerminateProcess", w.BOOL, w.HANDLE, w.UINT),
     ("CreateToolhelp32Snapshot", w.HANDLE, w.DWORD, w.DWORD), ("Process32FirstW", w.BOOL, w.HANDLE, ctypes.c_void_p),
     ("Process32NextW", w.BOOL, w.HANDLE, ctypes.c_void_p), ("GetFileType", w.DWORD, w.HANDLE),
     ("ReadProcessMemory", w.BOOL, w.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p),
@@ -38,6 +38,13 @@ def inheritable(file):
     return handle
 
 
+def peak_memory(handle):
+    """The most memory that a process had, in bytes, also after it ended."""
+    counters = (ctypes.c_size_t * 9)()  # Two 32-bit numbers, and then the peak.
+    assert kernel.K32GetProcessMemoryInfo(int(handle), counters, ctypes.sizeof(counters)), ctypes.WinError(ctypes.get_last_error())
+    return counters[1]
+
+
 def children(pid):
     snapshot, entry, found = kernel.CreateToolhelp32Snapshot(SNAP_PROCESS, 0), Entry(), []
     entry.size = ctypes.sizeof(entry)
@@ -49,6 +56,15 @@ def children(pid):
         more = kernel.Process32NextW(snapshot, ctypes.byref(entry))
     kernel.CloseHandle(snapshot)
     return found
+
+
+def _told(handle, what):
+    """The name (1) or the kind (2) of what a handle belongs to."""
+    data = ctypes.create_string_buffer(2048)
+    if ntdll.NtQueryObject(handle, what, data, 2048, None) != 0:
+        return "?"
+    size, start = int.from_bytes(data.raw[:2], "little"), int.from_bytes(data.raw[8:16], "little") - ctypes.addressof(data)
+    return data.raw[start:start + size].decode("utf-16-le") if size else ""
 
 
 class Process:
@@ -82,24 +98,20 @@ class Process:
         values = self._number(basic[1] + 0x20)
         return self._text(values + 0x70), self._text(values + 0x38), self._read(self._number(values + 0x80), self._number(values + 0x3F0))
 
-    def handles(self):
+    def _handles(self):
         """The kind and a copy of each open handle. The caller only looks at the copies, and they close when this program ends."""
         found = []
         for value in range(4, 8192, 4):
             copy = w.HANDLE()
             if not kernel.DuplicateHandle(self.handle, value, kernel.GetCurrentProcess(), ctypes.byref(copy), 0, False, SAME_ACCESS):
                 continue
-            data = ctypes.create_string_buffer(1024)
-            if ntdll.NtQueryObject(copy, 2, data, 1024, None) == 0:
-                size = int.from_bytes(data.raw[:2], "little")
-                start = int.from_bytes(data.raw[8:16], "little") - ctypes.addressof(data)
-                found.append((data.raw[start:start + size].decode("utf-16-le"), copy))
+            found.append((_told(copy, 2), copy))
         return found
 
     def files(self):
-        """What each open file is: its path, or its kind when it has none."""
+        """The path of each open file, the name of each device, and "pipe"."""
         found = []
-        for kind, copy in self.handles():
+        for kind, copy in self._handles():
             if kind != "File":
                 continue
             what = kernel.GetFileType(copy)
@@ -108,7 +120,8 @@ class Process:
                 kernel.GetFinalPathNameByHandleW(copy, path, 1024, 0)
                 found.append(path.value.removeprefix("\\\\?\\"))
             else:
-                found.append({PIPE: "pipe", CHAR: "device"}.get(what, "unknown"))
+                # Asking for the name of a pipe can wait forever.
+                found.append("pipe" if what == PIPE else _told(copy, 1))
         return found
 
     def integrity(self):
