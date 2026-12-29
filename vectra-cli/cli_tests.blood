@@ -9,6 +9,16 @@ test "every command is on the command line and is a tool" {
     }
 }
 
+test "a load test is on the command line, and no agent can start one" {
+    assert cli.help(cli.describe<Args>("vectra-cli"), cli.ROOT_CMD, .Short).contains("load")
+    assert !vectra.COMMAND_NAMES.any({ n => n == "load" }) && !vectra.agent.tools(vectra.SendPolicy { allowed: true }).any({ t => "${t.name} ${t.description}".lower().contains("load test") || t.name.contains("load") })
+}
+
+test "a host is named with or without its scheme, and its port counts" {
+    assert names_site("api.a.test", "https://api.a.test") && names_site("api.a.test", "http://api.a.test") && names_site("https://api.a.test/v1", "https://api.a.test") && names_site("LOCALHOST:8080", "http://localhost:8080")
+    assert !names_site("http://api.a.test", "https://api.a.test") && !names_site("localhost", "http://localhost:8080") && !names_site("a.test", "https://api.a.test") && !names_site("", "https://a.test")
+}
+
 test "a variable needs a name, and its value may hold an equals sign" {
     let v = read_variables(["a=b=c", "empty="])?
     assert v[0].value == "b=c" && v[1].value.is_empty()

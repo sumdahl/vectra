@@ -66,6 +66,10 @@ int32_t vectra_curl_step(vectra_curl *x);
  * and VECTRA_TO_WRITE, and leaves the rest. Returns -1 when only `idle` can wait for it, which is libcurl's own way. */
 enum { VECTRA_TO_READ = 1, VECTRA_TO_WRITE = 2 };
 int32_t vectra_curl_waits_for(vectra_curl *x, int32_t ms, int64_t *out, size_t out_len);
+/* How long this whole program used processors, in milliseconds. */
+int64_t vectra_curl_used_ms(void);
+/* Only waits. */
+void vectra_curl_nap(int32_t ms);
 void vectra_curl_idle(vectra_curl *x, int32_t ms);
 
 void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len);

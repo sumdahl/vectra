@@ -1,0 +1,15 @@
+/// `vectra.load`: sends saved requests from many virtual users at once. Only the window and the command line use it. No package for AI agents
+/// may, so that none can start a load test.
+Package {
+    name: "vectra.load"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "vectra", caps: [] }
+        Dep { name: "vectra.curl", caps: [.Clock, .Fs, .Random], allow_ffi: true }
+        Dep { name: "vectra.oauth", caps: [.Clock, .Net, .Process, .Random] }
+    ]
+    // It calls no C itself. Blood wants this from whoever provides `Transport.Keeping`.
+    ffi: Ffi { symbols: ["vectra_curl_*"] }
+}

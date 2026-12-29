@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifndef _WIN32
 #include <poll.h>
 #endif
@@ -45,6 +46,20 @@ static void nap(int32_t ms) {
     Sleep((DWORD)ms);
 #else
     poll(NULL, 0, ms);
+#endif
+}
+
+void vectra_curl_nap(int32_t ms) { nap(ms); }
+
+int64_t vectra_curl_used_ms(void) {
+#ifdef _WIN32
+    /* `clock` counts the time that passed there. */
+    FILETIME begun, ended, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &begun, &ended, &kernel, &user)) return 0;
+    uint64_t all = ((uint64_t)kernel.dwHighDateTime << 32) + kernel.dwLowDateTime + ((uint64_t)user.dwHighDateTime << 32) + user.dwLowDateTime;
+    return (int64_t)(all / 10000);
+#else
+    return (int64_t)clock() / (CLOCKS_PER_SEC / 1000);
 #endif
 }
 

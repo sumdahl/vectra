@@ -4,7 +4,7 @@ namespace vectra_app
 @derive(std.Json)
 priv struct TestServer { http: str }
 
-priv fn test_server() -> str needs { std.sys.Env } fails { std.json.Bad } {
+fn test_server() -> str needs { std.sys.Env } fails { std.json.Bad } {
     std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?.http.clone()
 }
 

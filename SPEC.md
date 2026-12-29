@@ -65,6 +65,7 @@ A package exists only for a new permission, C code or an optional part. Everythi
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |
 | `vectra-cli` | Command line, CI runner and MCP server | Wires the layers in `main` |
+| `vectra.load` | `LoadTest.Curl`: the load test. No package for agents may use it | Starts threads, network through `vectra.curl` |
 | `vectra.agent` | `Toolbox`: what an AI agent or a model can do, for the MCP server, `vectra-cli ask` and the window | None (`caps: []`) |
 | `vectra.assistant` | `Conversation`: talks to AI providers through `Transport`. The caller runs the tools | None (`caps: []`) |
 
@@ -138,6 +139,7 @@ could hide on both. The server is a small Go program in `testserver/`. It is onl
 **Agents use Vectra.** Everything a person can do is a `Command`: a closed enum in `vectra`, with typed arguments, a typed
 result and typed failures. The window, the CLI and the MCP server all run the same commands, so a feature reaches agents when it
 reaches people. A test fails if a command is missing from the CLI or the MCP server.
+One thing is left out on purpose: a load test isn't a `Command`, so that no agent can start one.
 
 - The CLI prints JSON with `--json`, uses documented exit codes, and never asks a question when it has no terminal.
 - `vectra-cli mcp` serves the commands over standard input and output, using Blood's `mcp` package. It opens no network port.

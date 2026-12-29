@@ -43,3 +43,28 @@ priv fn wait_with_queue(sockets: [i64], ms: i32) needs { std.sys.Poll } fails { 
     let news: Vec<std.sys.PollEvent> = []
     let _ = std.sys.Poll.wait(mut queue, mut news, .Some(ms.to_u64() * 1_000_000))?
 }
+
+/// How many of `wanted` requests can wait for a server at the same time. On Windows each one keeps its turn, so there this measures it, which
+/// takes a moment, and leaves one turn for the rest of the program.
+pub fn waits_at_once(wanted: u64) -> u64 needs { Sys, std.sys.Clock, std.tasks.Tasks } {
+    if !(std.os.target() is .Windows) { return wanted }
+    std.num.clamp(held_at_once(wanted + 1), 2, wanted + 1) - 1
+}
+
+/// How many of `tasks` tasks run at the same time while each one is in a C function.
+priv fn held_at_once(tasks: u64) -> u64 needs { Sys, std.sys.Clock, std.tasks.Tasks } {
+    let since = std.sys.Clock.now()
+    let held: u64 = 0
+    scope {
+        let all = [fork { hold(since) } for _ in 0..tasks]
+        Vec.drain_with(move all) { move one => if one.join_ok() { held += 1 } }
+    }
+    held
+}
+
+/// `false` when it started only after others had ended.
+priv fn hold(since: u64) -> bool needs { Sys, std.sys.Clock } {
+    if std.sys.Clock.now() - since > 60_000_000 { return false }
+    Sys.nap(80)
+    true
+}

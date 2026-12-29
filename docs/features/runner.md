@@ -2,6 +2,7 @@
 
 Runs every request of a collection or folder in the window, one after another, and shows the results while they come in. Issue: #87.
 `vectra-cli run` does the same without a window, see [Command line](cli.md).
+**Performance** at the top of the runner is a [load test](load-test.md).
 
 ## Try it
 

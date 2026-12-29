@@ -482,6 +482,33 @@ test "the runner is drawn before, during and after a run" {
 }
 
 @tag("screens")
+test "a load test is drawn before, during and after it, with its question" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let bad: Vec<vectra.load.Errors> = [vectra.load.Errors { kind: "Status 503", count: 41 }, vectra.load.Errors { kind: "Time limit", count: 2 }]
+        let now = vectra.load.LoadReport {
+            users: 50, elapsed_ms: 12_400, requests: 23_518, answered: 23_516, per_second: 1_896.6, per_second_now: 1_902.4, middle_us: 24_300, p95_us: 61_200, p99_us: 118_900, max_us: 402_000
+            errors: bad, example: "Shop/Get: it took too long, while in the phase Wait", unfinished: 50, own_percent: 14
+        }
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let end = if theme is .Dark { "dark" } else { "light" }
+            for (name, phase, w, h) in [("ready", RunPhase.Ready, 1280.0f32, 800.0f32), ("ask", .Ready, 1280.0f32, 800.0f32), ("running", .Running, 1280.0f32, 800.0f32), ("ended", .Ended { cancelled: false, left: 0 }, 1280.0f32, 800.0f32), ("narrow", .Ended { cancelled: true, left: 0 }, 640.0f32, 480.0f32)] {
+                let state = with_run(phase)
+                with_runner(mut state.runner) { mut r =>
+                    r.kind = .Performance
+                    r.users.set("50")
+                    r.seconds.set("30")
+                    r.ramp_up.set("5")
+                    r.load = .Some(now.clone())
+                }
+                if name == "ask" { ask(mut state, .StartLoad { shape: LoadShape { users: 50, seconds: 30, ramp_up: 5 }, sites: ["https://api.example.com", "http://{{key}}.example.com:8080"] }) }
+                state.look.theme = theme
+                save_screen(move state, "load-${name}-${end}", w, h)?
+            }
+        }
+    }
+}
+
+@tag("screens")
 test "the cookies are drawn, hidden and shown" {
     provide { std.sys.Host, ui.WindowHost } {
         for (theme, end, w, h) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32, 800.0f32), (ui.tokens.Theme.Light, "light", 1000.0f32, 700.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32, 480.0f32)] {

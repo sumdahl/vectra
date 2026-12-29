@@ -1,0 +1,79 @@
+/// The load test of the command line.
+namespace vectra_cli
+
+/// What the command line asks for, apart from the requests.
+@derive(Copy)
+priv struct LoadLimits { middle: Option<u32>, p95: Option<u32>, p99: Option<u32>, max_errors: f64 }
+
+@derive(std.Json)
+priv struct ErrorsJson { kind: str, count: u64 }
+
+/// Times are in milliseconds. `missed` has the limits that weren't kept.
+@derive(std.Json)
+priv struct LoadJson {
+    users: u32, asked_users: u32, seconds: f64, requests: u64, per_second: f64, answered: u64
+    middle_ms: f64, p95_ms: f64, p99_ms: f64, max_ms: f64, failed: u64, errors: Vec<ErrorsJson>, example: str, unfinished: u64
+    own_percent: u64, busy_percent: u64, held_back: bool, missed: Vec<str>, passed: bool, notes: Vec<str>
+}
+
+/// Runs the test when every host that gets requests is in `hosts`.
+priv fn run_load(plan: vectra.load.LoadPlan, hosts: [str], limits: LoadLimits, json: bool) -> u8 needs { vectra.load.LoadTest, std.sys.Stdio } {
+    let sites = vectra.sites_of(plan.items, plan.changes) catch { e => return refuse(e.message(), json) }
+    let missing = [s.shown.clone() for s in sites if !hosts.any({ h => names_site(h, s.to) })]
+    if !missing.is_empty() { return refuse("a load test sends a lot, so name each host that gets it. Missing: ${std.text.join(["--allow-host ${m}" for m in missing], " ")}", json) }
+    let confirmed = vectra.load.LoadPlan { policy: vectra.SendPolicy { sites: .Some([s.to.clone() for s in sites]), ..plan.policy.clone() }, ..plan.clone() }
+    if !json { std.sys.Stdio.eprintln("${plan.users} users for ${plan.seconds} s: ${std.text.join([vectra.agent.one_line(s.shown) for s in sites], ", ")}") }
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let r = vectra.load.LoadTest.run(confirmed, cancel) { now => if !json { std.sys.Stdio.eprintln(line_of(now)) } }
+    show_load(r, plan.users, limits, json)
+}
+
+/// Whether the user meant `site` with `host`: a whole address, `name:port`, or a name with the port that its scheme always has.
+priv fn names_site(host: str, site: str) -> bool {
+    if host.contains("://") { return vectra.secret_site(host) == site }
+    vectra.secret_site("http://${host}") == site || vectra.secret_site("https://${host}") == site
+}
+
+priv fn ms(us: u64) -> f64 { us.to_f64() / 1000.0 }
+
+priv fn line_of(r: vectra.load.LoadReport) -> str {
+    "${r.elapsed_ms / 1000} s: ${vectra.load.short(r.per_second_now)} requests/s, middle ${vectra.load.ms_text(r.middle_us)}, 95 % ${vectra.load.ms_text(r.p95_us)}, 99 % ${vectra.load.ms_text(r.p99_us)}, ${r.failed()} errors"
+}
+
+/// The limits that weren't kept. Without any answer, no time is.
+priv fn missed_by(r: vectra.load.LoadReport, limits: LoadLimits) -> Vec<str> {
+    let missed: Vec<str> = []
+    for (name, limit, us) in [("the middle", limits.middle, r.middle_us), ("95 %", limits.p95, r.p95_us), ("99 %", limits.p99, r.p99_us)] {
+        if limit is .Some(most) && us > most.to_u64() * 1000 { missed.push("${name} took ${vectra.load.ms_text(us)}, not ${most}") }
+    }
+    let percent = r.failed().to_f64() * 100.0 / std.num.max(r.requests, 1).to_f64()
+    if percent > limits.max_errors { missed.push("${vectra.load.short(percent)} % of the requests failed, not ${vectra.load.short(limits.max_errors)} %") }
+    if r.answered == 0 { missed.push("no request got an answer") }
+    missed
+}
+
+priv fn show_load(r: vectra.load.LoadReport, asked: u32, limits: LoadLimits, json: bool) -> u8 needs { std.sys.Stdio } {
+    let missed = missed_by(r, limits)
+    let notes: Vec<str> = []
+    if r.users < asked { notes.push(vectra.load.fewer_users(r.users)) }
+    if r.held_back() { notes.push(vectra.load.held_back_text(r)) }
+    if json {
+        let shown = LoadJson {
+            users: r.users, asked_users: asked, seconds: r.elapsed_ms.to_f64() / 1000.0, requests: r.requests, per_second: r.per_second, answered: r.answered
+            middle_ms: ms(r.middle_us), p95_ms: ms(r.p95_us), p99_ms: ms(r.p99_us), max_ms: ms(r.max_us), failed: r.failed()
+            errors: [ErrorsJson { kind: e.kind.clone(), count: e.count } for e in r.errors], example: vectra.agent.plain(r.example), unfinished: r.unfinished
+            own_percent: r.own_percent, busy_percent: r.busy_percent, held_back: r.held_back(), missed: missed.clone(), passed: missed.is_empty(), notes: notes.clone()
+        }
+        print("${std.json.encode(shown)}\n")
+    } else {
+        print("${r.requests} requests in ${vectra.load.short(r.elapsed_ms.to_f64() / 1000.0)} s from ${r.users} users: ${vectra.load.short(r.per_second)} per second\n")
+        if r.answered > 0 { print("middle ${vectra.load.ms_text(r.middle_us)}, 95 % ${vectra.load.ms_text(r.p95_us)}, 99 % ${vectra.load.ms_text(r.p99_us)}, longest ${vectra.load.ms_text(r.max_us)}\n") }
+        for e in r.errors { print("${e.count} errors: ${e.kind}\n") }
+        if !r.example.is_empty() { print("the first one: ${vectra.agent.one_line(r.example)}\n") }
+        if r.unfinished > 0 { print("${r.unfinished} still waited at the end, and count nowhere\n") }
+        for m in missed { print("MISSED: ${m}\n") }
+        print_notes(notes)
+    }
+    if missed.is_empty() { SENT } else { RUN_FAILED }
+}

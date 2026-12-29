@@ -46,7 +46,7 @@ Not checked: the steps above by hand, proxies, HTTP/3, IPv6 servers, very slow n
 ## Known problems
 
 - "Couldn't find the host" and libcurl's own messages show the host with its variables filled in, so a secret variable used there is shown.
-- Every send opens a new connection, so that nothing of one request can have a part in another.
+- Every send opens a new connection, so that nothing of one request can have a part in another. Only a [load test](load-test.md) keeps them.
 - A URL without `http://` or `https://` is sent as `http://`, which is libcurl's choice.
 - 16 requests run at once, of which 8 can be [event streams](events.md). Others wait their turn, and their time limit starts when they are sent.
 - A DNS lookup can't be stopped. After a cancelled send, its thread stays in the background until the system gives up.

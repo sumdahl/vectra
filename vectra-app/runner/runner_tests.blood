@@ -50,7 +50,7 @@ priv fn open_shop(name: str) -> Driver needs { Sender, Keeper, vectra.Collection
 
 test "a run asks about scripts, shows each result, and is seen again after working in a tab" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let running = fork { RunWork.work() }
@@ -91,7 +91,7 @@ test "a run asks about scripts, shows each result, and is seen again after worki
 
 test "a folder runs alone, once for each row, without scripts that aren't trusted" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let running = fork { RunWork.work() }
@@ -133,7 +133,7 @@ test "a folder runs alone, once for each row, without scripts that aren't truste
 
 test "Cancel ends a run that waits, and closing the window does too" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let running = fork { RunWork.work() }
@@ -161,7 +161,7 @@ test "Cancel ends a run that waits, and closing the window does too" {
 
 test "Cancel is quick while a large data file is read" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
-        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let running = fork { RunWork.work() }
@@ -206,7 +206,7 @@ test "a long run keeps its totals, a limited list and little text" {
 test "1,000 requests to a real server run while the window draws, and Cancel is quick" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
         let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?.http
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let running = fork { RunWork.work() }
                 defer { RunWork.stop(); running.join_ok() }

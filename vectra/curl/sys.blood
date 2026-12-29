@@ -32,6 +32,8 @@ pub shareable extern service Sys {
     priv fn began(x: Handle) -> i32 = "vectra_curl_began"
     priv fn read_as(x: Handle, in_pieces: i32) -> i32 = "vectra_curl_read_as"
     priv fn taken(x: Handle) -> i32 = "vectra_curl_taken"
+    fn used_ms() -> i64 = "vectra_curl_used_ms"
+    priv fn nap(ms: i32) = "vectra_curl_nap"
     priv fn idle(x: Handle, ms: i32) = "vectra_curl_idle"
     priv fn more_body(x: Handle) -> i32 = "vectra_curl_more_body"
     priv fn say(x: Handle, data: [u8], last: i32) -> i32 = "vectra_curl_say"

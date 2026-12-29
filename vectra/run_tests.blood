@@ -206,3 +206,18 @@ test "each row of the data gives its variables to one iteration" {
         assert !run_at("Shop/Users/Me", How { policy: agent, options: RunOptions { data: rows, iterations: .Some(1) } })?.passed()
     }
 }
+
+test "with confirmed addresses, a script can't send a request to another one, and secrets still need a permission" {
+    provide { Transport.Memory, ScriptEngine.Memory, std.tasks.Tasks.Deterministic } {
+        let sites: Option<Vec<str>> = .Some(["http://a.test"])
+        ScriptEngineControl.outcome("login before", sets(.Environment, "host", "evil.test"))
+        TransportControl.respond(Response { status: 200 })
+        let moved = run_at("Shop/Users/Login", How { policy: SendPolicy { sites, ..RUNS } })?
+        assert moved.steps[0].problems[0].contains("didn't confirm") && TransportControl.sent().is_empty()
+    }
+    provide { Transport.Memory, ScriptEngine.Memory, std.tasks.Tasks.Deterministic } {
+        // A confirmed address isn't a permission for a secret.
+        let r = run_at("Shop/Last", How { policy: SendPolicy { sites: .Some(["http://a.test"]), secret_hosts: .Named { hosts: [] }, ..RUNS } })?
+        assert r.steps[0].secrets_refused && r.steps[0].status.is_none()
+    }
+}

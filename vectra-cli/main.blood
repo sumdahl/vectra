@@ -7,7 +7,7 @@ const FAILED: u8 = 1
 const BAD_USAGE: u8 = 2
 /// With `--fail`: the status is 400 or higher.
 const BAD_STATUS: u8 = 3
-/// With `run`: a test failed, a script failed, or a request had no response.
+/// With `run`: a test failed, a script failed, or a request had no response. With `load`: a limit wasn't kept.
 const RUN_FAILED: u8 = 4
 
 @derive(cli.Command)
@@ -144,6 +144,47 @@ pub enum Args {
         @cli.Command(help: "Print the results as JSON")
         json: bool,
     },
+    @cli.Command(help: "Send the requests of a collection or folder again and again, from many virtual users at once, and measure the times")
+    Load {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(positional: true, help: "A collection, folder or request, such as Shop/Users")
+        path: str,
+        @cli.Command(value_name: "HOST", help: "Send to this host, such as api.example.com or localhost:8080. Every host that gets requests needs it. Can be repeated")
+        allow_host: Vec<str>,
+        @cli.Command(value_name: "N", help: "How many virtual users, up to 100")
+        users: u32,
+        @cli.Command(value_name: "S", help: "How long, up to 3600")
+        seconds: u32,
+        @cli.Command(value_name: "S", help: "Start the users one after another over this time")
+        ramp_up: Option<u32>,
+        @cli.Command(value_name: "MS", help: "How long each user waits between two requests")
+        delay: Option<u32>,
+        @cli.Command(value_name: "MS", help: "Exit with 4 when the middle time is longer")
+        max_middle: Option<u32>,
+        @cli.Command(value_name: "MS", help: "Exit with 4 when more than 5 % of the times are longer")
+        max_p95: Option<u32>,
+        @cli.Command(value_name: "MS", help: "Exit with 4 when more than 1 % of the times are longer")
+        max_p99: Option<u32>,
+        @cli.Command(value_name: "PERCENT", help: "Exit with 4 when more requests than this fail. Usually 0")
+        max_errors: Option<f64>,
+        @cli.Command(value_name: "NAME", help: "Use the variables of this environment")
+        env: Option<str>,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(help: "Run the scripts of these requests. Read scripts from other people first")
+        allow_scripts: bool,
+        @cli.Command(value_name: "FILE", help: "Let the request send this file, as it is now. Can be repeated")
+        allow_file: Vec<str>,
+        @cli.Command(value_name: "HOST", help: "Send secrets only to this host. Can be repeated")
+        allow_secret_host: Vec<str>,
+        @cli.Command(value_name: "HOST=FILE", help: "Log in to this host with a client certificate of the workspace that is in this file. Its key can be in another file, which needs the flag too")
+        allow_certificate: Vec<str>,
+        @cli.Command(help: "Keep cookies, separately for each user")
+        cookies: bool,
+        @cli.Command(help: "Print the results as JSON")
+        json: bool,
+    },
     @cli.Command(help: "Call a gRPC method, or list the methods of a server")
     Grpc {
         @cli.Command(positional: true, help: "The server, such as https://api.example.com or http://localhost:50051. http has no TLS")
@@ -215,7 +256,7 @@ pub enum Args {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
-        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.oauth.Tokens.InMemory, vectra.Secrets.Files, vectra.Collections.Files } { provide { vectra.oauth.Transport.SignedIn } {
+        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.oauth.Tokens.InMemory, vectra.Secrets.Files, vectra.Collections.Files } { provide { vectra.oauth.Transport.SignedIn, vectra.load.LoadTest.Curl("") } {
             let args = try { cli.parse<Args>(std.os.args())? } catch {
                 cli.Usage { kind, message, .. } => {
                     if kind is .Error { .. } {
@@ -251,6 +292,19 @@ pub fn main() -> u8 {
                     let options = vectra.RunOptions { iterations: repeat, data: rows, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
                     let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
                     run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off }, files, certificates, secret_hosts: hosts_for_secrets(allow_secret_host) }, junit, json)
+                }
+                .Load { workspace, path, allow_host, users, seconds, ramp_up, delay, max_middle, max_p95, max_p99, max_errors, env, var, allow_scripts, allow_file, allow_secret_host, allow_certificate, cookies, json } => {
+                    if users == 0 || users > vectra.load.MAX_USERS { return refuse("--users has to be from 1 to ${vectra.load.MAX_USERS}", json) }
+                    if seconds == 0 || seconds > vectra.load.MAX_SECONDS { return refuse("--seconds has to be from 1 to ${vectra.load.MAX_SECONDS}", json) }
+                    if (ramp_up ?? 0) >= seconds { return refuse("--ramp-up has to be shorter than --seconds", json) }
+                    let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let files = allowed_files(allow_file, workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let certificates = allowed_certificates(allow_certificate, workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let items = loaded.requests_at(path, env, variables) catch { e => return refuse(e.message(), json) }
+                    let policy = vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off }, files, certificates, secret_hosts: hosts_for_secrets(allow_secret_host) }
+                    let plan = vectra.load.LoadPlan { items, policy, users, seconds, ramp_up: ramp_up ?? 0, delay: std.time.millis((delay ?? 0).to_i64()) }
+                    run_load(plan, allow_host, LoadLimits { middle: max_middle, p95: max_p95, p99: max_p99, max_errors: max_errors ?? 0.0 }, json)
                 }
                 .Grpc { url, method, data, example, metadata, proto, proto_root, descriptors, timeout, count, insecure, json } => {
                     let server = vectra.agent.grpc_server(url, metadata, timeout ?? 30_000, insecure) catch { vectra.agent.Refused { message } => return refuse(message, json) }

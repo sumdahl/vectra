@@ -37,3 +37,13 @@ test "a request works when its socket has a number above 1024" {
         } }
     }
 }
+
+test "the number of requests that can wait at once in C is measured, as Windows needs it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sys } {
+        let places = std.tasks.Tasks.width()
+        let held = held_at_once(places * 3)
+        assert held >= 1 && held <= places * 2
+        // Elsewhere nothing is held.
+        assert std.os.target() is .Windows || waits_at_once(100) == 100
+    }
+}

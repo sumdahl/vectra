@@ -1,0 +1,112 @@
+/// The histogram, the numbers of a report, and whole tests against the Go test server on this computer.
+namespace vectra.load
+
+@derive(std.Json)
+priv struct TestServer { http: str, https: str, ca: str }
+
+test "a time is found again with less than 1 % of error, in the same memory for any number of times" {
+    let h = Histogram.new()
+    let size = h.buckets.len()
+    assert h.at(50) == 0
+    for i in 1..100_001u64 { h.add(i * 10) }
+    for (percent, exact) in [(50u64, 500_000u64), (95, 950_000), (99, 990_000), (100, 1_000_000)] {
+        let found = h.at(percent)
+        assert (if found > exact { found - exact } else { exact - found }) * 100 < exact
+    }
+    let one = Histogram.new()
+    for v in [0u64, 255, 256, 257, 65_535, 68_719_476_735, 18_446_744_073_709_551_615] { one.add(v) }
+    assert one.count == 7 && one.at(1) == 0 && one.at(100) == LONGEST && h.buckets.len() == size && one.buckets.len() == size
+    let small = Histogram.new()
+    for v in [100u64, 100, 100, 200] { small.add(v) }
+    assert small.at(50) == 100 && small.at(75) == 100 && small.at(76) == 200
+}
+
+test "each way to fail has its own count, and a tested status isn't an error" {
+    let fine = vectra.ScriptTest { name: "is 404", passed: true, skipped: false, message: "" }
+    let b = Board { times: Histogram.new() }
+    b.count(vectra.RunStep { path: "A", iteration: 1, status: .Some(200), time_us: 900 }, 1_000)
+    b.count(vectra.RunStep { path: "A", iteration: 1, status: .Some(404), time_us: 900, tests: [fine.clone()] }, 1_000)
+    b.count(vectra.RunStep { path: "A", iteration: 1, status: .Some(503), time_us: 900 }, 1_000)
+    b.count(vectra.RunStep { path: "A", iteration: 1, status: .Some(200), tests: [vectra.ScriptTest { passed: false, ..fine }] }, 100)
+    for _ in 0..2 { b.count(vectra.RunStep { path: "A", iteration: 1, error: .Some(.NoResponse { error: .TimedOut { phase: .Wait } }) }, 5_000_000) }
+    assert b.requests == 6 && b.times.count == 4 && b.own_us == 400 && b.example.starts_with("A: ")
+    assert [(e.kind.clone(), e.count) for e in b.errors] == [("Status 503", 1u64), ("Test failed", 1), ("Time limit", 2)]
+}
+
+priv fn get(name: str, url: str) -> vectra.ScriptedRequest { vectra.ScriptedRequest { path: name.clone(), saved: vectra.SavedRequest { name: name.clone(), url: url.clone() } } }
+
+/// A plan whose addresses are confirmed.
+priv fn plan_of(items: Vec<vectra.ScriptedRequest>, users: u32, seconds: u32) -> LoadPlan fails { vectra.CommandError } {
+    let sites = [s.to.clone() for s in vectra.sites_of(items, [])?]
+    LoadPlan { items: items.clone(), users, seconds, policy: vectra.SendPolicy { allowed: true, sites: .Some(sites), cookies: .Keep, scripts: .Trusted, secret_hosts: .AsWritten } }
+}
+
+priv fn start_and_stop(plan: LoadPlan, after_ms: u64) -> (LoadReport, u64) needs { LoadTest, std.sys.Clock, std.tasks.Tasks } {
+    let cancel = std.tasks.CancelSource.new()
+    let since = std.sys.Clock.now()
+    let r = scope {
+        let stopping = fork {
+            let never = std.tasks.CancelSource.new()
+            let _ = never.token().wait_timeout(after_ms * 1_000_000)
+            std.tasks.CancelSource.close(move never)
+            cancel.cancel()
+        }
+        let r = LoadTest.run(plan, cancel, { _ => () })
+        stopping.join_ok()
+        r
+    }
+    std.tasks.CancelSource.close(move cancel)
+    (r, (std.sys.Clock.now() - since) / 1_000_000)
+}
+
+@tag("network")
+test "100 users wait at the same time, keep their connections, and Stop is quick" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        // There, only as many as there are places can wait.
+        if std.os.target() is .Windows { return }
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { LoadTest.Curl(at.ca) } {
+            let heard: u64 = 0
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            let r = LoadTest.run(plan_of([get("Slow", "${at.http}/delay/1")], 100, 3)?, never, { _ => heard += 1 })
+            // Two each, and a third that still waited.
+            assert r.users == 100 && r.requests == 200 && r.unfinished == 100 && r.failed() == 0 && r.middle_us > 1_000_000 && r.p99_us < 1_200_000 && heard >= 5
+            assert !r.held_back() && !r.cancelled
+
+            let (stopped, ms) = start_and_stop(plan_of([get("Hangs", "${at.https}/vectra/stall/headers")], 100, 60)?, 500)
+            assert stopped.cancelled && stopped.requests == 0 && stopped.unfinished == 100 && ms < 700
+        }
+    }
+}
+
+@tag("network")
+test "only confirmed hosts get requests, also after a redirect, and nothing starts without them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { LoadTest.Curl(at.ca) } {
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            let away = get("Away", "${at.http}/redirect-to?url=${at.https}/get")
+            let plan = plan_of([away], 1, 1)?
+            assert plan.policy.sites == .Some([vectra.secret_site(at.http)])
+            let r = LoadTest.run(plan, never, { _ => () })
+            assert r.answered > 0 && r.failed() == 0
+            plan.items = [get("Elsewhere", "${at.https}/get")]
+            let refused = LoadTest.run(plan, never, { _ => () })
+            assert refused.answered == 0 && refused.errors[0].kind == "Not sent: not allowed" && refused.example.contains("didn't confirm")
+            // It waits after each one.
+            assert refused.requests <= 11
+            plan.policy.sites = .None
+            assert LoadTest.run(plan, never, { _ => () }).requests == 0
+        }
+    }
+}
+
+test "the addresses of a test are known before it starts, with names in place of secrets" {
+    let v = vectra.Variables { local: [vectra.Variable { name: "host", value: "a.test" }, vectra.Variable { name: "key", value: "s3cret", secret: true }] }
+    let item = vectra.ScriptedRequest { variables: v.clone(), ..get("A", "https://{{host}}/x") }
+    let secret = vectra.ScriptedRequest { variables: v, ..get("B", "http://{{key}}.b.test:80/") }
+    assert vectra.sites_of([item.clone(), secret, item], [])? == [vectra.Site { to: "https://a.test", shown: "https://a.test" }, vectra.Site { to: "http://s3cret.b.test", shown: "http://{{key}}.b.test" }]
+    assert (try vectra.sites_of([get("C", "https://{{none}}/")], [])).is_err() && (try vectra.sites_of([get("D", "")], [])).is_err()
+}
