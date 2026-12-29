@@ -166,8 +166,8 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .CloseTab { tab } => {
             if s.tabs.all().find_index({ t => t.id == tab }) is .Some(i) {
                 // A save that failed left the change in the tree. The next save would write it.
-                if s.tabs.list[i].before is .Some(request) && s.tabs.list[i].node is .Some(id) && !s.library.is_written(id) {
-                    s.library.revert(id, .Replace { request: request.clone() })
+                if s.tabs.list[i].node is .Some(id) {
+                    s.library.discard(id, s.library.request(id) == .Some(s.tabs.list[i].request.saved()))
                 }
             }
             s.tabs.close(tab)
@@ -210,7 +210,6 @@ fn save_tab(mut s: State) needs { Keeper } {
     let tab = s.tabs.active_index()
     if s.tabs.list[tab].node is .Some(id) {
         let request = s.tabs.list[tab].request.saved()
-        if s.tabs.list[tab].before.is_none() { s.tabs.list[tab].before = s.library.request(id) }
         s.library.change(id, .Replace { request })
     } else {
         ask(mut s, .SaveAs { tab: s.tabs.list[tab].id })
@@ -248,7 +247,6 @@ fn collect_library(mut s: State) needs { Keeper } {
         if !s.tabs.list[i].edited { continue }
         if s.tabs.list[i].node is .Some(id) && s.library.is_written(id) && s.library.request(id) == .Some(s.tabs.list[i].request.saved()) {
             s.tabs.list[i].edited = false
-            s.tabs.list[i].before = .None
         }
     }
 }

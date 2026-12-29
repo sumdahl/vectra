@@ -68,14 +68,14 @@ test "every state of a send is drawn" {
         let failed = with_url(url, .Done { response: move broken })
         failed.tabs.list[failed.tabs.active].viewer = vectra_app.viewer.prepared(b"Something broke")
         save_screen(move failed, "error-500", 1280.0, 800.0)?
-        save_screen(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) }), "failed", 1280.0, 800.0)?
+        save_screen(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }, "http://b.test") }), "failed", 1280.0, 800.0)?
         save_screen(with_body(body, true), "narrow", 640.0, 480.0)?
         save_screen(with_body(body, true), "middle", 900.0, 600.0)?
         let many = with_body(body, true)
         for i in 0..17 { many.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/things/${i}" }) }
         save_screen(move many, "many-tabs", 1280.0, 800.0)?
         save_screen(in_light(with_body(body, true)), "done-light", 1280.0, 800.0)?
-        save_screen(in_light(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) })), "failed-light", 1280.0, 800.0)?
+        save_screen(in_light(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }, "http://b.test") })), "failed-light", 1280.0, 800.0)?
     }
 }
 
@@ -317,7 +317,7 @@ test "every state of a WebSocket connection is drawn" {
         let lost = Problem { title: "The connection was lost", help: "Check your network and the server, then connect again.", detail: "the connection broke" }
         save_screen(with_socket(.Ended { how: .Failed { problem: lost } }), "socket-lost", 1280.0, 800.0)?
         let refused = with_url("wss://api.example.com/rooms/42", .Idle)
-        refused.tabs.list[refused.tabs.active].socket.link = .NotOpened { problem: problem_opening(.Refused { status: 403 }) }
+        refused.tabs.list[refused.tabs.active].socket.link = .NotOpened { problem: problem_opening(.Refused { status: 403 }, "") }
         save_screen(move refused, "socket-refused", 1280.0, 800.0)?
     }
 }

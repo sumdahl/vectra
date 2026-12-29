@@ -164,3 +164,18 @@ test "closing a tab stops preparing its body" {
         SendWorkers.stop()
     }
 }
+
+test "a URL that isn't valid is shown without the values of its variables" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        vectra.TransportControl.fail_with(.InvalidUrl { url: "http://a.test:s3cret/" })
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test:{{token}}/")))
+            d.state.tabs.send(vectra.Variables { environment: [vectra.Variable { name: "token", value: "s3cret", secret: true }] })
+            wait_until_done(mut d)
+            assert d.state.tabs.current().exchange is .Failed { problem } && problem.detail == "http://a.test:{{token}}/"
+        }
+    }
+}

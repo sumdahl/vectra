@@ -9,6 +9,12 @@ pub struct OpenCollection {
     priv saving: bool = false,
     /// Whether something changed that the last save didn't include.
     priv changed: bool = false,
+    /// What the disk holds, while the tree differs from it. `.None` also for a collection that was never written.
+    priv written: Option<Node> = .None,
+    /// What the running save writes, once the tree differs from that too.
+    priv sent: Option<Node> = .None,
+    /// Whether a save failed after it had written some of its files.
+    priv half_written: bool = false,
     /// Another collection that has to be saved first, because something moved there. Until then this one's files keep it.
     priv waits_for: Option<NodeId> = .None,
 }
@@ -79,12 +85,48 @@ fn Library.busy(mut l: Library) {
     l.trouble = .Some(Trouble { title, reason: "Try again in a moment." })
 }
 
-/// Takes back a change that wasn't saved.
-fn Library.revert(mut l: Library, id: NodeId, change: NodeChange) {
+/// Remembers the tree before it changes, when that is what the disk holds or what a running save writes.
+priv fn OpenCollection.remember(mut c: OpenCollection) {
+    if c.changed { return }
+    if c.saving { c.sent = .Some(c.root.clone()) } else { c.written = .Some(c.root.clone()) }
+}
+
+/// Forgets that something changed, when everything was taken back.
+priv fn OpenCollection.settle(mut c: OpenCollection) {
+    if c.saving || c.half_written { return }
+    if c.written is .Some(written) && written.to_folder() == c.root.to_folder() { c.changed = false }
+}
+
+/// Gives a request, or a folder's variables and auth, back what the disk holds. `newest` is whether the tree has what is given up.
+/// If it doesn't, a running save writes something older that the user did save, and that stays.
+fn Library.discard(mut l: Library, id: NodeId, newest: bool) {
     let .Some(i) = l.home_of(id) else { return }
+    if l.collections[i].saving && !newest { return }
+    let .Some(change) = l.back_to_disk(id) else { return }
+    l.collections[i].remember()
     let _ = l.collections[i].root.change(id, change)
     // A save that is running has the change in it, so the file has to be written again.
     if l.collections[i].saving { l.collections[i].changed = true }
+    l.collections[i].settle()
+}
+
+/// The change that makes a node what it is on the disk, or `.None` when it is that already. Its name stays: that was changed in the
+/// sidebar. A node that moved is still on the disk in its old collection.
+priv fn Library.back_to_disk(l: Library, id: NodeId) -> Option<NodeChange> {
+    for c in l.collections {
+        let .Some(written) = c.written else { continue }
+        if written.request(id) is .Some(old) {
+            let now = l.request(id)?
+            let request = vectra.SavedRequest { name: now.name.clone(), ..old.clone() }
+            return if request == now { .None } else { .Some(.Replace { request }) }
+        }
+        if written.folder(id) is .Some(old) {
+            let now = l.folder(id)?
+            if old.variables == now.variables && old.auth == now.auth { return .None }
+            return .Some(.Settings { variables: old.variables.clone(), auth: old.auth.clone() })
+        }
+    }
+    .None
 }
 
 pub fn Library.is_open(l: Library) -> bool { !l.path.is_empty() }
@@ -166,9 +208,10 @@ pub fn Library.context(l: Library, node: Option<NodeId>) -> (vectra.Variables, v
 /// Changes a node and saves its collection.
 pub fn Library.change(mut l: Library, id: NodeId, change: NodeChange) needs { Keeper } {
     let .Some(i) = l.home_of(id) else { return }
-    if !l.collections[i].root.change(id, change) { return }
     // Only the window shows which folders are open.
-    if !(change is .Toggle) && !(change is .Open) { l.save(i) }
+    let saves = !(change is .Toggle) && !(change is .Open)
+    if saves { l.collections[i].remember() }
+    if l.collections[i].root.change(id, change) && saves { l.save(i) }
 }
 
 /// Adds a new item to a folder. Its id.
@@ -216,13 +259,14 @@ pub fn Library.move_node(mut l: Library, id: NodeId, to: NodeId) needs { Keeper 
     let .Some(from) = l.home_of(id) else { return }
     let .Some(target) = l.home_of(to) else { return }
     let .Some(node) = l.collections[from].root.find(id) else { return }
+    if from != target && (l.is_waiting() || l.collections[from].changed || l.collections[target].changed) {
+        l.trouble = .Some(Trouble { title: "These collections aren't saved yet", reason: "Move it again when they are." })
+        return
+    }
+    l.collections[from].remember()
     if from == target {
         let _ = l.collections[from].root.change(id, .Remove)
         l.change(to, .Add { node })
-        return
-    }
-    if l.is_waiting() || l.collections[from].changed || l.collections[target].changed {
-        l.trouble = .Some(Trouble { title: "These collections aren't saved yet", reason: "Move it again when they are." })
         return
     }
     let _ = l.collections[from].root.change(id, .Remove)
@@ -294,13 +338,19 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
         .CollectionSaved { id, on_disk, error } => {
             let .Some(i) = l.collections.find_index({ c => c.root.id == id }) else { return false }
             // This is kept also after a failure: it says what was written.
+            let wrote = l.collections[i].on_disk != on_disk
             l.collections[i].on_disk = on_disk.clone()
             l.collections[i].saving = false
+            let sent = std.mem.replace(mut l.collections[i].sent, .None)
             if error is .Some(reason) {
+                if wrote { l.collections[i].half_written = true }
                 l.collections[i].changed = true
+                l.collections[i].settle()
                 l.trouble = .Some(Trouble { title: "Couldn't save ${l.collections[i].root.name()}", reason: reason.clone() })
                 return false
             }
+            l.collections[i].half_written = false
+            l.collections[i].written = move sent
             l.release(id)
             if l.collections[i].changed { l.save(i) }
             return true

@@ -42,6 +42,8 @@ pub struct Session {
     pub composer: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
     /// Why the message couldn't be sent.
     pub problem: Option<Problem> = .None,
+    /// The URL as the user wrote it, with its variables not filled in.
+    priv written_url: str = "",
     priv id: Option<SocketId> = .None,
     priv orders: Vec<Order> = [],
 }
@@ -52,10 +54,12 @@ pub fn Session.is_shown(s: Session) -> bool { !(s.link is .Never) }
 /// Whether there is a connection to end.
 pub fn Session.is_alive(s: Session) -> bool { s.link is .Connecting { .. } || s.link is .Open || s.link is .Leaving }
 
-pub fn Session.connect(mut s: Session, request: vectra.Request, now: u64) {
+/// `url` is as the user wrote it: the one in `request` can hold a secret value.
+pub fn Session.connect(mut s: Session, request: vectra.Request, url: str, now: u64) {
     if s.is_alive() { return }
     s.problem = .None
     s.link = .Connecting { started: now }
+    s.written_url = url.clone()
     s.orders.push(.Connect { request: request.clone() })
 }
 
@@ -179,7 +183,7 @@ priv fn Session.serve(mut s: Session) -> bool needs { Connector } {
                 entries.push(note_entry("Connected", at))
             }
             .NotOpened { error } => {
-                s.link = .NotOpened { problem: problem_opening(error) }
+                s.link = .NotOpened { problem: problem_opening(error, s.written_url) }
                 over = true
             }
             .Received { message, at } => entries.push(LogEntry { n: 0, kind: .Received, at: at.clone(), size: message.len(), message: message.clone() })
@@ -246,10 +250,10 @@ fn closing_words(code: Option<u16>, reason: str) -> str {
     if why.is_empty() { "Code ${n}" } else { "Code ${n}: ${why}" }
 }
 
-priv fn problem_opening(error: vectra.SocketError) -> Problem {
+priv fn problem_opening(error: vectra.SocketError, written_url: str) -> Problem {
     match error {
-        .Failed { error: .InvalidUrl { url } } => Problem { title: "The URL isn't valid", help: "Check it, and use ws:// or wss://.", detail: url.clone() }
-        .Failed { error: why } => problem_of(why)
+        .Failed { error: .InvalidUrl { .. } } => Problem { title: "The URL isn't valid", help: "Check it, and use ws:// or wss://.", detail: written_url.clone() }
+        .Failed { error: why } => problem_of(why, written_url)
         .Refused { status } => {
             let redirect = status >= 300 && status < 400
             Problem {

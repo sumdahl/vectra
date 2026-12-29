@@ -36,12 +36,14 @@ Automated tests on Linux, most against the Go test server:
 - A send that waits for a free worker says "Waiting".
 - 1,000 sends leave no open files behind. A header value with a line break is refused.
 - The window handles input during a stalled send, and a cancelled send's result never replaces a newer one.
+- A URL that isn't valid is shown as it was typed, without the values of its variables.
 - Every state was drawn with the real renderer and looked at: `./scripts/screens.sh`.
 
 Not checked: the steps above by hand, proxies, HTTP/3, IPv6 servers, very slow networks, macOS and Windows windows.
 
 ## Known problems
 
+- "Couldn't find the host" and libcurl's own messages show the host with its variables filled in, so a secret variable used there is shown.
 - Every send opens a new connection, so repeated requests to one host aren't as fast as they could be.
 - A URL without `http://` or `https://` is sent as `http://`, which is libcurl's choice.
 - Eight requests run at once. Others wait their turn, and their time limit starts when they are sent.

@@ -10,8 +10,6 @@ pub struct Tab {
     pub request: RequestEditor = RequestEditor.new(),
     /// The saved request that this tab shows. `.None` for one that was never saved.
     pub node: Option<NodeId> = .None,
-    /// The saved request before a save that hasn't succeeded yet.
-    pub before: Option<vectra.SavedRequest> = .None,
     /// Whether there are changes that haven't been saved.
     pub edited: bool = false,
     pub exchange: Exchange = .Idle,
@@ -147,14 +145,14 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
     }
     if vectra.is_socket_url(prepared.request.url) {
         tab.exchange = .Idle
-        tab.socket.connect(prepared.request, std.sys.Clock.now())
+        tab.socket.connect(prepared.request, std.text.trim(tab.request.url.value), std.sys.Clock.now())
         return
     }
     tab.socket.hide()
-    let before = std.mem.replace(mut tab.exchange, .Idle)
+    let previous = Exchange.into_completed(std.mem.replace(mut tab.exchange, .Idle))
     tab.sent_url = prepared.request.url.clone()
     tab.exchange = match Sender.start(prepared.request) {
-        .Some(id) => .Sending { id, started: std.sys.Clock.now(), previous: Exchange.into_completed(move before) }
+        .Some(id) => .Sending { id, started: std.sys.Clock.now(), url: std.text.trim(tab.request.url.value), previous: move previous }
         .None => .Failed { problem: Problem {
             title: "Too many requests are waiting", help: "Cancel one, or wait for it to finish.",
         } }
@@ -203,7 +201,8 @@ priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendErr
             tab.viewer.open(move body, kind)
         }
         .Err(error) => {
-            tab.exchange = .Failed { problem: problem_of(error) }
+            let url = if tab.exchange is .Sending { url, .. } { url.clone() } else { "" }
+            tab.exchange = .Failed { problem: problem_of(error, url) }
             tab.viewer.close()
             tab.viewer = vectra_app.viewer.Viewer {}
             tab.response = ResponseView {}
