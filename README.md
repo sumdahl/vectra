@@ -3,7 +3,7 @@
 A fast, native desktop API client, written in [Blood](https://github.com/anomalyco/blood). It aims to do everything Postman
 does, without the cloud, the account or the weight.
 
-**It is early.** Today it sends GET requests and shows the response as text. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
+**It is early.** Today it sends GET requests with headers, in tabs, and shows the response as text. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
 interface, and [`docs/features`](docs/features/README.md) what works today.
 
 ## Build it

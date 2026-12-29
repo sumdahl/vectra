@@ -15,6 +15,8 @@ struct Palette {
     info: ui.Color,
     /// PATCH and code literals, never a status.
     violet: ui.Color,
+    /// Ink on the accent colour.
+    on_accent: ui.Color,
 }
 
 priv fn opaque(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -35,6 +37,7 @@ fn Palette.of(theme: ui.tokens.Theme) -> Palette {
         danger: opaque(theme.ink(.Danger).rgb)
         info: opaque(theme.ink(.Link).rgb)
         violet
+        on_accent: opaque(0xffffff)
         base
     }
 }
@@ -84,3 +87,15 @@ fn label_font() -> ui.Font { ui.Font { line_height: 16.0, trim_line_height: fals
 
 /// Code, in `face`: Vectra's own code font, or the system's mono font when that didn't load.
 fn code_font(face: u8) -> ui.Font { ui.Font { line_height: CODE_LINE, trim_line_height: false, ..ui.Font.sized(CODE_SIZE, face) } }
+
+/// The colour of an HTTP method, as in DESIGN.md section 3.
+fn Palette.method(p: Palette, method: str) -> ui.Color {
+    match method {
+        "GET" => p.success
+        "POST" => p.warning
+        "PUT" => p.info
+        "PATCH" => p.violet
+        "DELETE" => p.danger
+        _ => p.base.muted
+    }
+}

@@ -151,3 +151,11 @@ priv fn reason_of(status: u16) -> str {
         _ => ""
     }
 }
+
+/// The response, when there is one.
+pub fn Exchange.into_completed(move e: Exchange) -> Option<Completed> {
+    match move e {
+        .Done { response } => Option<Completed>.Some(move response)
+        _ => Option<Completed>.None
+    }
+}

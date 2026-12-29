@@ -4,8 +4,8 @@ Opens a native window titled "Vectra". It is the base for every other screen. Is
 
 ## Try it
 
-1. Run `blood run vectra_app.main`. A dark window opens with a URL field at the top.
-2. Resize it. The field stays as wide as the window allows.
+1. Run `blood run vectra_app.main`. A dark window opens with one empty tab.
+2. Resize it. The layout fills the window.
 3. Press Ctrl+Q, or Cmd+Q on macOS. The window closes.
 4. Run it again and close it from the desktop. `echo $?` prints 0.
 

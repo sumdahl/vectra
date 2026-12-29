@@ -40,8 +40,14 @@ fn save_picture<Msg>(
 }
 
 priv fn with_url(url: str, move exchange: Exchange) -> State {
-    let state = State { exchange: move exchange }
-    state.url.set(url)
+    let state = State {}
+    state.tabs.open_request("GET", "https://api.example.com/users?page=2")
+    state.tabs.open_request("POST", url)
+    state.tabs.list[state.tabs.active].headers.add("Accept", "application/json", "What the server should send")
+    state.tabs.list[state.tabs.active].headers.add("X-Debug", "1", "", false)
+    state.tabs.list[state.tabs.active].exchange = move exchange
+    state.history.add("GET", "https://api.example.com/users?page=2")
+    state.history.add("POST", url)
     state
 }
 
@@ -60,10 +66,14 @@ test "every state of a send is drawn" {
         save_screen(State {}, "idle", 1280.0, 800.0)?
         save_screen(with_body(body, true), "done", 1280.0, 800.0)?
         let failed = with_url(url, .Done { response: move broken })
-        failed.viewer = vectra_app.viewer.prepared(b"Something broke")
+        failed.tabs.list[failed.tabs.active].viewer = vectra_app.viewer.prepared(b"Something broke")
         save_screen(move failed, "error-500", 1280.0, 800.0)?
         save_screen(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) }), "failed", 1280.0, 800.0)?
         save_screen(with_body(body, true), "narrow", 640.0, 480.0)?
+        save_screen(with_body(body, true), "middle", 900.0, 600.0)?
+        let many = with_body(body, true)
+        for i in 0..17 { many.tabs.open_request("GET", "https://api.example.com/things/${i}") }
+        save_screen(move many, "many-tabs", 1280.0, 800.0)?
         save_screen(in_light(with_body(body, true)), "done-light", 1280.0, 800.0)?
         save_screen(in_light(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) })), "failed-light", 1280.0, 800.0)?
     }
@@ -73,7 +83,7 @@ test "every state of a send is drawn" {
 priv fn with_body(body: str, json: bool) -> State {
     let response = vectra.Response { status: 200, body: std.bytes.of_str(body), timings: vectra.Timings { wait: std.time.millis(142) } }
     let state = with_url("https://api.example.com/items/1", .Done { response: completed(response) })
-    state.viewer = vectra_app.viewer.prepared(body, json)
+    state.tabs.list[state.tabs.active].viewer = vectra_app.viewer.prepared(body, json)
     state
 }
 
@@ -92,7 +102,7 @@ test "every state of the viewer is drawn in both themes" {
                     _ => with_body(lines, false)
                 }
                 state.look.theme = theme
-                if name == "viewer-selected" { vectra_app.viewer.select(mut state.viewer, 50_000, 50_200) }
+                if name == "viewer-selected" { vectra_app.viewer.select(mut state.tabs.list[state.tabs.active].viewer, 50_000, 50_200) }
                 save_screen(move state, "${name}-${end}", 1280.0, 800.0)?
             }
         }

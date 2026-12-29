@@ -30,7 +30,8 @@ Automated tests on Linux:
 - Rows equal a slow layout that places one character at a time, for random text with tabs, marks and wide characters.
 - Selecting and copying by mouse and by keyboard alone, Tab in and out, scrolling to both ends, and dragging the scroll bar.
 - Characters that are invisible or reorder text are made visible, and are still copied exactly.
-- A replaced body stops being prepared, and its parts are never shown.
+- A replaced body stops being prepared, and its parts are never shown. So does the body of a closed tab.
+- Each tab shows its own body, also when the bodies are ready in another order.
 - Every state was drawn in both themes with the real renderer and looked at: `./scripts/screens.sh`.
 
 `./scripts/budgets.py viewer`, on the maintainer's laptop, 2026-12-29, 10 MB bodies in a 1280 by 800 window:

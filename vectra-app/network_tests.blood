@@ -19,10 +19,10 @@ test "a URL typed in the window is sent, and the answer is shown" {
                 let d = open_driver()
                 send_to(mut d, "${http}/vectra/json?size=5000")
                 wait_until_done(mut d)
-                assert d.state.exchange is .Done { response } && response.status == 200 && response.size == 5000
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 200 && response.size == 5000
                 send_to(mut d, "http://127.0.0.1:1/")
                 wait_until_done(mut d)
-                assert d.state.exchange is .Failed { problem } && problem.title == "Couldn't connect to the server"
+                assert d.state.tabs.current().exchange is .Failed { problem } && problem.title == "Couldn't connect to the server"
             }
         } }
     }
@@ -60,17 +60,18 @@ test "time from Send to the result in the window" {
                 let worker = fork { SendWorkers.work() }
                 defer { SendWorkers.stop(); worker.join_ok() }
                 let d = open_driver()
+                for i in 0..19 { d.state.tabs.open_request("GET", "${http}/anything/${i}") }
                 let never = std.tasks.CancelSource.new()
                 defer std.tasks.CancelSource.close(move never)
                 for _ in 0..runs {
                     let started = std.sys.Clock.now()
                     send_to(mut d, "${http}/get")
-                    while d.state.exchange is .Sending { .. } {
+                    while d.state.tabs.current().exchange is .Sending { .. } {
                         let _ = never.token().wait_timeout(LOOK_EVERY.ns.to_u64())
                         tell(mut d, .Look)
                     }
                     let took = std.sys.Clock.now() - started
-                    assert d.state.exchange is .Done { .. }
+                    assert d.state.tabs.current().exchange is .Done { .. }
                     std.sys.Stdio.eprintln("send-ns ${took}")
                 }
             }

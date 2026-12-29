@@ -79,9 +79,12 @@ pub fn Viewer.close(mut v: Viewer) needs { Preparer } {
 /// Whether parts of the body are still to come. Keep calling `accept` with them.
 pub fn Viewer.is_waiting(v: Viewer) -> bool { v.waiting.is_some() }
 
+/// Whether this viewer shows the body `id`, and parts of it are still to come.
+pub fn Viewer.waits_for(v: Viewer, id: BodyId) -> bool { v.waiting == .Some(id) }
+
 /// Takes a part of a body. One that belongs to another body is dropped.
 pub fn Viewer.accept(mut v: Viewer, move prepared: Prepared) {
-    if v.waiting != .Some(prepared.id) { return }
+    if !v.waits_for(prepared.id) { return }
     let Prepared { part, .. } = move prepared
     match move part {
         .Raw { document, damaged, more } => {

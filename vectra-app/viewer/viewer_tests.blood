@@ -17,6 +17,9 @@ fn hear(mut s: Viewer, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 
 fn prepared(body: [u8], json: bool = false) -> Viewer { Viewer.prepared(body.to_vec(), json) }
 
+/// The text that `v` shows.
+fn shown_text(v: Viewer) -> str { v.document().text.clone() }
+
 /// Selects `from..to` and scrolls it into view near the top.
 fn select(mut v: Viewer, from: u64, to: u64) {
     v.top = v.document().line_start(v.document().line_of(from).saturating_sub(3))

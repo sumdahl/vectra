@@ -9,7 +9,10 @@ const CODE_FONT: str = "fonts/JetBrainsMonoNL-Regular.ttf"
 
 /// Where the font can be: next to the program, or in the source folder during development.
 fn code_font_paths() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let program = std.sys.Fs.read_link("/proc/self/exe") ?? std.sys.Env.arg(0) ?? ""
+    let program = std.sys.Fs.read_link("/proc/self/exe") ?? {
+        let .Some(name) = move std.sys.Env.arg0_bytes() else { return [std.path.join("vectra-app", CODE_FONT)] }
+        std.bytes.Bytes.into_str_lossy(move name)
+    }
     let folder = std.path.parent(program) ?? "."
     [std.path.join(folder, CODE_FONT), std.path.join("vectra-app", CODE_FONT)]
 }
