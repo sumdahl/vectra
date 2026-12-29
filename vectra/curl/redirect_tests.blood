@@ -88,9 +88,15 @@ test "a URL without a scheme isn't mistaken for the one in its query" {
     assert redirected(request, 302, "http://a.test/home").headers.len() == 1
 }
 
-test "a header name with a space is refused" {
-    for name in [" Host", "Host ", "Content-Length\t"] {
+test "a header name that libcurl could read differently is refused" {
+    for name in [" Host", "Host ", "Content-Length\t", "Content-Length;", "Host;", "A:B", "", "Caf\u{e9}"] {
         let request = vectra.Request { url: "http://a.test/", headers: [vectra.Header { name: name.clone(), value: "x" }] }
         assert (try check(request)).is_err()
     }
+}
+
+test "a Host header stays on the host that it was written for" {
+    let request = vectra.Request { url: "http://a.test/", headers: [vectra.Header { name: "hOST", value: "shop.test" }, vectra.Header { name: "X", value: "1" }] }
+    assert names(redirected(request, 302, "http://a.test/next")) == ["hOST", "X"]
+    assert names(redirected(request, 302, "http://b.test/")) == ["X"]
 }

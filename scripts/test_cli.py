@@ -35,11 +35,16 @@ assert json.loads(json.loads(out)["text"])["data"] == "say hello", out
 request = run("from-curl", f"curl -X PUT {http}/anything -H 'X-A: 1'")[1]
 assert '"PUT"' in run("send", "-", stdin=request)[1]
 assert "X-A: 1" in run("to-curl", "-", stdin=request)[1]
+assert run("to-curl", "http://{{host}}/x", "--var", "host=a.test")[1] == "curl http://a.test/x \\\n  --location\n"
+assert json.loads(run("send", "--json", f"curl {http}/redirect/1")[1])["status"] == 302
+assert json.loads(run("send", "--json", f"curl -L {http}/redirect/1")[1])["status"] == 200
+code, _, err = run("send", f"curl -m 0.3 {http}/delay/5")
+assert code == 1 and "too long" in err, err
 
-tools, (refused, converted) = agent([], ("send", {"request": f"{http}/get"}), ("to-curl", {"request": f"{http}/get"}))
+tools, (refused, converted) = agent([], ("send", {"request": f"{http}/get"}), ("to-curl", {"request": "http://{{host}}/get", "variables": {"host": "a.test"}}))
 assert {t["name"] for t in tools} == {"send", "read_response", "from-curl", "to-curl"}
 assert refused["isError"] and "--allow-send" in refused["content"][0]["text"], refused
-assert f"curl {http}/get" in converted["structuredContent"]["text"]
+assert "curl http://a.test/get" in converted["structuredContent"]["text"]
 
 host = http.split("//")[1]
 _, (sent, part, other, wrong) = agent(

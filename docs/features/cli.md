@@ -10,7 +10,7 @@ build/vectra-cli send https://example.com
 build/vectra-cli send "curl -X POST https://example.com -d 'hi {{name}}'" --var name=Sam --json
 build/vectra-cli from-curl "curl https://example.com -H 'X-A: 1'" > request.toml
 build/vectra-cli send request.toml
-build/vectra-cli to-curl request.toml
+build/vectra-cli to-curl request.toml --var name=Sam
 ```
 
 The body goes to standard output, and everything about it to standard error. It never asks a question.
@@ -43,7 +43,8 @@ agents take a configuration like this one:
 **Choose what an agent may reach.** `--allow-send` alone allows every host, including this computer and your local network. Name the
 hosts with `--allow-host`. Redirects aren't followed then, because one could leave the list. A request with a `Host`,
 `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE` or `Trailer` header, or the method CONNECT, is refused too, because it
-could reach another site behind an allowed address.
+could reach another site behind an allowed address. Headers such as `X-Forwarded-Host` and `X-Original-URL` are sent. If a proxy in
+front of your server acts on them, don't rely on the list alone.
 
 ## Try it
 
@@ -72,7 +73,9 @@ Not checked: a real AI agent, macOS and Windows.
 - Values given with `--var` can be seen by other programs on the computer while it runs. Don't put secrets there.
 - The agent sees whatever the server answers, including secrets in it.
 - A send over MCP can't be cancelled. It ends at the request's timeout, which is 30 seconds unless the request sets another.
-- A request can turn off certificate checks for itself, also when an agent wrote it.
+- A request can turn off certificate checks for itself, also when an agent wrote it. The answer's notes say so.
+- A cURL command follows redirects only with `-L`. A URL or a request file follows them unless the file turns that off. Nothing says
+  that `--allow-host` stopped a redirect: the answer is the 3xx response.
 
 ## Where it lives
 

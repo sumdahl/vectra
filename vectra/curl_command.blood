@@ -98,7 +98,8 @@ pub fn Request.to_curl(request: Request) -> str fails { CurlExportError } {
     }
     for h in request.headers {
         if !is_token(h.name) || has_control(h.value) { fail .InvalidHeader { name: h.name.clone() } }
-        let line = if h.value.is_empty() { "${h.name};" } else { "${h.name}: ${h.value}" }
+        // cURL reads a value of only spaces as an order to remove the header.
+        let line = if h.value.trim().is_empty() { "${h.name};" } else { "${h.name}: ${h.value}" }
         lines.push("-H ${quote_shell(line)}")
     }
     if has_body {
@@ -106,6 +107,8 @@ pub fn Request.to_curl(request: Request) -> str fails { CurlExportError } {
         if !has_header(request.headers, "Content-Type") { lines.push("-H 'Content-Type:'") }
         lines.push("--data-raw ${quote_shell(request.body)}")
     }
+    if request.follow_redirects { lines.push("--location") }
+    if !request.verify_tls { lines.push("--insecure") }
     if request.timeout != defaults.timeout { lines.push("--max-time ${format_seconds(request.timeout)}") }
     if request.max_body != defaults.max_body { lines.push("--max-filesize ${request.max_body}") }
     std.text.join(lines, " \\\n  ")
@@ -129,6 +132,8 @@ priv struct CurlReading {
     user: Option<str> = .None,
     /// Another auth scheme was asked for, so the password must not be sent as basic auth.
     other_auth: bool = false,
+    follow_redirects: bool = false,
+    verify_tls: bool = true,
     timeout: Option<std.time.Duration> = .None,
     max_body: Option<u64> = .None,
     notes: Vec<CurlNote> = [],
@@ -198,6 +203,15 @@ priv fn read_flag(name: str, option: str, mut r: CurlReading) {
     match name {
         "get" => r.is_get = true
         "head" => r.is_head = true
+        "location" => r.follow_redirects = true
+        "no-location" => r.follow_redirects = false
+        "location-trusted" => {
+            // Vectra never sends credentials on to another host.
+            r.follow_redirects = true
+            r.note(.Unsupported { option: option.clone() })
+        }
+        "insecure" => r.verify_tls = false
+        "no-insecure" => r.verify_tls = true
         "next" => {
             r.ended = true
             r.note(.Unsupported { option: option.clone() })
@@ -408,7 +422,7 @@ priv fn finish_request(move r: CurlReading) -> CurlImport fails { CurlError } {
         else if r.is_head { "HEAD" }
         else if has_data && !r.is_get { "POST" }
         else { "GET" }
-    let request = Request { method, url, headers: r.headers, body }
+    let request = Request { method, url, headers: r.headers, body, follow_redirects: r.follow_redirects, verify_tls: r.verify_tls }
     if r.timeout is .Some(timeout) { request.timeout = timeout }
     if r.max_body is .Some(max_body) { request.max_body = max_body }
     CurlImport { request, notes: r.notes }
@@ -454,7 +468,7 @@ priv fn has_header(headers: Vec<Header>, name: str) -> bool {
 }
 
 /// Whether `text` can be a method or a header's name: a `token` in RFC 9110.
-priv fn is_token(text: str) -> bool {
+pub fn is_token(text: str) -> bool {
     !text.is_empty() && std.text.skip_bytes(text, 0, { b => is_token_byte(b) }) == text.len()
 }
 

@@ -115,6 +115,13 @@ pub fn SavedRequest.of(request: Request) -> SavedRequest {
         method: request.method.clone(), url, params
         headers: [Row { name: h.name.clone(), value: h.value.clone() } for h in request.headers]
     }
+    // A setting with its usual value isn't written, so that the file stays short.
+    if !request.follow_redirects { saved.settings.follow_redirects = .Some(false) }
+    if !request.verify_tls { saved.settings.verify_tls = .Some(false) }
+    if request.timeout != (Request { url: "" }).timeout {
+        let ms = std.num.min(std.num.max((request.timeout.ns + 999_999) / 1_000_000, 1), 0xFFFF_FFFF)
+        saved.settings.timeout = TimeoutMs.check(ms.to_u32())
+    }
     if !request.body.is_empty() && (try request.body.to_str()) is .Ok(text) {
         saved.body = .Raw { format: raw_format_in(request.headers), text: text.clone() }
     }

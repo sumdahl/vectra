@@ -18,12 +18,16 @@ There is nothing to see yet. Run `blood test vectra/curl_command_tests.blood`: e
 
 - "Copy as cURL (cmd)" from Windows is refused with its own error. "Copy as cURL (bash)" works.
 - A URL without quotes ends at its first `&`, as in a shell. The rest is reported.
-- `--location` is reported, because Vectra doesn't follow redirects yet. Postman adds it to most commands.
+- `-L` decides whether redirects are followed, `-k` turns off the certificate check, and `-m` sets the time limit. Without `-m`,
+  Vectra's own limit of 30 seconds counts.
+- `--max-filesize` is read, but a saved request can't hold it, so it is lost without a report.
+- cURL and Vectra follow redirects a little differently. cURL sends an API key in a header of its own name on to another host,
+  goes up to 50 redirects instead of 10, and repeats a method given with `-X`.
 - Only the first request is read when a command has several URLs or `--next`.
 - cURL's URL patterns, such as `[1-3]`, are kept as plain text without a report.
 - `-u name` without a password is reported and not used. cURL would ask for the password.
 - The value of an unknown option is taken for an argument, because nothing says where it ends. Both are reported.
-- A header value made only of spaces is read back as a removed header. A request with a zero byte can't be exported.
+- A header value made only of spaces is exported as an empty one. A request with a zero byte can't be exported.
 - Export writes values in full. To share a command, fill the request with `secrets: .KeepName` first.
 
 ## Where it lives

@@ -1,0 +1,23 @@
+namespace vectra_app
+
+@tag("network")
+test "closing the window during slow DNS lookups takes less than a second" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        // Only scripts/test-network.sh on Linux can make a lookup slow.
+        if std.sys.Env.var("VECTRA_SLOW_DNS") is .None { return }
+        let started = std.sys.Clock.now()
+        provide { vectra.curl.Transport.Curl("") } { provide { Sender.Threads } {
+            scope {
+                let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
+                for _ in 0..WORKERS { assert Sender.start(vectra.Request { url: "http://slow.test/" }).is_some() }
+                let never = std.tasks.CancelSource.new()
+                let _ = never.token().wait_timeout(300_000_000)
+                std.tasks.CancelSource.close(move never)
+                SendWorkers.stop()
+                Vec.drain_with(move workers) { move worker => worker.join_ok() }
+            }
+        } }
+        // This includes the 300 ms above, and shutting libcurl down.
+        assert std.sys.Clock.now() - started < 1_300_000_000
+    }
+}
