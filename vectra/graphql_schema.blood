@@ -1,0 +1,225 @@
+/// The schema of a GraphQL API: the query that asks for it, and what the answer says.
+namespace vectra
+
+/// Asks a server for its schema. It has nothing that a server from before 2021 doesn't know.
+pub const GRAPHQL_SCHEMA_QUERY: str = "query VectraSchema {
+  __schema {
+    queryType { name }
+    mutationType { name }
+    subscriptionType { name }
+    types {
+      kind
+      name
+      description
+      fields(includeDeprecated: true) {
+        name
+        description
+        args { ...Value }
+        type { ...Type }
+        isDeprecated
+      }
+      inputFields { ...Value }
+      enumValues(includeDeprecated: true) { name description isDeprecated }
+      possibleTypes { name }
+    }
+  }
+}
+fragment Value on __InputValue {
+  name
+  description
+  type { ...Type }
+  defaultValue
+}
+fragment Type on __Type {
+  kind
+  name
+  ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } }
+}
+"
+
+/// How deep lists and `!` can be in each other.
+priv const MAX_WRAPPERS: u64 = 16
+
+@derive(Copy, Eq, Show)
+pub enum GraphQlKind { Scalar, Object, Interface, Union, Enum, Input }
+
+/// A field of a type, an argument, or a value of an enum, which has no type.
+@derive(Eq, Show)
+pub struct GraphQlField {
+    pub name: str,
+    pub description: str = "",
+    /// The type as it is written, such as `[User!]!`.
+    pub type_text: str = "",
+    /// The type without lists and `!`, such as `User`.
+    pub type_name: str = "",
+    pub args: Vec<GraphQlField> = [],
+    /// Whether an argument has to be given.
+    pub required: bool = false,
+    pub deprecated: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct GraphQlType {
+    pub name: str,
+    pub kind: GraphQlKind,
+    pub description: str = "",
+    /// The fields, input fields or enum values.
+    pub fields: Vec<GraphQlField> = [],
+    /// The types that an interface or a union can be.
+    pub possible: Vec<str> = [],
+}
+
+pub struct GraphQlSchema {
+    /// In the order of their names, without those that GraphQL itself needs.
+    pub types: Vec<GraphQlType> = [],
+    pub query: str = "",
+    /// Empty when the API has none.
+    pub mutation: str = "",
+    pub subscription: str = "",
+    priv places: std.Map<str, u64> = std.Map.new<str, u64>(),
+}
+
+@derive(Eq, Show)
+pub enum GraphQlSchemaError {
+    /// The server answered with an error, often because it hides its schema.
+    Refused { message: str },
+    /// The answer isn't a schema.
+    NotASchema,
+}
+
+pub fn GraphQlSchema.new(move types: Vec<GraphQlType>, query: str, mutation: str = "", subscription: str = "") -> GraphQlSchema {
+    let sorted = types
+    std.Vec.sort_by(mut sorted, { a, b => a.name.cmp(b.name) })
+    let schema = GraphQlSchema { types: move sorted, query: query.clone(), mutation: mutation.clone(), subscription: subscription.clone() }
+    for i in 0..schema.types.len() { let _ = schema.places.insert(schema.types[i].name.clone(), i) }
+    schema
+}
+
+/// Where the type `name` is in `types`.
+pub fn GraphQlSchema.place_of(s: GraphQlSchema, name: str) -> Option<u64> { s.places.get_cloned_str(name) }
+
+/// Where the field `name` is in the fields of the type at `place`.
+pub fn GraphQlSchema.field_of(s: GraphQlSchema, place: u64, name: str) -> Option<u64> {
+    s.types[place].fields.find_index({ f => f.name == name })
+}
+
+/// Reads the answer to `GRAPHQL_SCHEMA_QUERY`. Names that GraphQL doesn't allow are left out, so every name here can be
+/// put in a query as it is.
+pub fn read_graphql_schema(body: str) -> GraphQlSchema fails { GraphQlSchemaError } {
+    let found = try { read_schema(std.json.Cursor.new(body))? } catch { _ => fail .NotASchema }
+    match move found {
+        .Some(schema) => schema
+        .None => {
+            let message = (try first_error(std.json.Cursor.new(body))).ok() ?? ""
+            if message.is_empty() { fail .NotASchema }
+            fail .Refused { message }
+        }
+    }
+}
+
+/// How many errors a GraphQL response has.
+pub fn count_graphql_errors(body: str) -> u64 {
+    // A response that isn't JSON has none to count.
+    (try count_errors(std.json.Cursor.new(body))).ok() ?? 0
+}
+
+priv fn count_errors(body: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let .Some(errors) = body.opt_field("errors")? else { return 0 }
+    let count: u64 = 0
+    while errors.next_elem()? is .Some(_) { count += 1 }
+    count
+}
+
+priv fn first_error(body: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(errors) = body.opt_field("errors")? else { return "" }
+    let .Some(first) = errors.next_elem()? else { return "" }
+    first.opt_str("message")? ?? ""
+}
+
+priv fn read_schema(body: std.json.Cursor) -> Option<GraphQlSchema> fails { std.json.Bad } {
+    let .Some(data) = body.opt_field("data")? else { return .None }
+    let .Some(schema) = data.opt_field("__schema")? else { return .None }
+    let types: Vec<GraphQlType> = []
+    let list = schema.field("types")?
+    while list.next_elem()? is .Some(item) {
+        let name = name_in(item)?
+        if name.is_empty() || name.starts_with("__") { continue }
+        let kind: GraphQlKind = match item.str_or("kind", "")? {
+            "OBJECT" => .Object
+            "INTERFACE" => .Interface
+            "UNION" => .Union
+            "ENUM" => .Enum
+            "INPUT_OBJECT" => .Input
+            _ => .Scalar
+        }
+        let fields: Vec<GraphQlField> = []
+        for key in ["fields", "inputFields", "enumValues"] { read_fields(item, key, mut fields)? }
+        let possible: Vec<str> = []
+        if item.opt_field("possibleTypes")? is .Some(found) {
+            let names = found
+            while names.next_elem()? is .Some(one) { possible.push(name_in(one)?) }
+        }
+        types.push(GraphQlType { name, kind, description: item.str_or_empty("description")?, fields: move fields, possible: move possible })
+    }
+    let query = root_name(schema, "queryType")?
+    let mutation = root_name(schema, "mutationType")?
+    let subscription = root_name(schema, "subscriptionType")?
+    .Some(GraphQlSchema.new(move types, query, mutation, subscription))
+}
+
+priv fn root_name(schema: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    match schema.opt_field(key)? {
+        .Some(root) => name_in(root)?
+        .None => ""
+    }
+}
+
+priv fn std.json.Cursor.str_or_empty(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } { c.opt_str(key)? ?? "" }
+
+/// The name of something, or an empty text when it isn't one that GraphQL allows.
+priv fn name_in(item: std.json.Cursor) -> str fails { std.json.Bad } {
+    let name = item.str_or_empty("name")?
+    if is_graphql_name(name) { name } else { "" }
+}
+
+fn is_graphql_name(name: str) -> bool {
+    !name.is_empty() && is_name_start(name.byte(0)) && std.text.skip_bytes(name, 0, { b => is_name_byte(b) }) == name.len()
+}
+
+fn is_name_start(b: u8) -> bool { b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+fn is_name_byte(b: u8) -> bool { is_name_start(b) || (b >= '0' && b <= '9') }
+
+priv fn read_fields(item: std.json.Cursor, key: str, mut out: Vec<GraphQlField>) fails { std.json.Bad } {
+    let .Some(list) = item.opt_field(key)? else { return }
+    while list.next_elem()? is .Some(one) {
+        let field = GraphQlField { name: name_in(one)?, description: one.str_or_empty("description")? }
+        if field.name.is_empty() { continue }
+        field.deprecated = one.opt_bool("isDeprecated")? ?? false
+        if one.opt_field("type")? is .Some(shape) {
+            let (text, name) = read_type(shape)?
+            field.type_text = text
+            field.type_name = name
+            field.required = field.type_text.ends_with("!") && one.opt_field("defaultValue")?.is_none()
+        }
+        // An argument has none of its own, so this goes one level deep.
+        if key == "fields" { read_fields(one, "args", mut field.args)? }
+        out.push(move field)
+    }
+}
+
+/// A type as it is written, and its name alone.
+priv fn read_type(shape: std.json.Cursor) -> (str, str) fails { std.json.Bad } {
+    let at = shape
+    let (before, after) = ("", "")
+    for _ in 0..MAX_WRAPPERS {
+        let kind = at.str_or("kind", "")?
+        if kind == "NON_NULL" { after = "!${after}" }
+            else if kind == "LIST" { before.push("["); after = "]${after}" }
+            else { break }
+        let .Some(inner) = at.opt_field("ofType")? else { break }
+        at = inner
+    }
+    let name = name_in(at)?
+    ("${before}${name}${after}", name)
+}

@@ -2,10 +2,11 @@
 namespace vectra_app.code_editor
 
 /// Draws `e`, `width` points wide, in the height that is left. Below the text is a line for mistakes and the Format button.
-pub fn draw(e: CodeEditor, look: vectra_app.Look, width: f32, mut v: ui.View<Msg>) {
+pub fn draw(e: CodeEditor, look: vectra_app.Look, width: f32, mut v: ui.View<Msg>, label: str = "Code editor") {
     v.col("code", ui.Box { h: .Fill, gap: vectra_app.SPACING_1 }) { mut v =>
         let area = vectra_app.viewer.Area {
-            label: "Code editor. Press Escape, then Tab, to leave it.", editable: true, composing: e.composing.clone(),
+            label: "${label}. Press Escape, then Tab, to leave it.", editable: true, composing: e.composing.clone(),
+            wrong: [(m.from, m.to) for m in e.marks]
         }
         vectra_app.viewer.draw_area(e.doc, e.pane, area, look, width, mut v) { move event, grid =>
             if e.wants(event) { .Send(.Input { event: move event, grid }) } else { .Pass }
@@ -20,6 +21,7 @@ priv fn footer(e: CodeEditor, look: vectra_app.Look, mut v: ui.View<Msg>) {
         let (note, color) = if e.clipboard_failed { ("The system didn't take the text. Select less: Linux takes up to 4 MB.", p.warning) }
             else if e.leaving { ("Press Tab to leave the editor", p.base.muted) }
             else if e.error is .Some(error) { (words_for(error), p.warning) }
+            else if e.marks.len() > 0 { ("Line ${e.doc.line_of(e.marks[0].from) + 1}: ${e.marks[0].message}", p.warning) }
             else { ("", p.base.muted) }
         v.text_box("note", note, .Fill, .Hug, v.style(ui.Style { color: .Some(color), font: vectra_app.small_font() }))
         v.describe_live_polite()

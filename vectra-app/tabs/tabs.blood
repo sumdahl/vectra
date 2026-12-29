@@ -17,6 +17,8 @@ pub struct Tab {
     pub exchange: Exchange = .Idle,
     /// The URL of the latest send, to suggest a file name.
     priv sent_url: str = "",
+    /// Whether the latest send was a GraphQL request.
+    pub sent_graphql: bool = false,
     /// The body of the latest response.
     pub viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
     pub response: ResponseView = ResponseView {},
@@ -83,6 +85,7 @@ pub fn Tabs.step(mut t: Tabs, forward: bool) {
 pub fn Tabs.close(mut t: Tabs, id: TabId) needs { Sender } {
     let .Some(i) = index_of_tab(t, id) else { return }
     if t.list[i].exchange is .Sending { id: send, .. } { Sender.cancel(send) }
+    if t.list[i].request.body.graphql.state is .Sending { id: send } { Sender.cancel(send) }
     if move t.list.try_remove(i) is .Some(tab) {
         let Tab { viewer, .. } = move tab
         t.closed.push(move viewer)
@@ -135,18 +138,57 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
         tab.exchange = .Failed { problem }
         return
     }
-    let prepared = tab.request.saved().prepare(variables, inherited)
+    let saved = tab.request.saved()
+    let prepared = saved.prepare(variables, inherited)
     if problem_before_sending(prepared) is .Some(problem) {
         tab.exchange = .Failed { problem }
         return
     }
     let before = std.mem.replace(mut tab.exchange, .Idle)
     tab.sent_url = prepared.request.url.clone()
+    tab.sent_graphql = saved.body is .GraphQl { .. }
     tab.exchange = match Sender.start(prepared.request) {
         .Some(id) => .Sending { id, started: std.sys.Clock.now(), previous: Exchange.into_completed(move before) }
         .None => .Failed { problem: Problem {
             title: "Too many requests are waiting", help: "Cancel one, or wait for it to finish.",
         } }
+    }
+}
+
+/// Asks the server of the active tab for its GraphQL schema, with everything that its requests have. While it is already being
+/// asked, it stops.
+pub fn Tabs.fetch_schema(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth) needs { Sender } {
+    fetch_schema(mut t.list[t.active], variables, inherited)
+}
+
+priv fn fetch_schema(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth) needs { Sender } {
+    if tab.request.body.graphql.state is .Sending { id } {
+        Sender.cancel(id)
+        tab.request.body.graphql.state = .Nothing
+        return
+    }
+    if tab.request.body.graphql.is_fetching() { return }
+    let saved = vectra.SavedRequest { body: .GraphQl { query: vectra.GRAPHQL_SCHEMA_QUERY, variables: "" }, ..tab.request.saved() }
+    let prepared = saved.prepare(variables, inherited)
+    let problem: Option<Problem> = if std.text.trim(saved.url).is_empty() { .Some(Problem { title: "The request has no URL", help: "Type the address of a GraphQL API first." }) }
+        else if curl_problem(tab.request.url.value) is .Some(found) { .Some(found) }
+        else { problem_before_sending(prepared) }
+    tab.request.body.graphql.state = match problem {
+        .Some(found) => .Failed { problem: found }
+        .None => match Sender.start(prepared.request) {
+            .Some(id) => .Sending { id }
+            .None => .Failed { problem: Problem { title: "Too many requests are waiting", help: "Cancel one, or wait for it to finish." } }
+        }
+    }
+}
+
+priv fn read_schema(mut g: GraphQlEditor, move result: Result<vectra.Response, vectra.SendError>) needs { vectra_app.viewer.Preparer } {
+    g.state = match move result {
+        .Ok(response) => {
+            let vectra.Response { body, .. } = move response
+            .Reading { id: vectra_app.viewer.Preparer.read_schema(move body) }
+        }
+        .Err(error) => .Failed { problem: problem_of(error) }
     }
 }
 
@@ -169,12 +211,22 @@ pub fn Tabs.collect(mut t: Tabs) needs { Sender, vectra_app.viewer.Preparer } {
                 finish(mut t.list[i], move result)
                 break
             }
+            if t.list[i].request.body.graphql.state == (SchemaState.Sending { id: done.id }) {
+                let Finished { result, .. } = move done
+                read_schema(mut t.list[i].request.body.graphql, move result)
+                break
+            }
         }
     }
     while move vectra_app.viewer.Preparer.next_part() is .Some(part) {
         for i in 0..t.list.len() {
             if t.list[i].viewer.waits_for(part.id) { t.list[i].viewer.accept(move part); break }
             if t.list[i].response.waits_for(part.id) { t.list[i].response.accept(move part); break }
+            if t.list[i].request.body.graphql.state == (SchemaState.Reading { id: part.id }) {
+                let vectra_app.viewer.Prepared { part: read, .. } = move part
+                if move read is .Schema { result } { t.list[i].request.body.graphql.accept(move result) }
+                break
+            }
         }
     }
     for tab in mut t.list { tab.search_more() }
@@ -188,7 +240,7 @@ priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendErr
             tab.exchange = .Done { response: move done }
             let kind = body_type(response.headers)
             let vectra.Response { body, .. } = move response
-            tab.viewer.open(move body, kind)
+            tab.viewer.open(move body, kind, tab.sent_graphql)
         }
         .Err(error) => {
             tab.exchange = .Failed { problem: problem_of(error) }
@@ -201,7 +253,7 @@ priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendErr
 
 /// Whether a send is running, or a body is being prepared, searched or saved.
 pub fn Tabs.is_waiting(t: Tabs) -> bool {
-    for tab in t.list { if tab.viewer.is_waiting() || tab.response.is_saving() || tab.is_searching() { return true } }
+    for tab in t.list { if tab.viewer.is_waiting() || tab.request.body.graphql.is_fetching() || tab.response.is_saving() || tab.is_searching() { return true } }
     t.is_sending()
 }
 

@@ -43,6 +43,17 @@ fn Tabs.serve_clipboard_with(mut t: Tabs, read: || -> Option<str>, write: |str| 
             if tab.request.body.text.serve_clipboard_with(read, write) { tab.edited = true }
             served = true
         }
+        if tab.request.body.graphql.query.needs_clipboard() {
+            if tab.request.body.graphql.query.serve_clipboard_with(read, write) {
+                tab.edited = true
+                tab.request.body.graphql.check()
+            }
+            served = true
+        }
+        if tab.request.body.graphql.variables.needs_clipboard() {
+            if tab.request.body.graphql.variables.serve_clipboard_with(read, write) { tab.edited = true }
+            served = true
+        }
     }
     served
 }

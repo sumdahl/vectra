@@ -156,3 +156,53 @@ test "an image, cookies and a compressed body from a real server are shown" {
         } }
     }
 }
+
+@tag("network")
+test "a GraphQL API gives its schema, a query made from it is answered, and errors are counted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let base = vectra.SavedRequest { url: "${http}/graphql/private", body: .GraphQl { query: "", variables: "" } }
+                for (path, auth, detail) in [("private", vectra.Auth.NoAuth, "a token is needed"), ("hidden", .NoAuth, "")] {
+                    d.state.tabs.open_request(vectra.SavedRequest { url: "${http}/graphql/${path}", auth: auth.clone(), ..base.clone() })
+                    tell(mut d, .Editor(.GraphQl(.Fetch)))
+                    settle_response(mut d)
+                    assert d.state.tabs.current().request.body.graphql.state is .Failed { problem } && problem.detail.contains(detail)
+                }
+
+                d.state.tabs.open_request(vectra.SavedRequest { auth: .Bearer { token: "graphql-token" }, ..base.clone() })
+                tell(mut d, .Editor(.GraphQl(.Fetch)))
+                settle_response(mut d)
+                for (owner, field) in [("Query", "user"), ("User", "name"), ("Query", "search"), ("Post", "title"), ("User", "role")] {
+                    let (type_at, at) = if d.state.tabs.current().request.body.graphql.schema is .Some(schema) {
+                        let place = schema.place_of(owner) ?? 0
+                        (place, schema.field_of(place, field) ?? 99)
+                    } else { assert false; return }
+                    tell(mut d, .Editor(.GraphQl(.Add { type_at, field: at })))
+                }
+                assert d.state.tabs.current().request.body.graphql.query.marks.is_empty()
+                tell(mut d, .Send)
+                settle_response(mut d)
+                assert d.state.tabs.current().viewer.errors == 0 && d.state.tabs.current().viewer.raw.text.contains("\"search\":[")
+
+                let ask = "query ($$id: ID!) { user(id: $$id) { name } }"
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/graphql", body: .GraphQl { query: ask, variables: "{\"id\": \"1\"}" } })
+                settle_response(mut d)
+                assert d.state.tabs.current().viewer.raw.text.contains("Ada")
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/graphql", body: .GraphQl { query: "{ broken }", variables: "" } })
+                settle_response(mut d)
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 200 && d.state.tabs.current().viewer.errors == 1
+
+                d.state.tabs.open_request(vectra.SavedRequest { url: "${http}/graphql/large", ..base.clone() })
+                tell(mut d, .Editor(.GraphQl(.Fetch)))
+                settle_response(mut d)
+                assert d.state.tabs.current().request.body.graphql.schema is .Some(schema) && schema.types.len() > 5000
+            }
+        } }
+    }
+}

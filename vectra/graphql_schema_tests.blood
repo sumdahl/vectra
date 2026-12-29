@@ -1,0 +1,61 @@
+namespace vectra
+
+/// An answer as servers give it, with a list in a list, a default value and names that GraphQL doesn't allow.
+const SCHEMA_ANSWER: str = r#"{"data":{"__schema":{
+"queryType":{"name":"Query"},"mutationType":null,"subscriptionType":{"name":"Feed"},
+"types":[
+{"kind":"OBJECT","name":"User","description":"A person","fields":[
+  {"name":"name","description":null,"args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}},"isDeprecated":false},
+  {"name":"friends","args":[
+    {"name":"first","type":{"kind":"NON_NULL","ofType":{"kind":"SCALAR","name":"Int"}},"defaultValue":"10"},
+    {"name":"near","type":{"kind":"NON_NULL","ofType":{"kind":"SCALAR","name":"ID"}},"defaultValue":null}],
+   "type":{"kind":"NON_NULL","ofType":{"kind":"LIST","ofType":{"kind":"NON_NULL","ofType":{"kind":"OBJECT","name":"User"}}}},"isDeprecated":true},
+  {"name":"bad } name","args":[],"type":{"kind":"SCALAR","name":"String"}}],
+ "inputFields":null,"enumValues":null,"possibleTypes":null},
+{"kind":"OBJECT","name":"Query","fields":[{"name":"user","args":[],"type":{"kind":"OBJECT","name":"User"}}]},
+{"kind":"UNION","name":"Found","fields":null,"possibleTypes":[{"name":"User"}]},
+{"kind":"ENUM","name":"Role","fields":null,"enumValues":[{"name":"ADMIN","isDeprecated":false}]},
+{"kind":"INPUT_OBJECT","name":"NewUser","inputFields":[{"name":"name","type":{"kind":"SCALAR","name":"String"}}]},
+{"kind":"OBJECT","name":"__Type","fields":[]},
+{"kind":"OBJECT","name":"a\u202eb","fields":[]}]}}}"#
+
+test "a schema is read, with its lists, arguments and kinds" {
+    let schema = read_graphql_schema(SCHEMA_ANSWER)?
+    assert [t.name.clone() for t in schema.types] == ["Found", "NewUser", "Query", "Role", "User"]
+    assert schema.query == "Query" && schema.mutation == "" && schema.subscription == "Feed"
+    let .Some(at) = schema.place_of("User") else { assert false; return }
+    let user = schema.types[at]
+    assert user.description == "A person" && [f.name.clone() for f in user.fields] == ["name", "friends"]
+    assert user.fields[0].type_text == "String!" && user.fields[0].type_name == "String" && !user.fields[0].deprecated
+    let friends = user.fields[1]
+    assert friends.type_text == "[User!]!" && friends.type_name == "User" && friends.deprecated
+    assert [(a.name.clone(), a.required) for a in friends.args] == [("first", false), ("near", true)]
+    assert schema.field_of(at, "friends") == .Some(1) && schema.field_of(at, "none") is .None
+    assert schema.types[0].possible == ["User"] && schema.types[0].kind == .Union
+    assert schema.types[3].fields[0].name == "ADMIN" && schema.types[1].fields[0].type_text == "String"
+}
+
+test "an answer without a schema says why" {
+    for (body, want) in [
+        (r#"{"errors":[{"message":"introspection is off"}],"data":null}"#, GraphQlSchemaError.Refused { message: "introspection is off" })
+        (r#"{"errors":[{"message":"no"}]}"#, .Refused { message: "no" })
+        ("<html>", .NotASchema), ("", .NotASchema), ("[]", .NotASchema), ("{\"data\":{\"__schema\":{}}}", .NotASchema)
+        ("{\"data\":{}}", .NotASchema), ("{\"errors\":[]}", .NotASchema), ("{\"errors\":7}", .NotASchema)
+        ("{\"data\":{\"__schema\":{\"types\":[{\"name\":\"A\",\"kind\"", .NotASchema)
+    ] {
+        assert (try read_graphql_schema(body)).err() == .Some(want.clone())
+    }
+}
+
+test "a type in very many lists doesn't take long or fail" {
+    let deep = "${"{\"kind\":\"LIST\",\"ofType\":".repeat(100)}null${"}".repeat(100)}"
+    let body = "{\"data\":{\"__schema\":{\"types\":[{\"kind\":\"OBJECT\",\"name\":\"A\",\"fields\":[{\"name\":\"a\",\"type\":${deep}}]}]}}}"
+    assert read_graphql_schema(body)?.types[0].fields[0].type_text.len() == 2 * MAX_WRAPPERS
+}
+
+test "the errors of a response are counted" {
+    for (body, count) in [
+        (r#"{"data":{"a":null},"errors":[{"message":"a"},{"message":"b"}]}"#, 2u64)
+        (r#"{"errors":[]}"#, 0), (r#"{"errors":null}"#, 0), (r#"{"data":{"errors":[1]}}"#, 0), (r#"{"errors":"x"}"#, 0), ("no", 0), ("", 0)
+    ] { assert count_graphql_errors(body) == count }
+}

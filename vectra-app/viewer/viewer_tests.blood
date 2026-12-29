@@ -253,7 +253,7 @@ test "preparing hands over nothing after a cancel" {
     defer std.tasks.CancelSource.close(move cancel)
     let parts: u64 = 0
     // Cancelled when the raw text is ready, so the formatter is what stops.
-    prepare(std.bytes.of_str("[1,2,3]"), "application/json", cancel) { move _ => { parts += 1; cancel.cancel() } }
+    prepare(std.bytes.of_str("[1,2,3]"), "application/json", false, cancel) { move _ => { parts += 1; cancel.cancel() } }
     assert parts == 1
 }
 

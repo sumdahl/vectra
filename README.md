@@ -4,7 +4,7 @@ A fast, native desktop API client, written in [Blood](https://github.com/anomaly
 does, without the cloud, the account or the weight.
 
 **It is early**, and nobody has tested it by hand yet. Today it edits and sends HTTP requests in tabs, keeps collections and environments as files in
-a folder, imports from Postman, and lets scripts and AI agents use the same requests. WebSocket, GraphQL, gRPC, scripts and tests aren't there yet. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
+a folder, imports from Postman, and lets scripts and AI agents use the same requests. GraphQL requests have the server's schema beside them. WebSocket, gRPC, scripts and tests aren't there yet. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
 interface, [`docs/features`](docs/features/README.md) what works today, and [`docs/milestones`](docs/milestones/README.md) how to test it.
 
 ## Build it

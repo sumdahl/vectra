@@ -1,0 +1,56 @@
+/// Times typing a query while a schema with 5,000 types is shown. `scripts/budgets/graphql.py` runs this and judges the times.
+namespace vectra_app
+
+/// 5,000 types with 20 fields each.
+fn large_schema() -> vectra.GraphQlSchema {
+    let types: Vec<vectra.GraphQlType> = [vectra.GraphQlType { name: "Query", kind: .Object, fields: [schema_field("first", "Type0")] }]
+    for i in 0..5000u64 {
+        types.push(vectra.GraphQlType { name: "Type${i}", kind: .Object, fields: [schema_field("field${f}", "Type${(i + f + 1) % 5000}") for f in 0..20u64] })
+    }
+    vectra.GraphQlSchema.new(move types, "Query")
+}
+
+/// Prints how long `input` takes until its frame is drawn by the real renderer.
+priv fn time_input(name: str, mut state: State, mut scene: ui.Scene<Msg>, mut shell: ui.Window, input: ui.Input) needs {
+    ui.WindowHost, std.sys.Clock, std.sys.Stdio, Sender, Keeper, vectra_app.viewer.Preparer,
+} {
+    let started = std.sys.Clock.now()
+    let pressed = Pressed { state: std.mem.replace(mut state, State {}) }
+    scene.input_with(mut pressed, input, show_pressed, collect_message)
+    let cmds = ui.Cmds.new<Msg>()
+    let Pressed { state: kept, messages } = move pressed
+    state = move kept
+    Vec.drain_with(move messages) { move msg => on(mut state, move msg, mut cmds) }
+    let kind = scene.step_host_with(state, mut shell, draw)
+    let _ = shell.present_offscreen(mut scene, kind, false)
+    std.sys.Stdio.eprintln("${name}-ns ${std.sys.Clock.now() - started}")
+}
+
+@tag("budget")
+test "time to type a query with 5,000 types" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let state = State {}
+        // About 100 KB, which is much longer than a query that people write.
+        let part = "  a: first { field0 { field1 { field2 } } nothing }\n"
+        state.tabs.open_request(vectra.SavedRequest { method: "POST", url: "http://a.test/", body: .GraphQl { query: "{\n${part.repeat(2000)}}", variables: "" } })
+        state.tabs.edit(.Show(.Body))
+        state.tabs.list[state.tabs.active].request.body.graphql.accept(.Ok(large_schema()))
+        let shell = ui.Window.open(1280.0, 800.0, "Vectra", .Dark, .Headless {})
+        assert shell.is_open()
+        let scene = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+        scene.prefer(.Instant)
+        let _ = scene.step_host_with(state, mut shell, draw)
+        let parts = ui.key("window").child("root").child("workspace").index(state.tabs.current().id.n).child("request_area").child("editor").child("graphql").child("graphql").child("parts")
+        time_input("warm", mut state, mut scene, mut shell, .Focus { id: parts.child("query_part").child("query").child("code").child("text") })
+        for _ in 0..200 { time_input("graphql-type", mut state, mut scene, mut shell, .Commit { text: "x" }) }
+        assert state.tabs.current().request.body.graphql.query.text().contains("x".repeat(200))
+        time_input("warm", mut state, mut scene, mut shell, .Focus { id: parts.child("schema").child("search").child("field") })
+        for letter in ["f", "i", "e", "l", "d", "1", "9"] { time_input("graphql-search", mut state, mut scene, mut shell, .Commit { text: letter.clone() }) }
+        assert state.tabs.current().request.body.graphql.found.len() == 2000
+        let started = std.sys.Clock.now()
+        state.tabs.list[state.tabs.active].request.body.graphql.accept(.Ok(people_schema()))
+        std.sys.Stdio.eprintln("graphql-replace-ns ${std.sys.Clock.now() - started}")
+        shell.close()
+    }
+}

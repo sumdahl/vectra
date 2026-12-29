@@ -1,0 +1,200 @@
+namespace vectra_app
+
+priv fn schema_field(name: str, kind: str) -> vectra.GraphQlField { vectra.GraphQlField { name: name.clone(), type_text: kind.clone(), type_name: kind.clone() } }
+
+/// `Query` has `me: User` and `count: Int`, and `User` has `name: String` and `friend: User`.
+fn people_schema() -> vectra.GraphQlSchema {
+    vectra.GraphQlSchema.new([
+        vectra.GraphQlType { name: "Query", kind: .Object, fields: [schema_field("me", "User"), schema_field("count", "Int")] }
+        vectra.GraphQlType { name: "User", kind: .Object, description: "A person", fields: [schema_field("name", "String"), schema_field("friend", "User")] }
+        vectra.GraphQlType { name: "Anyone", kind: .Union, possible: ["User"] }
+        vectra.GraphQlType { name: "Change", kind: .Input, fields: [schema_field("name", "String")] }
+        vectra.GraphQlType { name: "String", kind: .Scalar }, vectra.GraphQlType { name: "Int", kind: .Scalar }
+    ], "Query")
+}
+
+/// A request with this query, and with the schema.
+priv fn with_schema(query: str) -> vectra.SavedRequest { vectra.SavedRequest { method: "POST", url: "http://a.test/", body: .GraphQl { query: query.clone(), variables: "" } } }
+
+priv fn listed(g: GraphQlEditor) -> Vec<str> {
+    let .Some(schema) = g.schema else { return [] }
+    [match p.field {
+        .Some(f) => "${schema.types[p.type_at].name}.${schema.types[p.type_at].fields[f].name}"
+        .None => schema.types[p.type_at].name.clone()
+    } for p in g.places()]
+}
+
+test "choosing GraphQL makes the method POST, and keeps what was typed in the other kinds" {
+    let e = RequestEditor.open(vectra.SavedRequest { body: .Raw { format: .Text, text: "a" } })
+    assert e.apply(.PickBody(.GraphQl)) && e.method.value == "POST"
+    assert e.saved().body == .GraphQl { query: "", variables: "" }
+    assert e.apply(.PickBody(.Raw)) && e.saved().body == .Raw { format: .Text, text: "a" }
+}
+
+test "a saved GraphQL request keeps its method and text until it is edited" {
+    for text in ["", "{\r\n\ta\u{2028} }\n\n", "query { a {{b}} }"] {
+        let saved = vectra.SavedRequest { method: "GET", body: .GraphQl { query: text.clone(), variables: text.clone() } }
+        let e = RequestEditor.open(saved)
+        e.body.graphql.accept(.Ok(people_schema()))
+        for msg in [GraphQlMsg.Browse, .More, .Back, .OpenType { type_at: 1 }, .ClearSearch] { assert !e.apply(.GraphQl(msg.clone())) }
+        assert e.saved() == saved
+    }
+}
+
+test "the schema is browsed and searched" {
+    let g = GraphQlEditor.open("", "")
+    assert listed(g) == []
+    g.accept(.Ok(people_schema()))
+    assert g.browsing && listed(g) == ["Query", "Anyone", "Change", "Int", "String", "User"]
+    let _ = g.apply(.Search(typed_over(g.search, "NA")))
+    // The field of the input isn't one to select.
+    assert listed(g) == ["User.name"]
+    let _ = g.apply(.Search(typed_over(g.search, "zz")))
+    assert listed(g) == [] && g.place_count() == 0
+    let .Some(schema) = g.schema else { assert false; return }
+    let user = schema.place_of("User") ?? 0
+    let _ = g.apply(.OpenType { type_at: user })
+    assert listed(g) == ["User.name", "User.friend"] && g.search.value.is_empty()
+    let _ = g.apply(.Back)
+    assert listed(g).len() == 6
+    g.rows = 2
+    assert listed(g).len() == 2 && g.place_count() == 6
+}
+
+test "fields are put in the query one after another, and undo takes them back" {
+    let e = RequestEditor.open(with_schema(""))
+    e.body.graphql.accept(.Ok(people_schema()))
+    let schema = people_schema()
+    let (query, user) = (schema.place_of("Query") ?? 0, schema.place_of("User") ?? 0)
+    assert e.apply(.GraphQl(.Add { type_at: query, field: 0 }))
+    assert listed(e.body.graphql) == ["User.name", "User.friend"]
+    assert e.apply(.GraphQl(.Add { type_at: user, field: 0 }))
+    let want = "query {\n  me {\n    name\n  }\n}"
+    assert e.saved().body == .GraphQl { query: want.clone(), variables: "" }
+    assert !e.apply(.GraphQl(.Add { type_at: user, field: 0 })) && e.body.graphql.query.text() == want
+    assert e.body.graphql.query.step(true) && e.body.graphql.query.text() == "query {\n  me {\n    \n  }\n}"
+    // Without a place, it says so and changes nothing.
+    let other = RequestEditor.open(with_schema("{ count }"))
+    other.body.graphql.accept(.Ok(people_schema()))
+    assert !other.apply(.GraphQl(.Add { type_at: user, field: 0 })) && other.body.graphql.note.contains("no place for a field of User")
+}
+
+test "fields that the schema doesn't have are marked while typing" {
+    let e = RequestEditor.open(with_schema("{ me { nam } }"))
+    assert e.body.graphql.query.marks.is_empty()
+    e.body.graphql.accept(.Ok(people_schema()))
+    assert e.body.graphql.query.marks == [vectra.GraphQlMistake { from: 7, to: 10, message: "User has no field nam" }]
+    e.body.graphql.query.pane.cursor = 10
+    e.body.graphql.query.pane.anchor = 10
+    let typed = ui.InputEvent { kind: .Text { text: "e" }, rect: ui.Rect.new(0.0, 0.0, 400.0, 100.0), x: 0.0, y: 0.0, mods: ui.Mods {}, time_ns: 0 }
+    let grid = vectra_app.viewer.Grid { cols: 40, cell: 8.0, gutter: 20.0 }
+    assert e.apply(.GraphQl(.Query(.Input { event: typed, grid })))
+    assert e.body.graphql.query.marks.is_empty() && e.body.graphql.query.text() == "{ me { name } }"
+}
+
+test "why there is no schema is explained" {
+    let g = GraphQlEditor.open("", "")
+    g.accept(.Err(.Refused { message: "introspection is off" }))
+    assert g.state is .Failed { problem } && problem.detail == "introspection is off"
+    g.accept(.Err(.NotASchema))
+    assert about_schema(g) == ("The server didn't send a schema. Check that the URL is the one of a GraphQL API.", true)
+}
+
+test "the schema is fetched with the request's own auth and headers, and errors with status 200 are counted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        scope {
+            let worker = fork { SendWorkers.work() }
+            let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+            defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+            let d = open_driver()
+            d.state.tabs.open_request(vectra.SavedRequest { auth: .Bearer { token: "t0k" }, headers: [param("X-Team", "7")], ..with_schema("{ me }") })
+            vectra.TransportControl.respond(vectra.Response { status: 200, body: std.bytes.of_str("{\"data\":{\"__schema\":{\"queryType\":{\"name\":\"Q\"},\"types\":[{\"kind\":\"OBJECT\",\"name\":\"Q\",\"fields\":[]}]}}}") })
+            tell(mut d, .Editor(.GraphQl(.Fetch)))
+            assert d.state.tabs.current().request.body.graphql.is_fetching() && d.state.tabs.is_waiting()
+            settle_response(mut d)
+            assert d.state.tabs.current().request.body.graphql.state == .Ready
+            assert !d.state.tabs.current().edited && d.state.tabs.current().exchange is .Idle && d.state.history.all().is_empty()
+            let sent = vectra.TransportControl.sent()
+            let asked = sent[sent.len() - 1].clone()
+            assert asked.method == "POST" && asked.url == "http://a.test/"
+            assert asked.headers.contains(vectra.Header { name: "Authorization", value: "Bearer t0k" }) && asked.headers.contains(vectra.Header { name: "X-Team", value: "7" })
+            assert std.text.from_utf8_lossy(asked.body).contains("__schema")
+            // `me` isn't in this schema.
+            assert d.state.tabs.current().request.body.graphql.query.marks.len() == 1
+
+            let failed = vectra.Response { status: 200, headers: [vectra.Header { name: "Content-Type", value: "application/json" }], body: std.bytes.of_str("{\"errors\":[{\"message\":\"a\"},{\"message\":\"b\"}]}") }
+            vectra.TransportControl.respond(failed)
+            tell(mut d, .Send)
+            settle_response(mut d)
+            assert d.state.tabs.current().viewer.errors == 2
+            // The same answer to another kind of request is only JSON.
+            d.state.tabs.open_request(vectra.SavedRequest { url: "http://a.test/" })
+            vectra.TransportControl.respond(failed)
+            tell(mut d, .Send)
+            settle_response(mut d)
+            assert d.state.tabs.current().viewer.errors == 0
+        }
+    }
+}
+
+test "a fetch without a URL or with a missing variable says why, and pressing the button again stops one" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        for (url, title) in [("", "The request has no URL"), ("http://{{host}}/", "The variable host has no value")] {
+            d.state.tabs.open_request(vectra.SavedRequest { url: url.clone(), ..with_schema("") })
+            tell(mut d, .Editor(.GraphQl(.Fetch)))
+            assert d.state.tabs.current().request.body.graphql.state is .Failed { problem } && problem.title == title
+        }
+        d.state.tabs.open_request(with_schema(""))
+        tell(mut d, .Editor(.GraphQl(.Fetch)))
+        assert d.state.tabs.current().request.body.graphql.is_fetching()
+        tell(mut d, .Editor(.GraphQl(.Fetch)))
+        assert d.state.tabs.current().request.body.graphql.state == .Nothing
+    }
+}
+
+/// Where the rows of the schema are in the window.
+priv fn schema_rows(tab: Tab, width: f32) -> ui.Id {
+    let body = ui.key("window").child("root").child("workspace").index(tab.id.n).child("request_area").child("editor").child("graphql").child("graphql")
+    (if width > WIDE { body.child("parts") } else { body }).child("schema").child("list")
+}
+
+test "a field is put in the query with the keyboard, in a wide and a narrow window" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        for width in [1280.0f32, 640.0] {
+            // The kind can be chosen, which needs it to be in the window.
+            let chosen = Driver { state: State {}, scene: ui.Scene.open<Msg>(128, width, HEIGHT), shell: ui.Window.headless(.Dark) }
+            tell(mut chosen, .Editor(.Show(.Body)))
+            let _ = chosen.scene.step_with(chosen.state, mut chosen.shell, ui.OutlineText {}, draw)
+            let kinds = ui.key("window").child("root").child("workspace").index(0).child("request_area").child("editor").child("section").child("kinds").child("kind").child("items")
+            let .Some(last) = chosen.scene.rect_of(kinds.index(4).child("tab")) else { assert false; return }
+            assert last.x + last.w <= width
+            let d = Driver { state: State {}, scene: ui.Scene.open<Msg>(128, width, HEIGHT), shell: ui.Window.headless(.Dark) }
+            d.scene.prefer(.Instant)
+            d.state.tabs.open_request(with_schema(""))
+            tell(mut d, .Editor(.Show(.Body)))
+            d.state.tabs.list[d.state.tabs.active].request.body.graphql.accept(.Ok(people_schema()))
+            let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+            let schema = people_schema()
+            let at = schema.place_of("Query") ?? 0
+            let reached: Vec<ui.Id> = []
+            // Opens `Query`, and then presses `count` in it.
+            for (row, button) in [(("type", at), "open"), (("field", row_key(at, 1)), "add")] {
+                let found = false
+                for _ in 0..80 {
+                    // In an editor, Tab leaves only after Escape.
+                    press(mut d, .Escape, ui.Mods {})
+                    press(mut d, .Tab, ui.Mods {})
+                    let id = d.scene.focused()
+                    if schema_rows(d.state.tabs.current(), width).child(row.0).index(row.1).child(button) == id { found = true; break }
+                    reached.push(id)
+                }
+                assert found
+                press(mut d, .Enter, ui.Mods {})
+            }
+            assert d.state.tabs.current().request.body.graphql.query.text() == "query {\n  count\n}"
+        }
+    }
+}
