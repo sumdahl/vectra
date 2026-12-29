@@ -28,7 +28,16 @@ int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms);
 
 void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len);
 
-/* `part` is 0 for the headers, 1 for the body, 2 for the error message and 3 for the full URL that a redirect points to. */
+/* Makes `step` end as soon as the connection, with its TLS, is open. Call it before `start`. Then `read` and `write` move bytes
+ * without waiting. They return how many, 0 when they would have to wait, -1 when the server ended the connection, and -2 when it
+ * was lost. `wait` waits up to `wait_ms` until one of them can go on. */
+int32_t vectra_curl_connect_only(vectra_curl *x);
+int64_t vectra_curl_read(vectra_curl *x, uint8_t *out, size_t out_len);
+int64_t vectra_curl_write(vectra_curl *x, const uint8_t *data, size_t len);
+int32_t vectra_curl_wait(vectra_curl *x, int32_t to_write, int32_t wait_ms);
+
+/* `part` is 0 for the headers, 1 for the body, 2 for the error message and 3 for the full URL that a redirect points to. Of the
+ * URL that was opened, 4 is the host and port, 5 the path and query, and 6 the `user:password`. */
 uint64_t vectra_curl_len(vectra_curl *x, int32_t part);
 void vectra_curl_copy(vectra_curl *x, int32_t part, uint8_t *out, size_t out_len);
 

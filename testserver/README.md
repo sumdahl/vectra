@@ -29,5 +29,15 @@ Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) en
 | `/vectra/malformed` | Sends something that isn't HTTP. HTTP/1.1 only |
 | `/vectra/duplicate-headers` | Sends `X-Twice` two times |
 | `/vectra/json?size=10485760` | Valid JSON of exactly that many bytes, up to 100 MB. Add `&line=single` for one line |
+| `/vectra/ws/headers` | WebSocket. Its first message holds the request it got, as JSON |
+| `/vectra/ws/flood?count=10000` | WebSocket. Sends that many messages as fast as it can |
+| `/vectra/ws/large?size=1000` | WebSocket. Sends one binary message of that many bytes, up to 64 MB |
+| `/vectra/ws/close?code=4001&reason=bye` | WebSocket. Says "almost done", then closes with this code and reason |
+| `/vectra/ws/cut` | WebSocket. Stops in the middle of its second message |
+| `/vectra/ws/broken` | WebSocket. Sends a frame of an unknown type. `/vectra/ws/reaction` tells how the last client answered it |
+| `/vectra/ws/ping` | WebSocket. Pings in the middle of a message, and ends the message with the answer |
+| `/vectra/ws/deaf` | WebSocket. Never reads |
+| `/vectra/ws/wrong-key` | Accepts a WebSocket with the wrong key |
+| `/vectra/ws/open` | How many of these connections are open now |
 
 Run the tests with `go test ./...`.

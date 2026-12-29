@@ -1,0 +1,200 @@
+/// These need the Go test server, like `transport_tests.blood`.
+namespace vectra.curl
+
+/// Opens a connection that nobody cancels.
+priv fn dial(request: vectra.Request) -> vectra.Socket needs { vectra.Sockets } fails { vectra.SocketError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    vectra.Sockets.open(request, cancel)?
+}
+
+/// Why a connection didn't open.
+priv fn refusal(request: vectra.Request) -> Option<vectra.SocketError> needs { vectra.Sockets } {
+    match move (try dial(request)) {
+        .Ok(socket) => {
+            vectra.Sockets.close(move socket)
+            .None
+        }
+        .Err(e) => .Some(e.clone())
+    }
+}
+
+/// Runs `socket` until it has `count` events or ends, for at most 10 seconds.
+priv fn listen(mut socket: vectra.Socket, count: u64) -> Vec<vectra.SocketEvent> needs { vectra.Sockets, std.sys.Clock } {
+    let events: Vec<vectra.SocketEvent> = []
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while events.len() < count && std.sys.Clock.now() < until {
+        for e in vectra.Sockets.step(mut socket, 50, true) { events.push(e.clone()) }
+        if events.len() > 0 && events[events.len() - 1] is .Ended { .. } { break }
+    }
+    events
+}
+
+/// Everything that a server says to a client that says nothing.
+priv fn all_from(url: str) -> Vec<vectra.SocketEvent> needs { vectra.Sockets, std.sys.Clock } fails { vectra.SocketError } {
+    let socket = dial(vectra.Request { url: url.clone() })?
+    defer vectra.Sockets.close(move socket)
+    listen(mut socket, 1_000_000)
+}
+
+priv fn said(text: str) -> vectra.SocketEvent { .Message { message: .Text { text: text.clone() } } }
+
+priv fn ws(http_url: str) -> str { "ws${http_url["http".len()..http_url.len()]}" }
+
+@tag("network")
+test "messages come back as they were sent, with and without TLS" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl(at.ca.clone()) } {
+            for base in [at.http.clone(), at.tls12.clone(), at.tls13.clone(), at.https.clone()] {
+                let socket = dial(vectra.Request { url: "${ws(base)}/websocket/echo" })?
+                defer vectra.Sockets.close(move socket)
+                let long = std.text.repeat("é", 100_000)
+                let bytes: Vec<u8> = [0, 0xFF, '\r', '\n']
+                vectra.Sockets.say(mut socket, .Text { text: "héllo" })
+                vectra.Sockets.say(mut socket, .Binary { bytes: bytes.clone() })
+                vectra.Sockets.say(mut socket, .Text { text: "" })
+                vectra.Sockets.say(mut socket, .Text { text: long.clone() })
+                assert listen(mut socket, 4) == [said("héllo"), vectra.SocketEvent.Message { message: .Binary { bytes } }, said(""), said(long)]
+                vectra.Sockets.say_goodbye(mut socket, 1000)
+                let end = listen(mut socket, 1)
+                assert end.len() == 1 && end[0] is .Ended { end: .Closed { .. } }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "the server gets the URL, headers and credentials, and no others" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl("") } {
+            let headers: Vec<vectra.Header> = [vectra.Header { name: "X-Api", value: "one two" }, vectra.Header { name: "Upgrade", value: "h2c" }]
+            let address = at.http["http://".len()..at.http.len()].clone()
+            let socket = dial(vectra.Request { url: "ws://ann:p%40ss@${address}/vectra/ws/headers?q=a%20b#part", headers })?
+            defer vectra.Sockets.close(move socket)
+            let events = listen(mut socket, 1)
+            assert events[0] is .Message { message: .Text { text } } && text.contains("\"host\":\"${address}\"")
+                && text.contains("\"uri\":\"/vectra/ws/headers?q=a%20b\"") && text.contains("\"X-Api\":[\"one two\"]")
+                && text.contains("\"Authorization\":[\"Basic YW5uOnBAc3M=\"]") && text.contains("\"Upgrade\":[\"websocket\"]")
+                && !text.contains("User-Agent")
+        } }
+    }
+}
+
+@tag("network")
+test "a goodbye, a cut connection and a broken server are told apart" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl("") } {
+            let base = "${ws(at.http)}/vectra/ws"
+            assert all_from("$base/close?code=4001&reason=bye")? == [said("almost done"), vectra.SocketEvent.Ended { end: .Closed { code: .Some(4001), reason: "bye" } }]
+            let cut = all_from("$base/cut")?
+            assert cut.len() == 2 && cut[0] == said("whole") && cut[1] is .Ended { end: .Lost { .. } }
+            let broken = all_from("$base/broken")?
+            assert broken.len() == 1 && broken[0] is .Ended { end: .Broken { .. } }
+            let large = all_from("$base/large?size=${vectra.MAX_SOCKET_MESSAGE + 1}")?
+            assert large == [vectra.SocketEvent.Ended { end: .TooLarge { limit: vectra.MAX_SOCKET_MESSAGE } }]
+        } }
+    }
+}
+
+@tag("network")
+test "a ping inside a message is answered, and the largest message arrives" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl("") } {
+            let socket = dial(vectra.Request { url: "${ws(at.http)}/vectra/ws/ping" })?
+            defer vectra.Sockets.close(move socket)
+            assert listen(mut socket, 1) == [said("pong was 8a beat")]
+            let large = dial(vectra.Request { url: "${ws(at.http)}/vectra/ws/large?size=${vectra.MAX_SOCKET_MESSAGE}" })?
+            defer vectra.Sockets.close(move large)
+            let events = listen(mut large, 1)
+            assert events[0] is .Message { message } && message.len() == vectra.MAX_SOCKET_MESSAGE
+        } }
+    }
+}
+
+@tag("network")
+test "ten thousand messages arrive in order" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl("") } {
+            let socket = dial(vectra.Request { url: "${ws(at.http)}/vectra/ws/flood?count=10000" })?
+            defer vectra.Sockets.close(move socket)
+            let events = listen(mut socket, 10_000)
+            assert events.len() == 10_000
+            for i in 0..events.len() { assert events[i] == said("{\"message\":${i}}") }
+        } }
+    }
+}
+
+@tag("network")
+test "each way that a connection can't open is told apart" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl(at.ca.clone()) } {
+            let base = ws(at.http)
+            assert refusal(vectra.Request { url: "$base/status/403" }) == .Some(.Refused { status: 403 })
+            // The place that it points to would accept.
+            let there = "/vectra/ws/headers"
+            assert refusal(vectra.Request { url: "$base/redirect-to?url=$there", follow_redirects: true }) == .Some(.Refused { status: 302 })
+            assert refusal(vectra.Request { url: "$base/vectra/ws/wrong-key" }) is .Some(.NotWebSocket { .. })
+            assert refusal(vectra.Request { url: "$base/vectra/malformed" }) is .Some(.NotWebSocket { .. })
+            assert refusal(vectra.Request { url: "$base/vectra/close" }) is .Some(.Failed { error: .ConnectionFailed { .. } })
+            assert refusal(vectra.Request { url: "ws://127.0.0.1:1/" }) is .Some(.Failed { error: .ConnectionFailed { .. } })
+            assert refusal(vectra.Request { url: "http://127.0.0.1:1/" }) == .Some(.Failed { error: .InvalidUrl { url: "http://127.0.0.1:1/" } })
+            assert refusal(vectra.Request { url: "ws://a b/" }) == .Some(.Failed { error: .InvalidUrl { url: "ws://a b/" } })
+            assert refusal(vectra.Request { url: "$base/vectra/stall/headers", timeout: std.time.millis(300) }) == .Some(.Failed { error: .TimedOut { phase: .Wait } })
+            let split: Vec<vectra.Header> = [vectra.Header { name: "X", value: "a\r\nY: b" }]
+            assert refusal(vectra.Request { url: "$base/vectra/ws/headers", headers: split }) is .Some(.Failed { error: .Other { .. } })
+            for bad in [at.expired.clone(), at.untrusted.clone(), at.wrong_host.clone()] {
+                assert refusal(vectra.Request { url: "${ws(bad)}/vectra/ws/headers" }) is .Some(.Failed { error: .CertificateRejected { .. } })
+                assert refusal(vectra.Request { url: "${ws(bad)}/vectra/ws/headers", verify_tls: false }) is .None
+            }
+            let cancel = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move cancel)
+            cancel.cancel()
+            match move (try vectra.Sockets.open(vectra.Request { url: "$base/vectra/stall/headers" }, cancel)) {
+                .Ok(socket) => {
+                    vectra.Sockets.close(move socket)
+                    assert false
+                }
+                .Err(e) => assert e == .Failed { error: .Cancelled }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a server that doesn't read never makes a step wait" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl("") } {
+            let socket = dial(vectra.Request { url: "${ws(at.http)}/vectra/ws/deaf" })?
+            defer vectra.Sockets.close(move socket)
+            vectra.Sockets.say(mut socket, .Binary { bytes: Vec.filled<u8>(vectra.MAX_SOCKET_MESSAGE, 1) })
+            for _ in 0..10 {
+                let started = std.sys.Clock.now()
+                assert vectra.Sockets.step(mut socket, 20, true).is_empty()
+                assert std.sys.Clock.now() - started < 500_000_000
+            }
+            assert socket.wire.waiting().len() > 0
+        } }
+    }
+}
+
+@tag("network")
+test "the time limit is only for opening" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl("") } {
+            let socket = dial(vectra.Request { url: "${ws(at.http)}/websocket/echo", timeout: std.time.millis(500) })?
+            defer vectra.Sockets.close(move socket)
+            let until = std.sys.Clock.now() + 1_000_000_000
+            while std.sys.Clock.now() < until { assert vectra.Sockets.step(mut socket, 100, true).is_empty() }
+            vectra.Sockets.say(mut socket, .Text { text: "still here" })
+            assert listen(mut socket, 1) == [said("still here")]
+        } }
+    }
+}

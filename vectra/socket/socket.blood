@@ -50,6 +50,19 @@ pub linear struct Socket {
     pub wire: SocketWire,
 }
 
+/// For the layer that opened a connection. `first` is what the server already said on it.
+pub fn Socket.opened(handle: u64, first: [u8]) -> Socket {
+    let wire = SocketWire {}
+    wire.arrive(first)
+    Socket { handle, wire }
+}
+
+/// The handle, to close what it stands for.
+pub fn Socket.closed(move socket: Socket) -> u64 {
+    let Socket { handle, .. } = move socket
+    handle
+}
+
 /// Opens WebSocket connections and moves messages.
 pub shareable service Sockets {
     /// Connects to a `ws://` or `wss://` URL. Only the URL, headers, time limit and `verify_tls` of `request` count.
