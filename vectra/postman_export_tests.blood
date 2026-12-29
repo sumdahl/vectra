@@ -44,7 +44,7 @@ priv fn any_body(mut random: std.rand.Rng) -> Body {
 }
 
 priv fn any_request(mut random: std.rand.Rng) -> SavedRequest {
-    let urls = ["", "http://a.test", "{{base}}/users/:id", "https://me:pw@a.b.test:8080/x//y/", "a.test:{{port}}/#part", "http://[::1]:80/", "/only/path", "http://a.test/a:b"]
+    let urls = ["", "http://a.test", "{{base}}/users/:id", "https://me:pw@a.b.test:8080/x//y/", "a.test:{{port}}/#part", "http://[::1]:80/", "/only/path", "http://a.test/a:b", "localhost:3000", "a.test", "http://a.test/", "{{base}}", "{{base}}{{path}}/x", "https://{{host}}:{{port}}/", "https:///a.test/x", "http://a.test/x/#", "/", "http://", "me:pw@a.test", "a.test:80:90/x", "a..b.test/x", "wsx://a", "a b/c d"]
     SavedRequest {
         name: any_text(mut random), description: any_text(mut random), method: ["GET", "POST", "X-Y"][random.below(3)].clone(), url: urls[random.below(urls.len())].clone()
         path_variables: any_rows(mut random), params: any_rows(mut random), headers: any_rows(mut random), body: any_body(mut random), auth: any_auth(mut random)
@@ -106,5 +106,19 @@ test "what Postman can't hold is listed, and a typed password is pointed out" {
 
 test "a URL is exported in the parts that Postman reads" {
     let text = export_postman_collection(Folder { items: [.Request { request: SavedRequest { url: "https://api.a.test:81/x/:id?own=1#top", params: [Row { name: "q", value: "a&b#c" }, Row { name: "off", enabled: false }] } }] }).text
-    for part in ["\"raw\":\"https://api.a.test:81/x/:id?own=1&q=a%26b%23c#top\"", "\"protocol\":\"https\"", "\"host\":[\"api\",\"a\",\"test\"]", "\"port\":\"81\"", "\"path\":[\"x\",\":id\"]", "\"hash\":\"top\"", "{\"key\":\"off\",\"value\":null,\"disabled\":true}", "\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\""] { assert text.contains(part) }
+    for part in ["\"raw\":\"https://api.a.test:81/x/:id?own=1&q=a%26b%23c#top\"", "\"protocol\":\"https\"", "\"host\":[\"api\",\"a\",\"test\"]", "\"port\":\"81\"", "\"path\":[\"x\",\":id\"]", "\"hash\":\"top\"", "{\"key\":\"off\",\"value\":\"\",\"disabled\":true}", "\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\""] { assert text.contains(part) }
+}
+
+test "a param without a value keeps its equals sign in Postman, and a bare one in the URL gets none" {
+    let text = export_postman_collection(Folder { items: [.Request { request: SavedRequest { url: "http://a.test/?bare&own=", params: [Row { name: "row" }] } }] }).text
+    for part in ["\"raw\":\"http://a.test/?bare&own=&row=\"", "{\"key\":\"bare\",\"value\":null}", "{\"key\":\"own\",\"value\":\"\"}", "{\"key\":\"row\",\"value\":\"\"}"] { assert text.contains(part) }
+}
+
+test "a request with a query in its URL is sent to the same address after an export" {
+    for url in ["http://a.test/?x=", "a.test/p?x=1&x=2", "http://a.test/?a=%26+b%2B&c=d=e", "http://a.test/?q=a b&r=é#top", "http://a.test?u=http://b.test/?z=1", "{{base}}?{{x}}={{y}}"] {
+        let saved = SavedRequest { name: "R", url: url.clone(), params: [Row { name: "last", value: "&=" }, Row { name: "empty" }] }
+        let back = import_postman_collection(export_postman_collection(Folder { items: [.Request { request: saved.clone() }] }).text)?
+        let Item.Request { request } = back.collection.items[0] else { assert false; return }
+        assert request.prepare(Variables {}, .NoAuth).request.url == saved.prepare(Variables {}, .NoAuth).request.url
+    }
 }

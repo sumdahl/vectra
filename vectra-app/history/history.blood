@@ -94,7 +94,11 @@ fn still_kept(sent: [Sent], now: i64) -> Vec<Sent> {
 fn kept_url(typed: str, mask: vectra.SecretMask) -> str {
     let hidden = mask.hide(typed)
     let url = hidden[0..hidden.find("#") ?? hidden.len()].clone()
-    let scheme = match (try url.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
+    // Without a scheme, a `://` can still be in the query.
+    let colon = std.text.skip_bytes(url, 0, { b => b != ':' && b != '/' && b != '?' })
+    // One to three slashes are the same for libcurl.
+    let after = if colon < url.len() { std.text.skip_bytes(url, colon + 1, { b => b == '/' }) } else { 0 }
+    let scheme = if after > colon + 1 { after } else { 0 }
     let host = std.text.skip_bytes(url, scheme, { b => b != '/' && b != '?' && b != '\\' })
     let start = 0
     for i in scheme..host { if url.byte(i) == '@' { start = i + 1 } }
