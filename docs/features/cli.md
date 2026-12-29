@@ -104,7 +104,10 @@ Not checked: a real AI agent, macOS and Windows.
 - Two requests with the same path can't be told apart. Vectra says so.
 - An agent can't save or change requests.
 - Values given with `--var` can be seen by other programs on the computer while it runs. Don't put secrets there.
-- The agent sees whatever the server answers, including secrets in it.
+- The agent sees whatever the server answers. The values of the workspace's secret variables are replaced by their names there, and in errors, tests and
+  console output, also when they are percent-encoded, escaped in JSON or in base64. This can't catch a value that a server or a script changed in another way,
+  such as reversed, hashed or cut in pieces, a secret that isn't marked as secret, or one that the server made itself, such as a new session token.
+- An agent that guesses a short secret, such as a PIN, can notice that its guess was replaced.
 - A send over MCP can't be cancelled. It ends at the request's timeout, which is 30 seconds unless the request sets another.
 - A request can turn off certificate checks for itself, also when an agent wrote it. The answer's notes say so.
 - A cURL command follows redirects only with `-L`. A URL or a request file follows them unless the file turns that off. Nothing says

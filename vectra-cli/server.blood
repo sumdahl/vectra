@@ -38,7 +38,7 @@ priv struct PartJson { id: u64, size: u64, text: str, next: Option<u64> }
 priv struct KeptBody { id: u64, text: str }
 
 /// `workspace` is the only folder that an agent can use. It comes from the user, never from the agent.
-pub struct Server { priv policy: vectra.SendPolicy, priv workspace: Option<str> = .None, priv kept: Vec<KeptBody> = [], priv next: u64 = 1 }
+pub struct Server { priv policy: vectra.SendPolicy, priv workspace: Option<str> = .None, priv mask: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {}), priv kept: Vec<KeptBody> = [], priv next: u64 = 1 }
 
 pub fn Server.new(policy: vectra.SendPolicy, workspace: Option<str>) -> Server { Server { policy: policy.clone(), workspace: workspace.clone() } }
 
@@ -68,50 +68,52 @@ pub fn tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
     ]
 }
 
-/// Runs one tool. `arguments` is JSON that an agent wrote.
+/// Runs one tool. `arguments` is JSON that an agent wrote. The values of the workspace's secrets are never in the result.
 pub fn Server.call(mut s: Server, name: str, arguments: str) -> mcp.Tool.Result needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
-    try {
-        match name {
-            "send" => {
-                let args = read_args<RequestArgs>(arguments)?
-                s.run(vectra.Command.Send { request: args.request.clone(), variables: variables_of(args.variables) })?
-            }
-            "list" => {
-                let _ = read_args<NoArgs>(arguments)?
-                s.run(vectra.Command.List { workspace: s.saved_work()? })?
-            }
-            "send-saved" => {
-                let args = read_args<SavedArgs>(arguments)?
-                let command = vectra.Command.SendSaved {
-                    workspace: s.saved_work()?, path: args.path.clone(), environment: args.environment.clone(), variables: variables_of(args.variables)
-                }
-                s.run(command)?
-            }
-            "run" => {
-                let args = read_args<SavedArgs>(arguments)?
-                let command = vectra.Command.Run {
-                    workspace: s.saved_work()?, path: args.path.clone(), environment: args.environment.clone(), variables: variables_of(args.variables)
-                    options: vectra.RunOptions {}
-                }
-                s.run(command)?
-            }
-            "from-curl" => s.run(vectra.Command.FromCurl { command: read_args<CurlArgs>(arguments)?.command })?
-            "to-curl" => {
-                let args = read_args<RequestArgs>(arguments)?
-                s.run(vectra.Command.ToCurl { request: args.request.clone(), variables: variables_of(args.variables) })?
-            }
-            "read_response" => {
-                let args = read_args<PartArgs>(arguments)?
-                let .Some(i) = s.kept.find_index({ k => k.id == args.id }) else {
-                    return mcp.Tool.Result.error("response ${args.id} isn't kept any more. Only the last ${KEPT} are")
-                }
-                let (text, next) = part_of(s.kept[i].text, args.from)
-                structured(PartJson { id: args.id, size: s.kept[i].text.len(), text, next })?
-            }
-            _ => mcp.Tool.Result.error("there is no tool with this name")
+    // Any tool can meet a secret: a server can give in one answer what it got in an earlier request.
+    if s.workspace is .Some(path) && (try vectra.Collections.load(path)) is .Ok(work) { s.mask = vectra.SecretMask.of(work) }
+    s.answer(name, arguments) catch { Refused { message } => mcp.Tool.Result.error(s.mask.hide(message)) }
+}
+
+priv fn Server.answer(mut s: Server, name: str, arguments: str) -> mcp.Tool.Result needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } fails { Refused } {
+    match name {
+        "send" => {
+            let args = read_args<RequestArgs>(arguments)?
+            s.run(vectra.Command.Send { request: args.request.clone(), variables: variables_of(args.variables) })?
         }
-    } catch {
-        Refused { message } => mcp.Tool.Result.error(message)
+        "list" => {
+            let _ = read_args<NoArgs>(arguments)?
+            s.run(vectra.Command.List { workspace: s.saved_work()? })?
+        }
+        "send-saved" => {
+            let args = read_args<SavedArgs>(arguments)?
+            let command = vectra.Command.SendSaved {
+                workspace: s.saved_work()?, path: args.path.clone(), environment: args.environment.clone(), variables: variables_of(args.variables)
+            }
+            s.run(command)?
+        }
+        "run" => {
+            let args = read_args<SavedArgs>(arguments)?
+            let command = vectra.Command.Run {
+                workspace: s.saved_work()?, path: args.path.clone(), environment: args.environment.clone(), variables: variables_of(args.variables)
+                options: vectra.RunOptions {}
+            }
+            s.run(command)?
+        }
+        "from-curl" => s.run(vectra.Command.FromCurl { command: read_args<CurlArgs>(arguments)?.command })?
+        "to-curl" => {
+            let args = read_args<RequestArgs>(arguments)?
+            s.run(vectra.Command.ToCurl { request: args.request.clone(), variables: variables_of(args.variables) })?
+        }
+        "read_response" => {
+            let args = read_args<PartArgs>(arguments)?
+            let .Some(i) = s.kept.find_index({ k => k.id == args.id }) else {
+                return mcp.Tool.Result.error("response ${args.id} isn't kept any more. Only the last ${KEPT} are")
+            }
+            let (text, next) = part_of(s.kept[i].text, args.from)
+            structured(PartJson { id: args.id, size: s.kept[i].text.len(), text, next })?
+        }
+        _ => mcp.Tool.Result.error("there is no tool with this name")
     }
 }
 
@@ -138,9 +140,9 @@ priv fn Server.run(mut s: Server, command: vectra.Command) -> mcp.Tool.Result ne
     defer std.tasks.CancelSource.close(move cancel)
     match (command.run(s.policy, cancel) catch { e => fail Refused { message: e.message() } }) {
         .Text { text, notes } => structured(TextJson { text: text.clone(), notes: notes.clone() })?
-        .Ran { report } => structured(shorten(RunJson.of(report)))?
+        .Ran { report } => structured(shorten(RunJson.of(report).hide(s.mask)))?
         .Sent { response, notes } => {
-            let shown = ResponseJson.of(response, notes)
+            let shown = ResponseJson.of(response, notes).hide(s.mask)
             let id = s.next
             s.next += 1
             let (text, next) = part_of(shown.text, 0)
