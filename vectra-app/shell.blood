@@ -49,6 +49,10 @@ pub enum Msg {
     /// Turns the history on or off.
     KeepHistory { on: bool },
     OlderHistory,
+    SearchHistory(ui.FieldChange),
+    ClearHistorySearch,
+    /// Removes one entry.
+    ForgetSent { entry: Sent },
     /// Time to keep unsaved tabs for after a crash.
     KeepUnsaved,
     /// For the open part of the response.
@@ -318,6 +322,7 @@ fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     apply(mut s, move msg, mut cmds)
+    if s.note_results() { look_again(mut s, mut cmds) }
     keep_unsaved(mut s, mut cmds)
 }
 
@@ -455,6 +460,12 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             look_again(mut s, mut cmds)
         }
         .OlderHistory => s.history.show_older()
+        .SearchHistory(change) => s.history.edit_search(change)
+        .ClearHistorySearch => s.history.clear_search()
+        .ForgetSent { entry } => {
+            s.library.give_quietly(.History(.Forget { entry }))
+            look_again(mut s, mut cmds)
+        }
         .KeepUnsaved => {
             s.write_unsaved_tabs()
             look_again(mut s, mut cmds)

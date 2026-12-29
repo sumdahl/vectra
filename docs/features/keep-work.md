@@ -1,6 +1,6 @@
 # Globals, history and unsaved tabs
 
-Global variables, a history that survives a restart, and unsaved tabs that come back after a crash. Issue: #59.
+Global variables, a history that survives a restart, and unsaved tabs that come back after a crash. Issues: #59, #103.
 
 ## Try it
 
@@ -13,7 +13,9 @@ Start the [test server](../../testserver/README.md). Build Vectra with `blood bu
 | 3. Make an environment where `host` is `nowhere.test`, pick it, and send again | It can't find `nowhere.test`: the environment wins |
 | 4. Import Postman's exported globals | They join yours. Yours stay when a name is there already, and that is listed |
 | 5. `vectra-cli list FOLDER` | A line `globals: host, token (secret)` |
-| 6. Open **History** | The sends of today, with their times. The URL has `{{token}}`, not `abc123` |
+| 6. Open **History** | The sends of today, with their times and `200`. The one to `nowhere.test` says `failed`. The URL has `{{token}}`, not `abc123` |
+| 6a. Type `failed` in the search, then `get 200`, then press Escape | Only the entries with all of the words, in any order. Escape shows all again |
+| 6b. Press **×** beside an entry | Only that one is gone, also after a restart |
 | 7. Send `http://me:pw@{{host}}/get?api_key=1&page=2` | History has it without `me:pw@` and without the `1` |
 | 8. Close Vectra and start it | The same history |
 | 9. Press **Turn off**, send something, and restart | Nothing was added, and it is still off |
@@ -35,13 +37,15 @@ What a script sets with `pm.globals.set` still isn't written down. Saving the gl
 
 ## What history keeps
 
-The method, the URL as it was typed, and the time. **Never a header, a body, a response or an authorization**, so a header typed by hand isn't in it.
+The method, the URL as it was typed, the time, and how it went: the status, or `failed`, `cancelled` or `connected`. **Never a header, a body, a response or an authorization**, so a header typed by hand isn't in it.
 From the URL it leaves out:
 
 - a name and password before the host, unless they are only `{{names}}`
 - the values of params that are called like a credential, such as `token`, `api_key`, `password`, `signature` or `session`
 - everything after `#`, where some logins put tokens
 - the saved secret values of the open workspace, which become `{{name}}`
+
+A send whose tab was closed before the answer has no result. Neither do entries from before this version.
 
 It has the last 1,000 sends of the last 30 days, and no URL above 8 KB. All windows share it.
 

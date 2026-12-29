@@ -11,7 +11,13 @@ priv const ROWS: u64 = 200
 
 /// `at` is in seconds since 1970.
 @derive(Eq, std.Json)
-pub struct Sent { pub method: str, pub url: str, pub at: i64 = 0 }
+pub struct Sent {
+    pub method: str,
+    pub url: str,
+    pub at: i64 = 0,
+    /// How it went, such as `200` or `failed`. Empty until that is known. Never a text of the server.
+    pub result: str = "",
+}
 
 /// Newest first.
 pub struct History {
@@ -21,11 +27,16 @@ pub struct History {
     /// How many seconds the user's clock is ahead of UTC.
     zone: i64 = 0,
     rows: u64 = ROWS,
+    priv search: ui.TextField = ui.TextField {},
+    /// The places in `sent` of what the search finds. It is only looked up when one of them changes, and not for each drawing.
+    priv found: Vec<u64> = [],
 }
 
 /// Adds a send. The same request sent twice in a row is listed once.
 pub fn History.add(mut h: History, method: str, url: str, at: i64 = 0) {
-    if h.on { add_sent(mut h.sent, Sent { method: method.clone(), url: url.clone(), at }) }
+    if !h.on { return }
+    add_sent(mut h.sent, Sent { method: method.clone(), url: url.clone(), at })
+    h.look_up()
 }
 
 fn add_sent(mut sent: Vec<Sent>, new: Sent) {
@@ -34,11 +45,48 @@ fn add_sent(mut sent: Vec<Sent>, new: Sent) {
     sent.truncate(KEPT)
 }
 
+/// Writes down how `entry` went, if it is still there.
+fn set_result(mut sent: Vec<Sent>, entry: Sent) {
+    for s in mut sent { if s.is_same(entry) { s.result = entry.result.clone(); return } }
+}
+
+fn Sent.is_same(s: Sent, other: Sent) -> bool { s.at == other.at && s.method == other.method && s.url == other.url }
+
+fn History.edit_search(mut h: History, change: ui.FieldChange) {
+    if edit_field(mut h.search, change) {
+        h.rows = ROWS
+        h.look_up()
+    }
+}
+
+fn History.clear_search(mut h: History) {
+    h.search.set("")
+    h.look_up()
+}
+
+/// How many entries the search finds.
+fn History.found_count(h: History) -> u64 { h.found.len() }
+
+/// Each word has to be in the method, the URL or the result.
+priv fn History.look_up(mut h: History) {
+    let words = [w.clone() for w in h.search.value.lower().split(" ") if !w.is_empty()]
+    let found: Vec<u64> = []
+    for i in 0..h.sent.len() {
+        if !words.is_empty() {
+            let s = h.sent[i]
+            let text = "${s.method} ${s.url} ${s.result}".lower()
+            if words.any({ w => !text.contains(w) }) { continue }
+        }
+        found.push(i)
+    }
+    h.found = found
+}
+
 pub fn History.all(h: History) -> [Sent] { h.sent.view_of() }
 
 /// The entries that aren't too old. One from the future, after the clock was set back, counts as new.
 fn still_kept(sent: [Sent], now: i64) -> Vec<Sent> {
-    [Sent { method: s.method.clone(), url: s.url.clone(), at: std.num.min(s.at, now) } for s in sent if s.at > now - KEPT_FOR]
+    [Sent { at: std.num.min(s.at, now), ..s.clone() } for s in sent if s.at > now - KEPT_FOR]
 }
 
 /// `typed` as it may be written down: without the values of secret variables, a name and password, credentials in the query, and the part
@@ -108,7 +156,51 @@ fn State.remember_sent(mut s: State) needs { Keeper, std.sys.Clock } {
     let (method, address) = if request.is_grpc() { (GRPC, "${std.text.strip_suffix(url, "/") ?? url}/${with_slash(std.text.trim(request.body.grpc.method.value))}") } else { (request.method.value.clone(), url) }
     let entry = Sent { method, url: kept_url(address, s.library.mask()), at: seconds_now() }
     s.history.add(entry.method, entry.url, entry.at)
+    s.tabs.list[s.tabs.active].logged = .Some(entry.clone())
     s.library.give_quietly(.History(.Add { entry }))
+}
+
+/// Writes down how the sends of all tabs went, once that is known. Returns whether there was one.
+fn State.note_results(mut s: State) -> bool needs { Keeper } {
+    let done: Vec<Sent> = []
+    for tab in mut s.tabs.list {
+        if tab.logged is .Some(entry) && tab.result_now() is .Some(result) {
+            done.push(Sent { result: result.clone(), ..entry.clone() })
+            tab.logged = .None
+        }
+    }
+    for entry in done {
+        set_result(mut s.history.sent, entry)
+        s.library.give_quietly(.History(.Finish { entry: entry.clone() }))
+    }
+    if !done.is_empty() { s.history.look_up() }
+    !done.is_empty()
+}
+
+/// How the latest send of the tab went. `.None` while it runs.
+priv fn Tab.result_now(tab: Tab) -> Option<str> {
+    match tab.call.link {
+        .Answered => return .Some(if tab.call.answer is .Some(a) { vectra.grpc.status_name(a.status) } else { "answered" })
+        .Failed { .. } => return .Some("failed")
+        .Cancelled { .. } => return .Some("cancelled")
+        .AskingFiles { .. } => return .Some("not sent")
+        .Calling { .. } => return .None
+        .Never => ()
+    }
+    match tab.socket.link {
+        .Open | .Leaving => return .Some("connected")
+        .Ended { .. } => return .Some("ended")
+        .NotOpened { .. } => return .Some("failed")
+        .Connecting { .. } => return .None
+        .Never => ()
+    }
+    match tab.exchange {
+        .Done { response } => .Some("${response.status}")
+        .Failed { .. } => .Some("failed")
+        .Cancelled { .. } => .Some("cancelled")
+        .AskingFiles { .. } => .Some("not sent")
+        .Idle | .Sending { .. } => .None
+    }
 }
 
 /// `shop.v1.Orders.Get` as `shop.v1.Orders/Get`, so that the history can find it again at the end of a URL.
@@ -129,8 +221,9 @@ fn Sent.request(s: Sent) -> vectra.SavedRequest {
 /// Shows what the file has, which includes the sends of other windows.
 fn History.take(mut h: History, read: HistoryRead, zone: i64) {
     h.on = read.on
-    h.sent = [Sent { method: s.method.clone(), url: s.url.clone(), at: s.at } for s in read.sent]
+    h.sent = [s.clone() for s in read.sent]
     h.zone = zone
+    h.look_up()
 }
 
 /// The list in the sidebar.
@@ -142,19 +235,35 @@ fn draw_history(h: History, look: Look, mut v: ui.View<Msg>) {
     }
     if !h.on { note(look, mut v, "History is off", "What you send isn't written down.") }
     else if h.sent.is_empty() { note(look, mut v, "Nothing sent yet", "Requests you send appear here.") }
+    if !h.sent.is_empty() {
+        v.row("search", ui.Box { gap: SPACING_1 }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .ClearHistorySearch)
+            text_input(mut v, "field", "Search method, URL or status", h.search, look.theme, |move change| .SearchHistory(move change))
+        }
+        if h.found_count() == 0 { note(look, mut v, "Nothing found", "No request in the history has all of these words.") }
+    }
     let day_text = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
     v.scroll("list", ui.Box { h: .Fill }) { mut v =>
         let day = ""
-        for i in 0..std.num.min(h.sent.len(), h.rows) {
+        for n in 0..std.num.min(h.found.len(), h.rows) {
+            let i = h.found[n]
             let s = h.sent[i]
             let here = date_text(s.at + h.zone)
             if here != day {
                 v.row_ix(i, ui.Box {}) { mut v => v.text_box("day", here, .Fill, .Hug, day_text) }
                 day = here
             }
-            row(mut v, "sent${i}", "${clock_text(s.at + h.zone)[0..5]}  ${s.method}  ${s.url}", .Normal, look.theme, .Reopen { index: i })
+            // The sidebar is narrow, and the scheme says the least.
+            let short = std.text.strip_prefix(s.url, "https://") ?? std.text.strip_prefix(s.url, "http://") ?? s.url.clone()
+            v.row_ix(KEPT + i, ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
+                v.col("open", ui.Box { w: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    row(mut v, "sent", "${s.method}  ${short}", .Normal, look.theme, .Reopen { index: i })
+                    v.text_box("when", "${clock_text(s.at + h.zone)[0..5]}  ${s.result}", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font(), pad: ui.Insets.xy(SPACING_3, 0.0) }))
+                }
+                ui.kit.button(mut v, "forget", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .ForgetSent { entry: s.clone() })
+            }
         }
-        if h.sent.len() > h.rows { ui.kit.button(mut v, "older", "Show older", small, look.theme, .OlderHistory) }
+        if h.found.len() > h.rows { ui.kit.button(mut v, "older", "Show older", small, look.theme, .OlderHistory) }
     }
 }
 

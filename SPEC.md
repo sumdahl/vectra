@@ -191,7 +191,7 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 | libcurl from Blood | **Passed.** HTTP/2 and TLS 1.2 worked, an expired certificate was refused, timings returned | Use it |
 | Native window on Linux | **Passed.** A two-button test app opened natively on Wayland in 115 to 152 ms over 5 launches, using 68 MB. Blood's sample checklist took 376 to 833 ms with another build of the graphics library; the cause of the difference isn't known | Measure startup in M0 and on every change after that |
 | Installing `wgpu-native` | **Passed.** With v29 installed system-wide, a separate project using `ui` builds in about 8 seconds | Document it as a build requirement |
-| Large text in `ui`'s editor | Measured without a GPU: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB. The budget is 16 ms | Use `ui`'s editor for request bodies. Build a read-only response viewer that lays out only the visible lines, in M0 |
+| Large text in `ui`'s editor | Measured without a GPU: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB. The budget is 16 ms | Bodies, GraphQL and scripts use Vectra's own code editor (`vectra-app/code_editor`), and responses a read-only viewer. Both lay out only the visible lines, and share rows, caret and colours |
 | No input method on Wayland, no screen reader on Linux | Its README | Document it. Needs work in Blood |
 | `ui.desktop` has no file dialogs on Linux | Its README | Use the XDG desktop portal |
 | Blood is pre-alpha and breaks compatibility | Its README | Pin the version. Upgrade in separate pull requests |
