@@ -24,6 +24,8 @@ pub enum LibraryMsg {
     Settings(SettingsMsg),
     SaveSettings,
     CloseSettings,
+    /// Shows the runner for a folder or collection.
+    OpenRunner { folder: NodeId },
     /// Shows or hides the values of the cookies.
     RevealCookies,
     DeleteCookie { index: u64 },
@@ -51,9 +53,15 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
         .PickParent { id } => pick_parent(mut s.library.dialog, id)
         .Confirm => confirm(mut s)
-        .SendWithoutScripts => if s.library.dialog is .Some(d) && d.kind is .TrustScripts { tab, .. } {
-            s.library.dialog = .None
-            choose_and_send(mut s, tab, .Without, true)
+        .SendWithoutScripts => if s.library.dialog is .Some(d) {
+            let kind = d.kind.clone()
+            if kind is .TrustScripts { tab, .. } {
+                s.library.dialog = .None
+                choose_and_send(mut s, tab, .Without, true)
+            } else if kind is .TrustRun { folder, .. } {
+                s.library.dialog = .None
+                choose_and_run(mut s, folder, .Without)
+            }
         }
         .Dismiss => s.library.dialog = .None
         .AddRequest { parent } => if leave_settings(mut s) {
@@ -78,6 +86,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
             s.library.give_cookies(.DeleteCookie { domain: c.domain, path: c.path, name: c.name })
         }
         .ClearCookies => s.library.give_cookies(.ClearCookies)
+        .OpenRunner { folder } => if leave_settings(mut s) { open_runner(mut s, folder) }
         .CloseSettings => { let _ = leave_settings(mut s) }
     }
 }
@@ -148,7 +157,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } | .Cookies => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } | .TrustRun { .. } | .Cookies => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -202,7 +211,13 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .Quit { .. } => s.quitting = true
         .LeftOut { .. } | .Cookies => ()
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
+        .TrustRun { folder, .. } => choose_and_run(mut s, folder, .Trusted)
     }
+}
+
+priv fn choose_and_run(mut s: State, folder: NodeId, choice: ScriptChoice) needs { Keeper } {
+    if s.library.home_of(folder) is .Some(i) { s.library.choose(i, choice) }
+    start_run(mut s, true)
 }
 
 priv fn choose_and_send(mut s: State, tab: TabId, choice: ScriptChoice, send: bool) needs { Keeper } {
@@ -240,6 +255,7 @@ fn save_tab(mut s: State) needs { Keeper } {
         save_settings(mut s)
         return
     }
+    if s.runner_shown { return }
     if !s.library.is_open() {
         ask(mut s, .Workspace)
         return

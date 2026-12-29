@@ -1,0 +1,362 @@
+/// The runner's screen: what to run, and the results while they come in. A run goes on while the user works in the tabs.
+namespace vectra_app
+
+/// How many results are listed, and how much text they may have together. After that, only the totals count.
+priv const MAX_LINES: u64 = 10_000
+priv const MAX_LINES_TEXT: u64 = 33_554_432
+
+pub enum RunMsg {
+    Iterations(ui.FieldChange),
+    Delay(ui.FieldChange),
+    Data(ui.FieldChange),
+    ToggleStop,
+    ToggleCookies,
+    Start,
+    Cancel,
+    /// Scrolls the results, or picks one.
+    List { event: ui.InputEvent },
+    ToggleFailures,
+    /// Goes back to the tabs. The run goes on.
+    Hide,
+}
+
+@derive(Copy, Eq)
+pub enum RunPhase { Ready, Running, Ended { cancelled: bool, left: u64 } }
+
+pub struct RunScreen {
+    /// The folder or collection to run.
+    pub folder: NodeId,
+    pub name: str,
+    pub iterations: ui.TextField = ui.TextField {},
+    /// In milliseconds.
+    pub delay: ui.TextField = ui.TextField {},
+    pub data: ui.TextField = ui.TextField {},
+    pub stop_at_failure: bool = false,
+    pub cookies: bool = true,
+    pub phase: RunPhase = .Ready,
+    pub problem: str = "",
+    pub total: u64 = 0,
+    pub done: u64 = 0,
+    pub failed: u64 = 0,
+    pub tests: u64 = 0,
+    pub failed_tests: u64 = 0,
+    pub time_ms: i64 = 0,
+    pub scripts_skipped: bool = false,
+    pub files_refused: bool = false,
+    priv lines: Vec<RunLine> = [],
+    /// Which of the lines failed.
+    priv failures: Vec<u64> = [],
+    priv text_size: u64 = 0,
+    pub only_failures: bool = false,
+    priv top: u64 = 0,
+    priv rows: u64 = 1,
+    priv picked: Option<u64> = .None,
+    /// The number of the run that is going on.
+    priv run: Option<u64> = .None,
+    /// What `serve_run` has to do, because only the main loop can reach the worker.
+    priv to_start: Option<RunPlan> = .None,
+    priv to_cancel: bool = false,
+    /// Whether a run ended, until the window has looked for new cookies.
+    ended: bool = false,
+}
+
+fn RunScreen.is_running(r: RunScreen) -> bool { r.phase is .Running }
+
+/// How many lines the list has now.
+priv fn RunScreen.count(r: RunScreen) -> u64 { if r.only_failures { r.failures.len() } else { r.lines.len() } }
+
+priv fn RunScreen.line_at(r: RunScreen, row: u64) -> u64 { if r.only_failures { r.failures[row] } else { row } }
+
+fn RunScreen.add(mut r: RunScreen, move line: RunLine) {
+    r.done += 1
+    r.tests += line.tests
+    r.failed_tests += line.failed_tests
+    r.time_ms += line.time_ms
+    if !line.passed { r.failed += 1 }
+    if line.scripts_skipped { r.scripts_skipped = true }
+    if line.files_refused { r.files_refused = true }
+    if r.lines.len() >= MAX_LINES { return }
+    if r.text_size + line.detail.len() > MAX_LINES_TEXT { line.detail = "There are too many results to keep the details of this one." } else { r.text_size += line.detail.len() }
+    if !line.passed { r.failures.push(r.lines.len()) }
+    r.lines.push(move line)
+}
+
+/// Applies what changes only the screen.
+priv fn RunScreen.apply(mut r: RunScreen, msg: RunMsg) {
+    match msg {
+        .Iterations(change) => { let _ = edit_field(mut r.iterations, change) }
+        .Delay(change) => { let _ = edit_field(mut r.delay, change) }
+        .Data(change) => { let _ = edit_field(mut r.data, change) }
+        .ToggleStop => r.stop_at_failure = !r.stop_at_failure
+        .ToggleCookies => r.cookies = !r.cookies
+        .Cancel => if r.is_running() { r.to_cancel = true }
+        .ToggleFailures => {
+            r.only_failures = !r.only_failures
+            r.top = 0
+        }
+        .List { event } => {
+            let count = r.count()
+            let picked = r.picked
+            let at: Option<u64> = if picked is .Some(line) { if r.only_failures { r.failures.find_index({ f => f == line }) } else { .Some(line) } } else { .None }
+            if list_input(event, count, at, mut r.top, mut r.rows) is .Some(row) { r.picked = .Some(r.line_at(row)) }
+        }
+        .Start | .Hide => ()
+    }
+}
+
+/// Opens the runner for a folder. A run that is going on is shown instead.
+fn open_runner(mut s: State, folder: NodeId) {
+    if s.runner is .Some(r) && r.is_running() && r.folder != folder { s.library.trouble = .Some(Trouble { title: "Another run is going on", reason: "Cancel it first, or wait until it ends." }) }
+    if !(s.runner is .Some(r) && (r.is_running() || r.folder == folder)) {
+        let (name, _) = s.library.about(folder)
+        let r = RunScreen { folder, name }
+        r.iterations.set("1")
+        r.delay.set("0")
+        s.runner = .Some(move r)
+    }
+    s.runner_shown = true
+}
+
+fn on_run(mut s: State, msg: RunMsg) {
+    match msg {
+        .Hide => s.runner_shown = false
+        .Start => start_run(mut s, false)
+        _ => with_runner(mut s.runner) { mut r => r.apply(msg) }
+    }
+}
+
+fn with_runner(mut runner: Option<RunScreen>, change: |mut RunScreen| -> ()) {
+    if move std.mem.replace(mut runner, .None) is .Some(r) {
+        change(mut r)
+        runner = .Some(move r)
+    }
+}
+
+/// Why a run can't start.
+priv struct BadRun { message: str }
+
+/// Starts the run, or asks about its scripts first. With `decided`, the user just did decide.
+fn start_run(mut s: State, decided: bool) {
+    if !(s.runner is .Some(r) && !r.is_running()) { return }
+    let plan = match try plan_run(s) {
+        .Ok(plan) => plan.clone()
+        .Err(e) => {
+            let message = e.message.clone()
+            with_runner(mut s.runner) { mut r => r.problem = message.clone() }
+            return
+        }
+    }
+    let .Some(r) = s.runner else { return }
+    let folder = r.folder
+    let scripts = scripts_in(plan.collection)
+    if !decided && !scripts.is_empty() && s.library.home_of(folder) is .Some(i) && s.library.collections[i].choice is .NotAsked {
+        let name = plan.collection.name.clone()
+        let all: Vec<PlacedScripts> = [PlacedScripts { place: "${name}${p.place}", scripts: p.scripts.clone() } for p in scripts]
+        ask(mut s, .TrustRun { folder, name, code: review_text(all) })
+        return
+    }
+    s.runner = .Some(RunScreen {
+        folder, name: r.name.clone(), iterations: r.iterations.clone(), delay: r.delay.clone(), data: r.data.clone(), stop_at_failure: r.stop_at_failure
+        cookies: r.cookies, only_failures: r.only_failures, phase: .Running, to_start: .Some(plan)
+    })
+    s.runner_shown = true
+}
+
+/// What the screen asks for. With a data file, an empty number of iterations means once for each row.
+priv fn plan_run(s: State) -> RunPlan fails { BadRun } {
+    let gone = "The folder isn't there any more."
+    let r = s.runner ?? fail BadRun { message: gone.clone() }
+    let i = s.library.home_of(r.folder) ?? fail BadRun { message: gone.clone() }
+    let home = s.library.collections[i]
+    let at = home.root.path_to(r.folder) ?? fail BadRun { message: gone.clone() }
+    let options = vectra.RunOptions { stop_at_failure: r.stop_at_failure }
+    let iterations = std.text.trim(r.iterations.value)
+    if !iterations.is_empty() {
+        let n = (try std.num.parse_u32(iterations)).ok() ?? 0
+        if n == 0 { fail BadRun { message: "Iterations has to be a whole number above zero." } }
+        options.iterations = .Some(n)
+    }
+    let delay = std.text.trim(r.delay.value)
+    if !delay.is_empty() {
+        let ms = (try std.num.parse_u32(delay)).ok() ?? fail BadRun { message: "The delay has to be a whole number of milliseconds." }
+        options.delay = std.time.millis(ms.to_i64())
+    }
+    let data = std.text.trim(r.data.value)
+    if !data.is_empty() { data = full_path(data, s.home) ?? fail BadRun { message: "Type the whole path of the data file. It starts with / or ~, or with a drive such as C:\\" } }
+    let variables = vectra.Variables {}
+    if s.library.active is .Some(e) && e < s.library.environments.len() { variables.environment = s.library.environments[e].environment.variables.clone() }
+    let trust: vectra.ScriptTrust = if home.choice is .Trusted { .Trusted } else { .NotTrusted }
+    let policy = vectra.SendPolicy {
+        allowed: true, scripts: trust, cookies: if r.cookies { .Keep } else { .Off }
+        files: .Picked { folder: s.library.path.clone(), home: s.home.clone(), files: home.picked.clone() }
+    }
+    RunPlan { collection: home.root.to_folder(), at, variables, changes: s.library.kept_for(s.library.sent_with(.Some(r.folder))), data, options, policy }
+}
+
+/// Gives the worker what the user asked for, and takes its results. Returns whether something changed.
+fn serve_run(mut s: State) -> bool needs { Runner } {
+    let changed = false
+    with_runner(mut s.runner) { mut r => changed = r.serve() }
+    changed
+}
+
+priv fn RunScreen.serve(mut r: RunScreen) -> bool needs { Runner } {
+    if std.mem.replace(mut r.to_start, .None) is .Some(plan) {
+        r.run = Runner.start(plan)
+        if r.run.is_none() {
+            r.problem = "The run before this one hasn't ended yet. Try again in a moment."
+            r.phase = .Ready
+            return true
+        }
+    }
+    let .Some(run) = r.run else { return false }
+    if r.to_cancel {
+        r.to_cancel = false
+        Runner.cancel(run)
+    }
+    let changed = false
+    for (n, news) in Runner.take_news() {
+        if n != run { continue }
+        changed = true
+        match news {
+            .Started { total } => r.total = total
+            .Line { line } => r.add(line.clone())
+            .Ended { left, cancelled, problem } => {
+                r.run = .None
+                r.ended = true
+                r.problem = problem.clone()
+                r.phase = if problem.is_empty() { .Ended { cancelled, left } } else { .Ready }
+            }
+        }
+    }
+    changed
+}
+
+/// The screen, in place of the tabs.
+fn draw_runner(r: RunScreen, look: Look, width: f32, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    v.key(.Escape, ui.Mods {}, .Hide)
+    v.col("runner", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        v.row("head", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            v.row("title", ui.Box { w: .Fill }) { mut v => ui.kit.section_heading(mut v, "name", "Run ${one_line(r.name)}", look.theme) }
+            if r.is_running() {
+                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Cancel)
+            } else {
+                ui.kit.button(mut v, "start", if r.phase is .Ended { .. } { "Run again" } else { "Run" }, ui.kit.ButtonStyle { kind: .Primary }, look.theme, .Start)
+            }
+            ui.kit.button(mut v, "close", if r.is_running() { "Hide" } else { "Close" }, ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Hide)
+        }
+        if !r.is_running() { draw_run_options(r, look, mut v) }
+        if !r.problem.is_empty() { ui.kit.callout(mut v, "problem", .Danger, "The run didn't start", r.problem, look.theme) }
+        if r.phase is .Ready { return }
+        draw_run_totals(r, look, mut v)
+        if r.scripts_skipped { v.text_box("skipped", "Some scripts didn't run, because you don't trust them. Tests are a part of scripts.", .Fill, .Hug, quiet) }
+        if r.files_refused { v.text_box("refused", "Some requests weren't sent, because they have files that you didn't allow. Send each one by itself first.", .Fill, .Hug, quiet) }
+        let half = std.f32.floor((width - SPACING_3 * 3.0) / 2.0)
+        v.row("results", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+            v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_run_lines(r, look, mut v) }
+            v.col("picked", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_run_detail(r, look, mut v) }
+        }
+    }
+}
+
+priv fn draw_run_options(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let plain = v.style(ui.Style { color: .Some(p.base.text), font: small_font() })
+    v.row("numbers", ui.Box { gap: SPACING_3 }) { mut v =>
+        v.col("iterations", ui.Box { w: .Fixed { pt: 120.0 }, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Iterations", quiet)
+            text_input(mut v, "field", "One per row", r.iterations, look.theme, |move change| .Iterations(move change))
+        }
+        v.col("delay", ui.Box { w: .Fixed { pt: 120.0 }, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Delay (ms)", quiet)
+            text_input(mut v, "field", "0", r.delay, look.theme, |move change| .Delay(move change))
+        }
+        v.col("data", ui.Box { w: .Fill, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Data file (CSV or JSON), one row for each iteration", quiet)
+            text_input(mut v, "field", "None", r.data, look.theme, |move change| .Data(move change))
+        }
+    }
+    v.row("choices", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        tick_box(mut v, "stop", "Stop after the first failure", r.stop_at_failure, look, .ToggleStop)
+        v.text("stop_label", "Stop after the first failure", plain)
+        tick_box(mut v, "cookies", "Keep and send cookies", r.cookies, look, .ToggleCookies)
+        v.text("cookies_label", "Keep and send cookies", plain)
+    }
+}
+
+priv fn draw_run_totals(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    v.row("totals", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
+        let (word, tone): (str, ui.kit.BadgeTone) = match r.phase {
+            .Ready => ("", .Neutral)
+            .Running => ("Running", .Neutral)
+            .Ended { cancelled, .. } => if cancelled { ("Cancelled", .Warn) } else if r.failed > 0 { ("${r.failed} failed", .Danger) } else { ("Passed", .Ok) }
+        }
+        ui.kit.badge(mut v, "state", word, tone, look.theme)
+        let parts: Vec<str> = ["${r.done} of ${r.total} requests"]
+        if r.is_running() && r.failed > 0 { parts.push("${r.failed} failed") }
+        if r.tests > 0 { parts.push("${r.tests - r.failed_tests} of ${r.tests} tests passed") }
+        if r.done > 0 { parts.push("${r.time_ms / r.done.to_i64()} ms on average") }
+        v.describe_live_polite()
+        v.text_box("counts", std.text.join(parts, ", "), .Fill, .Hug, quiet)
+        if r.failed > 0 {
+            tick_box(mut v, "failures", "Show only failures", r.only_failures, look, .ToggleFailures)
+            v.text("failures_label", "Only failures", quiet)
+        }
+    }
+}
+
+/// Only the rows that can be on the screen are drawn.
+priv fn draw_run_lines(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    let id = v.scope_id().child("rows")
+    let shown = std.f32.ceil(v.height() / ROW_HEIGHT).to_u64()
+    v.col("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(p.base.bg), focus_for: id }) }) { mut v =>
+        for row in r.top..std.num.min(r.top + shown, r.count()) {
+            let i = r.line_at(row)
+            draw_run_line(i, r.lines[i], r.iterations_shown(), r.picked == .Some(i), look, mut v)
+        }
+    }
+    v.describe_label("Results. Use the arrow keys to pick one.")
+    v.on_input { move event => if list_wants(event) { .Send(.List { event: move event }) } else { .Pass } }
+    if r.done > r.lines.len() { v.text("more", "Only the first ${MAX_LINES} are listed.", v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })) }
+}
+
+priv fn RunScreen.iterations_shown(r: RunScreen) -> bool { !r.lines.is_empty() && r.lines[r.lines.len() - 1].iteration > 1 }
+
+priv fn draw_run_line(i: u64, line: RunLine, iterations: bool, picked: bool, look: Look, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    let style = v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true, bg: if picked { .Some(p.hover) } else { .None } })
+    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style }) { mut v =>
+        let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+        let (word, ink) = if line.passed { ("PASS", p.success) } else { ("FAIL", p.danger) }
+        v.text_box("mark", word, .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(11.0, look.code_face) }))
+        if iterations { v.text("iteration", "${line.iteration}", quiet) }
+        v.text_box("name", one_line(line.path), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+        if line.tests > 0 { v.text("tests", "${line.tests - line.failed_tests}/${line.tests}", quiet) }
+        if line.status is .Some(status) { v.text("status", "${status}", quiet) }
+        v.text("time", "${line.time_ms} ms", quiet)
+    }
+}
+
+priv fn draw_run_detail(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let .Some(i) = r.picked else {
+        v.text_box("hint", "Pick a request to see its tests.", .Fill, .Hug, quiet)
+        return
+    }
+    let line = r.lines[i]
+    v.scroll("detail", ui.Box { h: .Fill }) { mut v =>
+        v.col_ix(i, ui.Box { gap: SPACING_2 }) { mut v =>
+            v.text_box("name", one_line(line.path), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+            let answer = if line.status is .Some(status) { "Status ${status}, ${line.time_ms} ms, ${size_text(line.size)}" } else { "No response" }
+            v.text_box("answer", "Iteration ${line.iteration}. ${answer}", .Fill, .Hug, quiet)
+            v.text_box("text", if line.detail.is_empty() { "It has no tests." } else { safe_lines(line.detail) }, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
+        }
+    }
+}

@@ -26,6 +26,10 @@ pub enum Msg {
     Cancel,
     /// Something in the sidebar, the environment menu or a dialog.
     Library(LibraryMsg),
+    /// Something in the runner.
+    Run(RunMsg),
+    /// Shows or hides the runner.
+    ToggleRunner,
     /// Something in the log or the message of a WebSocket connection.
     Socket(SocketMsg),
     /// Saves the active tab.
@@ -54,6 +58,9 @@ pub struct State {
     pub history: History = History {},
     pub library: Library = Library {},
     pub area: Area = .Collections,
+    /// The last run, and whether its screen is over the tabs.
+    pub runner: Option<RunScreen> = .None,
+    pub runner_shown: bool = false,
     /// Whether the user chose to quit without saving.
     pub quitting: bool = false,
     /// Whether to quit as soon as every save has finished.
@@ -81,9 +88,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, cmd, .Quit)
     v.key(.Char { ch: 'b' }, cmd, .ToggleSidebar)
     // With a connection open, there is nothing else to send.
-    v.key(.Enter, cmd, if s.tabs.current().socket.is_alive() { .Socket(.Say) } else { .Send })
+    v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else { .Send })
     v.key(.Char { ch: 's' }, cmd, .Save)
-    v.key(.Char { ch: '.' }, cmd, .Cancel)
+    v.key(.Char { ch: '.' }, cmd, if s.runner_shown { .Run(.Cancel) } else { .Cancel })
     v.key(.Char { ch: 'f' }, cmd, .Viewer(.Find))
     let sidebar_shown = shows_sidebar(s, v.width())
     let workspace = workspace_width(s, v.width())
@@ -98,6 +105,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 if s.library.settings is .Some(settings) {
                     if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
                     v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, mut v) }
+                    return
+                }
+                if s.runner_shown && s.runner is .Some(r) {
+                    if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                    v.scope("run", |move m| .Run(move m)) { mut v => draw_runner(r, s.look, workspace, mut v) }
                     return
                 }
                 v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
@@ -122,6 +134,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// Whether the tabs can be seen, and not a screen that lies over them.
+priv fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && !s.runner_shown }
+
 priv fn shows_sidebar(s: State, window: f32) -> bool { s.sidebar && window >= WIDE }
 
 /// The width beside the rail and the sidebar.
@@ -136,6 +151,10 @@ priv fn rail(s: State, mut v: ui.View<Msg>) {
         for (area, name) in [(Area.Collections, "Collections"), (Area.Environments, "Environments"), (Area.History, "History")] {
             let kind: ui.kit.ButtonKind = if s.sidebar && s.area == area { .Secondary } else { .Ghost }
             ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ShowArea(area))
+        }
+        if s.runner is .Some(r) {
+            let kind: ui.kit.ButtonKind = if s.runner_shown { .Secondary } else { .Ghost }
+            ui.kit.button(mut v, "runner", if r.is_running() { "Running" } else { "Runner" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleRunner)
         }
     }
 }
@@ -297,7 +316,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             look_again(mut s, mut cmds)
         }
         // The settings of a folder or environment lie over the tabs.
-        .Viewer(m) => if s.library.settings.is_none() {
+        .Viewer(m) => if s.shows_tabs() {
             let find = m is .Find
             update_viewer(mut s.tabs.list[s.tabs.active], move m)
             if find { cmds.focus(search_field(s.tabs.current())) }
@@ -327,12 +346,18 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             }
             other => s.tabs.edit(move other)
         }
-        .Send => if s.library.settings.is_none() { send(mut s, mut cmds) }
-        .AllowFiles => if s.library.settings.is_none() {
+        .Send => if s.shows_tabs() { send(mut s, mut cmds) }
+        .AllowFiles => if s.shows_tabs() {
             allow_files(mut s)
             send(mut s, mut cmds)
         }
-        .Socket(m) => if s.library.settings.is_none() { on_socket(mut s, move m) }
+        .Run(m) => {
+            on_run(mut s, m)
+            if s.library.dialog.is_some() { cmds.focus(dialog_cancel()) }
+            look_again(mut s, mut cmds)
+        }
+        .ToggleRunner => if s.runner_shown { s.runner_shown = false } else if s.runner.is_some() && leave_settings(mut s) { s.runner_shown = true }
+        .Socket(m) => if s.shows_tabs() { on_socket(mut s, move m) }
         .Cancel => s.tabs.cancel()
         .Look => {
             s.looking = false
@@ -341,6 +366,10 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             s.library.keep(changes)
             if s.tabs.finished {
                 s.tabs.finished = false
+                s.library.give_cookies(.SaveCookies)
+            }
+            if s.runner is .Some(r) && r.ended {
+                with_runner(mut s.runner) { mut r => r.ended = false }
                 s.library.give_cookies(.SaveCookies)
             }
             collect_library(mut s)
@@ -396,7 +425,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.cookie_jobs > 0
-    if s.looking || !(soon || s.tabs.is_connected()) { return }
+    if s.looking || !(soon || s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended))) { return }
     s.now = std.sys.Clock.now()
     s.looking = true
     cmds.after(if soon { LOOK_EVERY } else { SOCKET_LOOK_EVERY }, .Look)

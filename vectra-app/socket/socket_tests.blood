@@ -268,7 +268,7 @@ test "the log keeps a limited number of messages and bytes, and says how many it
 }
 
 test "new messages don't move what the user reads" {
-    let l = SocketLog { rows: 10 }
+    let l = SocketLog { rows: 10, top: 41 }
     l.add([received_entry("${i}") for i in 0..100u64])
     assert l.pick(50) && !l.pick(50)
     let read = l.row(l.top)

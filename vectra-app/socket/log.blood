@@ -60,61 +60,24 @@ fn SocketLog.add(mut l: SocketLog, move entries: Vec<LogEntry>) {
     l.top = std.num.min(l.top, l.entries.len().saturating_sub(1))
 }
 
-/// Whether the list uses this input. Anything else is left for the window.
-fn SocketLog.wants(event: ui.InputEvent) -> bool {
-    match event.kind {
-        .Down { button, .. } => button is .Left
-        .Wheel { .. } => true
-        .Key { key, .. } => key is .Up || key is .Down || key is .PageUp || key is .PageDown || key is .Home || key is .End
-        _ => false
-    }
-}
-
 /// Scrolls, or picks an entry. Returns whether another one is picked.
 fn SocketLog.input(mut l: SocketLog, event: ui.InputEvent) -> bool {
-    if l.entries.is_empty() { return false }
-    l.rows = std.num.max(std.f32.floor(event.rect.h / ROW_HEIGHT).to_u64(), 1)
-    let last = l.entries.len() - 1
-    match event.kind {
-        .Wheel { dy, .. } => {
-            let rows = std.num.max(std.f32.ceil(std.f32.abs(dy) / ROW_HEIGHT).to_u64(), 1)
-            l.top = if dy < 0.0 { l.top.saturating_sub(rows) } else { std.num.min(l.top + rows, l.entries.len().saturating_sub(l.rows)) }
-            false
-        }
-        .Down { .. } => {
-            let row = l.top + std.f32.floor(std.f32.max(event.y, 0.0) / ROW_HEIGHT).to_u64()
-            row <= last && l.pick(row)
-        }
-        .Key { key, .. } => {
-            let at = l.picked_row()
-            let to = match key {
-                .Up => if at is .Some(i) { i.saturating_sub(1) } else { 0 }
-                .Down => if at is .Some(i) { i + 1 } else { 0 }
-                .PageUp => (at ?? 0).saturating_sub(l.rows)
-                .PageDown => (at ?? 0) + l.rows
-                .End => last
-                _ => 0
-            }
-            l.pick(std.num.min(to, last))
-        }
-        _ => false
-    }
+    let at = l.picked_row()
+    let row = list_input(event, l.entries.len(), at, mut l.top, mut l.rows) ?? return false
+    l.pick(row)
+}
+
+fn SocketLog.pick(mut l: SocketLog, row: u64) -> bool {
+    let n = l.entries[l.entries.len() - 1 - row].n
+    if l.picked == .Some(n) { return false }
+    l.picked = .Some(n)
+    true
 }
 
 fn SocketLog.picked_row(l: SocketLog) -> Option<u64> {
     let n = l.picked?
     let i = l.entries.find_index({ e => e.n == n })?
     .Some(l.entries.len() - 1 - i)
-}
-
-/// Picks a row and scrolls just far enough to show it.
-fn SocketLog.pick(mut l: SocketLog, row: u64) -> bool {
-    let n = l.entries[l.entries.len() - 1 - row].n
-    if row < l.top { l.top = row }
-    if row >= l.top + l.rows { l.top = row + 1 - l.rows }
-    if l.picked == .Some(n) { return false }
-    l.picked = .Some(n)
-    true
 }
 
 /// The picked message as the viewer shows it, and whether it looks like JSON.

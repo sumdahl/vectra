@@ -83,7 +83,7 @@ priv fn draw_log(l: SocketLog, look: Look, mut v: ui.View<SocketMsg>) {
         for i in l.top..l.top + shown { if l.row(i) is .Some(e) { draw_entry(e, l.picked == .Some(e.n), look, mut v) } }
     }
     v.describe_label("Messages, newest first. Use the arrow keys to pick one.")
-    v.on_input { move event => if SocketLog.wants(event) { .Send(.Log { event: move event }) } else { .Pass } }
+    v.on_input { move event => if list_wants(event) { .Send(.Log { event: move event }) } else { .Pass } }
 }
 
 priv fn draw_entry(e: LogEntry, picked: bool, look: Look, mut v: ui.View<SocketMsg>) {
