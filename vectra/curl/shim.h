@@ -8,9 +8,10 @@
 typedef struct vectra_curl vectra_curl;
 
 /* What vectra_curl_result writes, in this order. Times are microseconds since the start. VECTRA_RECEIVED is the
-   size of the body before it is decompressed. VECTRA_UNSENT is how much of a body in pieces libcurl hasn't asked for. */
+   size of the body before it is decompressed. VECTRA_UNSENT is how much of a body in pieces libcurl hasn't asked for. VECTRA_KEPT is 1 when it used a connection
+   that was open before. */
 enum { VECTRA_STATUS, VECTRA_VERSION, VECTRA_DNS, VECTRA_CONNECT, VECTRA_TLS, VECTRA_FIRST_BYTE, VECTRA_TOTAL,
-       VECTRA_TOO_LARGE, VECTRA_RECEIVED, VECTRA_UNSENT, VECTRA_RESULT_COUNT };
+       VECTRA_TOO_LARGE, VECTRA_RECEIVED, VECTRA_UNSENT, VECTRA_KEPT, VECTRA_RESULT_COUNT };
 
 int32_t vectra_curl_init(void);
 void vectra_curl_cleanup(void);
@@ -23,6 +24,14 @@ vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const ui
                               const uint8_t *body, size_t body_len, const uint8_t *ca, size_t ca_len,
                               int64_t timeout_ms, uint64_t max_body, int32_t verify_tls);
 void vectra_curl_close(vectra_curl *x);
+
+/* Connections that stay open between exchanges, for one exchange at a time. libcurl doesn't always notice that two exchanges differ in
+ * who sends them (CVE-2026-8932), so the caller uses a line only for the same sender. Call `use_line` before `start`, and close every
+ * exchange before its line. */
+typedef struct vectra_curl_line vectra_curl_line;
+vectra_curl_line *vectra_curl_line_open(void);
+void vectra_curl_line_close(vectra_curl_line *line);
+void vectra_curl_use_line(vectra_curl *x, vectra_curl_line *line);
 
 /* `line` is a header as libcurl takes it. These return a CURLcode. */
 int32_t vectra_curl_add_header(vectra_curl *x, const uint8_t *line, size_t len);

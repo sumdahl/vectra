@@ -73,7 +73,7 @@ priv fn connect(request: vectra.Request, ca_pem: str, cancel: std.tasks.CancelSo
         fail .Other { message: "libcurl couldn't prepare the connection" }
     }
     errdefer Sys.close(x)
-    add_certificate(x, request)?
+    let _ = add_certificate(x, request)?
     if Sys.connect_only(x) != 0 || Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the connection" } }
     run(x, request, cancel)?
     x

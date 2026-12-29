@@ -1,0 +1,129 @@
+/// Which requests may use the same connection. The test server says from which port each one came.
+namespace vectra.curl
+
+@derive(std.Json)
+priv struct CameFrom { client: str, from: str }
+
+priv fn came(request: vectra.Request) -> str needs { vectra.Transport } fails { vectra.SendError, std.json.Bad } {
+    std.json.decode<CameFrom>(std.text.from_utf8_lossy(send(request)?.body))?.from
+}
+
+@tag("network")
+test "one user keeps the connection, and ordinary sends and other users don't" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys, vectra.Cookies.Off } {
+            let bases = [at.http.clone(), at.https.clone()]
+            for base in bases {
+                let plain = vectra.Request { url: "${base}/vectra/client" }
+                let first = ""
+                provide { Transport.Keeping(at.ca) } {
+                    first = came(plain)?
+                    let again = send(plain)?
+                    assert std.text.from_utf8_lossy(again.body).contains(first) && again.timings.connect.ns < 100_000 && again.timings.tls.ns < 100_000 && again.timings.wait.ns > 0
+                    // What isn't about who sends doesn't matter.
+                    let posted = with(plain, "X-A", "1")
+                    posted.method = "POST"
+                    posted.body = b"x".to_vec()
+                    assert came(posted)? == first
+                    provide { Transport.Keeping(at.ca) } { assert came(plain)? != first }
+                    assert came(plain)? == first
+                }
+                provide { Transport.Curl(at.ca) } { assert came(plain)? != came(plain)? }
+            }
+        }
+    }
+}
+
+priv fn with(r: vectra.Request, name: str, value: str) -> vectra.Request { vectra.Request { headers: [vectra.Header { name: name.clone(), value: value.clone() }], ..r.clone() } }
+
+priv fn logged_in(r: vectra.Request, login: vectra.Login) -> vectra.Request { vectra.Request { login: login.clone(), ..r.clone() } }
+
+@tag("network")
+test "a kept connection is never used with another login, cookie, secret or check of the server" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Keeping(at.ca.clone()) } {
+            let plain = vectra.Request { url: "${at.https}/vectra/client" }
+            let secret = vectra.SecretValue { name: "k", value: "s3cret" }
+            let requests: Vec<vectra.Request> = [
+                with(plain, "Authorization", "Bearer a"), with(plain, "authorization", "Bearer b"), with(plain, "Cookie", "a=1"), with(plain, "Cookie", "a=2"), vectra.Request { credentials: ["x-key"], ..with(plain, "X-Key", "1") }, vectra.Request { credentials: ["x-key"], ..with(plain, "X-Key", "2") }, logged_in(plain, .Jwt { settings: vectra.JwtSettings { secret: "a", payload: "{}" } }), logged_in(plain, .Jwt { settings: vectra.JwtSettings { secret: "b", payload: "{}" } }), logged_in(plain, .Digest { username: "u", password: "a" }), logged_in(plain, .Digest { username: "u", password: "b" })
+                vectra.Request { secrets: [secret], allowed: [vectra.AllowedSecret { secret: "k", to: vectra.secret_site(at.https) }], ..plain.clone() }
+                vectra.Request { verify_tls: false, ..plain.clone() }
+                vectra.Request { url: "${at.https.replace("https://", "https://ann:pw@")}/vectra/client", ..plain.clone() }
+            ]
+            let seen: Vec<str> = []
+            for r in requests {
+                // Just before, so that the connection of `plain` is still open.
+                let other = came(plain)?
+                let from = came(r)?
+                assert from != other && !seen.contains(from) && came(r)? == from && came(plain)? == other
+                seen.push(from)
+            }
+            assert seen.len() == 13
+        } }
+    }
+}
+
+@tag("network")
+test "a kept connection is never used with another client certificate, key or password, or after the permission is gone" {
+    provide { std.sys.Host } {
+        let at = mutual_addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_client_files(at, dir.path())?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Keeping(at.ca.clone()) } {
+            let url = "${at.asks}/vectra/client"
+            let none = came(vectra.Request { url: url.clone() })?
+            let mine = came(with_client(url, dir.path(), "client.pem", "client.key", "")?)?
+            assert none != mine && came(with_client(url, dir.path(), "client.pem", "client.key", "")?)? == mine
+            // The same certificate with a key that it doesn't fit, or a wrong password, must fail as on a new connection.
+            assert (try send(with_client(url, dir.path(), "client.pem", "locked.key", "wrong")?)) is .Err(.BadCertificate { .. })
+            assert came(with_client(url, dir.path(), "client.pem", "locked.key", at.client.password)?)? != mine
+            // A newer libcurl looks at all of this too, and an older one doesn't. So this looks at what Vectra itself compares.
+            let marks: Vec<str> = []
+            for (certificate, key, password) in [("client.pem", "client.key", ""), ("client.pem", "client.key", "x"), ("client.pem", "locked.key", ""), ("both.pem", "", "")] {
+                let nothing: Vec<u8> = []
+                let .Some(x) = Sys.open("GET", url, nothing, "", 1000, 1000, 1) else { assert false; return }
+                defer Sys.close(x)
+                let mark = add_certificate(x, with_client(url, dir.path(), certificate, key, password)?)?
+                assert !mark.is_empty() && !marks.contains(mark)
+                marks.push(mark)
+            }
+            // The user takes the permission back.
+            let refused = with_client(url, dir.path(), "client.pem", "client.key", "")?
+            refused.certificates.files = .Refused
+            assert (try send(refused)) is .Err(.BadCertificate { .. })
+            assert came(vectra.Request { url })? == none
+        } }
+    }
+}
+
+@tag("network")
+test "on a kept connection a timeout says that the server is slow, a cancel works, and the next request goes on" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Keeping(at.ca.clone()) } {
+            for base in [at.http.clone(), at.https.clone()] {
+                let plain = vectra.Request { url: "${base}/vectra/client" }
+                let _ = came(plain)?
+                assert (try send(vectra.Request { url: "${base}/delay/5", timeout: std.time.millis(200) })) == .Err(.TimedOut { phase: .Wait })
+                let from = came(plain)?
+                assert came(plain)? == from
+                let cancel = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move cancel)
+                cancel.cancel()
+                assert (try vectra.Transport.send(plain, cancel)) == .Err(.Cancelled)
+                assert send(plain)?.status == 200
+            }
+        } }
+    }
+}
+
+test "whoever sends with another check of the server, or another way to connect, is somebody else" {
+    let plain = vectra.Request { url: "https://a.test" }
+    assert who_sends(plain, "") == who_sends(vectra.Request { method: "POST", url: "https://b.test", headers: [vectra.Header { name: "X", value: "1" }] }, "")
+    for r in [vectra.Request { verify_tls: false, ..plain.clone() }, vectra.Request { plain_http2: true, ..plain.clone() }] { assert who_sends(r, "") != who_sends(plain, "") }
+    assert who_sends(plain, "a=1") != who_sends(plain, "a=2")
+    assert Who { certificate: "a", ..who_sends(plain, "") } != who_sends(plain, "") && Who { user: "a:b", ..who_sends(plain, "") } != who_sends(plain, "")
+}

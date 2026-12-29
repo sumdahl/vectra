@@ -33,9 +33,10 @@ priv fn check_certificate(request: vectra.Request) -> Option<CheckedCertificate>
     .Some(checked)
 }
 
-/// Gives libcurl the certificate for the request's host, if there is one. It never goes on without it.
-priv fn add_certificate(x: Handle, request: vectra.Request) needs { Sys, std.sys.Fs } fails { vectra.SendError } {
-    let .Some(found) = check_certificate(request)? else { return }
+/// Gives libcurl the certificate for the request's host, if there is one. It never goes on without it. Returns a text that changes with
+/// anything in the certificate, its key and the password, and is empty without one.
+priv fn add_certificate(x: Handle, request: vectra.Request) -> str needs { Sys, std.sys.Fs } fails { vectra.SendError } {
+    let .Some(found) = check_certificate(request)? else { return "" }
     let contents: Vec<std.bytes.Bytes> = []
     for f in found.files {
         let content = std.bytes.Bytes.new()
@@ -50,6 +51,7 @@ priv fn add_certificate(x: Handle, request: vectra.Request) needs { Sys, std.sys
     let key: [u8] = if contents.len() > 1 { contents[1].view_of() } else { nothing.view_of() }
     let code = Sys.use_certificate(x, contents[0].view_of(), key, found.password, flag(is_pem))
     if code != 0 { fail unusable(found.site, "this libcurl can't take one (libcurl error ${code})") }
+    std.text.join([std.enc.hex_32(std.hash.blake3(part)) for part in [contents[0].view_of(), key, std.bytes.of_str(found.password).view_of()]], " ")
 }
 
 priv fn has_pem(content: [u8]) -> bool { std.bytes.find(content, 0, content.len(), "-----BEGIN ") < content.len() }
