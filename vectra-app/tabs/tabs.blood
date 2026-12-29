@@ -1,0 +1,382 @@
+/// The open request tabs, and the sends that belong to them.
+namespace vectra_app
+
+/// Names a tab for as long as Vectra runs. A closed tab's id is never used again.
+@derive(Copy, Eq, Show)
+pub struct TabId { priv n: u64 }
+
+pub struct Tab {
+    pub id: TabId,
+    pub request: RequestEditor = RequestEditor.new(),
+    /// The saved request that this tab shows. `.None` for one that was never saved.
+    pub node: Option<NodeId> = .None,
+    /// Whether there are changes that haven't been saved.
+    pub edited: bool = false,
+    /// How often it was edited.
+    edits: u64 = 0,
+    /// Whether the scripts came back after a crash and differ from the saved ones, so that the trust in the collection isn't about them.
+    ask_scripts: bool = false,
+    pub exchange: Exchange = .Idle,
+    /// The URL of the latest send, to suggest a file name.
+    priv sent_url: str = "",
+    /// Whether the latest send was a GraphQL request.
+    pub sent_graphql: bool = false,
+    /// The body of the latest response.
+    pub viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    pub response: ResponseView = ResponseView {},
+    /// The WebSocket connection. While it is shown, `viewer` has the picked message.
+    pub socket: Session = Session {},
+    /// The gRPC call. While it is shown, `viewer` has the picked message.
+    pub call: CallSession = CallSession {},
+    /// Whether the scripts may run while the request isn't in a collection. The user wrote those of a new tab.
+    pub choice: ScriptChoice = .Trusted,
+    /// The files that the user allowed while the request isn't in a collection.
+    picked: Vec<vectra.PickedFile> = [],
+    /// The latest send in the history, until it is known how it went.
+    logged: Option<Sent> = .None,
+    /// The same for secrets and their hosts.
+    allowed: Vec<vectra.AllowedSecret> = [],
+    /// Whether the user wrote the request here, and not an import, a file from somebody else, or a model.
+    by_user: bool = true,
+    priv sent_with: SentWith = SentWith {},
+    /// Whether the latest send left out scripts.
+    priv refused_scripts: bool = false,
+    /// A cURL command as the URL field shows it, on one line, until `serve_clipboard` reads it with its line breaks.
+    priv pasted_curl: Option<str> = .None,
+}
+
+/// Marks the tab as changed.
+fn Tab.touch(mut t: Tab) {
+    t.edited = true
+    t.edits += 1
+}
+
+/// Whether closing the tab would lose something.
+pub fn Tab.would_lose(t: Tab) -> bool { t.edited && (t.node.is_some() || t.request.saved() != RequestEditor.new().saved()) }
+
+/// What the tab bar calls the tab: the saved name, the path, or the host when there is no path.
+pub fn Tab.name(t: Tab) -> str {
+    if t.node.is_some() && !t.request.name().is_empty() { return t.request.name() }
+    if t.request.is_grpc() && t.request.body.grpc.method.value.contains("/") {
+        let parts = t.request.body.grpc.method.value.split("/")
+        return std.text.trim(parts[parts.len() - 1])
+    }
+    let url = std.text.trim(t.request.url.value)
+    if url.is_empty() { return "New request" }
+    let rest = url.split("://")
+    let address = rest[rest.len() - 1].split("?")[0].split("#")[0].clone()
+    let slash = address.find("/") ?? address.len()
+    if slash + 1 < address.len() { address[slash..address.len()].clone() } else { address[0..slash].clone() }
+}
+
+/// Always has at least one tab.
+pub struct Tabs {
+    priv list: Vec<Tab>,
+    priv active: u64,
+    priv next: u64,
+    /// The viewers of closed tabs, until `stop_closed`.
+    priv closed: Vec<vectra_app.viewer.Viewer> = [],
+    /// The images that the window has.
+    priv textures: Vec<ui.ImageId> = [],
+    /// The connections of closed tabs, until `serve_sockets`.
+    priv closed_sockets: Vec<SocketId> = [],
+    /// gRPC work that nobody waits for any more, until `serve_calls`.
+    ended_calls: Vec<CallId> = [],
+    /// The gRPC schemas that the workers know the tabs need.
+    schemas: Vec<SchemaId> = [],
+    /// The variables that scripts set, until the window takes them.
+    changes: Vec<KeptChange> = [],
+    /// Whether a send finished, until the window has looked for new cookies.
+    finished: bool = false,
+}
+
+/// What to do about the scripts of a request.
+pub enum ScriptUse {
+    /// It has none.
+    Nothing,
+    /// The user doesn't allow them.
+    Refused,
+    /// `around` has the scripts of the collection and its folders.
+    Run { around: vectra.FolderContext, sent_with: SentWith },
+}
+
+pub fn Tabs.new() -> Tabs { Tabs { list: [Tab { id: TabId { n: 0 } }], active: 0, next: 1 } }
+
+pub fn Tabs.all(t: Tabs) -> [Tab] { t.list.view_of() }
+
+pub fn Tabs.active_index(t: Tabs) -> u64 { t.active }
+
+pub fn Tabs.current(t: Tabs) -> view Tab { t.list[t.active] }
+
+/// Opens an empty tab after the active one and shows it.
+pub fn Tabs.open(mut t: Tabs) -> TabId {
+    let id = TabId { n: t.next }
+    t.next += 1
+    t.list.push(Tab { id })
+    let i = t.list.len() - 1
+    while i > t.active + 1 {
+        t.list.swap(i, i - 1)
+        i -= 1
+    }
+    t.active = i
+    id
+}
+
+pub fn Tabs.show(mut t: Tabs, index: u64) { if index < t.list.len() { t.active = index } }
+
+/// Shows the next tab, or the previous one, going around at the ends.
+pub fn Tabs.step(mut t: Tabs, forward: bool) {
+    let n = t.list.len()
+    t.active = (t.active + (if forward { 1 } else { n - 1 })) % n
+}
+
+/// Closes a tab and cancels its send. Closing the last one leaves an empty tab. Call `stop_closed` after it.
+pub fn Tabs.close(mut t: Tabs, id: TabId) needs { Sender } {
+    let .Some(i) = index_of_tab(t, id) else { return }
+    if t.list[i].exchange is .Sending { id: send, .. } { Sender.cancel(send) }
+    if t.list[i].request.body.graphql.state is .Sending { id: send } { Sender.cancel(send) }
+    if move t.list.try_remove(i) is .Some(tab) {
+        if tab.socket.id is .Some(socket) { t.closed_sockets.push(socket) }
+        t.ended_calls.append_copy(tab.unfinished_calls())
+        let Tab { viewer, .. } = move tab
+        t.closed.push(move viewer)
+    }
+    if t.active > i || t.active == t.list.len() { t.active = t.active.saturating_sub(1) }
+    if t.list.is_empty() { let _ = t.open() }
+}
+
+/// Stops preparing the bodies of closed tabs, and frees them.
+pub fn Tabs.stop_closed(mut t: Tabs) needs { vectra_app.viewer.Preparer } {
+    for viewer in mut t.closed { viewer.close() }
+    t.closed.clear()
+}
+
+/// Opens a tab with a request in it.
+pub fn Tabs.open_request(mut t: Tabs, saved: vectra.SavedRequest) {
+    let _ = t.open()
+    t.list[t.active].request = RequestEditor.open(saved)
+}
+
+/// Opens a tab for a saved request.
+pub fn Tabs.open_saved(mut t: Tabs, saved: vectra.SavedRequest, node: NodeId) {
+    t.open_request(saved)
+    t.list[t.active].node = .Some(node)
+}
+
+/// Gives the tab of a saved request its new name.
+pub fn Tabs.rename_node(mut t: Tabs, node: NodeId, name: str) {
+    for i in 0..t.list.len() { if t.list[i].node == .Some(node) { t.list[i].request.rename(name) } }
+}
+
+pub fn Tabs.edit(mut t: Tabs, move msg: EditorMsg) { edit_tab(mut t.list[t.active], move msg) }
+
+/// Applies an edit. A cURL command that is pasted into the URL field becomes the request that it describes.
+priv fn edit_tab(mut tab: Tab, move msg: EditorMsg) {
+    let pasted = if msg is .Url(change) { change.operation is .Paste } else { false }
+    if !tab.request.apply(move msg) { return }
+    tab.touch()
+    if pasted { take_curl(mut tab, tab.request.url.value.clone()) }
+}
+
+/// Sends the active tab's request, unless it is empty or already being sent.
+pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {}, inherited: vectra.Auth = .NoAuth, scripts: ScriptUse = .Nothing, files: vectra.FileUse = .Refused, mask: Option<vectra.SecretMask> = .None, allowed: Vec<vectra.AllowedSecret> = []) needs { Sender, std.sys.Clock } {
+    if t.current().request.is_grpc() {
+        if t.current().can_send() { call_tab(mut t.list[t.active], variables, inherited, files, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
+        return
+    }
+    send_tab(mut t.list[t.active], variables, inherited, scripts, files, allowed)
+}
+
+/// Whether Send does something.
+pub fn Tab.can_send(tab: Tab) -> bool {
+    !std.text.trim(tab.request.url.value).is_empty() && !(tab.exchange is .Sending { .. }) && !tab.socket.is_alive() && !tab.call.is_alive()
+}
+
+/// Whether Send opens a WebSocket connection or calls gRPC, which have no scripts.
+pub fn Tab.has_no_scripts(tab: Tab, variables: vectra.Variables) -> bool {
+    tab.request.is_grpc() || vectra.is_socket_url(variables.fill(std.text.trim(tab.request.url.value)).text)
+}
+
+priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, scripts: ScriptUse, files: vectra.FileUse, allowed: [vectra.AllowedSecret]) needs { Sender, std.sys.Clock } {
+    if !tab.can_send() { return }
+    if curl_problem(tab.request.url.value) is .Some(problem) {
+        tab.fail_before_sending(problem)
+        return
+    }
+    tab.call.hide()
+    let saved = tab.request.saved()
+    let prepared = saved.prepare(variables, inherited)
+    prepared.request.file_use = files.clone()
+    prepared.request.allowed = allowed.to_vec()
+    // A script can still set what is missing.
+    if !(scripts is .Run { .. }) && problem_before_sending(prepared) is .Some(problem) {
+        tab.fail_before_sending(problem)
+        return
+    }
+    if vectra.is_socket_url(prepared.request.url) {
+        let asked = secrets_to_ask(prepared.request)
+        if !asked.is_empty() {
+            tab.socket.hide()
+            tab.exchange = .AskingSecrets { secrets: asked }
+            return
+        }
+        tab.exchange = .Idle
+        tab.socket.connect(prepared.request, std.text.trim(tab.request.url.value), std.sys.Clock.now())
+        return
+    }
+    tab.socket.hide()
+    let previous = Exchange.into_completed(std.mem.replace(mut tab.exchange, .Idle))
+    tab.sent_url = prepared.request.url.clone()
+    tab.sent_graphql = saved.body is .GraphQl { .. }
+    tab.refused_scripts = scripts is .Refused
+    let started = match scripts {
+        .Run { around, sent_with } => {
+            tab.sent_with = sent_with.clone()
+            Sender.start_scripted(vectra.ScriptedRequest { saved, around: around.clone(), variables: variables.clone(), allowed: allowed.to_vec() }, files)
+        }
+        .Nothing | .Refused => Sender.start(prepared.request)
+    }
+    match started {
+        .Some(id) => tab.exchange = .Sending { id, started: std.sys.Clock.now(), url: std.text.trim(tab.request.url.value), previous: move previous }
+        .None => tab.fail_before_sending(Problem { title: "Too many requests are waiting", help: "Cancel one, or wait for it to finish." })
+    }
+}
+
+/// Shows the problem, without what the scripts of an earlier send did.
+priv fn Tab.fail_before_sending(mut tab: Tab, problem: Problem) {
+    tab.exchange = .Failed { problem: problem.clone() }
+    tab.response = ResponseView {}
+}
+
+/// Asks the server of the active tab for its GraphQL schema, with everything that its requests have. While it is already being
+/// asked, it stops.
+pub fn Tabs.fetch_schema(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, allowed: Vec<vectra.AllowedSecret> = []) needs { Sender } {
+    fetch_schema(mut t.list[t.active], variables, inherited, allowed)
+}
+
+priv fn fetch_schema(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, allowed: [vectra.AllowedSecret]) needs { Sender } {
+    if tab.request.body.graphql.state is .Sending { id } {
+        Sender.cancel(id)
+        tab.request.body.graphql.state = .Nothing
+        return
+    }
+    if tab.request.body.graphql.is_fetching() { return }
+    let saved = vectra.SavedRequest { body: .GraphQl { query: vectra.GRAPHQL_SCHEMA_QUERY, variables: "" }, ..tab.request.saved() }
+    let prepared = saved.prepare(variables, inherited)
+    prepared.request.allowed = allowed.to_vec()
+    let problem: Option<Problem> = if std.text.trim(saved.url).is_empty() { .Some(Problem { title: "The request has no URL", help: "Type the address of a GraphQL API first." }) }
+        else if curl_problem(tab.request.url.value) is .Some(found) { .Some(found) }
+        else { problem_before_sending(prepared) }
+    tab.request.body.graphql.state = match problem {
+        .Some(found) => .Failed { problem: found }
+        .None => match Sender.start(prepared.request) {
+            .Some(id) => .Sending { id }
+            .None => .Failed { problem: Problem { title: "Too many requests are waiting", help: "Cancel one, or wait for it to finish." } }
+        }
+    }
+}
+
+priv fn read_schema(mut g: GraphQlEditor, url: str, move result: Result<vectra.Response, vectra.SendError>) needs { vectra_app.viewer.Preparer } {
+    g.state = match move result {
+        .Ok(response) => {
+            let vectra.Response { body, .. } = move response
+            .Reading { id: vectra_app.viewer.Preparer.read_schema(move body) }
+        }
+        .Err(error) => .Failed { problem: problem_of(error, std.text.trim(url)) }
+    }
+}
+
+/// Disconnects, or shows the cancelled state at once. The worker's own result arrives later and finds no tab.
+pub fn Tabs.cancel(mut t: Tabs) needs { Sender, std.sys.Clock } {
+    t.list[t.active].socket.disconnect()
+    t.cancel_call(std.sys.Clock.now())
+    if t.list[t.active].exchange is .Sending { id, started, .. } {
+        Sender.cancel(id)
+        let after = std.time.Duration { ns: std.sys.Clock.now().saturating_sub(started).to_i64() }
+        t.list[t.active].exchange = .Cancelled { after }
+    }
+}
+
+/// Gives each finished send, and each prepared part of a body, to the tab that is waiting for it. The rest is dropped.
+pub fn Tabs.collect(mut t: Tabs) needs { Sender, vectra_app.viewer.Preparer } {
+    while move Sender.next_finished() is .Some(done) {
+        t.finished = true
+        for i in 0..t.list.len() {
+            let waiting = if t.list[i].exchange is .Sending { id, .. } { id == done.id } else { false }
+            if waiting {
+                let Finished { result, scripts, .. } = move done
+                finish(mut t.list[i], move result)
+                if move scripts is .Some(s) { finish_scripts(mut t.list[i], move s, mut t.changes) } else if t.list[i].refused_scripts { t.list[i].response.show_report(refused_report()) }
+                break
+            }
+            if t.list[i].request.body.graphql.state == (SchemaState.Sending { id: done.id }) {
+                let Finished { result, .. } = move done
+                let url = t.list[i].request.url.value.clone()
+                read_schema(mut t.list[i].request.body.graphql, url, move result)
+                break
+            }
+        }
+    }
+    while move vectra_app.viewer.Preparer.next_part() is .Some(part) {
+        for i in 0..t.list.len() {
+            if t.list[i].viewer.waits_for(part.id) { t.list[i].viewer.accept(move part); break }
+            if t.list[i].response.waits_for(part.id) { t.list[i].response.accept(move part); break }
+            if t.list[i].request.body.graphql.state == (SchemaState.Reading { id: part.id }) {
+                let vectra_app.viewer.Prepared { part: read, .. } = move part
+                if move read is .Schema { result } { t.list[i].request.body.graphql.accept(move result) }
+                break
+            }
+        }
+    }
+    for tab in mut t.list { tab.search_more() }
+}
+
+priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendError>) needs { vectra_app.viewer.Preparer } {
+    match move result {
+        .Ok(response) => {
+            let done = completed(response)
+            tab.response.show(done, tab.sent_url)
+            tab.exchange = .Done { response: move done }
+            let kind = body_type(response.headers)
+            let vectra.Response { body, .. } = move response
+            tab.viewer.open(move body, kind, tab.sent_graphql)
+        }
+        .Err(error) => {
+            let url = if tab.exchange is .Sending { url, .. } { url.clone() } else { "" }
+            tab.exchange = match error {
+                .FilesNotPicked { files } => .AskingFiles { files: files.clone() }
+                .SecretsNotAllowed { secrets } => .AskingSecrets { secrets: secrets.clone() }
+                _ => .Failed { problem: problem_of(error, url) }
+            }
+            tab.viewer.close()
+            tab.viewer = vectra_app.viewer.Viewer {}
+            tab.response = ResponseView {}
+        }
+    }
+}
+
+priv fn finish_scripts(mut tab: Tab, move done: ScriptsDone, mut changes: Vec<KeptChange>) {
+    let ScriptsDone { report, changes: set, problem } = move done
+    changes.append_cloned(changes_to_keep(set, tab.sent_with))
+    if problem is .Some(why) { tab.exchange = .Failed { problem: why } }
+    tab.response.show_report(move report)
+}
+
+/// Whether a send is running, or a body is being prepared, searched or saved.
+pub fn Tabs.is_waiting(t: Tabs) -> bool {
+    for tab in t.list { if tab.viewer.is_waiting() || tab.request.body.graphql.is_fetching() || tab.request.body.grpc.is_busy() || tab.call.is_alive() || tab.response.is_saving() || tab.is_searching() { return true } }
+    t.is_sending()
+}
+
+/// Whether a tab has a connection, which may have news at any time.
+pub fn Tabs.is_connected(t: Tabs) -> bool { t.list.find_index({ tab => tab.socket.is_alive() }).is_some() }
+
+pub fn Tabs.is_sending(t: Tabs) -> bool {
+    for tab in t.list { if tab.exchange is .Sending { .. } { return true } }
+    false
+}
+
+priv fn index_of_tab(t: Tabs, id: TabId) -> Option<u64> {
+    for i in 0..t.list.len() { if t.list[i].id == id { return .Some(i) } }
+    .None
+}

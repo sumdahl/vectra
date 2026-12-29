@@ -1,0 +1,183 @@
+/// Prepares response bodies for the viewer on worker threads, so the window never waits for a large one.
+namespace vectra_app.viewer
+
+/// How many bodies can be prepared at once.
+pub const WORKERS: u64 = 2
+
+/// Names one body, so that a late result can't be mistaken for a newer one.
+@derive(Copy, Eq, Show)
+pub struct BodyId { priv n: u64 }
+
+/// Something that is ready. The raw text of a body comes first, and then the formatted one or the image.
+pub enum Part {
+    Raw {
+        document: Document,
+        /// Whether some bytes weren't valid UTF-8 and are shown as `U+FFFD`.
+        damaged: bool,
+        /// Whether another part follows.
+        more: bool,
+        /// Whether the body isn't text. `document` then has its first bytes.
+        binary: bool,
+        /// The body as it was received, when `document` doesn't have all of it.
+        received: Option<Vec<u8>>,
+    },
+    /// `errors` counts the errors in the answer to a GraphQL request.
+    Pretty { result: Result<Document, vectra.FormatError>, errors: u64 },
+    Image { picture: Option<Picture> },
+    /// A GraphQL API described itself.
+    Schema { result: Result<vectra.GraphQlSchema, vectra.GraphQlSchemaError> },
+    /// A file was written, and this is its path.
+    Saved { result: Result<str, vectra_app.SaveProblem> },
+}
+
+/// Decoded pixels, 4 bytes each. `width` and `height` are those of the image that was received, which may be larger.
+pub struct Picture { width: u32, height: u32, pixels: image.Image }
+
+pub struct Prepared { pub id: BodyId, pub part: Part }
+
+pub shareable service Preparer {
+    /// Queues `body`. `kind` is the type that the server gave it, or empty. `graphql` says that it answers a GraphQL request.
+    fn start(move body: Vec<u8>, kind: str, graphql: bool) -> BodyId;
+    /// Queues reading a GraphQL schema.
+    fn read_schema(move body: Vec<u8>) -> BodyId;
+    /// Queues writing `body` to a new file.
+    fn save(move body: Vec<u8>, folder: str, name: str) -> BodyId;
+    /// Stops soon. Parts that are already prepared may still arrive.
+    fn cancel(id: BodyId);
+    /// Takes the next part that is ready, if there is one. Never waits.
+    fn next_part() -> Option<Prepared>;
+}
+
+/// The workers behind `Preparer.Threads`. `main` runs `work` on each worker thread and calls `stop` when the window closes.
+pub shareable service PrepareWorkers {
+    fn work();
+    /// Cancels everything and lets each `work` return.
+    fn stop();
+}
+
+priv struct Job { id: BodyId, body: Vec<u8>, task: Task, cancel: std.tasks.CancelSource }
+
+priv enum Task { Show { kind: str, graphql: bool }, Schema, Save { folder: str, name: str } }
+
+pub layer Preparer.Threads: Preparer, PrepareWorkers needs { std.sys.Fs } {
+    // Neither channel has a limit: a body waits only while others are being prepared.
+    let jobs: std.sync.Channel<Job> = new_jobs()
+    defer drop_jobs(move jobs)
+    let ready: std.sync.Channel<Prepared> = new_ready()
+    defer drop_ready(move ready)
+    let running: std.sync.Mutex<vectra_app.Running> = new_running()
+    defer drop_running(move running)
+
+    fn start(move body: Vec<u8>, kind: str, graphql: bool) -> BodyId { queue(jobs, running, move body, .Show { kind: kind.clone(), graphql }) }
+    fn read_schema(move body: Vec<u8>) -> BodyId { queue(jobs, running, move body, .Schema) }
+    fn save(move body: Vec<u8>, folder: str, name: str) -> BodyId {
+        queue(jobs, running, move body, .Save { folder: folder.clone(), name: name.clone() })
+    }
+    fn cancel(id: BodyId) {
+        running.with { mut r => for body in r.sends { if body.n == id.n { body.cancel.cancel() } } }
+    }
+    fn next_part() -> Option<Prepared> {
+        match ready.try_recv() {
+            .Ok(part) => .Some(move part)
+            .Err(_) => .None
+        }
+    }
+    fn work() {
+        loop {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let Job { id, body, task, cancel } = move job
+            match move task {
+                .Show { kind, graphql } => prepare(move body, kind, graphql, cancel) { move part => let _ = ready.send(Prepared { id, part: move part }) }
+                .Schema => {
+                    let text = std.Vec.into_str_lossy(move body)
+                    let result = try vectra.read_graphql_schema(text)
+                    let _ = ready.send(Prepared { id, part: .Schema { result: move result } })
+                }
+                .Save { folder, name } => {
+                    let result = try vectra_app.save_file(folder, name, body)
+                    let _ = ready.send(Prepared { id, part: .Saved { result: move result } })
+                }
+            }
+            std.tasks.CancelSource.close(move cancel)
+            vectra_app.forget(running, id.n)
+        }
+    }
+    fn stop() {
+        running.with { mut r => for body in r.sends { body.cancel.cancel() } }
+        jobs.close()
+    }
+}
+
+priv fn queue(
+    jobs: std.sync.Channel<Job>, running: std.sync.Mutex<vectra_app.Running>, move body: Vec<u8>, move task: Task,
+) -> BodyId {
+    let cancel = std.tasks.CancelSource.new()
+    let handle = cancel.share()
+    let n = running.with { mut r =>
+        r.last += 1
+        r.sends.push(vectra_app.Pending { n: r.last, cancel: move handle })
+        r.last
+    }
+    match jobs.try_send(Job { id: BodyId { n }, body: move body, task: move task, cancel: move cancel }) {
+        .Ok(_) => {}
+        .Err(.Full { item } | .Closed { item }) => { close_job(move item); vectra_app.forget(running, n) }
+    }
+    BodyId { n }
+}
+
+priv fn new_jobs() -> std.sync.Channel<Job> { std.sync.Channel.new<Job>(0) }
+
+priv fn new_ready() -> std.sync.Channel<Prepared> { std.sync.Channel.new<Prepared>(0) }
+
+priv fn new_running() -> std.sync.Mutex<vectra_app.Running> { vectra_app.new_running() }
+
+priv fn drop_running(move running: std.sync.Mutex<vectra_app.Running>) { vectra_app.drop_running(move running) }
+
+priv fn drop_jobs(move jobs: std.sync.Channel<Job>) { std.sync.Channel.close_drain(move jobs) { move job => close_job(move job) } }
+
+priv fn drop_ready(move ready: std.sync.Channel<Prepared>) { std.sync.Channel.release(move ready) }
+
+priv fn close_job(move job: Job) {
+    let Job { cancel, .. } = move job
+    std.tasks.CancelSource.close(move cancel)
+}
+
+/// Hands each part of `body` to `ready` as soon as it is prepared, and stops when `cancel` is used. `kind` is the type that the
+/// server gave it.
+fn prepare(move body: Vec<u8>, kind: str, graphql: bool, cancel: std.tasks.CancelSource, ready: |move Part| -> ()) {
+    let json = kind.contains("json")
+    let found = std.mime.sniff(body)
+    let damaged = (try std.bytes.validate_utf8(body)) is .Err(_)
+    // A few control characters don't make a text binary.
+    let binary = if found == "application/octet-stream" { damaged || body.contains(0) } else { !found.starts_with("text/") }
+    if !json && binary && (found.starts_with("image/") || !is_text(kind)) {
+        let is_image = found.starts_with("image/") || kind.starts_with("image/")
+        let picture = Option<Picture>.None
+        ready(.Raw { document: Document.of(first_bytes(body), false), damaged: false, more: is_image, binary: true, received: .Some(body.clone()) })
+        if is_image && !cancel.is_cancelled() {
+            picture = decode(body)
+            ready(.Image { picture: move picture })
+        }
+        return
+    }
+    let received = if damaged { Option<Vec<u8>>.Some(body.clone()) } else { Option<Vec<u8>>.None }
+    let text = std.Vec.into_str_lossy(move body)
+    let first = std.json.skip_ws(text, 0)
+    let looks_like_json = first < text.len() && (text.byte(first) == '{' || text.byte(first) == '[')
+    let more = json || looks_like_json
+    // The window shows this copy while the other one is formatted.
+    let copy = if more { text.clone() } else { "" }
+    let .Some(document) = Document.build(move text, false, cancel) else { return }
+    ready(.Raw { document: move document, damaged, more, binary: false, received: move received })
+    if !more { return }
+    let pretty = try { vectra.format_json(copy, cancel)? } catch {
+        vectra.FormatError.Cancelled => return
+        error => { ready(.Pretty { result: .Err(move error), errors: 0 }); return }
+    }
+    let .Some(formatted) = Document.build(move pretty, true, cancel) else { return }
+    let errors = if graphql { vectra.count_graphql_errors(copy) } else { 0 }
+    ready(.Pretty { result: .Ok(move formatted), errors })
+}
+
+/// Whether the server called the body text, so that it is shown as text even when some of it isn't valid.
+priv fn is_text(kind: str) -> bool { kind.starts_with("text/") || kind.contains("xml") || kind.contains("javascript") }

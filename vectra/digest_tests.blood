@@ -1,0 +1,36 @@
+namespace vectra
+
+priv const RFC_CNONCE: str = "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ"
+
+priv fn rfc_question(algorithm: str) -> Header {
+    header("WWW-Authenticate", "Digest realm=\"http-auth@example.org\", qop=\"auth, auth-int\", algorithm=${algorithm}, nonce=\"7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v\", opaque=\"FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS\"")
+}
+
+priv fn rfc_answer(headers: [Header]) -> str {
+    if answer_digest(headers, DigestLogin { username: "Mufasa", password: "Circle of Life", method: "GET", target: "/dir/index.html", cnonce: RFC_CNONCE.clone() }) is .Some(a) { a.header.clone() } else { "" }
+}
+
+test "the answers are those of RFC 7616, and SHA-256 wins in any order" {
+    let md5 = rfc_answer([rfc_question("MD5")])
+    assert md5.contains("response=\"8ca523f5e9506fed4657c9700eebdbec\"") && md5.contains("algorithm=MD5, opaque=\"FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS\", qop=auth, nc=00000001, cnonce=\"${RFC_CNONCE}\"")
+    let sha = "response=\"753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1\""
+    assert rfc_answer([rfc_question("SHA-256")]).contains(sha)
+    assert rfc_answer([rfc_question("MD5"), rfc_question("SHA-256")]).contains(sha) && rfc_answer([rfc_question("SHA-256"), rfc_question("MD5")]).contains(sha)
+    let both = header("www-authenticate", "Basic realm=\"x, y\", ${rfc_question("MD5").value}, ${rfc_question("SHA-256").value}")
+    assert rfc_answer([both]).contains(sha)
+}
+
+test "a question that can't be answered safely gets no answer, and never the password" {
+    for text in ["Basic realm=\"a\"", "Digest", "Digest realm=\"a\"", "Digest realm=\"a\", nonce=\"b\", algorithm=SHA-512-256", "Digest realm=\"a\", nonce=\"b\", qop=\"auth-int\"", "Digest realm=\"a\", nonce=\"b\nX: 1\"", "=,\"", "Digest realm=\""] {
+        assert rfc_answer([header("WWW-Authenticate", text)]).is_empty()
+    }
+    assert !rfc_answer([rfc_question("MD5")]).contains("Circle")
+    assert answer_digest([rfc_question("MD5")], DigestLogin { username: "a\r\nb", password: "p", method: "GET", target: "/", cnonce: "c" }).is_none()
+}
+
+test "quotes, an old server, other letters and a question that is too old are understood" {
+    let old = answer_digest([header("WWW-Authenticate", "Digest realm=\"a \\\"b\\\"\", nonce=\"n\", stale=TRUE")], DigestLogin { username: "q\"u", password: "p", method: "GET", target: "/", cnonce: "c" })
+    assert old is .Some(a) && a.stale && a.header.starts_with("Digest username=\"q\\\"u\", realm=\"a \\\"b\\\"\"") && !a.header.contains("qop") && !a.header.contains("algorithm")
+    let letters = answer_digest([header("WWW-Authenticate", "Digest realm=\"a\", nonce=\"n\", qop=auth, charset=UTF-8")], DigestLogin { username: "Jäs", password: "p", method: "GET", target: "/", cnonce: "c" })
+    assert letters is .Some(a) && a.header.contains("username*=UTF-8''J%C3%A4s,")
+}

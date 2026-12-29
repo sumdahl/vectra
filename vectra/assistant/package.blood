@@ -1,0 +1,8 @@
+/// `vectra.assistant`: talks to AI providers through `vectra.Transport`. It has no network access of its own.
+Package {
+    name: "vectra.assistant"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Clock, .Scheduler]
+    deps: [Dep { name: "vectra", caps: [] }]
+}

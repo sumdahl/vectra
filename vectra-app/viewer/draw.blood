@@ -1,0 +1,250 @@
+/// Draws the viewer.
+namespace vectra_app.viewer
+
+/// Shown for a character that would be invisible or could reorder the text around it.
+priv const HIDDEN: str = "\u{fffd}"
+
+/// Draws `s`, `width` points wide, in the height that is left. An image is made to fit `room`, the least height it surely has.
+pub fn draw(s: Viewer, look: vectra_app.Look, width: f32, mut v: ui.View<Msg>, room: f32 = 400.0) {
+    v.col("viewer", ui.Box { h: .Fill, gap: vectra_app.SPACING_2 }) { mut v =>
+        toolbar(s, look, mut v)
+        if s.mode is .Pretty && s.image_size.is_some() { draw_image(s, width, room, mut v); return }
+        if s.search.open { search_bar(s, grid_of(s.document(), look, width, mut v), look, mut v) }
+        if s.mode is .Pretty { if s.error is .Some(error) {
+            ui.kit.callout(mut v, "error", .Warn, title_of(error), help_for(error), look.theme)
+        } }
+        let area = Area { label: s.label.clone(), editable: false }
+        if s.search.open { area.marks = s.search.marks(s.pane.top); area.mark_len = s.search.field.value.len() }
+        draw_area(s.document(), s.pane, area, look, width, mut v) { move event, grid =>
+            if s.pane.wants(event) || is_copy(event) { .Send(.Input { event: move event, grid }) } else { .Pass }
+        }
+    }
+}
+
+/// What differs between the areas that show text.
+struct Area {
+    label: str,
+    editable: bool,
+    composing: str = "",
+    /// Where matches start that may be visible, in order, and how long each is.
+    marks: Vec<u64> = [],
+    mark_len: u64 = 0,
+    /// Parts to underline as wrong, in order.
+    wrong: Vec<(u64, u64)> = [],
+}
+
+/// Draws `doc` in the height that is left. `send` answers its input.
+fn draw_area<M>(
+    doc: Document, pane: Pane, area: Area, look: vectra_app.Look, width: f32, mut v: ui.View<M>,
+    send: |move ui.InputEvent, Grid| -> ui.Reply<M>,
+) {
+    let grid = grid_of(doc, look, width, mut v)
+    let digits = "${doc.line_count()}".len()
+    let window = v.height()
+    let id = v.scope_id().child("text")
+    let style = v.style(ui.Style { clip_children: true, bg: .Some(vectra_app.Palette.of(look.theme).base.bg), focus_for: id })
+    v.col("text", ui.Box { h: .Fill, style }) { mut v => paint_rows(doc, pane, area, look, grid, digits, width, window, mut v) }
+    v.describe_label(area.label)
+    v.on_input { move event => send(move event, grid) }
+}
+
+/// How `doc` is laid out in `width` points.
+priv fn grid_of<M>(doc: Document, look: vectra_app.Look, width: f32, mut v: ui.View<M>) -> Grid {
+    // Ten characters give the width of one more exactly than one does.
+    let cell = std.num.max(v.measure_text("0000000000", vectra_app.code_font(look.code_face)) / 10.0, 1.0)
+    let gutter = "${doc.line_count()}".len().to_f32() * cell + vectra_app.SPACING_3
+    Grid { cols: std.num.max(std.f32.floor((width - gutter - BAR) / cell), 1.0).to_u64(), cell, gutter }
+}
+
+/// The search field, with its place among the matches. Enter goes to the next one, and Escape closes it.
+priv fn search_bar(s: Viewer, grid: Grid, look: vectra_app.Look, mut v: ui.View<Msg>) {
+    let p = vectra_app.Palette.of(look.theme)
+    let search = s.search
+    v.row("search", ui.Box { gap: vectra_app.SPACING_2, align: .Center }) { mut v =>
+        vectra_app.text_input(mut v, "field", "Find in this text", search.field, look.theme, |move change| .Search { change: move change, grid })
+        v.on_key(.Enter, ui.Mods {}, .Match { forward: true, grid })
+        v.on_key(.Enter, ui.Mods { shift: true }, .Match { forward: false, grid })
+        v.on_key(.Escape, ui.Mods {}, .CloseSearch)
+        v.text_box("status", search.status(s.document().text), .Fixed { pt: 130.0 }, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: vectra_app.small_font() }))
+        v.describe_live_polite()
+        let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: search.current.is_none() }
+        ui.kit.button(mut v, "previous", "Previous", style, look.theme, .Match { forward: false, grid })
+        ui.kit.button(mut v, "next", "Next", style, look.theme, .Match { forward: true, grid })
+        ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .CloseSearch)
+    }
+}
+
+/// Draws the image as large as it is, or smaller to fit.
+priv fn draw_image(s: Viewer, width: f32, room: f32, mut v: ui.View<Msg>) {
+    let (w, h) = s.image_size ?? (1, 1)
+    let scale = std.f32.min(1.0, std.f32.min(width / w.to_f32(), std.f32.max(room, 40.0) / h.to_f32()))
+    v.col("image", ui.Box { h: .Fill }) { mut v =>
+        if !s.texture.is_none() {
+            v.image("picture", ui.Size.new(std.f32.max(w.to_f32() * scale, 1.0), std.f32.max(h.to_f32() * scale, 1.0)), s.texture)
+        }
+    }
+    v.describe_label("Image, ${w} by ${h} pixels")
+}
+
+priv fn toolbar(s: Viewer, look: vectra_app.Look, mut v: ui.View<Msg>) {
+    let p = vectra_app.Palette.of(look.theme)
+    v.row("toolbar", ui.Box { gap: vectra_app.SPACING_3, align: .Center }) { mut v =>
+        if s.pretty.is_some() || s.error.is_some() || s.image_size.is_some() || (s.is_waiting() && !s.binary) {
+            let choice: u64 = if s.mode is .Pretty { 0 } else { 1 }
+            ui.kit.segments(mut v, "mode", if s.binary { ["Image", "Bytes"] } else { ["Pretty", "Raw"] }, choice, 140.0, look.theme, |i| .Show(if i == 0 { .Pretty } else { .Raw }))
+        }
+        let note = if s.copy_failed { "The system didn't take the copy. Select less text: Linux takes up to 4 MB." }
+            else if s.is_waiting() { if s.binary { "Reading the image..." } else { "Formatting..." } }
+            else if s.binary { about_binary(s) }
+            else if s.damaged { "Some bytes aren't valid UTF-8 and are shown as ${HIDDEN}" }
+            else { "" }
+        v.text_box("note", note, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: vectra_app.small_font() }))
+        if s.mode is .Pretty && s.image_size.is_some() { return }
+        v.row("find_box", ui.Box { w: .Fixed(64.0) }) { mut v =>
+            ui.kit.button(mut v, "find", "Find", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, look.theme, .Find)
+        }
+        let (from, to) = s.pane.selection()
+        v.row("copy_box", ui.Box { w: .Fixed(120.0) }) { mut v =>
+            ui.kit.button(mut v, "copy", if from == to { "Copy all" } else { "Copy selection" }, ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Copy)
+        }
+    }
+}
+
+/// The type and size of a body that isn't text, and which part of it is shown.
+priv fn about_binary(s: Viewer) -> str {
+    let size = if s.received is .Some(bytes) { bytes.len() } else { 0 }
+    let about = "${s.type_name()}, ${vectra_app.size_text(size)}"
+    if s.image_size is .Some((w, h)) { about.push(", ${w} × ${h} pixels") }
+    if s.kind.starts_with("image/") && s.image_size.is_none() { about.push(". Vectra can't show this image") }
+    if size > FIRST_BYTES && !(s.mode is .Pretty && s.image_size.is_some()) { about.push(". The first ${FIRST_BYTES} bytes") }
+    about
+}
+
+priv fn title_of(error: vectra.FormatError) -> str {
+    match error {
+        .Invalid { line, column, .. } => "This isn't valid JSON: line ${line}, column ${column}"
+        _ => "This is too large to format"
+    }
+}
+
+priv fn help_for(error: vectra.FormatError) -> str {
+    match error {
+        .Invalid { reason, .. } => "The parser ${reason}. The text is shown as it was received."
+        _ => "The text is shown as it was received."
+    }
+}
+
+/// Paints the rows from the first visible one down to the bottom of the window. The area clips what is below it.
+priv fn paint_rows<M>(
+    doc: Document, s: Pane, area: Area, look: vectra_app.Look, grid: Grid, digits: u64, width: f32, window: f32, mut v: ui.View<M>,
+) {
+    let p = vectra_app.Palette.of(look.theme)
+    let font = vectra_app.code_font(look.code_face)
+    let height = if s.height > 0.0 { s.height } else { window }
+    let (low, high) = s.selection()
+    let row = doc.row_of(s.top, grid.cols)
+    let (first, last) = (doc.row_bytes(row, grid.cols).0, s.top)
+    let y = -s.shift
+    let next_mark: u64 = 0
+    loop {
+        let (from, to) = doc.row_bytes(row, grid.cols)
+        last = to
+        if row.part == 0 {
+            let number = "${row.line + 1}"
+            let x = (digits - number.len()).to_f32() * grid.cell
+            let _ = v.paint_text(number, ui.PaintText { at: ui.Rect.new(x, y, grid.gutter, vectra_app.CODE_LINE), color: p.base.muted, font })
+        }
+        while next_mark < area.marks.len() && area.marks[next_mark] + area.mark_len <= from { next_mark += 1 }
+        for mark in area.marks[next_mark..] {
+            if mark >= to { break }
+            let (start, end) = (std.num.max(mark, from), std.num.min(mark + area.mark_len, to))
+            let x = grid.gutter + doc.count_cells(from, start).to_f32() * grid.cell
+            let at = ui.Rect.new(x, y, doc.count_cells(start, end).to_f32() * grid.cell, vectra_app.CODE_LINE)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: p.pressed })
+        }
+        if low < high && low <= to && high > from {
+            let start = std.num.max(low, from)
+            let x = grid.gutter + doc.count_cells(from, start).to_f32() * grid.cell
+            // A selected line break shows as one more cell.
+            let extra: u64 = if high > to && to == doc.line_end(row.line) { 1 } else { 0 }
+            let cells = doc.count_cells(start, std.num.min(high, to)) + extra
+            let at = ui.Rect.new(x, y, cells.to_f32() * grid.cell, vectra_app.CODE_LINE)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: p.selection })
+        }
+        let line = Line { from, y, grid, font }
+        if doc.coloured {
+            doc.tokens(row.line, from, to) { token =>
+                paint_text(doc, line, std.num.max(token.from, from), std.num.min(token.to, to), p.code(token.part), mut v)
+            }
+        } else {
+            paint_text(doc, line, from, to, p.code(.Plain), mut v)
+        }
+        for (start, end) in area.wrong {
+            if start >= to { break }
+            if end <= from { continue }
+            let x = grid.gutter + doc.count_cells(from, std.num.max(start, from)).to_f32() * grid.cell
+            let cells = doc.count_cells(std.num.max(start, from), std.num.min(end, to))
+            let at = ui.Rect.new(x, y + vectra_app.CODE_LINE - 3.0, cells.to_f32() * grid.cell, 2.0)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: p.warning })
+        }
+        if s.focused && s.cursor >= from && s.cursor <= to && doc.row_of(s.cursor, grid.cols) == row {
+            let x = grid.gutter + doc.count_cells(from, s.cursor).to_f32() * grid.cell
+            if !area.composing.is_empty() {
+                // What an input method is composing covers the text after the caret until it is finished.
+                let at = ui.Rect.new(x, y, v.measure_text(area.composing, font) + 2.0, vectra_app.CODE_LINE)
+                let _ = v.paint_rect(ui.PaintRect { at, fill: p.selection })
+                let _ = v.paint_text(area.composing, ui.PaintText { at, color: p.base.text, font })
+            }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 1.0, vectra_app.CODE_LINE), fill: p.base.accent })
+        }
+        y += vectra_app.CODE_LINE
+        let next = doc.down(row, 1, grid.cols)
+        if y >= window || next == row { break }
+        row = next
+    }
+    if s.thumb(doc, height, grid) is .Some((at, size)) {
+        let bar = ui.Rect.new(width - BAR + 2.0, at, BAR - 4.0, size)
+        let _ = v.paint_rect(ui.PaintRect { at: bar, fill: p.pressed, radius: 3.0 })
+    }
+    v.describe(if area.editable { 0 } else { ui.READ_ONLY }, doc.text[first..last])
+}
+
+/// Where a row is painted: the text from byte `from` on starts after the line numbers.
+@derive(Copy)
+priv struct Line { from: u64, y: f32, grid: Grid, font: ui.Font }
+
+@derive(Copy, Eq)
+priv enum Kind { Ascii, Tab, Hidden, Other }
+
+priv fn kind_of(c: u32) -> Kind {
+    if c == '\t' { .Tab } else if is_unsafe(c) { .Hidden } else if c < 0x80 { .Ascii } else { .Other }
+}
+
+/// Paints `from..to`. Text outside ASCII is painted on its own, so that a font with other widths can't move the rest.
+priv fn paint_text<M>(doc: Document, line: Line, from: u64, to: u64, color: ui.Color, mut v: ui.View<M>) {
+    let at = from
+    let cell = doc.count_cells(line.from, from)
+    while at < to {
+        let kind = kind_of(std.text.decode_char(doc.text, at).c)
+        let end = at
+        let count: u64 = 0
+        while end < to {
+            let char = std.text.decode_char(doc.text, end)
+            if kind_of(char.c) != kind { break }
+            end += char.len
+            count += 1
+        }
+        let cells = doc.count_cells(at, end)
+        let x = line.grid.gutter + cell.to_f32() * line.grid.cell
+        // Wider than the text, because a font's own rounding must not cut it.
+        let area = ui.Rect.new(x, line.y, (cells + 2).to_f32() * line.grid.cell, vectra_app.CODE_LINE)
+        let mark = ui.PaintText { at: area, color, font: line.font }
+        let _ = match kind {
+            .Tab => true
+            .Hidden => v.paint_text(HIDDEN.repeat(count), mark)
+            _ => v.paint_text(doc.text[at..end], mark)
+        }
+        cell += cells
+        at = end
+    }
+}

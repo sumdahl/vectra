@@ -1,0 +1,33 @@
+/// The MCP server. It offers the tools of `vectra.agent`.
+namespace vectra_cli
+
+/// Answers an agent until standard input ends. Nothing else may write to standard output meanwhile.
+priv fn serve(policy: vectra.SendPolicy, workspace: Option<str>) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
+    try {
+        let catalog = mcp.Catalog.new(tools: mcp_tools(policy)?)?
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let session = mcp.Session.new(mcp.Session.Config.new("vectra", vectra.VERSION.clone()), move catalog)?
+        let runner = mcp.stdio.Runner.new()
+        let tools = vectra.agent.Toolbox.new(policy, workspace)
+        while runner.next(mut session)? is .Some(event) {
+            if event is .CallTool(call) { let _ = session.reply_tool(call.id, mcp_result(tools.call(call.name, call.arguments_raw, cancel))) }
+        }
+        SENT
+    } catch {
+        mcp.Error { message, .. } => refuse(message, false)
+        mcp.stdio.Error { message, .. } => refuse(message, false)
+    }
+}
+
+priv fn mcp_tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
+    [mcp.Tool.new(t.name.clone(), t.description.clone(), mcp.Schema.parse(t.schema)?).with_annotations(if t.reads {
+        mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) }
+    } else { mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(true), open_world_hint: .Some(true) } }) for t in vectra.agent.tools(policy)]
+}
+
+priv fn mcp_result(r: vectra.agent.ToolResult) -> mcp.Tool.Result {
+    if r.failed { return mcp.Tool.Result.error(r.text.clone()) }
+    let object = (try mcp.JsonObject.parse(r.text)).ok()
+    mcp.Tool.Result { content: [.Text(r.text.clone())], structured: object }
+}

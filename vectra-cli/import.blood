@@ -1,0 +1,89 @@
+/// Brings files from Postman into a workspace, and back.
+namespace vectra_cli
+
+/// What happened to one file. `name` is empty when it wasn't imported, and then `error` says why.
+@derive(std.Json)
+priv struct ImportJson { file: str, name: str = "", kind: str = "", left_out: Vec<str> = [], error: Option<str> = .None }
+
+@derive(std.Json)
+priv struct ImportsJson { files: Vec<ImportJson> }
+
+/// Imports each file on its own, so that a bad one doesn't stop the others.
+priv fn import_files(workspace: str, files: [str], json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Collections } {
+    if files.is_empty() { return refuse("name at least one file to import", json) }
+    let results: Vec<ImportJson> = []
+    for file in files {
+        results.push(import_one(workspace, file) catch { vectra.agent.Refused { message } => ImportJson { file: file.clone(), error: .Some(message) } })
+    }
+    let failed = results.any({ r => r.error.is_some() })
+    if json { print("${std.json.encode(ImportsJson { files: results })}\n") } else {
+        for r in results {
+            if r.error is .Some(why) { std.sys.Stdio.eprintln("vectra-cli: ${vectra.agent.one_line(r.file)}: ${vectra.agent.one_line(why)}") } else {
+                print(if r.kind == "globals" { "Imported the globals\n" } else { "Imported the ${r.kind} ${vectra.agent.one_line(r.name)}\n" })
+                for item in r.left_out { std.sys.Stdio.eprintln("  left out: ${vectra.agent.one_line(item)}") }
+            }
+        }
+    }
+    if failed { FAILED } else { SENT }
+}
+
+priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, vectra.Collections } fails { vectra.agent.Refused } {
+    let text = std.sys.Fs.read_text(file) catch { _ => fail vectra.agent.Refused { message: "it can't be read as text" } }
+    let found = vectra.import_file(text) catch { e => fail vectra.agent.Refused { message: e.message.clone() } }
+    // Read again for each file, so that two files with the same name are noticed too.
+    let saved = vectra.agent.load_workspace(workspace)?
+    match found {
+        .Collection { found } => {
+            let name = found.collection.name.clone()
+            if saved.collections.any({ c => c.collection.name == name }) { fail taken("collection", name) }
+            let added = vectra.SavedCollection { collection: found.collection.clone() }
+            vectra.Collections.save_collection(workspace, mut added) catch { e => fail not_saved(e) }
+            ImportJson { file: file.clone(), name, kind: "collection", left_out: vectra.left_out(found.notes, found.unlisted) }
+        }
+        .Environment { found } if found.is_globals => {
+            let globals = saved.globals.clone()
+            let left = vectra.left_out(found.notes, found.unlisted)
+            left.append_cloned(globals.environment.add_missing(found.environment.variables))
+            vectra.Collections.save_environment(workspace, mut globals) catch { e => fail not_saved(e) }
+            ImportJson { file: file.clone(), name: globals.environment.name.clone(), kind: "globals", left_out: left }
+        }
+        .Environment { found } => {
+            let name = found.environment.name.clone()
+            if saved.environments.any({ e => e.environment.name == name }) { fail taken("environment", name) }
+            let added = vectra.SavedEnvironment { environment: found.environment.clone() }
+            vectra.Collections.save_environment(workspace, mut added) catch { e => fail not_saved(e) }
+            ImportJson { file: file.clone(), name, kind: "environment", left_out: vectra.left_out(found.notes, found.unlisted) }
+        }
+    }
+}
+
+priv fn taken(kind: str, name: str) -> vectra.agent.Refused { vectra.agent.Refused { message: "the workspace already has the ${kind} ${name}. Rename or delete that one first" } }
+
+priv fn not_saved(e: vectra.StoreError) -> vectra.agent.Refused { vectra.agent.Refused { message: "${e.path} can't be saved: ${e.reason}" } }
+
+/// Writes one collection or environment. What isn't in the file goes to standard error, so that the output stays a Postman file.
+priv fn export_file(workspace: str, name: str, environment: bool, output: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Collections } {
+    let made = export_named(workspace, name, environment) catch { vectra.agent.Refused { message } => return refuse(message, false) }
+    if output is .Some(file) {
+        let written = try {
+            let fd = std.sys.Fs.open(file, .CreateNew)?
+            let done = try std.sys.Fs.write_all(fd, std.bytes.of_str(made.text))
+            std.sys.Fs.close(move fd)?
+            done?
+        }
+        if written is .Err(e) { return refuse("${file} can't be written: ${e.kind.message()}", false) }
+    } else { print("${made.text}\n") }
+    for item in made.left_out { std.sys.Stdio.eprintln("  note: ${vectra.agent.one_line(item)}") }
+    SENT
+}
+
+priv fn export_named(workspace: str, name: str, environment: bool) -> vectra.PostmanExport needs { vectra.Collections } fails { vectra.agent.Refused } {
+    let saved = vectra.agent.load_workspace(workspace)?
+    if environment {
+        for e in saved.environments { if e.environment.name == name { return vectra.export_postman_environment(e.environment, false) } }
+        if name == saved.globals.environment.name { return vectra.export_postman_environment(saved.globals.environment, true) }
+    } else {
+        for c in saved.collections { if c.collection.name == name { return vectra.export_postman_collection(c.collection) } }
+    }
+    fail vectra.agent.Refused { message: "the workspace has no ${if environment { "environment" } else { "collection" }} ${name}" }
+}

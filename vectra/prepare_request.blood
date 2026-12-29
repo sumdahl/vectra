@@ -1,0 +1,371 @@
+/// Turns a saved request into one that is ready to send.
+namespace vectra
+
+/// A request that is ready to send, and what was left out of it.
+@derive(std.Eq)
+pub struct PreparedRequest {
+    pub request: Request,
+    /// The request holds the value of a secret variable, so it must be masked when shown.
+    pub has_secret: bool = false,
+    pub problems: Vec<PrepareProblem> = [],
+}
+
+/// Something that isn't in the prepared request. It holds names, never values.
+@derive(std.Eq, std.Show)
+pub enum PrepareProblem {
+    Variable { problem: VariableProblem },
+    /// No file was picked for this field of a form, or for the whole body when it is empty.
+    NoFile { field: str },
+    /// The variables of a GraphQL request aren't a JSON object.
+    InvalidGraphQlVariables,
+    /// It isn't an HTTP request. Only `prepare_call` makes it ready.
+    GrpcRequest,
+    /// `Request` can't carry this setting yet.
+    SettingNotUsed { setting: Setting },
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Setting { HttpVersion }
+
+/// Fills the variables, adds the rows that are switched on to the URL, headers and body, and applies the auth.
+/// `inherited` is the auth of the closest folder that has its own. It counts only when the request inherits.
+/// A header that the request sets itself wins over one from its body or auth.
+pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited: Auth) -> PreparedRequest {
+    let preparing = Preparing { variables: variables.clone() }
+    let url = prepare_url(saved, mut preparing)
+    let headers: Vec<Header> = []
+    for row in saved.headers {
+        if !row.enabled || row.name.is_empty() { continue }
+        let name = preparing.fill(row.name)
+        headers.push(Header { name, value: preparing.fill(row.value) })
+    }
+    let (content_type, body, files, form_boundary) = prepare_body(saved.body, mut preparing)
+    if !content_type.is_empty() { add_missing_header(mut headers, "Content-Type", content_type) }
+
+    // GraphQL has its query in the body, which a GET doesn't have.
+    let method = if saved.body is .GraphQl { .. } { "POST" } else { preparing.fill(saved.method) }
+    let request = Request {
+        method, url, headers, body, files, form_boundary
+        follow_redirects: saved.settings.follow_redirects ?? true, verify_tls: saved.settings.verify_tls ?? true, cookies: saved.settings.cookies ?? true,
+    }
+    if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
+    finish_preparing(saved, move request, inherited, move preparing)
+}
+
+/// A gRPC request, ready to call: its server is the URL, its metadata the headers, and its message the body, as JSON.
+pub fn SavedRequest.prepare_call(saved: SavedRequest, variables: Variables, inherited: Auth) -> PreparedRequest {
+    let prepared = saved.prepare(variables, inherited)
+    prepared.problems.retain({ p => !(p is .GrpcRequest) })
+    prepared
+}
+
+/// What a script before sending sees, and can change: the request with its `{{names}}`, and without its auth.
+pub fn SavedRequest.for_script(saved: SavedRequest) -> Request {
+    let plain = saved.clone()
+    plain.auth = .NoAuth
+    plain.prepare(Variables {}, .NoAuth).request
+}
+
+/// Like `prepare`, for a request that a script changed after `for_script`. A value that is filled into the URL here is encoded only
+/// where a URL can't hold it, because it may be a whole URL.
+pub fn SavedRequest.prepare_changed(saved: SavedRequest, changed: Request, variables: Variables, inherited: Auth) -> PreparedRequest {
+    let preparing = Preparing { variables: variables.clone() }
+    let request = changed.clone()
+    request.method = preparing.fill(changed.method)
+    request.url = encode_after_host(preparing.fill(changed.url).trim())
+    request.headers = []
+    for h in changed.headers { request.headers.push(Header { name: preparing.fill(h.name), value: preparing.fill(h.value) }) }
+    if !changed.files.is_empty() && changed.body == saved.for_script().body {
+        // The places of the files depend on the values around them.
+        let (_, body, files, form_boundary) = prepare_body(saved.body, mut preparing)
+        request.body = body
+        request.files = files
+        request.form_boundary = form_boundary
+        return finish_preparing(saved, move request, inherited, move preparing)
+    }
+    // The script replaced the body, and the files with it.
+    request.files = []
+    request.form_boundary = ""
+    if (try changed.body.to_str()) is .Ok(text) { request.body = std.bytes.of_str(preparing.fill(text)) }
+    finish_preparing(saved, move request, inherited, move preparing)
+}
+
+/// Applies the auth, and collects the problems.
+priv fn finish_preparing(saved: SavedRequest, move request: Request, inherited: Auth, move preparing: Preparing) -> PreparedRequest {
+    match (if saved.auth == .Inherit { inherited } else { saved.auth }) {
+        .Inherit | .NoAuth => ()
+        .Basic { username, password } => {
+            let user = "${preparing.fill(username)}:${preparing.fill(password)}"
+            let encoded = std.enc.base64_str(std.bytes.of_str(user), .Standard)
+            add_missing_header(mut request.headers, "Authorization", "Basic $encoded")
+        }
+        .Bearer { token } => add_missing_header(mut request.headers, "Authorization", "Bearer ${preparing.fill(token)}")
+        .ApiKey { name, value, place } => {
+            let row = Row { name: name.clone(), value: value.clone() }
+            match place {
+                .Header => {
+                    let header = preparing.fill(row.name)
+                    request.credentials.push(header.clone())
+                    add_missing_header(mut request.headers, header, preparing.fill(row.value))
+                }
+                .Query => request.url = add_query(request.url, encode_param(row, mut preparing))
+            }
+        }
+        // A header that the request sets itself wins here too.
+        .Digest { username, password } => if !has_header(request.headers, "Authorization") {
+            request.login = .Digest { username: preparing.fill(username), password: preparing.fill(password) }
+        }
+        .OAuth2 { settings } => if !has_header(request.headers, "Authorization") { request.login = .OAuth { settings: fill_login(settings, mut preparing) } }
+    }
+    request.secrets = preparing.filling.secrets.clone()
+    // What somebody typed into the login in full isn't in the request's file, so its next version could take it somewhere else.
+    let typed: Vec<(str, str)> = match request.login {
+        .Nothing => []
+        .Digest { password, .. } => [("password", password.clone())]
+        .OAuth { settings } => [("client_secret", settings.client_secret.clone()), ("password", settings.password.clone())]
+    }
+    for (name, value) in typed {
+        if !value.is_empty() && !request.secrets.any({ s => s.value == value }) { request.secrets.push(SecretValue { name: name.clone(), value: value.clone() }) }
+    }
+    let problems = preparing.problems
+    for setting in unused_settings(saved.settings) { problems.push(.SettingNotUsed { setting }) }
+    for problem in preparing.filling.problems { problems.push(.Variable { problem: problem.clone() }) }
+    PreparedRequest { request, has_secret: !preparing.filling.secrets.is_empty(), problems }
+}
+
+/// Fills what the grant uses. The rest is emptied, so that two logins that are the same also look the same.
+priv fn fill_login(s: OAuthSettings, mut p: Preparing) -> OAuthSettings {
+    let filled = OAuthSettings {
+        grant: s.grant, token_url: p.fill(s.token_url).trim(), client_id: p.fill(s.client_id).trim(), client_secret: p.fill(s.client_secret)
+        client_secret_in: s.client_secret_in, scope: p.fill(s.scope).trim(), audience: p.fill(s.audience).trim()
+    }
+    match s.grant {
+        .ClientCredentials => ()
+        .Password => {
+            filled.username = p.fill(s.username)
+            filled.password = p.fill(s.password)
+        }
+        .AuthorizationCode => {
+            filled.auth_url = p.fill(s.auth_url).trim()
+            filled.redirect_uri = p.fill(s.redirect_uri).trim()
+        }
+    }
+    filled
+}
+
+/// A request to `url` with only its auth. Its login is `.Nothing` also when a variable has no value.
+pub fn login_for(auth: Auth, url: str, variables: Variables, inherited: Auth) -> Request {
+    let prepared = SavedRequest { url: url.clone(), auth: auth.clone() }.prepare(variables, inherited)
+    if prepared.problems.is_empty() { prepared.request.clone() } else { Request { url: "" } }
+}
+
+/// Splits a URL into the part without its query, which keeps any `#fragment`, and a row for each param. The rows hold the text
+/// as it was written, so preparing them gives the same query. `?flag` becomes `flag` with an empty value.
+pub fn split_url_query(url: str) -> (str, Vec<Row>) {
+    let end = url.find("#") ?? url.len()
+    let start = std.num.min(url.find("?") ?? end, end)
+    let rows: Vec<Row> = []
+    if start < end {
+        for pair in url[start + 1..end].clone().split("&") {
+            if pair.is_empty() { continue }
+            let (name, value) = split_once(pair, "=") ?? (pair.clone(), "")
+            rows.push(Row { name, value })
+        }
+    }
+    ("${url[0..start]}${url[end..url.len()]}", rows)
+}
+
+/// What the parts of one request share while it is prepared.
+priv struct Preparing { variables: Variables, filling: Filling = Filling {}, problems: Vec<PrepareProblem> = [] }
+
+priv fn Preparing.fill(mut p: Preparing, text: str) -> str { fill_text(p.variables, mut p.filling, text) }
+
+priv fn unused_settings(settings: RequestSettings) -> Vec<Setting> {
+    let unused: Vec<Setting> = []
+    if settings.http_version.is_some() { unused.push(.HttpVersion) }
+    unused
+}
+
+priv fn add_missing_header(mut headers: Vec<Header>, name: str, value: str) {
+    if !name.is_empty() && !has_header(headers, name) {
+        headers.push(Header { name: name.clone(), value: value.clone() })
+    }
+}
+
+priv fn prepare_url(saved: SavedRequest, mut p: Preparing) -> str {
+    let filled = p.fill(saved.url).trim()
+    let path_end = std.text.skip_bytes(filled, 0, { b => b != '?' && b != '#' })
+    let segments: Vec<str> = []
+    for segment in filled[0..path_end].clone().split("/") {
+        let named = saved.path_variables.find_index({ row => row.enabled && segment == ":${row.name}" })
+        segments.push(match named {
+            .Some(i) => encode_around_names(p.fill(saved.path_variables[i].value), { b => is_segment_byte(b) })
+            .None => segment.clone()
+        })
+    }
+    let url = "${std.text.join(segments, "/")}${filled[path_end..filled.len()]}"
+
+    let query: Vec<str> = []
+    for row in saved.params {
+        if row.enabled && !(row.name.is_empty() && row.value.is_empty()) { query.push(encode_param(row, mut p)) }
+    }
+    add_query(encode_after_host(url), std.text.join(query, "&"))
+}
+
+/// The host has its own encoding, so only what follows it is encoded here.
+priv fn encode_after_host(url: str) -> str {
+    let host = match (try url.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
+    let host_end = std.text.skip_bytes(url, host, { b => b != '/' && b != '?' && b != '#' })
+    "${url[0..host_end]}${encode_around_names(url[host_end..url.len()].clone(), { b => is_url_byte(b) })}"
+}
+
+priv fn encode_param(row: Row, mut p: Preparing) -> str {
+    let name = encode_around_names(p.fill(row.name), { b => is_param_byte(b) && b != '=' })
+    "$name=${encode_around_names(p.fill(row.value), { b => is_param_byte(b) })}"
+}
+
+/// The `Content-Type` that goes with a body, or an empty text, then its bytes, its files, and the boundary of a form with files.
+priv fn prepare_body(body: Body, mut p: Preparing) -> (str, Vec<u8>, Vec<BodyFile>, str) {
+    match body {
+        .Form { fields } => {
+            let form = write_multipart(form_parts(fields, mut p))
+            let boundary = if form.files.is_empty() { "" } else { form.boundary }
+            (form.content_type, form.body, form.files, boundary)
+        }
+        .File { path } => {
+            if path.trim().is_empty() {
+                p.problems.push(.NoFile { field: "" })
+                return ("", [], [], "")
+            }
+            (type_of_file(path), [], [BodyFile { path: path.clone(), at: 0 }], "")
+        }
+        _ => {
+            let (kind, bytes) = prepare_text_body(body, mut p)
+            (kind, bytes, [], "")
+        }
+    }
+}
+
+priv fn prepare_text_body(body: Body, mut p: Preparing) -> (str, Vec<u8>) {
+    match body {
+        .Empty | .Form { .. } | .File { .. } => ("", [])
+        .Grpc { message, .. } => {
+            p.problems.push(.GrpcRequest)
+            ("", std.bytes.of_str(p.fill(message)))
+        }
+        .Raw { format, text } => {
+            if text.is_empty() { return ("", []) }
+            (raw_content_type(format), std.bytes.of_str(p.fill(text)))
+        }
+        .UrlEncoded { fields } => {
+            let pairs: Vec<str> = []
+            for row in fields {
+                if !row.enabled || (row.name.is_empty() && row.value.is_empty()) { continue }
+                let name = encode_form_text(p.fill(row.name))
+                pairs.push("$name=${encode_form_text(p.fill(row.value))}")
+            }
+            ("application/x-www-form-urlencoded", std.bytes.of_str(std.text.join(pairs, "&")))
+        }
+        .GraphQl { query, variables } => {
+            let out = "{\"query\":${std.json.encode(p.fill(query))}"
+            let filled = p.fill(variables)
+            if !filled.trim().is_empty() {
+                // A server takes no other kind of JSON here.
+                if filled.trim().starts_with("{") && (try std.json.Value.parse(filled)).is_ok() {
+                    out.push(",\"variables\":$filled")
+                } else {
+                    p.problems.push(.InvalidGraphQlVariables)
+                }
+            }
+            out.push("}");
+            ("application/json", std.bytes.of_str(out))
+        }
+    }
+}
+
+priv fn form_parts(fields: Vec<FormField>, mut p: Preparing) -> Vec<MultipartPart> {
+    let parts: Vec<MultipartPart> = []
+    for field in fields {
+        if !field.enabled { continue }
+        match field.value {
+            .Text { text } => {
+                if field.name.is_empty() && text.is_empty() { continue }
+                let name = p.fill(field.name)
+                let content = std.bytes.of_str(p.fill(text))
+                let kind = p.fill(field.content_type)
+                parts.push(MultipartPart { name, content, content_type: if kind.is_empty() { .None } else { .Some(kind) } })
+            }
+            .File { path } => {
+                let name = p.fill(field.name)
+                if path.trim().is_empty() {
+                    if !name.is_empty() { p.problems.push(.NoFile { field: name }) }
+                    continue
+                }
+                let kind = p.fill(field.content_type)
+                parts.push(MultipartPart {
+                    name, file_name: .Some(name_of_file(path)), content_type: .Some(if kind.is_empty() { type_of_file(path) } else { kind }), file: .Some(path.clone())
+                })
+            }
+        }
+    }
+    parts
+}
+
+priv fn raw_content_type(format: RawFormat) -> str {
+    match format {
+        .Json => "application/json"
+        .Text => "text/plain"
+        .JavaScript => "application/javascript"
+        .Xml => "application/xml"
+        .Html => "text/html"
+    }
+}
+
+/// Percent-encodes each byte that `keep` refuses. What is already encoded stays, and so does a `{{name}}` that wasn't filled.
+priv fn encode_around_names(text: str, keep: |u8| -> bool) -> str {
+    let out = ""
+    let at: u64 = 0
+    let name = next_reference(text, 0)
+    while at < text.len() {
+        if name is .Some(n) && n.start == at {
+            out.push(text[n.start..n.end])
+            at = n.end
+            name = next_reference(text, at)
+            continue
+        }
+        let b = text.byte(at)
+        if b < 0x80 && (keep(b) || is_percent_code(text, at)) {
+            out.push_byte(b)
+        } else {
+            std.enc.push_percent_bytes(mut out, [b], .Component)
+        }
+        at += 1
+    }
+    out
+}
+
+/// Encodes a form field. Nothing in it counts as encoded already, because the server decodes it once.
+priv fn encode_form_text(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let .Some(name) = next_reference(text, at) else { break }
+        std.url.encode_form(mut out, text[at..name.start].clone())
+        out.push(text[name.start..name.end])
+        at = name.end
+    }
+    std.url.encode_form(mut out, text[at..text.len()].clone())
+    out
+}
+
+priv fn is_percent_code(text: str, at: u64) -> bool {
+    text.byte(at) == '%' && at + 2 < text.len() && std.text.is_ascii_hexdigit(text.byte(at + 1))
+        && std.text.is_ascii_hexdigit(text.byte(at + 2))
+}
+
+/// Printable ASCII that browsers send as it is in a path or query.
+priv fn is_url_byte(b: u8) -> bool { b > 0x20 && b < 0x7F && b != '"' && b != '<' && b != '>' && b != '%' }
+
+priv fn is_param_byte(b: u8) -> bool { is_url_byte(b) && b != '&' && b != '#' }
+
+priv fn is_segment_byte(b: u8) -> bool { is_url_byte(b) && b != '/' && b != '?' && b != '#' }

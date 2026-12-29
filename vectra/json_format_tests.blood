@@ -1,0 +1,111 @@
+namespace vectra
+
+/// Random JSON text with random whitespace between its tokens.
+priv fn push_value(mut out: str, mut t: std.Tape, depth: u64) {
+    push_space(mut out, mut t)
+    match t.pick(if depth == 0 { 5u64 } else { 7u64 }) {
+        0 => out.push(["true", "false", "null"][t.pick(3)])
+        1 => out.push(["0", "-0.0", "1.50", "1E+2", "10000000000000000000000001", "0.1e-7"][t.pick(6)])
+        2 | 3 => push_string(mut out, mut t)
+        4 => out.push(["{}", "[]", "{ \n}", "[\t]"][t.pick(4)])
+        5 => {
+            out.push("[")
+            for i in 0..t.pick(4) + 1 {
+                if i > 0 { out.push(",") }
+                push_value(mut out, mut t, depth - 1)
+            }
+            out.push("]")
+        }
+        _ => {
+            out.push("{")
+            for i in 0..t.pick(4) + 1 {
+                if i > 0 { out.push(",") }
+                push_space(mut out, mut t)
+                // Few names, so that some are repeated.
+                push_string(mut out, mut t)
+                push_space(mut out, mut t)
+                out.push(":")
+                push_value(mut out, mut t, depth - 1)
+            }
+            out.push("}")
+        }
+    }
+    push_space(mut out, mut t)
+}
+
+priv fn push_string(mut out: str, mut t: std.Tape) {
+    out.push(["\"\"", "\"a\"", "\"b \\\" c\"", "\"\\\\\"", "\"{ [ , : ] }\"", "\"नेपाल 🏔\"", "\"\\u00e9\\n\"", "\"  \""][t.pick(8)])
+}
+
+priv fn push_space(mut out: str, mut t: std.Tape) { out.push(["", "", " ", "\n", "\t", "\r\n  "][t.pick(6)]) }
+
+/// `text` without the whitespace outside strings.
+priv fn tokens_only(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let quoted = false
+    let escaped = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if quoted || !(b == ' ' || b == '\n' || b == '\t' || b == '\r') { out.push(b) }
+        if escaped { escaped = false } else if b == '\\' { escaped = true } else if b == '"' { quoted = !quoted }
+    }
+    out
+}
+
+priv fn format(text: str, limit: u64 = MAX_FORMATTED) -> str fails { FormatError } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    format_json(text, never, limit)?
+}
+
+test "formatting changes only whitespace" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40u64 {
+        let text = ""
+        push_value(mut text, mut t, 4)
+        let pretty = format(text)?
+        assert tokens_only(pretty) == tokens_only(text)
+        assert format(pretty)? == pretty
+        check_json(text)?
+        assert pretty == std.json.format_pretty(text)?
+    }
+}
+
+test "numbers, key order and repeated keys stay as they were" {
+    let text = "{\"b\":1.50,\"a\":10000000000000000001,\"b\":-0,\"c\":[1E5,{}],\"d\":\"\\u0041\\/\"}"
+    assert format(text)? == "{\n  \"b\": 1.50,\n  \"a\": 10000000000000000001,\n  \"b\": -0,\n  \"c\": [\n    1E5,\n    {}\n  ],\n  \"d\": \"\\u0041\\/\"\n}"
+}
+
+test "invalid JSON gives the line, the column in characters, and the reason" {
+    assert (try format("{\n  \"नेपाल\": tru\n}")) == .Err(.Invalid { line: 2, column: 12, reason: "expected a value" })
+    assert (try format("[1\n 2]")) == .Err(.Invalid { line: 2, column: 2, reason: "expected `,` or `]`" })
+    assert (try format("{\"a\": [1, 2")) == .Err(.Invalid { line: 1, column: 12, reason: "expected `,` or `]`, but the text ends" })
+    assert (try format("")) == .Err(.Invalid { line: 1, column: 1, reason: "expected a value, but the text ends" })
+}
+
+test "what isn't JSON is refused, as the standard library refuses it" {
+    for text in [
+        "{", "[", "]", "}", "[1,]", "{\"a\":1,}", "{\"a\"}", "{\"a\":}", "{1:2}", "[1}", "{\"a\":1]", "1 2", "[] []", "01", "1.", "+1", "'a'",
+        "\"a", "\"\\x\"", "nul", "NaN", "[1 2]", "[,1]", "{,}", "\"\t\"", "// a", "-", "tru e", "[1]x", "{\"a\"::1}",
+    ] {
+        assert (try std.json.format_pretty(text)) is .Err(_)
+        assert (try format(text)) is .Err(.Invalid { .. })
+        assert (try check_json(text)) is .Err(.Invalid { .. })
+    }
+}
+
+test "deep nesting is formatted, and a result over the limit is refused" {
+    let deep = "[".repeat(1000)
+    deep.push("]".repeat(1000))
+    assert tokens_only(format(deep)?) == tokens_only(deep)
+    let endless = "[".repeat(1_000_000)
+    assert (try format(endless, 1_000_000)) == .Err(.TooLarge)
+    assert format("[1,2]", 12)?.len() == 12
+    assert (try format("[1,2]", 11)) == .Err(.TooLarge)
+}
+
+test "formatting stops when it is cancelled" {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    cancel.cancel()
+    assert (try format_json("[1]", cancel)) == .Err(.Cancelled)
+}

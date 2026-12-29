@@ -1,0 +1,306 @@
+namespace vectra_app
+
+/// The window without a screen: the real `draw` and `on`, with time and sends under the test's control.
+priv struct Driver { state: State, scene: ui.Scene<Msg>, shell: ui.Window }
+
+priv fn open_driver() -> Driver {
+    let driver = Driver { state: State {}, scene: ui.Scene.open<Msg>(128, WIDTH, HEIGHT), shell: ui.Window.headless(.Dark) }
+    driver.scene.prefer(.Instant)
+    let _ = driver.scene.step_with(driver.state, mut driver.shell, ui.OutlineText {}, draw)
+    driver
+}
+
+priv fn tell(mut d: Driver, move msg: Msg) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut d.state, move msg, mut cmds)
+}
+
+priv fn send_to(mut d: Driver, url: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, url)))
+    tell(mut d, .Send)
+}
+
+/// Looks for results until the send ends.
+priv fn wait_until_done(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..2000 {
+        tell(mut d, .Look)
+        if !(d.state.tabs.current().exchange is .Sending { .. }) { return }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+}
+
+test "the window fills its size and shows where to type" {
+    let d = open_driver()
+    let .Some(root) = d.scene.rect_of(ui.key("window").child("root")) else { assert false; return }
+    assert root.w == WIDTH && root.h == HEIGHT
+    let .Some(send) = d.scene.rect_of(ui.key("window").child("root").child("workspace").index(0).child("request_area").child("request").child("action")) else { assert false; return }
+    assert send.w == 88.0
+}
+
+test "a 500 is shown as a response, and an unknown host as a problem" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        vectra.TransportControl.respond(vectra.Response { status: 500, body: b"broken".to_vec() })
+        vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            send_to(mut d, "http://a.test/")
+            wait_until_done(mut d)
+            assert d.state.tabs.current().exchange is .Done { response } && response.status == 500 && response.size == 6
+            send_to(mut d, "http://b.test/")
+            wait_until_done(mut d)
+            assert d.state.tabs.current().exchange is .Failed { problem } && problem.title == "Couldn't find the host b.test"
+        }
+    }
+}
+
+test "the window still handles input while a send is stalled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        vectra.TransportControl.delay(std.time.seconds(20))
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            send_to(mut d, "http://a.test/")
+            assert d.state.tabs.current().exchange is .Sending { .. }
+            let started = std.sys.Clock.now()
+            tell(mut d, .Look)
+            d.state.tabs.list[d.state.tabs.active].request.url.set("http://typed-while-sending.test/")
+            let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+            assert std.sys.Clock.now() - started < 100_000_000
+            tell(mut d, .Cancel)
+            assert d.state.tabs.current().exchange is .Cancelled { .. }
+        }
+    }
+}
+
+test "the result of a cancelled send never replaces a newer one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        scope {
+            let d = open_driver()
+            send_to(mut d, "http://old.test/")
+            tell(mut d, .Cancel)
+            send_to(mut d, "http://new.test/")
+            // The worker starts now, so the cancelled send finishes first, and only the newer one gets this answer.
+            vectra.TransportControl.respond(vectra.Response { status: 201 })
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            wait_until_done(mut d)
+            assert d.state.tabs.current().exchange is .Done { response } && response.status == 201
+            assert [r.url.clone() for r in vectra.TransportControl.sent()] == ["http://old.test/", "http://new.test/"]
+        }
+    }
+}
+
+test "an empty URL sends nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let d = open_driver()
+        send_to(mut d, "   ")
+        assert d.state.tabs.current().exchange is .Idle
+        SendWorkers.stop()
+    }
+}
+
+test "sizes and times read well" {
+    assert size_text(512) == "512 B"
+    assert size_text(3_482) == "3.4 KB"
+    assert size_text(10_485_760) == "10.0 MB"
+    assert time_text(std.time.millis(142)) == "142 ms"
+    assert time_text(std.time.millis(1_250)) == "1.2 s"
+}
+
+/// Which messages the shortcuts send.
+priv struct Heard { sends: u64 = 0, quits: u64 = 0, state: State = State {} }
+
+priv fn show(h: Heard, mut v: ui.View<Msg>) { draw(h.state, mut v) }
+
+priv fn hear(mut h: Heard, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Send => h.sends += 1
+        .Quit => h.quits += 1
+        _ => {}
+    }
+    move cmds
+}
+
+test "Ctrl or Cmd with Enter sends, with Q quits, and Q alone does nothing" {
+    let heard = Heard {}
+    let scene = ui.Scene.open<Msg>(128, WIDTH, HEIGHT)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(heard, mut shell, ui.OutlineText {}, show)
+    scene.input_with(mut heard, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, show, hear)
+    assert heard.sends == 1
+    scene.input_with(mut heard, .Key { key: .Char { ch: 'q' } }, show, hear)
+    assert heard.quits == 0
+    scene.input_with(mut heard, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, show, hear)
+    assert heard.quits == 1
+}
+
+/// The state while a key is routed, and the messages that the key produced.
+priv struct Pressed { state: State, messages: Vec<Msg> = [] }
+
+priv fn show_pressed(p: Pressed, mut v: ui.View<Msg>) { draw(p.state, mut v) }
+
+priv fn collect_message(mut p: Pressed, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    p.messages.push(move msg)
+    move cmds
+}
+
+/// Gives the window an input, then handles what it asks for with the real `on`.
+priv fn give(mut d: Driver, input: ui.Input) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    let pressed = Pressed { state: std.mem.replace(mut d.state, State {}) }
+    d.scene.input_with(mut pressed, input, show_pressed, collect_message)
+    let Pressed { state, messages } = move pressed
+    d.state = move state
+    for msg in move messages { tell(mut d, move msg) }
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+}
+
+priv fn press(mut d: Driver, key: ui.KeyIn, mods: ui.Mods) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } { give(mut d, .Key { key, mods }) }
+
+test "tab shortcuts open, step and close, and Ctrl+B hides the sidebar" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let d = open_driver()
+        let cmd = ui.Mods { cmd: true }
+        press(mut d, .Char { ch: 't' }, cmd)
+        press(mut d, .Char { ch: 't' }, cmd)
+        assert d.state.tabs.all().len() == 3 && d.state.tabs.active_index() == 2
+        press(mut d, .Tab, cmd)
+        assert d.state.tabs.active_index() == 0
+        press(mut d, .Tab, ui.Mods { cmd: true, shift: true })
+        assert d.state.tabs.active_index() == 2
+        press(mut d, .Char { ch: '2' }, cmd)
+        assert d.state.tabs.active_index() == 1
+        press(mut d, .Char { ch: '9' }, cmd)
+        assert d.state.tabs.active_index() == 2
+        press(mut d, .Char { ch: 'w' }, cmd)
+        assert d.state.tabs.all().len() == 2
+        press(mut d, .Char { ch: 'b' }, cmd)
+        assert !d.state.sidebar
+        SendWorkers.stop()
+    }
+}
+
+test "a send is remembered in the history, and opens again in a new tab" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let d = open_driver()
+        send_to(mut d, "http://a.test/one")
+        assert d.state.history.all().len() == 1
+        tell(mut d, .Reopen { index: 0 })
+        assert d.state.tabs.all().len() == 2
+        assert d.state.tabs.current().request.url.value == "http://a.test/one"
+        tell(mut d, .Reopen { index: 9 })
+        SendWorkers.stop()
+    }
+}
+
+test "headers that are switched on are sent, in order" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        vectra.TransportControl.respond(vectra.Response { status: 200 })
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let d = open_driver()
+            d.state.tabs.list[0].request.headers.add("X-A", "1")
+            d.state.tabs.list[0].request.headers.add("X-Off", "2", "", false)
+            d.state.tabs.list[0].request.headers.add("X-A", "3")
+            send_to(mut d, "http://a.test/")
+            wait_until_done(mut d)
+            assert [h.value.clone() for h in vectra.TransportControl.sent()[0].headers] == ["1", "3"]
+        }
+    }
+}
+
+test "sizes stay within their limits" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let d = open_driver()
+        tell(mut d, .SidebarWidth(5.0))
+        tell(mut d, .RequestHeight(-3.0))
+        assert d.state.sidebar_width == SIDEBAR_MIN && d.state.request_height == REQUEST_MIN
+        tell(mut d, .SidebarWidth(9000.0))
+        assert d.state.sidebar_width == SIDEBAR_MAX
+        SendWorkers.stop()
+    }
+}
+
+test "dragging the edges resizes the sidebar and the request area" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let d = open_driver()
+        let .Some(edge) = d.scene.rect_of(ui.key("window").child("root").child("sidebar_edge")) else { assert false; return }
+        give(mut d, .Down { x: edge.x + 2.0, y: 400.0 })
+        give(mut d, .Move { x: RAIL_WIDTH + 300.0, y: 400.0 })
+        give(mut d, .Up { x: RAIL_WIDTH + 300.0, y: 400.0 })
+        assert d.state.sidebar_width == 300.0
+        let .Some(line) = d.scene.rect_of(ui.key("window").child("root").child("workspace").index(0).child("request_edge")) else { assert false; return }
+        give(mut d, .Down { x: 800.0, y: line.y + 2.0 })
+        give(mut d, .Move { x: 800.0, y: TAB_BAR_HEIGHT + 400.0 })
+        give(mut d, .Up { x: 800.0, y: TAB_BAR_HEIGHT + 400.0 })
+        assert d.state.request_height == 400.0
+        press(mut d, .Down, ui.Mods {})
+        assert d.state.request_height == 416.0
+        SendWorkers.stop()
+    }
+}
+
+test "the request area always leaves room for the response" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        let workspace = ui.key("window").child("root").child("workspace").index(0)
+        for height in [5000.0f32, 700.0, 600.0] {
+            tell(mut d, .RequestHeight(height))
+            let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+            let .Some(response) = d.scene.rect_of(workspace.child("response")) else { assert false; return }
+            assert response.h >= RESPONSE_MIN && response.y + response.h <= HEIGHT + 0.5
+        }
+    }
+}
+
+test "Enter sends from the URL field only, and presses a focused button elsewhere" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/")))
+        let area = ui.key("window").child("root").child("workspace").index(0).child("request_area")
+        give(mut d, .Focus { id: area.child("editor").child("sections").child("tabs").child("items").index(3).child("tab") })
+        press(mut d, .Enter, ui.Mods {})
+        assert d.state.tabs.current().request.section == .Body && d.state.tabs.current().exchange is .Idle
+        give(mut d, .Focus { id: area.child("request").child("line").child("url_box").child("url") })
+        press(mut d, .Enter, ui.Mods {})
+        assert d.state.tabs.current().exchange is .Sending { .. }
+    }
+}
+
+test "Alt with an arrow key moves the row that has the focus" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/?a=1&b=2&c=3")))
+        d.scene.invalidate()
+        let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+        let table = ui.key("window").child("root").child("workspace").index(0).child("request_area").child("editor").child("section").child("params").child("rows")
+        let last = d.state.tabs.current().request.params.rows[2].id
+        give(mut d, .Focus { id: table.index(last).child("fields").child("value").child("field") })
+        press(mut d, .Up, ui.Mods { opt: true })
+        assert d.state.tabs.current().request.url.value == "http://a.test/?a=1&c=3&b=2"
+    }
+}
+
+test "the settings of a folder keep the keys of the request under them from doing anything" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/")))
+        d.state.library.settings = .Some(Settings.of_environment(vectra.Environment { name: "Staging" }, .None))
+        d.scene.invalidate()
+        let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+        press(mut d, .Char { ch: 'f' }, ui.Mods { cmd: true })
+        press(mut d, .Enter, ui.Mods { cmd: true })
+        assert !d.state.tabs.current().viewer.search.open
+        assert d.state.tabs.current().exchange is .Idle
+    }
+}

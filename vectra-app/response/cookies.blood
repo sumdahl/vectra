@@ -1,0 +1,35 @@
+/// Reads the cookies that a response sets.
+namespace vectra_app
+
+/// A cookie as the server wrote it. Vectra only shows it here, so nothing is refused.
+@derive(Eq, Show)
+struct Cookie { name: str, value: str, attributes: Vec<str> }
+
+fn cookies_in(headers: [vectra.Header]) -> Vec<Cookie> {
+    let cookies: Vec<Cookie> = []
+    for h in headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "Set-Cookie") { continue }
+        let parts = h.value.split(";")
+        let pair = std.text.trim(parts[0])
+        let mark = pair.find("=") ?? pair.len()
+        cookies.push(Cookie {
+            name: std.text.trim(pair[0..mark]), value: if mark < pair.len() { std.text.trim(pair[mark + 1..]) } else { "" }
+            attributes: [std.text.trim(p) for p in parts[1..] if !std.text.trim(p).is_empty()]
+        })
+    }
+    cookies
+}
+
+/// One line for each cookie, with its attributes on the lines below it.
+fn cookies_text(cookies: [Cookie]) -> str {
+    let out = ""
+    for c in cookies {
+        if !out.is_empty() { out.push("\n") }
+        out.push("${c.name} = ${c.value}")
+        for a in c.attributes { out.push("\n    ${a}") }
+    }
+    out
+}
+
+/// One line for each header, in the order received.
+fn headers_text(headers: [vectra.Header]) -> str { std.text.join(["${h.name}: ${h.value}" for h in headers], "\n") }

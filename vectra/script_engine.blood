@@ -1,0 +1,72 @@
+/// The contract between a program and the engine that runs a request's scripts.
+namespace vectra
+
+/// When a script runs.
+@derive(Copy, std.Eq, std.Show)
+pub enum ScriptPhase { PreRequest, PostResponse }
+
+pub struct ScriptInput {
+    pub phase: ScriptPhase,
+    pub code: str,
+    /// A script that isn't trusted doesn't run.
+    pub trust: ScriptTrust = .NotTrusted,
+    /// The name of the saved request.
+    pub name: str = "",
+    pub variables: Variables = Variables {},
+    /// What will be sent, or what was sent.
+    pub request: Request,
+    /// The answer. `.None` before sending.
+    pub response: Option<Response> = .None,
+    /// Which repetition of a run this is, from 1, and how many there are.
+    pub iteration: u32 = 1,
+    pub iterations: u32 = 1,
+}
+
+/// How much one script may use.
+@derive(Copy)
+pub struct ScriptLimits {
+    pub time: std.time.Duration = std.time.seconds(5),
+    pub memory: u64 = 268_435_456,
+}
+
+/// What a script did. After an error it has everything up to that point.
+@derive(std.Eq)
+pub struct ScriptOutcome {
+    pub tests: Vec<ScriptTest> = [],
+    pub logs: Vec<ScriptLog> = [],
+    pub changes: Vec<VariableChange> = [],
+    /// The changed request, if a pre-request script changed it.
+    pub request: Option<Request> = .None,
+    pub error: Option<ScriptError> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct ScriptTest { pub name: str, pub passed: bool, pub skipped: bool, pub message: str }
+
+/// One line of `console` output. `level` is `log`, `info`, `warn` or `error`.
+@derive(std.Eq, std.Json)
+pub struct ScriptLog { pub level: str, pub text: str }
+
+/// A variable that a script set, or removed when `value` is `.None`.
+@derive(std.Eq)
+pub struct VariableChange { pub scope: Scope, pub name: str, pub value: Option<str> }
+
+/// Why a script ended early. `line` is zero when it isn't known.
+@derive(std.Eq, std.Json)
+pub struct ScriptError { pub message: str, pub line: u32 }
+
+/// Why there is no outcome at all.
+@derive(Copy, std.Eq, std.Show)
+pub enum ScriptFailure {
+    NotTrusted,
+    Cancelled,
+    /// The script needed too much memory, or damaged its own results.
+    NoResult,
+}
+
+/// Runs scripts.
+pub shareable service ScriptEngine {
+    /// Runs one script and waits for it, at most a little longer than `limits.time`. Nothing stays for the next script.
+    /// Cancelling `cancel` from another thread stops the script.
+    fn run(input: ScriptInput, limits: ScriptLimits, cancel: std.tasks.CancelSource) -> ScriptOutcome fails { ScriptFailure };
+}

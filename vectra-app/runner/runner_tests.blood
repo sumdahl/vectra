@@ -1,0 +1,244 @@
+/// The runner in the window: options, trust, results, Cancel, and what is kept.
+namespace vectra_app
+
+priv const CHECK: str = "pm.test('ok')"
+
+priv fn shop() -> vectra.Folder {
+    let test_script = vectra.Scripts { post_response: CHECK.clone() }
+    let users = vectra.Folder { name: "Users", items: [
+        .Request { request: vectra.SavedRequest { name: "Add", method: "POST", url: "http://a.test/{{who}}", scripts: test_script } }
+        .Request { request: vectra.SavedRequest { name: "Upload", method: "POST", url: "http://a.test/up", body: .File { path: "/keys/id" } } }
+    ] }
+    vectra.Folder { name: "Shop", variables: [vectra.Variable { name: "who", value: "ann" }], items: [.Folder { folder: users }, .Request { request: vectra.SavedRequest { name: "Get", url: "http://a.test/get" } }] }
+}
+
+priv fn run_msg(mut d: Driver, move msg: RunMsg) needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
+    tell(mut d, .Run(move msg))
+    let _ = serve_run(mut d.state)
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+}
+
+priv fn screen(d: Driver) -> RunScreen { d.state.runner.clone() ?? RunScreen { folder: NodeId { n: 0 }, name: "none" } }
+
+/// Waits until the run ends.
+priv fn wait_for_run(mut d: Driver) needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..5000 {
+        let _ = serve_run(mut d.state)
+        tell(mut d, .Look)
+        if !screen(d).is_running() { break }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+    assert !screen(d).is_running()
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+}
+
+/// Saves the shop, opens it, and shows the runner for `name`.
+priv fn open_shop(name: str) -> Driver needs { Sender, Keeper, vectra.Collections, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { vectra.StoreError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work")?
+    let saved = vectra.SavedCollection { collection: shop() }
+    vectra.Collections.save_collection("/work", mut saved)?
+    let d = open_driver()
+    open_folder(mut d, "/work")
+    let folder = named(d.state.library, name)
+    click(mut d, .OpenRunner { folder })
+    d
+}
+
+test "a run asks about scripts, shows each result, and is seen again after working in a tab" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let running = fork { RunWork.work() }
+                defer { KeeperWork.finish(); RunWork.stop(); keeping.join_ok(); running.join_ok() }
+                let wrong = vectra.ScriptTest { name: "it is ann", passed: false, skipped: false, message: "no\u{202e}pe" }
+                vectra.ScriptEngineControl.outcome(CHECK, vectra.ScriptOutcome { tests: [wrong, vectra.ScriptTest { name: "ok", passed: true, skipped: false, message: "" }] })
+                for _ in 0..20 { vectra.TransportControl.respond(vectra.Response { status: 200 }) }
+                vectra.TransportControl.refuse_files(asked("/keys/id", 5))
+                let d = open_shop("Shop")?
+                assert d.state.runner_shown && screen(d).name == "Shop" && screen(d).phase is .Ready
+                run_msg(mut d, .Iterations(typed_over(screen(d).iterations, "2")))
+                run_msg(mut d, .Start)
+                assert d.state.library.dialog is .Some(dialog) && dialog.kind is .TrustRun { code, .. } && code.contains(CHECK) && vectra.TransportControl.sent().is_empty()
+                click(mut d, .Confirm)
+                assert screen(d).is_running() && d.state.library.collections[0].choice is .Trusted
+                // Another request can be looked at while it runs.
+                show_named(mut d, "Get")
+                assert !d.state.runner_shown && d.state.tabs.current().name() == "Get"
+                wait_for_run(mut d)
+                tell(mut d, .ToggleRunner)
+                let r = screen(d)
+                // The upload names a file that nobody allowed.
+                assert d.state.runner_shown && r.phase is .Ended { cancelled: false, left: 0 } && r.total == 6 && r.done == 6 && r.failed == 4 && r.files_refused
+                assert r.tests == 4 && r.failed_tests == 2 && [l.path.clone() for l in r.lines][0..3].to_vec() == ["Users/Add", "Users/Upload", "Get"]
+                assert r.lines[3].iteration == 2 && r.lines[0].detail.contains("FAIL  it is ann") && safe_lines(r.lines[0].detail).contains("no\u{fffd}pe") && r.lines[1].detail.contains("didn't allow")
+                run_msg(mut d, .ToggleFailures)
+                run_msg(mut d, .List { event: ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, mods: ui.Mods {}, time_ns: 0, rect: ui.Rect.new(0.0, 0.0, 300.0, 300.0), x: 0.0, y: ROW_HEIGHT * 2.5 } })
+                assert screen(d).picked == .Some(3)
+                // Nothing is asked the second time, and the results are new.
+                run_msg(mut d, .Start)
+                assert d.state.library.dialog.is_none()
+                wait_for_run(mut d)
+                assert screen(d).done == 6 && screen(d).only_failures
+            }
+        }
+    }
+}
+
+test "a folder runs alone, once for each row, without scripts that aren't trusted" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let running = fork { RunWork.work() }
+                defer { KeeperWork.finish(); RunWork.stop(); keeping.join_ok(); running.join_ok() }
+                for _ in 0..20 { vectra.TransportControl.respond(vectra.Response { status: 200 }) }
+                vectra.TransportControl.refuse_files(asked("/keys/id", 5))
+                std.sys.write_text("/rows.csv", "who\nbob\ncid\n")?
+                let d = open_shop("Users")?
+                for (iterations, delay, data, problem) in [("0", "0", "", "Iterations has"), ("x", "0", "", "Iterations has"), ("1", "-1", "", "The delay has"), ("1", "0", "rows.csv", "Type the whole path")] {
+                    run_msg(mut d, .Iterations(typed_over(screen(d).iterations, iterations)))
+                    run_msg(mut d, .Delay(typed_over(screen(d).delay, delay)))
+                    run_msg(mut d, .Data(typed_over(screen(d).data, data)))
+                    run_msg(mut d, .Start)
+                    assert screen(d).phase is .Ready && screen(d).problem.starts_with(problem)
+                }
+                run_msg(mut d, .Data(typed_over(screen(d).data, "/none.csv")))
+                run_msg(mut d, .Start)
+                click(mut d, .SendWithoutScripts)
+                wait_for_run(mut d)
+                assert screen(d).phase is .Ready && screen(d).problem.contains("/none.csv can't be read")
+                run_msg(mut d, .Data(typed_over(screen(d).data, "/rows.csv")))
+                with_runner(mut d.state.runner) { mut r => r.iterations.set("") }
+                run_msg(mut d, .Start)
+                wait_for_run(mut d)
+                let r = screen(d)
+                assert r.total == 4 && r.scripts_skipped && r.tests == 0 && vectra.ScriptEngineControl.ran().is_empty()
+                assert [s.url.clone() for s in vectra.TransportControl.sent()] == ["http://a.test/bob", "http://a.test/cid"]
+                // It stops at the upload, which is the first that fails.
+                run_msg(mut d, .ToggleStop)
+                run_msg(mut d, .Start)
+                wait_for_run(mut d)
+                assert screen(d).phase is .Ended { cancelled: false, left: 2 }
+                d.state.library.globals.environment.variables = [vectra.Variable { name: "everywhere", value: "1" }]
+                assert plan_run(d.state)?.variables.global.len() == 1
+            }
+        }
+    }
+}
+
+test "Cancel ends a run that waits, and closing the window does too" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let running = fork { RunWork.work() }
+                defer { KeeperWork.finish(); RunWork.stop(); keeping.join_ok(); running.join_ok() }
+                for _ in 0..20 { vectra.TransportControl.respond(vectra.Response { status: 200 }) }
+                vectra.TransportControl.refuse_files(asked("/keys/id", 5))
+                let d = open_shop("Get")?
+                run_msg(mut d, .Iterations(typed_over(screen(d).iterations, "1000")))
+                run_msg(mut d, .Delay(typed_over(screen(d).delay, "3600000")))
+                run_msg(mut d, .Start)
+                click(mut d, .SendWithoutScripts)
+                let _ = serve_run(mut d.state)
+                let before = std.sys.Clock.now()
+                run_msg(mut d, .Cancel)
+                wait_for_run(mut d)
+                assert std.sys.Clock.now() - before < 200_000_000
+                assert screen(d).phase is .Ended { cancelled: true, left } && left >= 999
+                // The last one is still running when the window closes.
+                run_msg(mut d, .Start)
+                assert screen(d).is_running()
+            }
+        }
+    }
+}
+
+test "Cancel is quick while a large data file is read" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let running = fork { RunWork.work() }
+                defer { KeeperWork.finish(); RunWork.stop(); keeping.join_ok(); running.join_ok() }
+                for _ in 0..20 { vectra.TransportControl.respond(vectra.Response { status: 200 }) }
+                vectra.TransportControl.refuse_files(asked("/keys/id", 5))
+                let d = open_shop("Get")?
+                for (name, text) in [("/rows.csv", "who\n${"x\n".repeat(4_900_000)}"), ("/rows.json", "[${"{\"a\":1},".repeat(3_000_000)}{}]")] {
+                    std.sys.write_text(name, text)?
+                    run_msg(mut d, .Data(typed_over(screen(d).data, name)))
+                    with_runner(mut d.state.runner) { mut r => r.iterations.set("") }
+                    let never = std.tasks.CancelSource.new()
+                    // The thread can still be busy with the file before.
+                    for _ in 0..200 {
+                        run_msg(mut d, .Start)
+                        if d.state.library.dialog.is_some() { click(mut d, .SendWithoutScripts) }
+                        let _ = serve_run(mut d.state)
+                        let _ = never.token().wait_timeout(50_000_000)
+                        if screen(d).is_running() { break }
+                    }
+                    std.tasks.CancelSource.close(move never)
+                    assert screen(d).is_running() && screen(d).total == 0
+                    let before = std.sys.Clock.now()
+                    run_msg(mut d, .Cancel)
+                    wait_for_run(mut d)
+                    assert std.sys.Clock.now() - before < 200_000_000 && vectra.TransportControl.sent().is_empty()
+                }
+            }
+        }
+    }
+}
+
+test "a long run keeps its totals, a limited list and little text" {
+    let r = RunScreen { folder: NodeId { n: 1 }, name: "x", phase: .Running }
+    let line = RunLine { path: "a", iteration: 1, status: .None, time_ms: 2, size: 0, passed: false, tests: 3, failed_tests: 1, scripts_skipped: false, files_refused: false, detail: std.text.repeat("x", 20_000) }
+    for _ in 0..12_000 { r.add(line.clone()) }
+    assert r.done == 12_000 && r.failed == 12_000 && r.tests == 36_000 && r.lines.len() == 10_000 && r.failures.len() == 10_000
+    assert r.text_size <= 33_554_432 && r.lines[9_999].detail.starts_with("There are too many")
+}
+
+@tag("network")
+test "1,000 requests to a real server run while the window draws, and Cancel is quick" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?.http
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let running = fork { RunWork.work() }
+                defer { RunWork.stop(); running.join_ok() }
+                let d = open_driver()
+                let folder = vectra.Folder { name: "Real", items: [.Request { request: vectra.SavedRequest { name: "Get", url: "$at/get" } }, .Request { request: vectra.SavedRequest { name: "Missing", url: "$at/status/404" } }] }
+                let id = d.state.library.add_collection(folder)
+                open_runner(mut d.state, id)
+                run_msg(mut d, .Iterations(typed_over(screen(d).iterations, "500")))
+                run_msg(mut d, .Start)
+                wait_for_run(mut d)
+                let r = screen(d)
+                assert r.phase is .Ended { cancelled: false, left: 0 } && r.done == 1000 && r.failed == 0
+                assert r.lines[0].status == .Some(200) && r.lines[999].status == .Some(404) && r.lines[999].iteration == 500
+
+                d.state.library.collections[0].root = Node.of_folder(vectra.Folder { name: "Slow", items: [.Request { request: vectra.SavedRequest { name: "Wait", url: "$at/delay/10" } }] }, mut d.state.library.ids)
+                let slow = d.state.library.collections[0].root.id
+                open_runner(mut d.state, slow)
+                run_msg(mut d, .Start)
+                let never = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move never)
+                for _ in 0..2000 {
+                    let _ = serve_run(mut d.state)
+                    if screen(d).total == 1 { break }
+                    let _ = never.token().wait_timeout(1_000_000)
+                }
+                // Long enough to be on the network, which the test server answers after ten seconds.
+                let _ = never.token().wait_timeout(100_000_000)
+                let before = std.sys.Clock.now()
+                run_msg(mut d, .Cancel)
+                wait_for_run(mut d)
+                assert screen(d).phase is .Ended { cancelled: true, .. } && std.sys.Clock.now() - before < 200_000_000
+            }
+        }
+    }
+}

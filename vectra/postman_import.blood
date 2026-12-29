@@ -1,0 +1,646 @@
+/// Reads collections and environments that Postman exported, in its v2.1 format. Nothing in them is sent or run.
+namespace vectra
+
+/// The largest export to read, in bytes.
+pub const MAX_POSTMAN_BYTES: u64 = 67_108_864
+
+/// How many notes to keep. A hostile file could cause millions.
+priv const MAX_NOTES: u64 = 10_000
+
+/// How much of a name to repeat in a note, in bytes.
+priv const MAX_NOTE_NAME: u64 = 100
+
+/// Why an export can't be read.
+@derive(Copy, std.Eq, std.Show)
+pub enum PostmanError {
+    TooLarge { limit: u64 },
+    /// It isn't valid JSON, or is nested too deeply.
+    InvalidJson { line: u64, column: u64 },
+    /// It is JSON, but not a Postman collection.
+    NotACollection,
+    /// It is a collection in another version of the format. Postman can export it as v2.1.
+    NotVersion2_1,
+    /// It is JSON, but not a Postman environment.
+    NotAnEnvironment,
+    /// Folders are nested more than `MAX_FOLDER_DEPTH` deep.
+    TooDeep,
+}
+
+/// Something in the export that wasn't imported. It holds names, never values.
+@derive(std.Eq, std.Show)
+pub struct ImportNote {
+    /// The names of the folders and the request, outermost first. Empty for the collection itself.
+    pub place: Vec<str> = [],
+    /// What was left out, such as `auth oauth2`.
+    pub item: str,
+}
+
+@derive(std.Eq)
+pub struct CollectionImport {
+    pub collection: Folder,
+    pub notes: Vec<ImportNote> = [],
+    /// How many more things were left out than `notes` lists.
+    pub unlisted: u64 = 0,
+}
+
+@derive(std.Eq)
+pub struct EnvironmentImport {
+    pub environment: Environment,
+    /// Whether these are Postman's globals. Then the name means nothing.
+    pub is_globals: bool = false,
+    pub notes: Vec<ImportNote> = [],
+    /// How many more things were left out than `notes` lists.
+    pub unlisted: u64 = 0,
+}
+
+/// What a file from Postman turned out to be.
+@derive(std.Eq)
+pub enum PostmanImport { Collection { found: CollectionImport }, Environment { found: EnvironmentImport } }
+
+/// Reads a collection or an environment, whichever it is.
+pub fn import_postman(text: str) -> PostmanImport fails { PostmanError } {
+    match try import_postman_collection(text) {
+        .Ok(found) => .Collection { found: found.clone() }
+        .Err(.NotACollection) => .Environment { found: import_postman_environment(text)? }
+        .Err(e) => fail e
+    }
+}
+
+/// Why it can't be imported, and what to do about it.
+pub fn PostmanError.message(e: PostmanError) -> str {
+    match e {
+        .TooLarge { limit } => "it is larger than ${limit / 1_048_576} MB"
+        .InvalidJson { line, column } => "it isn't valid JSON, at line ${line}, column ${column}"
+        .NotACollection | .NotAnEnvironment => "it isn't a Postman collection or environment"
+        .NotVersion2_1 => "it is a collection in an older format. Export it from Postman as Collection v2.1"
+        .TooDeep => "its folders are nested too deeply"
+    }
+}
+
+/// What an import left out, one line for each thing.
+pub fn left_out(notes: [ImportNote], unlisted: u64) -> Vec<str> {
+    let lines: Vec<str> = ["${std.text.join(n.place, " / ")}: ${n.item}" for n in notes]
+    if unlisted > 0 { lines.push("and ${unlisted} more") }
+    lines
+}
+
+/// Reads a collection. Every script in it is marked as not trusted.
+pub fn import_postman_collection(text: str) -> CollectionImport fails { PostmanError } {
+    let root = parse_export(text)?
+    let .Some(info) = root.get_view("info") else { fail .NotACollection }
+    if !root.is_object() || !info.is_object() { fail .NotACollection }
+    let schema = if info.get_view("schema") is .Some(s) { s.as_str() ?? "" } else { "" }
+    if !schema.contains("/v2.1.") { fail .NotVersion2_1 }
+
+    let im = Importing {}
+    im.note_others(info, "info", ["name", "description", "schema", "_postman_id", "_exporter_id", "_collection_link", "version"])
+    let collection = import_folder(root, 0, mut im)?
+    collection.name = im.text(info, "name")
+    collection.description = im.description(info)
+    CollectionImport { collection, notes: im.notes, unlisted: im.unlisted }
+}
+
+/// Reads an environment, or Postman's globals.
+pub fn import_postman_environment(text: str) -> EnvironmentImport fails { PostmanError } {
+    let root = parse_export(text)?
+    let .Some(values) = root.get_view("values") else { fail .NotAnEnvironment }
+    if !values.is_array() { fail .NotAnEnvironment }
+    let im = Importing {}
+    im.note_others(root, "environment", [
+        "id", "name", "values", "_postman_variable_scope", "_postman_exported_at", "_postman_exported_using", "color"
+    ])
+    let environment = Environment { name: im.text(root, "name"), variables: import_variables(root, "values", mut im) }
+    let is_globals = root.get_view("_postman_variable_scope") is .Some(scope) && scope.as_str() == .Some("globals")
+    EnvironmentImport { environment, is_globals, notes: im.notes, unlisted: im.unlisted }
+}
+
+priv fn parse_export(text: str) -> std.json.Value fails { PostmanError } {
+    if text.len() > MAX_POSTMAN_BYTES { fail .TooLarge { limit: MAX_POSTMAN_BYTES } }
+    // Some editors add this mark at the start of a file.
+    let json = std.text.strip_prefix(text, "\u{FEFF}") ?? text
+    try { std.json.Value.parse(json)? } catch {
+        bad => {
+            let at = bad.location(json)
+            fail .InvalidJson { line: at.line, column: at.column }
+        }
+    }
+}
+
+/// Where the import is, and what it has left out.
+priv struct Importing { place: Vec<str> = [], notes: Vec<ImportNote> = [], unlisted: u64 = 0 }
+
+priv fn Importing.note(mut im: Importing, item: str) {
+    if im.notes.len() == MAX_NOTES {
+        im.unlisted += 1
+    } else {
+        im.notes.push(ImportNote { place: im.place.clone(), item: item.clone() })
+    }
+}
+
+/// Notes each field of `object` that isn't in `known`.
+priv fn Importing.note_others(mut im: Importing, object: std.json.Value, what: str, known: Vec<str>) {
+    if object is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if !known.contains(keys[i]) { im.note("$what field ${short_name(keys[i])}") }
+        }
+    }
+}
+
+/// The text of a field. A missing one or `null` is empty, and a number or `true` is written out.
+priv fn Importing.text(mut im: Importing, object: std.json.Value, key: str) -> str {
+    let .Some(value) = object.get_view(key) else { return "" }
+    match value {
+        .Null => ""
+        .Str { value: s } => s.clone()
+        .Bool { .. } | .Number { .. } => value.encode()
+        .List { .. } | .Object { .. } => {
+            im.note("$key, which isn't text")
+            ""
+        }
+    }
+}
+
+priv fn Importing.flag(mut im: Importing, object: std.json.Value, key: str) -> bool {
+    let .Some(value) = object.get_view(key) else { return false }
+    if value.is_null() { return false }
+    value.as_bool() ?? {
+        im.note("$key, which isn't true or false")
+        false
+    }
+}
+
+/// A description is text, or an object that holds it.
+priv fn Importing.description(mut im: Importing, object: std.json.Value) -> str {
+    if object.get_view("description") is .Some(d) && d.is_object() { return im.text(d, "content") }
+    im.text(object, "description")
+}
+
+/// How many elements the list `key` has. Something else in its place is noted.
+priv fn Importing.list_len(mut im: Importing, object: std.json.Value, key: str) -> u64 {
+    let .Some(value) = object.get_view(key) else { return 0 }
+    if value.is_array() { return value.len() }
+    if !value.is_null() { im.note("$key, which isn't a list") }
+    0
+}
+
+/// The start of a name, for a note.
+priv fn short_name(name: str) -> str { name[0..name.floor_char_boundary(MAX_NOTE_NAME)].clone() }
+
+/// An element of the list `key`.
+priv fn element(object: std.json.Value, key: str, i: u64) -> Option<view std.json.Value> from { object } {
+    let .Some(list) = object.get_view(key) else { return .None }
+    list.at_view(i)
+}
+
+/// Reads a folder, or the collection itself. `import_postman_collection` sets the collection's name.
+priv fn import_folder(object: std.json.Value, depth: u64, mut im: Importing) -> Folder fails { PostmanError } {
+    if depth > MAX_FOLDER_DEPTH { fail .TooDeep }
+    im.note_others(object, if depth == 0 { "collection" } else { "folder" }, [
+        "info", "id", "uid", "_postman_id", "name", "description", "item", "variable", "auth", "event", "protocolProfileBehavior"
+    ])
+    if object.get_view("protocolProfileBehavior") is .Some(b) && b.len() > 0 { im.note("settings of a folder") }
+    let folder = Folder {
+        name: im.text(object, "name")
+        description: im.description(object)
+        variables: import_variables(object, "variable", mut im)
+        auth: import_auth(object, mut im)
+        scripts: import_scripts(object, mut im)
+    }
+    for i in 0..im.list_len(object, "item") {
+        let .Some(item) = element(object, "item", i) else { break }
+        if !item.is_object() {
+            im.note("item ${i + 1}, which isn't an object")
+            continue
+        }
+        let name = if item.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+        im.place.push(short_name(name))
+        if item.get_view("item").is_some() {
+            folder.items.push(.Folder(import_folder(item, depth + 1, mut im)?))
+        } else {
+            folder.items.push(.Request(import_request(item, mut im)))
+        }
+        im.place.truncate(depth)
+    }
+    folder
+}
+
+priv fn import_variables(object: std.json.Value, key: str, mut im: Importing) -> Vec<Variable> {
+    let variables: Vec<Variable> = []
+    for i in 0..im.list_len(object, key) {
+        let .Some(v) = element(object, key, i) else { break }
+        if !v.is_object() {
+            im.note("variable ${i + 1}, which isn't an object")
+            continue
+        }
+        im.note_others(v, "variable", ["id", "key", "value", "type", "name", "description", "system", "disabled", "enabled"])
+        let name = im.text(v, "key")
+        if name.is_empty() { name = im.text(v, "id") }
+        // A value can be any JSON. A list or an object stays as its JSON text.
+        let value = match v.get_view("value") {
+            .Some(json) if json.is_array() || json.is_object() => json.encode()
+            _ => im.text(v, "value")
+        }
+        let is_on = v.get_view("enabled").is_none() || im.flag(v, "enabled")
+        variables.push(Variable {
+            name, value
+            description: im.description(v)
+            enabled: is_on && !im.flag(v, "disabled")
+            secret: im.text(v, "type") == "secret"
+        })
+    }
+    variables
+}
+
+priv fn import_auth(object: std.json.Value, mut im: Importing) -> Auth {
+    let .Some(auth) = object.get_view("auth") else { return .Inherit }
+    if auth.is_null() { return .Inherit }
+    let kind = im.text(auth, "type")
+    im.note_others(auth, "auth", ["type", kind.clone()])
+    match kind {
+        "noauth" => .NoAuth
+        "basic" => {
+            note_attributes(auth, kind, ["username", "password", "showPassword"], mut im)
+            let username = auth_value(auth, kind, "username", mut im);
+            .Basic { username, password: auth_value(auth, kind, "password", mut im) }
+        }
+        "bearer" => {
+            note_attributes(auth, kind, ["token"], mut im);
+            .Bearer { token: auth_value(auth, kind, "token", mut im) }
+        }
+        "apikey" => {
+            note_attributes(auth, kind, ["key", "value", "in"], mut im)
+            let place = auth_value(auth, kind, "in", mut im)
+            if !place.is_empty() && place != "header" && place != "query" { im.note("place of the API key") }
+            .ApiKey {
+                name: auth_value(auth, kind, "key", mut im)
+                value: auth_value(auth, kind, "value", mut im)
+                place: if place == "query" { .Query } else { .Header }
+            }
+        }
+        "digest" => {
+            // The server says all of the others each time.
+            note_attributes(auth, kind, ["username", "password", "realm", "nonce", "algorithm", "qop", "nonceCount", "clientNonce", "opaque", "disableRetryingRequest"], mut im)
+            let username = auth_value(auth, kind, "username", mut im);
+            .Digest { username, password: auth_value(auth, kind, "password", mut im) }
+        }
+        "oauth2" => import_oauth(auth, mut im)
+        _ => {
+            im.note("auth ${short_name(kind)}")
+            // Inheriting here would send the folder's credentials, which the request never asked for.
+            .NoAuth
+        }
+    }
+}
+
+priv fn import_oauth(auth: std.json.Value, mut im: Importing) -> Auth {
+    let kind = "oauth2"
+    // Vectra makes `state` and `code_verifier` anew for each login. Tokens are never imported, so they are noted like all that is unknown.
+    note_attributes(auth, kind, [
+        "grant_type", "accessTokenUrl", "authUrl", "clientId", "clientSecret", "client_authentication", "scope", "audience", "username", "password", "redirect_uri"
+        "addTokenTo", "headerPrefix", "state", "code_verifier", "challengeAlgorithm", "useBrowser", "tokenName", "tokenType"
+    ], mut im)
+    let grant: OAuthGrant = match auth_value(auth, kind, "grant_type", mut im) {
+        "client_credentials" => .ClientCredentials
+        "password_credentials" => .Password
+        "" | "authorization_code" | "authorization_code_with_pkce" => .AuthorizationCode
+        other => {
+            im.note("auth oauth2 grant ${short_name(other)}")
+            return .NoAuth
+        }
+    }
+    if auth_value(auth, kind, "addTokenTo", mut im) == "queryParams" { im.note("auth oauth2 token in the URL. It goes into a header") }
+    let prefix = auth_value(auth, kind, "headerPrefix", mut im).trim()
+    if !prefix.is_empty() && prefix != "Bearer" { im.note("auth oauth2 headerPrefix") }
+    let redirect_uri = auth_value(auth, kind, "redirect_uri", mut im)
+    let here = redirect_uri.starts_with("http://127.0.0.1") || redirect_uri.starts_with("http://localhost") || redirect_uri.starts_with("{{")
+    if !here && !redirect_uri.is_empty() {
+        im.note("auth oauth2 redirect_uri, which isn't on this computer")
+        redirect_uri = ""
+    };
+    .OAuth2 { settings: OAuthSettings {
+        grant, redirect_uri
+        token_url: auth_value(auth, kind, "accessTokenUrl", mut im), auth_url: auth_value(auth, kind, "authUrl", mut im)
+        client_id: auth_value(auth, kind, "clientId", mut im), client_secret: auth_value(auth, kind, "clientSecret", mut im)
+        client_secret_in: if auth_value(auth, kind, "client_authentication", mut im) == "body" { .Body } else { .Header }
+        scope: auth_value(auth, kind, "scope", mut im), audience: auth_value(auth, kind, "audience", mut im)
+        username: auth_value(auth, kind, "username", mut im), password: auth_value(auth, kind, "password", mut im)
+    } }
+}
+
+/// Notes each attribute of the auth called `kind` that isn't in `known`.
+priv fn note_attributes(auth: std.json.Value, kind: str, known: Vec<str>, mut im: Importing) {
+    for i in 0..im.list_len(auth, kind) {
+        let .Some(entry) = element(auth, kind, i) else { break }
+        let name = if entry.get_view("key") is .Some(key) { key.as_str() ?? "" } else { "" }
+        if !entry.is_object() {
+            im.note("auth $kind ${i + 1}, which isn't an object")
+        } else if !known.contains(name) {
+            im.note("auth $kind ${short_name(name)}")
+        }
+    }
+}
+
+/// The value of one attribute, such as `username`, of the auth called `kind`.
+priv fn auth_value(auth: std.json.Value, kind: str, name: str, mut im: Importing) -> str {
+    // `note_attributes` has already noted a list that isn't one.
+    let count = match auth.get_view(kind) { .Some(list) => list.len(), .None => 0 }
+    for i in 0..count {
+        if element(auth, kind, i) is .Some(entry) {
+            if entry.get_view("key") is .Some(key) && key.as_str() == .Some(name.clone()) { return im.text(entry, "value") }
+        }
+    }
+    ""
+}
+
+priv fn import_scripts(object: std.json.Value, mut im: Importing) -> Scripts {
+    let scripts = Scripts {}
+    for i in 0..im.list_len(object, "event") {
+        let .Some(event) = element(object, "event", i) else { break }
+        if !event.is_object() {
+            im.note("event ${i + 1}, which isn't an object")
+            continue
+        }
+        im.note_others(event, "event", ["id", "listen", "script", "disabled"])
+        let listen = im.text(event, "listen")
+        let .Some(script) = event.get_view("script") else { continue }
+        let text = script_text(script, mut im)
+        if text.trim().is_empty() { continue }
+        let kind = im.text(script, "type")
+        if im.flag(event, "disabled") {
+            im.note("disabled script ${short_name(listen)}")
+        } else if !kind.is_empty() && kind != "text/javascript" {
+            im.note("script of type ${short_name(kind)}")
+        } else if listen == "prerequest" {
+            add_script(mut scripts.pre_request, text)
+        } else if listen == "test" {
+            add_script(mut scripts.post_response, text)
+        } else {
+            im.note("script ${short_name(listen)}")
+        }
+    }
+    scripts
+}
+
+/// The script's lines, joined. It is a list of lines, one text, or an object that holds either as `exec`.
+priv fn script_text(script: std.json.Value, mut im: Importing) -> str {
+    if script.as_str() is .Some(text) { return text }
+    if script.is_array() { return join_lines(script, mut im) }
+    im.note_others(script, "script", ["id", "type", "exec", "name", "packages", "requests"])
+    for key in ["packages", "requests"] {
+        if script.get_view(key) is .Some(used) && used.len() > 0 { im.note("script $key") }
+    }
+    match script.get_view("exec") {
+        .Some(exec) if exec.is_array() => join_lines(exec, mut im)
+        _ => im.text(script, "exec")
+    }
+}
+
+priv fn join_lines(list: std.json.Value, mut im: Importing) -> str {
+    let lines: Vec<str> = []
+    for i in 0..list.len() {
+        let .Some(line) = list.at_view(i) else { break }
+        match line.as_str() {
+            .Some(text) => lines.push(text)
+            .None => im.note("script line ${i + 1}, which isn't text")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Postman runs the scripts of one kind in order, so they become one.
+priv fn add_script(mut script: str, text: str) {
+    if !script.is_empty() { script.push("\n") }
+    script.push(text)
+}
+
+priv fn import_request(item: std.json.Value, mut im: Importing) -> SavedRequest {
+    im.note_others(item, "request", [
+        "id", "uid", "_postman_id", "name", "description", "request", "event", "variable", "response"
+        "protocolProfileBehavior", "_postman_previewlanguage"
+    ])
+    let variables = im.list_len(item, "variable")
+    if variables > 0 { im.note("variables of a request: $variables") }
+    let examples = im.list_len(item, "response")
+    if examples > 0 { im.note("saved examples: $examples") }
+    let saved = SavedRequest {
+        name: im.text(item, "name")
+        scripts: import_scripts(item, mut im)
+        settings: import_settings(item, mut im)
+    }
+    let .Some(request) = item.get_view("request") else {
+        im.note("item without a request")
+        return saved
+    }
+    if request.as_str() is .Some(url) {
+        let (base, params) = split_url_query(url)
+        saved.url = base
+        saved.params = params
+        return saved
+    }
+    if !request.is_object() {
+        im.note("request, which isn't an object")
+        return saved
+    }
+    im.note_others(request, "request", ["url", "auth", "method", "description", "header", "body"])
+    if request.get_view("method").is_some() { saved.method = im.text(request, "method") }
+    saved.description = im.description(request)
+    if saved.description.is_empty() { saved.description = im.description(item) }
+    import_url(request, mut saved, mut im)
+    saved.headers = match request.get_view("header") {
+        .Some(header) if header.is_str() => header_lines(header.as_str() ?? "", mut im)
+        _ => import_rows(request, "header", mut im)
+    }
+    saved.auth = import_auth(request, mut im)
+    saved.body = import_body(request, mut im)
+    saved
+}
+
+/// Reads a list of params, headers or form fields.
+priv fn import_rows(object: std.json.Value, key: str, mut im: Importing) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in 0..im.list_len(object, key) {
+        let .Some(row) = element(object, key, i) else { break }
+        if !row.is_object() {
+            im.note("$key ${i + 1}, which isn't an object")
+            continue
+        }
+        im.note_others(row, key, ["id", "uuid", "key", "value", "type", "name", "description", "disabled", "equals", "system"])
+        rows.push(Row {
+            name: im.text(row, "key"), value: im.text(row, "value"), description: im.description(row)
+            enabled: !im.flag(row, "disabled")
+        })
+    }
+    rows
+}
+
+/// Reads headers from text with one on each line.
+priv fn header_lines(text: str, mut im: Importing) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        match split_once(line, ":") {
+            .Some((name, value)) => rows.push(Row { name: name.trim(), value: value.trim() })
+            .None => im.note("header without a colon")
+        }
+    }
+    rows
+}
+
+priv fn import_url(request: std.json.Value, mut saved: SavedRequest, mut im: Importing) {
+    let .Some(url) = request.get_view("url") else { return }
+    if url.as_str() is .Some(text) {
+        let (base, params) = split_url_query(text)
+        saved.url = base
+        saved.params = params
+        return
+    }
+    if url.is_null() { return }
+    if !url.is_object() {
+        im.note("url, which isn't an object")
+        return
+    }
+    im.note_others(url, "url", ["raw", "protocol", "host", "path", "port", "query", "hash", "variable"])
+    let raw = im.text(url, "raw")
+    if raw.is_empty() { raw = url_from_parts(url, mut im) }
+    let (base, params) = split_url_query(raw)
+    saved.url = base
+    // The list also has the params that are switched off, which `raw` leaves out.
+    saved.params = if url.get_view("query").is_some() { import_rows(url, "query", mut im) } else { params }
+    saved.path_variables = import_rows(url, "variable", mut im)
+    // Here `id` is another way to write the name.
+    for i in 0..std.num.min(saved.path_variables.len(), im.list_len(url, "variable")) {
+        if saved.path_variables[i].name.is_empty() && element(url, "variable", i) is .Some(v) {
+            saved.path_variables[i].name = im.text(v, "id")
+        }
+    }
+}
+
+priv fn url_from_parts(url: std.json.Value, mut im: Importing) -> str {
+    let out = im.text(url, "protocol")
+    if !out.is_empty() { out.push("://") }
+    out.push(url_part(url, "host", ".", mut im))
+    let port = im.text(url, "port")
+    if !port.is_empty() { out.push(":$port") }
+    let path = url_part(url, "path", "/", mut im)
+    if !path.is_empty() { out.push(if path.starts_with("/") { path } else { "/$path" }) }
+    let hash = im.text(url, "hash")
+    if !hash.is_empty() { out.push("#$hash") }
+    out
+}
+
+/// A host or path, which is text or a list of its parts.
+priv fn url_part(url: std.json.Value, key: str, mark: str, mut im: Importing) -> str {
+    let .Some(value) = url.get_view(key) else { return "" }
+    if !value.is_array() { return im.text(url, key) }
+    let parts: Vec<str> = []
+    for i in 0..value.len() {
+        let .Some(part) = value.at_view(i) else { break }
+        parts.push(if part.is_object() { im.text(part, "value") } else { part.as_str() ?? part.encode() })
+    }
+    std.text.join(parts, mark)
+}
+
+priv fn import_body(request: std.json.Value, mut im: Importing) -> Body {
+    let .Some(body) = request.get_view("body") else { return .Empty }
+    if body.is_null() { return .Empty }
+    if !body.is_object() {
+        im.note("body, which isn't an object")
+        return .Empty
+    }
+    if im.flag(body, "disabled") {
+        im.note("disabled body")
+        return .Empty
+    }
+    let mode = im.text(body, "mode")
+    im.note_others(body, "body", ["mode", "options", "disabled", mode.clone()])
+    match mode {
+        "" => .Empty
+        "raw" => .Raw { format: raw_format(body, mut im), text: im.text(body, "raw") }
+        "urlencoded" => .UrlEncoded { fields: import_rows(body, "urlencoded", mut im) }
+        "formdata" => .Form { fields: import_form(body, mut im) }
+        "file" => {
+            let .Some(file) = body.get_view("file") else { return .File { path: "" } }
+            if file.as_str() is .Some(path) { return .File { path } }
+            im.note_others(file, "body file", ["src"]);
+            .File { path: im.text(file, "src") }
+        }
+        "graphql" => {
+            let .Some(graph) = body.get_view("graphql") else { return .GraphQl { query: "", variables: "" } }
+            im.note_others(graph, "graphql", ["query", "variables"])
+            let variables = match graph.get_view("variables") {
+                .Some(v) if v.is_object() => v.encode()
+                _ => im.text(graph, "variables")
+            };
+            .GraphQl { query: im.text(graph, "query"), variables }
+        }
+        _ => {
+            im.note("body ${short_name(mode)}");
+            .Empty
+        }
+    }
+}
+
+priv fn raw_format(body: std.json.Value, mut im: Importing) -> RawFormat {
+    let .Some(options) = body.get_view("options") else { return .Text }
+    im.note_others(options, "body option", ["raw"])
+    let .Some(raw) = options.get_view("raw") else { return .Text }
+    im.note_others(raw, "body option", ["language", "headerFamily"])
+    let language = im.text(raw, "language")
+    if language.is_empty() { return .Text }
+    raw_format_of(language) ?? {
+        im.note("body language ${short_name(language)}")
+        .Text
+    }
+}
+
+priv fn import_form(body: std.json.Value, mut im: Importing) -> Vec<FormField> {
+    let fields: Vec<FormField> = []
+    for i in 0..im.list_len(body, "formdata") {
+        let .Some(entry) = element(body, "formdata", i) else { break }
+        if !entry.is_object() {
+            im.note("form field ${i + 1}, which isn't an object")
+            continue
+        }
+        im.note_others(entry, "form", ["id", "uuid", "key", "value", "type", "src", "description", "disabled", "contentType"])
+        let field = FormField {
+            name: im.text(entry, "key"), description: im.description(entry), enabled: !im.flag(entry, "disabled")
+            content_type: im.text(entry, "contentType")
+        }
+        if im.text(entry, "type") != "file" {
+            fields.push(FormField { value: .Text { text: im.text(entry, "value") }, ..field })
+            continue
+        }
+        // One Postman field can hold several files. Each is sent as its own part, so each gets a row.
+        let several = entry.get_view("src") is .Some(src) && src.is_array() && src.len() > 0
+        if !several {
+            let is_empty_list = entry.get_view("src") is .Some(src) && src.is_array()
+            let path = if is_empty_list { "" } else { im.text(entry, "src") }
+            fields.push(FormField { value: .File { path }, ..field })
+            continue
+        }
+        for n in 0..im.list_len(entry, "src") {
+            let .Some(src) = element(entry, "src", n) else { break }
+            match src.as_str() {
+                .Some(p) => fields.push(FormField { value: .File { path: p }, ..field.clone() })
+                .None => im.note("form file ${n + 1}, which isn't text")
+            }
+        }
+    }
+    fields
+}
+
+priv fn import_settings(item: std.json.Value, mut im: Importing) -> RequestSettings {
+    let settings = RequestSettings {}
+    let .Some(behavior) = item.get_view("protocolProfileBehavior") else { return settings }
+    im.note_others(behavior, "setting", ["followRedirects", "strictSSL", "disableCookies", "protocolVersion"])
+    if behavior.get_view("followRedirects").is_some() { settings.follow_redirects = .Some(im.flag(behavior, "followRedirects")) }
+    if behavior.get_view("strictSSL").is_some() { settings.verify_tls = .Some(im.flag(behavior, "strictSSL")) }
+    if behavior.get_view("disableCookies").is_some() { settings.cookies = .Some(!im.flag(behavior, "disableCookies")) }
+    match im.text(behavior, "protocolVersion") {
+        "" | "auto" => ()
+        "http1" => settings.http_version = .Some(.Http1_1)
+        "http2" => settings.http_version = .Some(.Http2)
+        other => im.note("HTTP version ${short_name(other)}")
+    }
+    settings
+}

@@ -1,0 +1,144 @@
+/// Cookies in the window: kept between sends and starts, shown, deleted, and turned off for one request.
+namespace vectra_app
+
+priv const COOKIE_FILE: str = "/config/vectra/cookies.json"
+
+priv fn cookie_names(d: Driver) -> Vec<str> { [c.name.clone() for c in d.state.library.cookies] }
+
+priv fn is_settled(d: Driver) -> bool { !d.state.tabs.is_waiting() && !d.state.library.is_waiting() && d.state.library.quiet_jobs == 0 }
+
+/// Waits for sends, their cookies, and every disk job.
+priv fn settle_cookies(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..5000 {
+        tell(mut d, .Look)
+        if is_settled(d) { break }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+    assert is_settled(d)
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+}
+
+priv fn set_cookies(lines: [str]) needs { vectra.Cookies, std.sys.Clock } {
+    vectra.Cookies.store("https://api.shop.test/", [vectra.Header { name: "Set-Cookie", value: l.clone() } for l in lines], seconds_now())
+}
+
+priv fn cookies_for(url: str) -> str needs { vectra.Cookies, std.sys.Clock } { vectra.Cookies.header_for(url, seconds_now()) }
+
+test "the dialog lists cookies by domain, hides their values, and deletes one or all" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("\ncom\n") } {
+        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                set_cookies(["id=s3cret; Path=/", "theme=dark; Path=/; Max-Age=1000"])
+                click(mut d, .Ask(.Cookies))
+                settle_cookies(mut d)
+                assert cookie_names(d) == ["id", "theme"] && !d.state.library.cookies_shown
+                click(mut d, .RevealCookies)
+                assert d.state.library.cookies_shown
+                click(mut d, .DeleteCookie { index: 0 })
+                settle_cookies(mut d)
+                assert cookie_names(d) == ["theme"] && cookies_for("https://api.shop.test/") == "theme=dark"
+                // Closing it forgets the values, and hides them for the next time.
+                click(mut d, .Dismiss)
+                assert d.state.library.cookies.is_empty() && !d.state.library.cookies_shown
+                click(mut d, .Ask(.Cookies))
+                click(mut d, .ClearCookies)
+                settle_cookies(mut d)
+                assert cookie_names(d).is_empty() && cookies_for("https://api.shop.test/") == ""
+                assert !std.sys.Fs.read_text(COOKIE_FILE)?.contains("theme")
+            }
+        }
+    }
+}
+
+test "after a send, lasting cookies are in a private file, and the next start has them" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        for start in 0..2 {
+            provide { vectra.Cookies.InMemory("\ncom\n") } { provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    let sending = fork { SendWorkers.work() }
+                    let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                    let d = open_driver()
+                    d.state.library.give_quietly(.LoadCookies)
+                    settle_cookies(mut d)
+                    if start == 0 {
+                        // The network layer stores them while a request is sent.
+                        set_cookies(["session=a1; Path=/", "lasting=b2; Path=/; Max-Age=1000"])
+                        vectra.TransportControl.respond(vectra.Response { status: 200 })
+                        send_to(mut d, "https://api.shop.test/")
+                        settle_cookies(mut d)
+                        let text = std.sys.Fs.read_text(COOKIE_FILE)?
+                        assert text.contains("b2") && !text.contains("a1")
+                    } else {
+                        assert cookies_for("https://api.shop.test/") == "lasting=b2" && cookies_for("https://evil.test/") == ""
+                    }
+                }
+            } }
+        }
+    }
+}
+
+test "a damaged file means no cookies, and the window says so" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/config/vectra")?
+        std.sys.Fs.write(COOKIE_FILE, std.bytes.of_str("{\"cookies\":[{\"name\":\"a\""))?
+        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                d.state.library.give_quietly(.LoadCookies)
+                d.state.library.give(.Load { path: "/work" })
+                settle_cookies(mut d)
+                // Opening the workspace doesn't hide it.
+                assert d.state.library.is_open() && d.state.library.trouble is .Some(t) && t.title == NOT_READ && t.reason.contains("damaged")
+            }
+        }
+    }
+}
+
+test "a file that can't be written is reported, and the next save tries again" {
+    provide { std.sys.Clock.Live, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        std.sys.Fs.make_dir_all("/config")?
+        std.sys.Fs.write("/config/vectra", [1])?
+        set_cookies(["a=1; Max-Age=1000"])
+        assert save_cookies(COOKIE_FILE) is .Some(t) && t.title == "The cookies couldn't be saved"
+        std.sys.Fs.remove("/config/vectra")?
+        assert save_cookies(COOKIE_FILE).is_none() && std.sys.Fs.read_text(COOKIE_FILE)?.contains("\"a\"")
+    }
+}
+
+test "the Cookies setting is saved only when it was changed, and reaches the request" {
+    let e = RequestEditor.open(vectra.SavedRequest { url: "http://a.test/" })
+    assert e.cookies && section_label(e, .Settings) == "Settings" && e.saved().settings.cookies.is_none()
+    assert e.apply(.ToggleCookies) && section_label(e, .Settings) == "Settings •"
+    assert e.saved().settings.cookies == .Some(false) && !e.saved().prepare(vectra.Variables {}, .NoAuth).request.cookies
+    let kept = RequestEditor.open(vectra.SavedRequest { settings: vectra.RequestSettings { cookies: .Some(true) } })
+    assert kept.saved().settings.cookies == .Some(true)
+}
+
+test "a cookie says where it goes and how long it lasts" {
+    let c = vectra.Cookie { name: "a", value: "1", domain: "shop.test", path: "/v1", host_only: false, secure: true, expires: .Some(1_800_000_000) }
+    assert cookie_rules(c) == "/v1, also below shop.test, only https, until 2027-01-15"
+    assert cookie_rules(vectra.Cookie { name: "a", value: "1", domain: "shop.test" }) == "/, until Vectra closes"
+    assert date_text(1_000_000_000_000) == "after the year 9999"
+}
+
+test "only the user can read the file with the cookies" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, vectra.Cookies.InMemory("") } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = cookie_file("${dir.path()}/vectra/workspace")
+        set_cookies(["a=1; Max-Age=1000"])
+        assert save_cookies(file).is_none() && std.sys.Fs.stat(file)?.mode & 0o777 == 0o600
+    }
+}

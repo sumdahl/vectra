@@ -1,0 +1,67 @@
+namespace vectra
+
+priv fn words(text: str) -> Vec<str> {
+    [std.text.from_utf8_lossy(w) for w in (split_shell(text) ?? ShellCommand {}).words]
+}
+
+priv fn split_error(text: str) -> Option<ShellError> { (try split_shell(text)).err() }
+
+test "words are split at spaces, and quotes hold them together" {
+    assert words("curl  a\t'b c' \"d e\" f'g'\"h\"") == ["curl", "a", "b c", "d e", "fgh"]
+    assert words("a '' \"\"") == ["a", "", ""]
+    assert words("a\\ b \\' '\\' \"\\\" \\$ \\n\"") == ["a b", "'", "\\", "\" $ \\n"]
+}
+
+test "a backslash at the end of a line continues the command, also with Windows line ends" {
+    assert words("curl \\\n  a \\\r\n b\\\nc") == ["curl", "a", "bc"]
+    assert words("\"a\\\nb\"") == ["ab"]
+}
+
+test "ANSI quotes are decoded" {
+    assert words("$$'a\\'b\\n\\t\\\\ \\u0021 \\u00e9 \\U0001F600 \\x41 \\101 \\q'") == ["a'b\n\t\\ ! é 😀 A A \\q"]
+    assert split_shell("$$'\\xff\\x0'")?.words == [b"\xff\x00"]
+}
+
+test "what a shell would replace is kept as written and noted without its content" {
+    let command = split_shell("a$$TOKEN \"$${B:-s3cret}\" $$(cat (x) y) `id` $$ '$$C' $$'$$D'")?
+    let kept = [std.text.from_utf8_lossy(w) for w in command.words]
+    assert kept == ["a$$TOKEN", "$${B:-s3cret}", "$$(cat (x) y)", "`id`", "$$", "$$C", "$$D"]
+    assert command.expansions == ["$$TOKEN", "$$B", "$$(...)", "`...`"]
+}
+
+test "reading stops at the end of the command and says if more follows" {
+    for text in ["a b | jq .", "a b && rm x", "a b\nc", "a b > file", "a b; c"] {
+        assert words(text) == ["a", "b"]
+        assert split_shell(text)?.has_more
+    }
+    for text in ["a b", "\n a b \n\n", "a b ;\n"] {
+        assert words(text) == ["a", "b"]
+        assert !split_shell(text)?.has_more
+    }
+}
+
+test "an open quote or bracket is an error that says where" {
+    assert split_error("a 'b") == .Some(.Unclosed { at: 2 })
+    for text in ["\"a", "\"a\\", "$$'a", "$$'a\\", "`a", "$${a", "$$(a", "\"$$(a\""] {
+        assert split_error(text) is .Some(.Unclosed { .. })
+    }
+    assert split_error("curl ^\"http://a.test/^\"") == .Some(.WindowsQuoting)
+}
+
+test "a quoted word is read back as the same bytes" {
+    verify.property(seed: 15, trials: 500) { mut t =>
+        let word = if t.bool() { std.bytes.of_str(t.utf8(20)) } else { t.bytes(20) }
+        let command = split_shell(quote_shell(word)) ?? ShellCommand {}
+        command == ShellCommand { words: [word] }
+    }
+}
+
+test "any text is read without a crash" {
+    verify.property(seed: 16, trials: 1000) { mut t =>
+        let pieces: Vec<str> = ["'", "\"", "$$'", "\\", "$$", "`", "$$(", "$${", ")", "}", " ", "\n", "\r", "a", "é", "\\x", "\\u", "^", "7"]
+        let text = ""
+        for _ in 0..t.pick(12) { text.push(pieces[t.pick(pieces.len())]) }
+        let _ = try split_shell(text)
+        true
+    }
+}

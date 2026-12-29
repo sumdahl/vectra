@@ -1,0 +1,155 @@
+namespace vectra.oauth
+
+const TOKEN_URL: str = "https://login.test/token"
+
+fn settings(grant: vectra.OAuthGrant = .ClientCredentials) -> vectra.OAuthSettings {
+    vectra.OAuthSettings { grant, token_url: TOKEN_URL, client_id: "app 1", client_secret: "s:e%c", scope: "read write", username: "ann", password: "p&w", auth_url: "https://login.test/authorize?tenant=a" }
+}
+
+priv fn json_answer(status: u16, text: str) -> vectra.Response { vectra.Response { status, body: std.bytes.of_str(text) } }
+
+priv fn api_request(s: vectra.OAuthSettings, url: str = "https://api.test/a") -> vectra.Request { vectra.Request { url: url.clone(), login: .OAuth { settings: s.clone() } } }
+
+priv fn body_of(r: vectra.Request) -> str { std.text.from_utf8_lossy(r.body) }
+
+priv fn send_once(r: vectra.Request) -> vectra.Response needs { vectra.Transport } fails { vectra.SendError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    vectra.Transport.send(r, cancel)?
+}
+
+priv fn failed_with(r: Result<vectra.Response, vectra.SendError>) -> str { match r { .Err(e) => vectra.send_error_text(e), .Ok(_) => "" } }
+
+test "a token request has what RFC 6749 asks for, with the secret in one place" {
+    let header_one = token_request(settings(), .Client, How {})
+    assert body_of(header_one) == "grant_type=client_credentials&scope=read+write" && header_one.method == "POST" && !header_one.follow_redirects && !header_one.cookies
+    assert header_one.headers.any({ h => h.name == "Authorization" && h.value == "Basic ${std.enc.base64_str(b"app+1:s%3Ae%25c", .Standard)}" })
+    let s = settings(.Password)
+    s.client_secret_in = .Body
+    let body_one = token_request(s, .Password, How {})
+    assert body_of(body_one) == "grant_type=password&username=ann&password=p%26w&scope=read+write&client_id=app+1&client_secret=s%3Ae%25c"
+    assert !body_one.headers.any({ h => h.name == "Authorization" })
+    let refresh = token_request(settings(), .Refresh { token: "r+1" }, How {})
+    assert body_of(refresh) == "grant_type=refresh_token&refresh_token=r%2B1"
+}
+
+test "answers of all kinds are read, and a wrong one says why" {
+    let good = read_token(json_answer(200, "{\"access_token\":\"t\",\"token_type\":\"BEARER\",\"expires_in\":\"3600\",\"refresh_token\":\"r\",\"new\":[1]}"), 1000)?
+    assert good == Token { access: "t", refresh: "r", ends: .Some(4590) } && good.is_good(4589) && !good.is_good(4590)
+    assert read_token(json_answer(200, "{\"access_token\":\"t\"}"), 1000)?.ends.is_none()
+    assert read_token(json_answer(200, "{\"access_token\":\"t\",\"expires_in\":4}"), 1000)?.ends == .Some(1002)
+    assert read_token(json_answer(200, "{\"access_token\":\"t\",\"expires_in\":-9223372036854775808}"), 1000)?.ends == .Some(1000)
+    let cases: Vec<(u16, str, str)> = [
+        (200, "<html>", "The server's answer isn't JSON, so it isn't a token"), (502, "<html>", "The server answered with the status 502, and gave no reason")
+        (200, "{}", "The server's answer has no access_token"), (200, "{\"access_token\":\"a\\r\\nX: 1\"}", "The server's token has characters that a header can't hold")
+        (200, "{\"access_token\":\"a\",\"token_type\":\"mac\"}", "The server gave a token of the type mac, and Vectra can only use bearer tokens")
+        (400, "{\"error\":\"invalid_client\",\"error_description\":\"who\\u202eis\"}", "The server says invalid_client: who is"), (200, "{\"error\":\"slow\"}", "The server says slow"), (200, "[]", "The server's answer has no access_token")
+    ]
+    for (status, text, message) in cases {
+        assert (try read_token(json_answer(status, text), 0)) is .Err(e) && e.message == message
+    }
+}
+
+test "a token is fetched once, used until it ends, and only for its own site" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
+        vectra.TransportControl.respond(json_answer(200, "{\"access_token\":\"t1\",\"expires_in\":3600}"))
+        vectra.TransportControl.respond(json_answer(200, "one"))
+        vectra.TransportControl.respond(json_answer(200, "two"))
+        let first = send_once(api_request(settings()))?
+        assert first.tokens == ["t1"] && send_once(api_request(settings()))?.body == b"two".to_vec()
+        let sent = vectra.TransportControl.sent()
+        assert [r.url.clone() for r in sent] == [TOKEN_URL, "https://api.test/a", "https://api.test/a"]
+        assert sent[2].login == .Nothing && sent[2].headers == [vectra.Header { name: "Authorization", value: "Bearer t1" }]
+        // Another site gets its own, and so do other settings.
+        assert failed_with(try send_once(api_request(settings(), "https://evil.test/a"))).contains("The authorization server")
+        let other = settings()
+        other.token_url = "https://evil.test/token"
+        assert failed_with(try send_once(api_request(other))).contains("The authorization server")
+        assert vectra.TransportControl.sent().len() == 5
+        assert failed_with(try send_once(api_request(settings(), "https://me:pw@api.test/a"))) == "the URL isn't valid" && vectra.TransportControl.sent().len() == 5
+    } }
+}
+
+test "two requests at once fetch one token, and Cancel ends the wait for it" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
+        vectra.TransportControl.respond(json_answer(200, "{\"access_token\":\"t1\"}"))
+        for _ in 0..4 { vectra.TransportControl.respond(json_answer(200, "ok")) }
+        vectra.TransportControl.delay(std.time.millis(60))
+        scope {
+            let all = [fork { (try send_once(api_request(settings()))).is_ok() } for _ in 0..4]
+            Vec.drain_with(move all) { move one => assert one.join_ok() }
+        }
+        assert [r.url.clone() for r in vectra.TransportControl.sent()].len() == 5
+
+        // Nobody finishes this one, so only Cancel can end it.
+        let s = settings(.Password)
+        let key = TokenKey.of(s, "https://api.test/a")
+        assert key is .Some(k) && Tokens.turn(k, 0) is .Yours { .. }
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let handle = cancel.share()
+        defer std.tasks.CancelSource.close(move handle)
+        scope {
+            let waiting = fork { (try vectra.Transport.send(api_request(s), handle)) is .Err(.Cancelled) }
+            let _ = handle.token().wait_timeout(50_000_000)
+            let started = std.sys.Clock.now()
+            cancel.cancel()
+            assert waiting.join_ok() && std.sys.Clock.now() - started < 200_000_000
+        }
+    } }
+}
+
+test "a refresh token is used and replaced, and a dead one leads to a new login" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
+        let s = settings(.AuthorizationCode)
+        let key = TokenKey.of(s, "https://api.test/a") ?? TokenKey { settings: s.clone(), site: "" }
+        assert (try send_once(api_request(s))) is .Err(.LoginNeeded) && vectra.TransportControl.sent().is_empty()
+        Tokens.put(key, Token { access: "old", refresh: "r1", ends: .Some(1) })
+        vectra.TransportControl.respond(json_answer(200, "{\"access_token\":\"new\",\"refresh_token\":\"r2\"}"))
+        // The server refuses this one, although it didn't end.
+        vectra.TransportControl.respond(json_answer(401, ""))
+        assert send_once(api_request(s))?.tokens == ["new"]
+        assert Tokens.status(key, 5) == .Some(TokenStatus { good: false, ends: .Some(0), refreshes: true })
+        vectra.TransportControl.fail_with(.ConnectionFailed { message: "down" })
+        assert failed_with(try send_once(api_request(s))) == "The authorization server: couldn't connect: down"
+        vectra.TransportControl.respond(json_answer(400, "{\"error\":\"invalid_grant\"}"))
+        assert (try send_once(api_request(s))) is .Err(.LoginNeeded)
+        assert [body_of(r) for r in vectra.TransportControl.sent() if r.url == TOKEN_URL] == ["grant_type=refresh_token&refresh_token=r1", "grant_type=refresh_token&refresh_token=r2", "grant_type=refresh_token&refresh_token=r2"]
+        assert Tokens.status(key, 5).is_none()
+    } }
+}
+
+test "what the server repeats of a secret is hidden" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
+        vectra.TransportControl.respond(json_answer(401, "{\"error\":\"invalid_client\",\"error_description\":\"bad secret s:e%c\"}"))
+        assert failed_with(try send_once(api_request(settings()))) == "The server says invalid_client: bad secret {{client_secret}}"
+    } }
+}
+
+test "PKCE is that of RFC 7636, and the address has each name once" {
+    assert challenge_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    let l = Login { state: "st", verifier: "v", redirect_uri: "http://127.0.0.1:7/callback", path: "/callback" }
+    let url = login_url(settings(.AuthorizationCode), l)?
+    assert url == "https://login.test/authorize?tenant=a&response_type=code&client_id=app+1&redirect_uri=http%3A%2F%2F127.0.0.1%3A7%2Fcallback&state=st&code_challenge=${challenge_of("v")}&code_challenge_method=S256&scope=read+write"
+    for bad in ["", "javascript:alert(1)", "https://a.test/#x", "https://a.test/?state=mine", "file:///etc/passwd", "https://a.test/\" -x"] {
+        let s = settings(.AuthorizationCode)
+        s.auth_url = bad.clone()
+        assert (try login_url(s, l)).is_err()
+    }
+}
+
+test "an answer counts only on this computer, on its path and with its state" {
+    let usual = read_callback("")?
+    assert usual.host == "127.0.0.1" && usual.path == "/callback" && usual.port == 0
+    let typed = read_callback("http://localhost:8080")?
+    assert typed.host == "localhost" && typed.port == 8080 && typed.path.is_empty()
+    for bad in ["https://127.0.0.1/a", "http://a.test/callback", "http://127.0.0.1.a.test/", "http://127.0.0.1:99999/", "http://0.0.0.0:80/", "http://u@127.0.0.1/", "http://127.0.0.1/?a=1"] { assert (try read_callback(bad)).is_err() }
+    let l = Login { state: "st", verifier: "v", redirect_uri: "", path: "/callback" }
+    let cases: Vec<(str, Visit)> = [
+        ("GET /callback?code=a%2Bb&state=st HTTP/1.1", .Code { code: "a+b" }), ("GET /callback?code=a&state=no HTTP/1.1", .Other), ("GET /callback?code=a HTTP/1.1", .Other)
+        ("GET /callback?code=a&state=st&state=st HTTP/1.1", .Other), ("GET /favicon.ico HTTP/1.1", .Other), ("POST /callback?code=a&state=st HTTP/1.1", .Other), ("", .Other)
+        ("GET /callback?error=access_denied&error_description=No%0Away&state=st HTTP/1.1", .Refused { message: "The server says access_denied: No way" })
+        ("GET /callback?error=access_denied HTTP/1.1", .Other), ("GET /callback?state=st HTTP/1.1", .Refused { message: "The server's answer has no code" }), ("GET /callback?code=%zz&state=st HTTP/1.1", .Other)
+    ]
+    for (line, visit) in cases { assert read_visit("${line}\r\nHost: x\r\n\r\n", l) == visit }
+}

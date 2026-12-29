@@ -1,0 +1,61 @@
+namespace vectra_app
+
+@derive(Copy)
+priv struct Rows { theme: ui.tokens.Theme, picked: u64 = 0 }
+
+priv fn draw_rows(s: Rows, mut v: ui.View<u64>) {
+    v.col("root", ui.Box {}) { mut v =>
+        row(mut v, "plain", "Plain", .Normal, s.theme, 1u64)
+        row(mut v, "chosen", "Chosen", .Selected, s.theme, 2u64)
+        row(mut v, "off", "Off", .Disabled, s.theme, 3u64)
+    }
+}
+
+priv fn pick(mut s: Rows, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    s.picked = msg
+    move cmds
+}
+
+test "a row's hover, pressed, selected, focus and disabled looks follow the design document" {
+    for theme in [ui.tokens.Theme.Dark, ui.tokens.Theme.Light] {
+        let p = Palette.of(theme)
+        let scene = ui.Scene.open<u64>(64, 300.0, 200.0)
+        let shell = ui.Window.headless(theme)
+        let _ = scene.step_with(Rows { theme }, mut shell, ui.OutlineText {}, draw_rows)
+        let root = ui.key("root")
+        let plain = style_at(scene, root.child("plain"))
+        assert plain.bg is .None && plain.hover_bg == .Some(p.hover) && plain.pressed_bg == .Some(p.pressed)
+        assert plain.focus_for == root.child("plain")
+        assert style_at(scene, root.child("chosen")).bg == .Some(p.hover)
+        let off = style_at(scene, root.child("off"))
+        assert off.opacity == 0.45 && off.hover_bg is .None
+        let marks = scene.slab.v.decl.paints
+        assert marks.len() == 1 && marks[0].mark.fill == p.base.accent && marks[0].mark.at.w == 2.0
+    }
+}
+
+test "rows work with the keyboard, and a disabled row is skipped" {
+    let state = Rows { theme: .Dark }
+    let scene = ui.Scene.open<u64>(64, 300.0, 200.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_rows)
+    scene.input_with(mut state, .Key { key: .Tab }, draw_rows, pick)
+    scene.input_with(mut state, .Key { key: .Enter }, draw_rows, pick)
+    assert state.picked == 1
+    scene.input_with(mut state, .Key { key: .Tab }, draw_rows, pick)
+    scene.input_with(mut state, .Key { key: .Space }, draw_rows, pick)
+    assert state.picked == 2
+    scene.input_with(mut state, .Key { key: .Tab }, draw_rows, pick)
+    assert scene.focused() != ui.key("root").child("off")
+}
+
+test "a row tells assistive technology its name, and whether it is selected or disabled" {
+    let scene = ui.Scene.open<u64>(64, 300.0, 200.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(Rows { theme: .Dark }, mut shell, ui.OutlineText {}, draw_rows)
+    let root = ui.key("root")
+    assert name_of(scene, root.child("plain")) == "Plain" && name_of(scene, root.child("chosen")) == "Chosen"
+    let .Some(chosen) = scene.a11y.node(root.child("chosen")) else { assert false; return }
+    let .Some(off) = scene.a11y.node(root.child("off")) else { assert false; return }
+    assert (chosen.flags & ui.SELECTED) != 0 && (off.flags & ui.DISABLED) != 0
+}

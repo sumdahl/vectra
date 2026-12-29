@@ -1,0 +1,92 @@
+/// The tokens that are kept, in memory only: they are gone when the program ends, and no file ever has one.
+namespace vectra.oauth
+
+/// What a token is for: one login, with all its settings, and one site. A request to another site, or from a collection that only copied a
+/// part of the settings, never gets it.
+@derive(std.Eq)
+pub struct TokenKey { pub settings: vectra.OAuthSettings, pub site: str }
+
+/// The key for a request to `url`. `.None` when it isn't clear where that goes.
+pub fn TokenKey.of(settings: vectra.OAuthSettings, url: str) -> Option<TokenKey> {
+    .Some(TokenKey { settings: settings.clone(), site: vectra.site_of(url)? })
+}
+
+/// What the user sees of a kept token.
+@derive(Copy, std.Eq)
+pub struct TokenStatus { pub good: bool, pub ends: Option<i64>, pub refreshes: bool }
+
+pub enum Turn {
+    Ready { token: Token },
+    /// Another request is getting it.
+    Wait,
+    /// The caller has to get it, and to call `Tokens.done` after that. `refresh` is empty without a refresh token.
+    Yours { refresh: str },
+}
+
+pub enum Done {
+    Got { token: Token },
+    /// The old one is worth nothing any more.
+    Gone,
+    /// It is as it was before.
+    Same,
+}
+
+/// Keeps tokens, and lets only one request at a time get the same one. Times are seconds since 1970.
+pub shareable service Tokens {
+    fn turn(key: TokenKey, now: i64) -> Turn;
+    fn done(key: TokenKey, what: Done);
+    /// Keeps the token of a login in the browser.
+    fn put(key: TokenKey, token: Token);
+    /// The server refused this token. The next request gets a new one.
+    fn refused(key: TokenKey, access: str);
+    fn status(key: TokenKey, now: i64) -> Option<TokenStatus>;
+    fn forget(key: TokenKey);
+}
+
+priv struct Kept { key: TokenKey, token: Option<Token> = .None, busy: bool = false }
+
+pub layer Tokens.InMemory: Tokens {
+    let kept: std.sync.Shared<std.sync.Mutex<Vec<Kept>>> = std.sync.Shared.new_mutex<Vec<Kept>>([])
+
+    fn turn(key: TokenKey, now: i64) -> Turn {
+        std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| {
+            let i = place_of(mut all, key)
+            if all[i].token is .Some(t) && t.is_good(now) { return Turn.Ready { token: t.clone() } }
+            if all[i].busy { return Turn.Wait }
+            all[i].busy = true
+            Turn.Yours { refresh: if all[i].token is .Some(t) { t.refresh.clone() } else { "" } }
+        })
+    }
+    fn done(key: TokenKey, what: Done) {
+        std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| {
+            let i = place_of(mut all, key)
+            all[i].busy = false
+            match what {
+                .Got { token } => all[i].token = .Some(token.clone())
+                .Gone => all[i].token = .None
+                .Same => ()
+            }
+            if all[i].token.is_none() { let _ = all.try_remove(i) }
+        })
+    }
+    fn put(key: TokenKey, token: Token) { std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| { all[place_of(mut all, key)].token = .Some(token.clone()) }) }
+    fn refused(key: TokenKey, access: str) {
+        std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| {
+            for k in mut all { if k.key == key && k.token is .Some(t) && t.access == access { k.token = .Some(Token { ends: .Some(0), ..t.clone() }) } }
+        })
+    }
+    fn status(key: TokenKey, now: i64) -> Option<TokenStatus> {
+        std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| {
+            let found: Option<TokenStatus> = .None
+            for k in all { if k.key == key && k.token is .Some(t) { found = .Some(TokenStatus { good: t.is_good(now), ends: t.ends, refreshes: !t.refresh.is_empty() }) } }
+            found
+        })
+    }
+    fn forget(key: TokenKey) { std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| { for k in mut all { if k.key == key { k.token = .None } } }) }
+}
+
+priv fn place_of(mut all: Vec<Kept>, key: TokenKey) -> u64 {
+    if all.find_index({ k => k.key == key }) is .Some(i) { return i }
+    all.push(Kept { key: key.clone() })
+    all.len() - 1
+}

@@ -1,0 +1,112 @@
+/// Calls gRPC methods from the command line.
+namespace vectra_cli
+
+/// The most bytes to read of a schema, from one file or from many.
+priv const MAX_SCHEMA_FILE: u64 = 67_108_864
+
+priv enum SchemaSource { Server, Proto { file: str, root: Option<str> }, Descriptors { file: str } }
+
+/// Lists the methods, prints an example, or calls `method`. The exit code tells whether the server's status was OK.
+priv fn grpc(server: vectra.grpc.Server, from: SchemaSource, method: str, data: Option<str>, example: bool, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport } fails { vectra.agent.Refused } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let schema = match from {
+        .Server => vectra.agent.server_schema(server, method, cancel)?
+        .Proto { file, root } => {
+            let windows = std.os.windows()
+            proto_schema(with_slashes(file, windows), match root { .Some(r) => .Some(with_slashes(r, windows)), .None => .None })?
+        }
+        .Descriptors { file } => {
+            let found = vectra.grpc.Schema.new()
+            let bytes = std.sys.Fs.read_regular_bounded(file, MAX_SCHEMA_FILE) catch { _ => fail vectra.agent.Refused { message: "the file ${file} can't be read" } }
+            found.add_set(bytes.view_of()) catch { _ => fail vectra.agent.Refused { message: "${file} isn't a descriptor set" } }
+            found
+        }
+    }
+    if method.is_empty() {
+        list_methods(schema, json)
+        return SENT
+    }
+    let .Some(m) = schema.method(method) else { fail vectra.agent.Refused { message: "there is no method ${vectra.agent.one_line(method)}. Run this without a method to list them all" } }
+    if example {
+        let text = schema.example(m.input)
+        print("${pretty(text, cancel)}\n")
+        return SENT
+    }
+    let answer = vectra.agent.call_grpc(server, schema, m, read_data(data)?, cancel)?
+    if json { print("${std.json.encode(answer)}\n") } else {
+        for text in answer.messages { print("${pretty(text, cancel)}\n") }
+        std.sys.Stdio.eprintln("${answer.status_name}${if answer.message.is_empty() { "" } else { ": ${vectra.agent.one_line(answer.message)}" }}, ${answer.time_ms} ms, ${answer.messages.len()} messages")
+    }
+    if answer.status == 0 { SENT } else { BAD_STATUS }
+}
+
+priv fn pretty(text: str, cancel: std.tasks.CancelSource) -> str { vectra.format_json(text, cancel) ?? text }
+
+priv fn list_methods(schema: vectra.grpc.Schema, json: bool) needs { std.sys.Stdio } {
+    let all = vectra.agent.methods_json(schema)
+    if json {
+        print("${std.json.encode(vectra.agent.MethodsJson { methods: all })}\n")
+        return
+    }
+    for m in all {
+        print("${vectra.agent.one_line(m.method)}  ${if m.sends_stream { "stream " } else { "" }}${vectra.agent.one_line(m.input)} -> ${if m.gets_stream { "stream " } else { "" }}${vectra.agent.one_line(m.output)}\n")
+    }
+}
+
+priv fn read_data(data: Option<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { vectra.agent.Refused } {
+    let .Some(text) = data else { return "" }
+    if text == "-" { return read_source("-")? }
+    if text.starts_with("@") {
+        let file = text[1..text.len()].clone()
+        return std.sys.Fs.read_text(file) catch { _ => fail vectra.agent.Refused { message: "the file ${file} can't be read" } }
+    }
+    text.clone()
+}
+
+/// `path` as `std.path` reads it, which only knows `/`. Windows takes both.
+priv fn with_slashes(path: str, windows: bool) -> str { if windows { path.replace("\\", "/") } else { path.clone() } }
+
+/// The path of `file` inside `folder`, as an import writes it. Anything else stays as it is.
+priv fn below(file: str, folder: str) -> str {
+    let start = if folder.ends_with("/") || folder.ends_with("\\") { folder.len() } else { folder.len() + 1 }
+    if start >= file.len() || !file.starts_with(folder) || (file.byte(start - 1) != '/' && file.byte(start - 1) != '\\') { return file.clone() }
+    let rest = file[start..file.len()].clone()
+    rest.replace("\\", "/")
+}
+
+/// The schema in `file` and everything that it imports from `root`.
+priv fn proto_schema(file: str, root: Option<str>) -> vectra.grpc.Schema needs { std.sys.Fs } fails { vectra.agent.Refused } {
+    let folder = root ?? std.path.parent(file) ?? "."
+    let first = match root { .Some(r) => below(file, r), .None => std.path.file_name(file) ?? file.clone() }
+    let real_folder = std.sys.Fs.resolve(folder) catch { _ => fail vectra.agent.Refused { message: "the folder ${folder} can't be read" } }
+    let files: Vec<vectra.grpc.ProtoFile> = []
+    let size: u64 = 0
+    let names: Vec<str> = [first]
+    let next: u64 = 0
+    while next < names.len() {
+        let name = names[next].clone()
+        next += 1
+        // A file from somebody else can't make this read anything outside the folder.
+        if name.starts_with("/") || name.contains("\\") || name.split("/").any({ p => p == ".." }) { fail vectra.agent.Refused { message: "the import ${vectra.agent.one_line(name)} leaves the folder" } }
+        let real = std.sys.Fs.resolve(std.path.join(folder, name)) catch { _ => fail unreadable_proto(name, folder) }
+        // A link can leave the folder too. The user named the first file, so that one can be anywhere.
+        if next > 1 && below(real, real_folder) == real { fail vectra.agent.Refused { message: "the import ${vectra.agent.one_line(name)} is a link that leaves the folder" } }
+        let bytes = std.sys.Fs.read_regular_bounded(real, MAX_SCHEMA_FILE) catch { _ => fail unreadable_proto(name, folder) }
+        size += bytes.len()
+        if size > MAX_SCHEMA_FILE { fail vectra.agent.Refused { message: "the file and its imports have more than ${MAX_SCHEMA_FILE} bytes" } }
+        let text = bytes.to_str() catch { _ => fail unreadable_proto(name, folder) }
+        let read = vectra.grpc.ProtoFile { path: name, text }
+        for i in read.imports() {
+            if names.contains(i) { continue }
+            if names.len() > 2_000 { fail vectra.agent.Refused { message: "the file imports more than 2,000 others" } }
+            names.push(i.clone())
+        }
+        files.push(read)
+    }
+    vectra.grpc.schema_of(files) catch { e => fail vectra.agent.Refused { message: e.message() } }
+}
+
+priv fn unreadable_proto(name: str, folder: str) -> vectra.agent.Refused {
+    vectra.agent.Refused { message: "${vectra.agent.one_line(name)} can't be read in ${folder}. Name the folder where imports start with --proto-root" }
+}

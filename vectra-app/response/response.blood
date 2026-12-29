@@ -1,0 +1,173 @@
+/// What the user looks at in a response, and saving it to a file. The body itself is in the tab's viewer.
+namespace vectra_app
+
+@derive(Copy, Eq, Show)
+pub enum ResponsePart { Body, Cookies, Headers, Tests }
+
+const RESPONSE_PARTS: [ResponsePart; 4] = [.Body, .Cookies, .Headers, .Tests]
+
+/// What the summary line explains.
+@derive(Copy, Eq, Show)
+pub enum Detail { Nothing, Time, Size }
+
+pub enum SaveState { Editing, Saving(vectra_app.viewer.BodyId), Saved { path: str }, Failed { problem: SaveProblem } }
+
+pub struct SaveForm { pub open: bool = false, pub folder: ui.TextField = ui.TextField {}, pub name: ui.TextField = ui.TextField {}, pub state: SaveState = .Editing }
+
+pub struct ResponseView {
+    pub part: ResponsePart = .Body,
+    pub detail: Detail = .Nothing,
+    pub headers: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    pub cookies: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    pub cookie_count: u64 = 0,
+    /// What the scripts did, and `tests` shows its text. Without a response it is shown below the problem.
+    pub report: ScriptReport = ScriptReport {},
+    pub tests: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    pub save: SaveForm = SaveForm {},
+    /// The file name to suggest.
+    pub name: str = "",
+}
+
+pub enum ResponseMsg {
+    Show(ResponsePart),
+    /// Explains the time or the size, or stops explaining it.
+    Explain(Detail),
+    /// Copies the status, the headers and the body.
+    CopyAll,
+    OpenSave,
+    Folder(ui.FieldChange),
+    Name(ui.FieldChange),
+    Save,
+    CloseSave,
+}
+
+/// Shows a new response from `url`. The part that is open stays open.
+fn ResponseView.show(mut r: ResponseView, response: Completed, url: str) {
+    let cookies = cookies_in(response.headers)
+    r = ResponseView {
+        part: r.part, detail: r.detail, cookie_count: cookies.len(), name: suggested_name(response.headers, url)
+        headers: vectra_app.viewer.Viewer.of_text(headers_text(response.headers), "Response headers")
+        cookies: vectra_app.viewer.Viewer.of_text(cookies_text(cookies), "Response cookies")
+    }
+}
+
+fn ResponseView.show_report(mut r: ResponseView, move report: ScriptReport) {
+    r.tests = vectra_app.viewer.Viewer.of_text(report.text, "Test results")
+    r.report = move report
+}
+
+fn ResponseView.is_saving(r: ResponseView) -> bool { r.save.state is .Saving(_) }
+
+fn ResponseView.waits_for(r: ResponseView, id: vectra_app.viewer.BodyId) -> bool {
+    r.save.state is .Saving(saving) && saving == id
+}
+
+fn ResponseView.accept(mut r: ResponseView, move done: vectra_app.viewer.Prepared) {
+    let vectra_app.viewer.Prepared { part, .. } = move done
+    if move part is .Saved { result } {
+        r.save.state = match move result {
+            .Ok(path) => .Saved { path }
+            .Err(problem) => .Failed { problem }
+        }
+    }
+}
+
+/// The viewer of the part that is open.
+fn update_viewer(mut tab: Tab, move msg: vectra_app.viewer.Msg) {
+    if tab.call.is_shown() {
+        if tab.call.part is .Metadata { vectra_app.viewer.update(mut tab.call.metadata, move msg) } else { vectra_app.viewer.update(mut tab.viewer, move msg) }
+        return
+    }
+    // Without a response there are only the results of scripts.
+    match (if tab.exchange is .Failed { .. } { ResponsePart.Tests } else { tab.response.part }) {
+        .Tests => vectra_app.viewer.update(mut tab.response.tests, move msg)
+        .Body => vectra_app.viewer.update(mut tab.viewer, move msg)
+        .Cookies => vectra_app.viewer.update(mut tab.response.cookies, move msg)
+        .Headers => vectra_app.viewer.update(mut tab.response.headers, move msg)
+    }
+}
+
+fn Tab.is_searching(tab: Tab) -> bool {
+    tab.viewer.is_searching() || tab.response.cookies.is_searching() || tab.response.headers.is_searching() || tab.response.tests.is_searching() || tab.call.metadata.is_searching()
+}
+
+fn Tab.search_more(mut tab: Tab) {
+    tab.viewer.search_more()
+    tab.response.cookies.search_more()
+    tab.response.headers.search_more()
+    tab.response.tests.search_more()
+    tab.call.metadata.search_more()
+}
+
+/// `folder` is the one to suggest for saving. It becomes the one that was used last.
+fn update_response(mut tab: Tab, move msg: ResponseMsg, mut folder: str) needs { vectra_app.viewer.Preparer } {
+    match move msg {
+        .Show(part) => tab.response.part = part
+        .Explain(detail) => tab.response.detail = if tab.response.detail == detail { .Nothing } else { detail }
+        .CopyAll => if tab.exchange is .Done { response } && tab.viewer.is_ready() {
+            tab.viewer.copy_text(response_text(response, tab.viewer.body_text()))
+        }
+        .OpenSave => if !tab.response.save.open && tab.viewer.is_ready() {
+            let form = SaveForm { open: true }
+            form.folder.set(folder)
+            form.name.set(tab.response.name)
+            tab.response.save = move form
+        }
+        .Folder(change) => if !tab.response.is_saving() && edit_field(mut tab.response.save.folder, change) { tab.response.save.state = .Editing }
+        .Name(change) => if !tab.response.is_saving() && edit_field(mut tab.response.save.name, change) { tab.response.save.state = .Editing }
+        .Save => if !tab.response.is_saving() && tab.viewer.is_ready() {
+            folder = std.text.trim(tab.response.save.folder.value)
+            tab.response.save.state = .Saving(vectra_app.viewer.Preparer.save(tab.viewer.body(), folder, tab.response.save.name.value))
+        }
+        .CloseSave => if !tab.response.is_saving() { tab.response.save = SaveForm {} }
+    }
+}
+
+/// The response as text, like it is written in HTTP/1.1.
+fn response_text(response: Completed, body: str) -> str {
+    let line = std.text.trim("${version_text(response.version)} ${response.status} ${response.reason}")
+    "${line}\n${headers_text(response.headers)}\n\n${body}"
+}
+
+priv fn version_text(version: vectra.HttpVersion) -> str {
+    match version {
+        .Http1_0 => "HTTP/1.0"
+        .Http1_1 => "HTTP/1.1"
+        .Http2 => "HTTP/2"
+        .Http3 => "HTTP/3"
+    }
+}
+
+/// Each phase on its own line.
+fn time_details(t: vectra.Timings) -> str {
+    let lines = ["${name}: ${time_text(time)}" for (name, time) in [("DNS", t.dns), ("Connect", t.connect), ("TLS", t.tls), ("Wait", t.wait), ("Download", t.download)]]
+    std.text.join(lines, "\n")
+}
+
+fn size_details(response: Completed) -> str {
+    let out = "Headers: ${size_text(response.head_size)}\nBody: ${size_text(response.size)}"
+    if response.received > 0 && response.received != response.size { out.push("\nReceived, compressed: ${size_text(response.received)}") }
+    out
+}
+
+fn save_problem_text(problem: SaveProblem) -> str {
+    match problem {
+        .NotAFullPath => "Type the full path of a folder."
+        .NoFolder { reason } => "The folder can't be opened: ${reason}"
+        .Refused { reason } => "The file can't be written: ${reason}"
+    }
+}
+
+/// The user's download folder, or the home folder when there is none.
+fn download_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = std.sys.home_dir() else { return "" }
+    let settings = (try std.sys.Fs.read_text(std.path.join(std.sys.config_dir() ?? home, "user-dirs.dirs"))).ok() ?? ""
+    for line in settings.lines() {
+        if (try std.text.strip_prefix(line, "XDG_DOWNLOAD_DIR=")).ok() is .Some(value) {
+            let folder = value.replace("\"", "").replace("$$HOME", home)
+            if (try std.sys.Fs.exists(folder)).ok() ?? false { return folder }
+        }
+    }
+    let usual = std.path.join(home, "Downloads")
+    if (try std.sys.Fs.exists(usual)).ok() ?? false { usual } else { home }
+}

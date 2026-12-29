@@ -1,0 +1,134 @@
+namespace vectra
+
+priv fn variable(name: str, value: str) -> Variable { Variable { name: name.clone(), value: value.clone() } }
+
+test "the closest scope wins: local, data, environment, collection, then global" {
+    let variables = Variables {
+        local: [variable("name", "local")]
+        data: [variable("name", "data")]
+        environment: [variable("name", "environment")]
+        collection: [variable("name", "collection")]
+        global: [variable("name", "global")]
+    }
+    assert variables.fill("{{name}}").text == "local"
+    variables.local.clear()
+    assert variables.fill("{{name}}").text == "data"
+    variables.data.clear()
+    assert variables.fill("{{name}}").text == "environment"
+    variables.environment.clear()
+    assert variables.fill("{{name}}").text == "collection"
+    variables.collection.clear()
+    assert variables.fill("{{name}}").text == "global"
+    assert variables.find("name") == .Some(FoundVariable { scope: .Global, variable: variable("name", "global") })
+}
+
+test "a disabled variable is passed over, and the last of two with one name counts" {
+    let off = Variable { enabled: false, ..variable("host", "off.test") }
+    let variables = Variables {
+        local: [off]
+        global: [variable("host", "first.test"), variable("host", "second.test")]
+    }
+    assert variables.fill("{{host}}").text == "second.test"
+}
+
+test "variables are filled in the URL, headers and body of a request" {
+    let variables = Variables {
+        environment: [variable("host", "a.test"), variable("token", "t1"), variable("id", "7"), variable("X", "Trace")]
+    }
+    let filled = variables.fill_request(Request {
+        method: "POST"
+        url: "https://{{host}}/users/{{id}}"
+        headers: [Header { name: "X-{{X}}", value: "Bearer {{token}}" }]
+        body: b"{\"id\":{{id}}}"
+        timeout: std.time.seconds(3)
+        max_body: 9
+    })
+    assert filled.request == Request {
+        method: "POST"
+        url: "https://a.test/users/7"
+        headers: [Header { name: "X-Trace", value: "Bearer t1" }]
+        body: b"{\"id\":7}"
+        timeout: std.time.seconds(3)
+        max_body: 9
+    }
+    assert filled.problems.is_empty()
+    assert !filled.has_secret
+}
+
+test "a binary body stays as it is" {
+    let body: Vec<u8> = b"\xff{{id}}"
+    let variables = Variables { local: [variable("id", "7")] }
+    assert variables.fill_request(Request { url: "", body: body.clone() }).request.body == body
+}
+
+test "a value may use other variables, from any scope" {
+    let variables = Variables {
+        local: [variable("port", "8080")]
+        global: [variable("base", "http://{{host}}:{{port}}"), variable("host", "a.test")]
+    }
+    assert variables.fill("{{base}}/x") == FilledText { text: "http://a.test:8080/x" }
+}
+
+test "a cycle is reported once and left as written" {
+    let variables = Variables { local: [variable("a", "<{{b}}>"), variable("b", "{{c}}"), variable("c", "{{b}}")] }
+    let filled = variables.fill("{{a}} {{a}}")
+    assert filled.problems == [.Cycle { names: ["b", "c"] }]
+    assert filled.text.contains("{{b}}")
+    assert Variables { local: [variable("a", "{{a}}")] }.fill("{{a}}").problems == [.Cycle { names: ["a"] }]
+}
+
+test "an unknown variable is left as written and reported once by name" {
+    let filled = Variables {}.fill("{{host}}/{{ host}}/{{host}}")
+    assert filled.text == "{{host}}/{{ host}}/{{host}}"
+    assert filled.problems == [.Unknown { name: "host" }, .Unknown { name: " host" }]
+}
+
+test "braces that don't hold a name are plain text" {
+    let variables = Variables { local: [variable("a", "1")] }
+    assert variables.fill("{{}} {{a} {a}} {\"x\":{\"y\":2}} {{").text == "{{}} {{a} {a}} {\"x\":{\"y\":2}} {{"
+    assert variables.fill("{{{a}}}").text == "{1}"
+    assert variables.fill("é{{a}}é").text == "é1é"
+}
+
+test "text that holds a secret is marked, also when the secret is inside another value" {
+    let secret = Variable { secret: true, ..variable("token", "s3cret") }
+    let variables = Variables { environment: [secret, variable("header", "Bearer {{token}}"), variable("id", "7")] }
+    assert variables.fill("{{token}}").has_secret
+    assert variables.fill("{{id}} {{header}} {{id}}") == FilledText { text: "7 Bearer s3cret 7", has_secret: true, secrets: [SecretValue { name: "token", value: "s3cret" }] }
+    assert !variables.fill("{{id}}").has_secret
+    assert variables.fill_request(Request { url: "{{id}}", body: b"{{header}}" }).has_secret
+    assert variables.find("token") is .Some(found) && found.variable.secret
+}
+
+test "secrets can be left as their names, to show or export a request" {
+    let variables = Variables {
+        environment: [Variable { secret: true, ..variable("token", "s3cret") }, variable("header", "Bearer {{token}}")]
+        global: [variable("token", "not the one that is used")]
+        secrets: .KeepName
+    }
+    assert variables.fill("{{header}}") == FilledText { text: "Bearer {{token}}" }
+}
+
+test "no problem contains the value of a secret" {
+    let variables = Variables {
+        local: [
+            Variable { secret: true, ..variable("a", "s3cret {{b}}") }
+            Variable { secret: true, ..variable("b", "s3cret {{a}} {{missing}}") }
+        ]
+    }
+    let filled = variables.fill("{{a}}{{b}}")
+    assert filled.problems.len() == 2
+    assert !"${filled.problems}".contains("s3cret")
+}
+
+test "values that grow without end, or nest too deeply, are stopped" {
+    let doubling: Vec<Variable> = [variable("v0", "0123456789")]
+    for i in 1..61 { doubling.push(variable("v$i", "{{v${i - 1}}}{{v${i - 1}}}")) }
+    let grown = Variables { collection: doubling }.fill("{{v60}}")
+    assert grown.problems[0] is .TooLarge { .. }
+    assert grown.text.len() < 40_000_000
+
+    let chain: Vec<Variable> = [variable("v0", "end")]
+    for i in 1..1001 { chain.push(variable("v$i", "{{v${i - 1}}}")) }
+    assert Variables { collection: chain }.fill("{{v1000}}").problems == [.TooDeep { name: "v936" }]
+}

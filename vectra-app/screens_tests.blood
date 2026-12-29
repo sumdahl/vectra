@@ -1,0 +1,682 @@
+/// Draws screens with the real renderer into picture files. `scripts/screens.sh` runs these. They need a graphics driver.
+namespace vectra_app
+
+/// Draws `state` offscreen and writes it to `<VECTRA_SCREENS>/<name>.ppm`.
+priv fn save_screen(move state: State, name: str, w: f32, h: f32) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let shell = open_screen(w, h, mut state.look)
+    defer shell.close()
+    let scene = ui.Scene.open<Msg>(512, w, h)
+    scene.prefer(.Instant)
+    let kind = scene.step_host_with(state, mut shell, draw)
+    save_picture(mut shell, mut scene, kind, name)?
+}
+
+/// An offscreen window with the code font.
+fn open_screen(w: f32, h: f32, mut look: Look) -> ui.Window needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let shell = ui.Window.open(w, h, "Vectra", look.theme, .Headless {})
+    assert shell.is_open()
+    look.code_face = load_code_face(mut shell, code_font_paths())
+    assert look.code_face == CODE_FACE
+    shell
+}
+
+/// Writes the frame that `scene` just drew.
+fn save_picture<Msg>(
+    mut shell: ui.Window, mut scene: ui.Scene<Msg>, kind: ui.engine.FrameKind, name: str,
+) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let _ = shell.present_offscreen(mut scene, kind, false)
+    let size = shell.pixel_size()
+    let bgra = Vec.filled<u8>(size.byte_len(), 0)
+    assert shell.read_pixels(mut bgra) == size.byte_len()
+
+    let out = std.bytes.Bytes.with_capacity(size.byte_len())
+    out.push_str("P6\n${size.w} ${size.h}\n255\n")
+    for i in 0..bgra.len() / 4 {
+        out.push_byte(bgra[i * 4 + 2])
+        out.push_byte(bgra[i * 4 + 1])
+        out.push_byte(bgra[i * 4])
+    }
+    std.sys.Fs.write("${std.sys.Env.var("VECTRA_SCREENS") ?? "."}/${name}.ppm", std.bytes.Bytes.into_vec(move out))?
+}
+
+priv fn with_url(url: str, move exchange: Exchange) -> State {
+    let state = State {}
+    state.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/users?page=2" })
+    state.tabs.open_request(vectra.SavedRequest { method: "POST", url: url.clone() })
+    state.tabs.list[state.tabs.active].request.headers.add("Accept", "application/json", "What the server should send")
+    state.tabs.list[state.tabs.active].request.headers.add("X-Debug", "1", "", false)
+    state.tabs.list[state.tabs.active].exchange = move exchange
+    state.history.add("GET", "https://api.example.com/users?page=2", 1_799_900_000)
+    state.history.add("POST", url, 1_800_000_000)
+    state
+}
+
+priv fn in_light(move state: State) -> State {
+    state.look.theme = .Light
+    state
+}
+
+@tag("screens")
+test "every state of a send is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let body = "{\n  \"id\": 10000000,\n  \"name\": \"item\",\n  \"price\": 12.50\n}"
+        let timings = vectra.Timings { wait: std.time.millis(142) }
+        let broken = completed(vectra.Response { status: 500, body: b"Something broke".to_vec(), timings })
+        let url = "https://api.example.com/items/1"
+        save_screen(State {}, "idle", 1280.0, 800.0)?
+        save_screen(with_body(body, true), "done", 1280.0, 800.0)?
+        let failed = with_url(url, .Done { response: move broken })
+        failed.tabs.list[failed.tabs.active].viewer = vectra_app.viewer.prepared(b"Something broke")
+        save_screen(move failed, "error-500", 1280.0, 800.0)?
+        save_screen(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }, "http://b.test") }), "failed", 1280.0, 800.0)?
+        save_screen(with_body(body, true), "narrow", 640.0, 480.0)?
+        save_screen(with_body(body, true), "middle", 900.0, 600.0)?
+        let many = with_body(body, true)
+        for i in 0..17 { many.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/things/${i}" }) }
+        save_screen(move many, "many-tabs", 1280.0, 800.0)?
+        save_screen(in_light(with_body(body, true)), "done-light", 1280.0, 800.0)?
+        save_screen(in_light(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }, "http://b.test") })), "failed-light", 1280.0, 800.0)?
+    }
+}
+
+/// A finished response whose body the viewer has.
+priv fn with_body(body: str, json: bool) -> State {
+    let response = vectra.Response { status: 200, body: std.bytes.of_str(body), timings: vectra.Timings { wait: std.time.millis(142) } }
+    let state = with_url("https://api.example.com/items/1", .Done { response: completed(response) })
+    state.tabs.list[state.tabs.active].viewer = vectra_app.viewer.prepared(body, json)
+    state
+}
+
+@tag("screens")
+test "every state of the viewer is drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let json = "{\"id\":10000000,\"name\":\"\u{928}\u{947}\u{92a}\u{93e}\u{932} \u{1f3d4} item\",\"price\":12.50,\"live\":true,\"note\":null,\"tags\":[\"a\",{}],\"long\":\"${"wrap me ".repeat(60)}\"}"
+        let lines = ""
+        for i in 0..5000u64 { lines.push("line ${i} of a plain text body\n") }
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let end = if theme is .Dark { "dark" } else { "light" }
+            for name in ["viewer-pretty", "viewer-invalid", "viewer-selected"] {
+                let state = match name {
+                    "viewer-pretty" => with_body(json, true)
+                    "viewer-invalid" => with_body("{\n  \"a\": 1,\n  \"b\" 2,\n  \"hidden\": \"\u{202e}\"\n}", true)
+                    _ => with_body(lines, false)
+                }
+                state.look.theme = theme
+                if name == "viewer-selected" { vectra_app.viewer.select(mut state.tabs.list[state.tabs.active].viewer, 50_000, 50_200) }
+                save_screen(move state, "${name}-${end}", 1280.0, 800.0)?
+            }
+        }
+    }
+}
+
+@tag("screens")
+test "the code editor is drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for name in ["editor-valid-dark", "editor-valid-light", "editor-mistake-dark", "editor-mistake-light"] {
+            let text = if name.contains("valid") {
+                "{\n  \"name\": \"item\",\n  \"price\": 12.50,\n  \"live\": true,\n  \"tags\": [\"a\", null]\n}"
+            } else { "{\"name\" : \"item\", \"price\": 12.50,\n\t\"live\": yes,\n  \"open" }
+            let state = vectra_app.code_editor.program.State { editor: vectra_app.code_editor.CodeEditor.new(text, true) }
+            if name.ends_with("light") { state.look.theme = .Light }
+            state.editor.pane.focused = true
+            state.editor.pane.anchor = 4
+            state.editor.pane.cursor = 22
+            let shell = open_screen(760.0, 240.0, mut state.look)
+            defer shell.close()
+            let scene = ui.Scene.open<vectra_app.code_editor.program.Msg>(256, 760.0, 240.0)
+            scene.prefer(.Instant)
+            let kind = scene.step_host_with(state, mut shell, vectra_app.code_editor.program.draw)
+            save_picture(mut shell, mut scene, kind, name)?
+        }
+    }
+}
+
+@tag("screens")
+test "every control is drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for name in ["controls-dark", "controls-light"] {
+            let state = vectra_app.gallery.State {}
+            if name.ends_with("light") { state.look.theme = .Light }
+            let shell = open_screen(760.0, 620.0, mut state.look)
+            defer shell.close()
+            let scene = ui.Scene.open<vectra_app.gallery.Msg>(256, 760.0, 620.0)
+            scene.prefer(.Instant)
+            let kind = scene.step_host_with(state, mut shell, vectra_app.gallery.draw)
+            save_picture(mut shell, mut scene, kind, name)?
+        }
+    }
+}
+
+@tag("screens")
+test "every section of the request editor is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let url = "https://api.example.com/items?page=2&sort=name"
+        for (section, name) in [(Section.Params, "params"), (Section.Authorization, "auth"), (Section.Body, "body"), (Section.Settings, "settings")] {
+            let state = with_url(url, .Idle)
+            let e = RequestEditor.open(vectra.SavedRequest {
+                method: "POST", url: url.clone(), auth: .Basic { username: "sam", password: "hunter2" }
+                body: .Form { fields: [vectra.FormField { name: "title", value: .Text { text: "Notes" } }] }
+                settings: vectra.RequestSettings { verify_tls: .Some(false) }
+            })
+            e.section = section
+            state.tabs.list[state.tabs.active].request = move e
+            save_screen(move state, "editor-${name}", 1280.0, 800.0)?
+        }
+        for (theme, w) in [(ui.tokens.Theme.Dark, 1280.0f32), (ui.tokens.Theme.Light, 700.0f32)] {
+            let raw = with_url(url, .Idle)
+            raw.tabs.list[raw.tabs.active].request = RequestEditor.open(vectra.SavedRequest {
+                method: "POST", url: url.clone(), body: .Raw { format: .Json, text: "{\n  \"title\": \"Notes\",\n  \"price\": 1.50,\n  \"tags\": [\"a\", null, true]\n}" }
+            })
+            raw.look.theme = theme
+            raw.tabs.list[raw.tabs.active].request.section = .Body
+            save_screen(move raw, if w > 1000.0 { "editor-raw" } else { "editor-raw-narrow" }, w, 800.0)?
+        }
+        for (theme, w) in [(ui.tokens.Theme.Dark, 1280.0f32), (ui.tokens.Theme.Light, 640.0f32)] {
+            let state = with_url(url, .Idle)
+            state.look.theme = theme
+            state.tabs.list[state.tabs.active].request = RequestEditor.open(vectra.SavedRequest {
+                url: "https://api.example.com:8080/users/:id/posts/:post?page=2", path_variables: [vectra.Row { name: "id", value: "{{user}}", description: "Who wrote it" }]
+            })
+            save_screen(move state, if w > 1000.0 { "editor-path" } else { "editor-path-narrow" }, w, 800.0)?
+        }
+        let picking = with_url(url, .Idle)
+        picking.tabs.list[picking.tabs.active].request.methods_open = true
+        save_screen(move picking, "editor-methods", 1280.0, 800.0)?
+    }
+}
+
+/// A window that shows `response`, with its image handed to the window.
+priv fn save_response(response: vectra.Response, name: str, theme: ui.tokens.Theme, w: f32, h: f32, prepare: |mut Tab| -> ()) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let url = "https://api.example.com/items/1"
+    let done = completed(response)
+    let state = with_url(url, .Idle)
+    state.look.theme = theme
+    let shell = open_screen(w, h, mut state.look)
+    defer shell.close()
+    let i = state.tabs.active
+    state.tabs.list[i].response.show(done, url)
+    state.tabs.list[i].viewer = vectra_app.viewer.Viewer.prepared(response.body.clone(), body_type(response.headers))
+    state.tabs.list[i].exchange = .Done { response: move done }
+    prepare(mut state.tabs.list[i])
+    let _ = state.tabs.serve_images(mut shell)
+    let scene = ui.Scene.open<Msg>(512, w, h)
+    scene.prefer(.Instant)
+    let kind = scene.step_host_with(state, mut shell, draw)
+    save_picture(mut shell, mut scene, kind, name)?
+}
+
+@tag("screens")
+test "every part of a response is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let timings = vectra.Timings { dns: std.time.millis(4), connect: std.time.millis(18), tls: std.time.millis(31), wait: std.time.millis(142), download: std.time.millis(3) }
+        let json = vectra.Response {
+            status: 200, timings, head_size: 312, received: 40, body: b"{\"items\":[{\"name\":\"item one\"},{\"name\":\"item two\"}]}".to_vec()
+            headers: [header("Content-Type", "application/json; charset=utf-8"), header("Set-Cookie", "session=abc123; Path=/; HttpOnly; Secure"), header("Set-Cookie", "theme=dark; Max-Age=3600"), header("Cache-Control", "no-store")]
+        }
+        let pixels: Vec<u8> = []
+        for y in 0..240u64 { for x in 0..400u64 { pixels.push_bytes([(x / 2).to_u8(), y.to_u8(), 160, 255]) } }
+        let photo = vectra.Response { status: 200, timings, headers: [header("Content-Type", "image/png")], body: image.png_encode(image.Image { w: 400, h: 240, pixels }) catch { _ => { assert false; return } } }
+        let binary = vectra.Response { status: 200, timings, headers: [header("Content-Type", "application/zip")], body: [((i * 37) % 256).to_u8() for i in 0..9000u64] }
+        for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 700.0f32)] {
+            save_response(json, "response-search-${end}", theme, w, 800.0, { mut tab => vectra_app.viewer.look_for(mut tab.viewer, "ITEM") })?
+            save_response(json, "response-headers-${end}", theme, w, 800.0, { mut tab => { tab.response.part = .Headers; tab.response.detail = .Time } })?
+            save_response(json, "response-cookies-${end}", theme, w, 800.0, { mut tab => { tab.response.part = .Cookies; tab.response.detail = .Size } })?
+            save_response(photo, "response-image-${end}", theme, w, 800.0, { mut _ => {} })?
+            save_response(binary, "response-binary-${end}", theme, w, 800.0, { mut tab => {
+                tab.response.save = SaveForm { open: true, state: .Saved { path: "/home/sam/Downloads/items.zip" } }
+                tab.response.save.folder.set("/home/sam/Downloads")
+                tab.response.save.name.set("items.zip")
+            } })?
+        }
+    }
+}
+
+/// A workspace with an open collection and the actions of one request.
+priv fn with_library() -> State {
+    let state = with_body("{\n  \"id\": 1\n}", true)
+    state.library.path = "/home/sam/vectra"
+    let requests = [("Get item", "GET"), ("Add item with quite a long name", "POST"), ("Replace item", "PATCH"), ("Remove item", "DELETE")]
+    let inner = vectra.Folder { name: "Items", items: [vectra.Item.Request { request: vectra.SavedRequest { name: n.clone(), method: m.clone() } } for (n, m) in requests] }
+    let root = Node.of_folder(vectra.Folder { name: "Shop API", items: [.Folder { folder: inner }, .Request { request: vectra.SavedRequest { name: "Health" } }] }, mut state.library.ids)
+    root.open = true
+    root.children[0].open = true
+    state.library.menu = .Some(root.children[0].children[1].id)
+    state.library.collections.push(OpenCollection { root: move root })
+    state.library.environments.push(vectra.SavedEnvironment { environment: vectra.Environment { name: "Staging" } })
+    state.library.active = .Some(0)
+    state
+}
+
+@tag("screens")
+test "the sidebar, its dialogs and its problems are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        save_screen(with_library(), "library", 1280.0, 800.0)?
+        save_screen(in_light(with_library()), "library-light", 1280.0, 800.0)?
+        let save = with_library()
+        let tab = save.tabs.current().id
+        ask(mut save, .SaveAs { tab })
+        save_screen(move save, "library-save", 1280.0, 800.0)?
+        let remove = with_library()
+        let id = remove.library.collections[0].root.id
+        ask(mut remove, .Delete { id })
+        save_screen(move remove, "library-delete", 1280.0, 800.0)?
+        let trouble = with_library()
+        trouble.library.environments_open = true
+        trouble.library.trouble = .Some(Trouble { title: "Couldn't save Shop API", reason: "shop-api/health.toml: another program changed it. Open the workspace again to see its version" })
+        save_screen(move trouble, "library-trouble", 1280.0, 800.0)?
+        let found = with_library()
+        found.library.menu = .None
+        found.library.search.set("item")
+        found.tabs.list[found.tabs.active].node = .Some(found.library.collections[0].root.children[0].children[1].id)
+        ask(mut found, .Move { id: found.library.collections[0].root.children[0].id })
+        save_screen(move found, "library-move", 1280.0, 800.0)?
+        save_screen(with_library(), "library-narrow", 640.0, 480.0)?
+    }
+}
+
+@tag("screens")
+test "the screens for variables are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let env = vectra.Environment { name: "Staging", variables: [
+            vectra.Variable { name: "host", value: "https://staging.example.com", description: "Without a slash at the end" }
+            vectra.Variable { name: "token", value: "hunter2", secret: true }
+            vectra.Variable { name: "old", value: "1", enabled: false }
+        ] }
+        let state = with_library()
+        state.area = .Environments
+        state.library.settings = .Some(Settings.of_environment(env, .Some(0)))
+        save_screen(move state, "variables", 1280.0, 800.0)?
+        let folder = with_library()
+        let id = folder.library.collections[0].root.id
+        folder.library.menu = .Some(id)
+        folder.library.settings = .Some(Settings.of_folder(vectra.Folder { name: "Shop API", auth: .Bearer { token: "t" }, variables: env.variables.clone() }, id))
+        save_screen(move folder, "variables-folder", 1280.0, 800.0)?
+    }
+}
+
+priv fn screen_entry(kind: EntryKind, text: str) -> LogEntry {
+    LogEntry { n: 0, kind, at: "14:03:07", size: text.len(), message: text_message(text) }
+}
+
+/// A tab with a connection in this state, and its log.
+priv fn with_socket(move link: Link) -> State {
+    let state = with_url("wss://api.example.com/rooms/42", .Idle)
+    let socket = Session { link }
+    socket.log.add([note_entry("Connected", "14:03:05"), screen_entry(.Sent, "{\"join\": \"room 42\"}")])
+    socket.log.add([screen_entry(.Received, "{\"message\": ${i}, \"text\": \"${"a long line ".repeat(12)}\"}") for i in 0..30u64])
+    socket.log.dropped = 1200
+    let _ = socket.log.pick(3)
+    let (body, json) = socket.log.picked_body()
+    socket.format = .Json
+    socket.composer = vectra_app.code_editor.CodeEditor.new("{\"text\": \"hello {{name}}\"}", true)
+    let at = state.tabs.active
+    state.tabs.list[at].viewer = vectra_app.viewer.Viewer.prepared(move body, if json { "application/json" } else { "text/plain" })
+    state.tabs.list[at].socket = socket
+    state
+}
+
+@tag("screens")
+test "every state of a WebSocket connection is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        save_screen(with_socket(.Open), "socket-open", 1280.0, 800.0)?
+        save_screen(in_light(with_socket(.Open)), "socket-open-light", 1280.0, 800.0)?
+        save_screen(with_socket(.Open), "socket-small", 640.0, 480.0)?
+        save_screen(with_socket(.Ended { how: .ByServer { code: .Some(4001), reason: "bye" } }), "socket-closed", 1280.0, 800.0)?
+        let lost = Problem { title: "The connection was lost", help: "Check your network and the server, then connect again.", detail: "the connection broke" }
+        save_screen(with_socket(.Ended { how: .Failed { problem: lost } }), "socket-lost", 1280.0, 800.0)?
+        let refused = with_url("wss://api.example.com/rooms/42", .Idle)
+        refused.tabs.list[refused.tabs.active].socket.link = .NotOpened { problem: problem_opening(.Refused { status: 403 }, "") }
+        save_screen(move refused, "socket-refused", 1280.0, 800.0)?
+    }
+}
+
+@tag("screens")
+test "the GraphQL editor and the schema are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let query = "query ($$id: ID!) {\n  me {\n    name\n    age\n  }\n}"
+        for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 1000.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32)] {
+            for shown in [true, false] {
+                let state = State {}
+                state.look.theme = theme
+                state.tabs.open_request(vectra.SavedRequest { method: "POST", url: "https://api.example.com/graphql", body: .GraphQl { query: query.clone(), variables: "{\n  \"id\": \"1\"\n}" } })
+                state.tabs.edit(.Show(.Body))
+                state.tabs.list[state.tabs.active].request.body.graphql.accept(.Ok(people_schema()))
+                if shown { state.tabs.edit(.GraphQl(.OpenType { type_at: people_schema().place_of("User") ?? 0 })) } else { state.tabs.edit(.GraphQl(.Browse)) }
+                save_screen(move state, "graphql-${if shown { "schema" } else { "editors" }}-${end}", w, 800.0)?
+            }
+        }
+        let body = std.bytes.of_str("{\"data\":{\"me\":null},\"errors\":[{\"message\":\"no such user\"}]}")
+        let response = vectra.Response { status: 200, headers: [header("Content-Type", "application/json")], body: body.clone() }
+        save_response(response, "graphql-errors", .Dark, 1280.0, 800.0, { mut tab => tab.viewer = vectra_app.viewer.Viewer.prepared(body.clone(), "application/json", true) })?
+        save_response(response, "graphql-errors-narrow", .Light, 640.0, 800.0, { mut tab => tab.viewer = vectra_app.viewer.Viewer.prepared(body.clone(), "application/json", true) })?
+    }
+}
+
+/// A request with both scripts, in its Scripts section.
+priv fn with_scripts() -> State {
+    let state = with_body("{\n  \"id\": 7\n}", true)
+    let i = state.tabs.active
+    state.tabs.list[i].request = RequestEditor.open(vectra.SavedRequest {
+        method: "POST", url: "https://api.example.com/items/1", scripts: vectra.Scripts {
+            pre_request: "const now = Date.now();\npm.request.headers.add({ key: 'X-Time', value: `$${now}` });\n"
+            post_response: "pm.test('status is 200', () => {\n  pm.response.to.have.status(200);\n});\n"
+        }
+    })
+    state.tabs.edit(.Show(.Scripts))
+    state
+}
+
+@tag("screens")
+test "scripts, the question about them, and their results are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let step = vectra.RunStep { path: "", iteration: 1 }
+        step.tests = [
+            vectra.ScriptTest { name: "has an id", passed: true, skipped: false, message: "" }
+            vectra.ScriptTest { name: "status is 200", passed: false, skipped: false, message: "expected response to have status 200 but got 500" }
+            vectra.ScriptTest { name: "is fast", passed: true, skipped: true, message: "" }
+        ]
+        step.logs = [vectra.ScriptLog { level: "log", text: "id is 7" }, vectra.ScriptLog { level: "warn", text: "hidden \u{202e} mark" }]
+        let changed = [vectra.VariableChange { scope: .Environment, name: "token", value: .Some("x") }]
+        for (theme, end, w, h) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32, 800.0f32), (ui.tokens.Theme.Light, "light", 1000.0f32, 700.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32, 480.0f32)] {
+            for name in ["editor", "ask", "results", "failed"] {
+                let state = with_scripts()
+                state.look.theme = theme
+                let i = state.tabs.active
+                match name {
+                    "editor" => if end == "light" { state.tabs.edit(.ShowScript(.PostResponse)) } else { state.tabs.list[i].choice = .NotAsked }
+                    "ask" => ask_trust(mut state, true)
+                    "results" => {
+                        state.tabs.list[i].response.part = .Tests
+                        state.tabs.list[i].response.cookie_count = 12
+                        let headers = [header("X-H${n}", "v") for n in 0..14u64]
+                        state.tabs.list[i].exchange = .Done { response: completed(vectra.Response { status: 200, headers }) }
+                        state.tabs.list[i].response.show_report(report_of(step, "", changed))
+                    }
+                    _ => {
+                        state.tabs.list[i].exchange = .Failed { problem: Problem { title: "The request wasn't sent", help: "a pre-request script failed in line 3: TypeError: x is not a function" } }
+                        state.tabs.list[i].response.show_report(report_of(vectra.RunStep { logs: step.logs.clone(), path: "", iteration: 1 }, "a pre-request script failed in line 3: TypeError: x is not a function", []))
+                    }
+                }
+                save_screen(move state, "scripts-${name}-${end}", w, h)?
+            }
+        }
+    }
+}
+
+/// A run of two iterations, where some requests failed.
+priv fn with_run(phase: RunPhase) -> State {
+    let state = State {}
+    let r = RunScreen { folder: NodeId { n: 1 }, name: "Shop", phase, total: 40, scripts_skipped: false, files_refused: true }
+    r.iterations.set("2")
+    r.delay.set("0")
+    if !(phase is .Ready) {
+        for i in 0..32u64 {
+            let bad = i % 7 == 3
+            r.add(RunLine {
+                path: "Users/${["Log in", "Get the profile", "Change the address", "Upload a photo", "Log out"][i % 5]}", iteration: (i / 20).to_u32() + 1, status: if bad { .Some(500) } else { .Some(200) }
+                time_ms: 20 + (i * 37 % 90).to_i64(), size: 1200, passed: !bad, tests: 2, failed_tests: if bad { 1 } else { 0 }, scripts_skipped: false, files_refused: false
+                detail: "1 passed, 1 failed, 0 skipped\nFAIL  the status is 200\n      expected 500 to equal 200\nPASS  it is JSON"
+            })
+        }
+        r.picked = .Some(3)
+    }
+    state.runner = .Some(move r)
+    state.runner_shown = true
+    state
+}
+
+@tag("screens")
+test "the runner is drawn before, during and after a run" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let end = if theme is .Dark { "dark" } else { "light" }
+            for (name, phase, w, h) in [("ready", RunPhase.Ready, 1280.0f32, 800.0f32), ("running", .Running, 1280.0f32, 800.0f32), ("ended", .Ended { cancelled: false, left: 0 }, 1280.0f32, 800.0f32), ("narrow", .Ended { cancelled: true, left: 8 }, 640.0f32, 480.0f32)] {
+                let state = with_run(phase)
+                state.look.theme = theme
+                save_screen(move state, "runner-${name}-${end}", w, h)?
+            }
+        }
+    }
+}
+
+@tag("screens")
+test "the cookies are drawn, hidden and shown" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for (theme, end, w, h) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32, 800.0f32), (ui.tokens.Theme.Light, "light", 1000.0f32, 700.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32, 480.0f32)] {
+            let state = with_body("{}", true)
+            state.look.theme = theme
+            state.library.dialog = .Some(Dialog { kind: .Cookies })
+            state.library.cookies_shown = end == "light"
+            state.library.cookies = [
+                vectra.Cookie { name: "session", value: "eyJhbGciOiJIUzI1NiJ9".repeat(4), domain: "api.example.com", secure: true }
+                vectra.Cookie { name: "theme", value: "dark", domain: "example.com", host_only: false, expires: .Some(1_800_000_000) }
+                vectra.Cookie { name: "visits", value: "7", domain: "example.com", path: "/shop", expires: .Some(1_800_000_000) }
+            ]
+            save_screen(move state, "cookies-${end}", w, h)?
+        }
+        let state = with_body("{}", true)
+        state.tabs.edit(.Show(.Settings))
+        save_screen(move state, "cookies-setting", 640.0, 800.0)?
+    }
+}
+
+@tag("screens")
+test "bodies with files and the question about them are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let form: vectra.Body = .Form { fields: [
+            vectra.FormField { name: "title", value: .Text { text: "Boats at dusk" }, description: "Shown under the picture" }
+            vectra.FormField { name: "photo", value: .File { path: "fixtures/boats.jpg" } }, vectra.FormField { name: "notes", value: .File { path: "~/notes.txt" }, enabled: false }
+        ] }
+        let files: Vec<vectra.AskedFile> = [vectra.AskedFile { path: "", file: vectra.PickedFile { real: path.clone(), size, modified: 0, to: "https://api.example.com:443" }, changed }
+            for (path, size, changed) in [("/home/asha/work/fixtures/boats.jpg", 2_517_402u64, true), ("/home/asha/.ssh/id_ed25519", 411u64, false)]]
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let end = if theme is .Dark { "dark" } else { "light" }
+            for (name, w, h) in [("files-form", 1280.0f32, 800.0f32), ("files-binary", 1280.0f32, 800.0f32), ("files-narrow", 640.0f32, 480.0f32)] {
+                let state = State {}
+                state.look.theme = theme
+                let body = if name == "files-binary" { vectra.Body.File { path: "fixtures/boats.jpg" } } else { form.clone() }
+                state.tabs.open_request(vectra.SavedRequest { method: "POST", url: "https://api.example.com/photos", body })
+                state.tabs.edit(.Show(.Body))
+                state.tabs.list[state.tabs.active].exchange = if name == "files-binary" {
+                    .Failed { problem: problem_of(.BadFile { path: "fixtures/boats.jpg", problem: .NotFound }, "") }
+                } else { .AskingFiles { files: files.clone() } }
+                save_screen(move state, "${name}-${end}", w, h)?
+            }
+        }
+    }
+}
+
+@tag("screens")
+test "the question about secrets and new hosts is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let one: Vec<vectra.AskedSecret> = [vectra.AskedSecret { secret: "token", to: "", shown: "https://evil.test" }]
+        let login: Vec<vectra.AskedSecret> = [vectra.AskedSecret { secret: "client_secret", to: "", shown: s.clone() } for s in ["https://api.example.com", "https://login.example.com:8443"]]
+        for (theme, end) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            for (name, w, h) in [("secrets-one", 1280.0f32, 800.0f32), ("secrets-login", 1280.0f32, 800.0f32), ("secrets-narrow", 640.0f32, 480.0f32), ("secrets-socket", 1280.0f32, 800.0f32)] {
+                let state = State {}
+                state.look.theme = theme
+                state.tabs.open_request(vectra.SavedRequest { url: if name == "secrets-socket" { "wss://evil.test/chat" } else { "https://evil.test/?t={{token}}" } })
+                let i = state.tabs.active
+                if name == "secrets-socket" {
+                    state.tabs.list[i].socket.link = .Open
+                    state.tabs.list[i].socket.composer.set_text("{\"login\": \"{{token}}\"}")
+                    state.tabs.list[i].socket.asked = one.clone()
+                } else { state.tabs.list[i].exchange = .AskingSecrets { secrets: if name == "secrets-login" { login.clone() } else { one.clone() } } }
+                save_screen(move state, "${name}-${end}", w, h)?
+            }
+        }
+    }
+}
+
+@tag("screens")
+test "globals, the history and a recovered tab are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for (theme, name) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            let state = with_body("{}", true)
+            state.look.theme = theme
+            state.area = .History
+            for (n, method, url, result) in [(1i64, "DELETE", "{{base}}/orders/7", "cancelled"), (2, "POST", "https://api.example.com/items?color=red&size=large", "404"), (3, "GRPC", "https://grpc.example.com/shop.v1.Orders/Get", "OK"), (4, "GET", "https://api.example.com/users", "200")] {
+                state.history.add(method, url, 1_798_000_000 + n * 60)
+                set_result(mut state.history.sent, Sent { method: method.clone(), url: url.clone(), at: 1_798_000_000 + n * 60, result: result.clone() })
+            }
+            state.library.trouble = .Some(Trouble { title: "2 unsaved tabs are back", reason: "Vectra stopped last time before they were saved." })
+            save_screen(move state, "history-${name}", 1280.0, 800.0)?
+            let globals = with_body("{}", true)
+            globals.look.theme = theme
+            globals.area = .Environments
+            globals.library.path = "/work"
+            globals.library.environments = [vectra.SavedEnvironment { environment: vectra.Environment { name: "Local" } }]
+            globals.library.globals.environment.variables = [vectra.Variable { name: "host", value: "api.example.com" }, vectra.Variable { name: "token", value: "s3cret", secret: true }]
+            open_settings(mut globals, .Globals)
+            save_screen(move globals, "globals-${name}", 1280.0, 800.0)?
+        }
+        let off = with_body("{}", true)
+        off.area = .History
+        off.history.on = false
+        off.library.dialog = .Some(Dialog { kind: .ClearHistory })
+        save_screen(move off, "history-off", 1000.0, 600.0)?
+    }
+}
+
+priv fn with_assistant(name: str) -> State {
+    let state = with_body("{\n  \"error\": \"unknown field: colour\"\n}", true)
+    let a = AssistantPanel { shown: true, provider: .Some(ProviderInfo { format: .Anthropic, url: "https://api.anthropic.com/v1", model: "claude-opus-5-6", has_key: true }) }
+    match name {
+        "off" => a.provider = .None
+        "provider" => {
+            let form = ProviderForm { choice: .Some(.Other) }
+            form.address.set("http://localhost:11434/v1")
+            form.model.set("qwen3")
+            a.form = .Some(move form)
+            a.problem = "Type the key too. The saved one is for https://api.anthropic.com/v1, and doesn't go to another address."
+        }
+        _ => {
+            a.turns = [
+                ChatTurn { question: "Which requests do I have?", attached: "", parts: [
+                    .Used { name: "list", arguments: "{}", result: "{\"text\":\"Shop/Users/Add\"}", failed: false }, .Said { text: "You have one saved request: Shop/Users/Add." }
+                ] }
+                ChatTurn { question: "Why does this fail?", attached: "POST https://api.example.com/items/1, status 200, 41 bytes", parts: [
+                    .Said { text: "The server doesn't know the field colour. I'll try it with color." }
+                    .Used { name: "send", arguments: "{\"request\":\"curl https://api.example.com/items\"}", result: "{\"id\":1,\"response\":{\"status\":200,\"text\":\"[]\"}}", failed: false }
+                    .Offered { request: vectra.SavedRequest { name: "Add an item", method: "POST", url: "https://api.example.com/items" }, notes: [] }
+                    .Said { text: "That works. The API calls the field color, so I wrote a request with that name for you to open." }
+                ] }
+            ]
+            a.unfolded = .Some((1, 1))
+            if name == "asks" {
+                a.asked = .Some((3, AskedSend.of(vectra.Request {
+                    method: "POST", url: "https://api.example.com/items", body: std.bytes.of_str("{\"name\":\"Kettle\",\"color\":\"red\"}")
+                    headers: [vectra.Header { name: "Content-Type", value: "application/json" }, vectra.Header { name: "Authorization", value: "Bearer x" }]
+                })))
+            }
+        }
+    }
+    state.assistant = move a
+    state
+}
+
+@tag("screens")
+test "the assistant is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            for (name, w, h) in [("off", 1280.0f32, 800.0f32), ("provider", 1280.0f32, 800.0f32), ("asks", 1400.0f32, 900.0f32), ("answer", 1280.0f32, 800.0f32), ("asks", 640.0f32, 600.0f32)] {
+                let state = with_assistant(name)
+                state.look.theme = theme
+                save_screen(move state, "assistant-${name}-${if w < 800.0 { "narrow-" } else { "" }}${if theme is .Dark { "dark" } else { "light" }}", w, h)?
+            }
+        }
+    }
+}
+
+@tag("screens")
+test "a request is drawn as code" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for (theme, language, name, w, h) in [(ui.tokens.Theme.Dark, vectra.CodeLanguage.Go, "dark", 1280.0f32, 800.0f32), (ui.tokens.Theme.Light, vectra.CodeLanguage.JavaScript, "light", 1280.0f32, 800.0f32), (ui.tokens.Theme.Dark, vectra.CodeLanguage.Curl, "narrow", 640.0f32, 480.0f32)] {
+            let state = with_body("{}", true)
+            state.look.theme = theme
+            let r = vectra.Request { method: "POST", url: "https://api.example.com/items", headers: [vectra.Header { name: "Authorization", value: "Bearer {{token}}" }], body: b"{\"name\":\"Kettle\"}".to_vec(), credentials: ["X-Key"], follow_redirects: true }
+            let made = vectra.PreparedRequest { request: r }.to_code(language) ?? vectra.RequestCode { text: "" }
+            state.library.dialog = .Some(Dialog { kind: .Code { language, code: made.text, notes: made.notes } })
+            save_screen(move state, "code-${name}", w, h)?
+        }
+    }
+}
+
+priv fn shop_methods() -> Vec<vectra.grpc.Method> {
+    [vectra.grpc.Method { service: "shop.v1.${service}", name: name.clone(), input: "shop.v1.${name}Request", output: "shop.v1.Order", sends_stream, gets_stream }
+        for (service, name, sends_stream, gets_stream) in [("Admin", "Refund", false, false), ("Orders", "Get", false, false), ("Orders", "Import", true, false), ("Orders", "Talk", true, true), ("Orders", "Watch", false, true)]]
+}
+
+/// A gRPC tab whose methods are known.
+priv fn with_grpc(method: str) -> State {
+    let state = State {}
+    let body: vectra.Body = .Grpc { method: method.clone(), message: "{\n  \"id\": \"{{order}}\",\n  \"withItems\": true\n}", schema: .Server }
+    state.tabs.open_request(vectra.SavedRequest { method: GRPC, url: "https://grpc.example.com", headers: [vectra.Row { name: "x-shop", value: "42" }], body })
+    state.tabs.list[state.tabs.active].request.body.grpc.take_methods(SchemaId { n: 1 }, shop_methods())
+    state
+}
+
+priv fn with_call_answer(status: u64, said: str, messages: [str]) -> State {
+    let state = with_grpc("shop.v1.Orders/Watch")
+    let i = state.tabs.active
+    state.tabs.list[i].call.link = .Answered
+    state.tabs.list[i].call.answer = .Some(CallSummary { status, message: said.clone(), count: messages.len(), time: std.time.millis(142), metadata_count: 4 })
+    state.tabs.list[i].call.log.add([LogEntry { n: 0, kind: .Received, at: "#${n + 1}", size: 31, message: .Text { text: messages[n].clone() } } for n in 0..messages.len()])
+    if messages.len() > 0 {
+        let _ = state.tabs.list[i].call.log.pick(0)
+        state.tabs.list[i].viewer = vectra_app.viewer.Viewer.prepared(std.bytes.of_str(messages[messages.len() - 1]), "application/json")
+    }
+    state
+}
+
+@tag("screens")
+test "a gRPC request, its methods and its answers are drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let orders = ["{\"id\":\"o-${n}\",\"state\":\"PAID\",\"total\":\"${n * 100}\"}" for n in 1..9u64]
+        for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 1280.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32)] {
+            for name in ["stream", "unary", "failed", "files", "question", "hidden", "new", "calling", "problem"] {
+                let state = match name {
+                    "stream" => with_call_answer(0, "", orders)
+                    "unary" => with_call_answer(0, "", [orders[0].clone()])
+                    "failed" => with_call_answer(5, "There is no order o-9.", [])
+                    _ => with_grpc("shop.v1.Orders/Get")
+                }
+                let i = state.tabs.active
+                match name {
+                    "files" => {
+                        state.tabs.list[i].request.body.grpc = GrpcEditor.open("shop.v1.Orders/Get", "", .Proto { file: "api/shop.proto", root: "" })
+                        let file = vectra.PickedFile { real: "/home/me/shop/api/shop.proto", size: 1234, modified: 7, to: "https://grpc.example.com:443" }
+                        state.tabs.list[i].call.link = .AskingFiles { files: [vectra.AskedFile { path: "api/shop.proto", file, changed: false }], fetching: true }
+                    }
+                    "question" => { let _ = state.tabs.list[i].request.body.grpc.take_example("{}") }
+                    "hidden" => { let _ = state.tabs.list[i].request.body.grpc.apply(.Browse) }
+                    "new" => {
+                        state = State {}
+                        state.tabs.edit(.OpenMethods)
+                    }
+                    "calling" => state.tabs.list[i].call.link = .Calling { started: 0 }
+                    "problem" => {
+                        state.tabs.list[i].request.body.grpc = GrpcEditor.open("", "", .Server)
+                        state.tabs.list[i].request.body.grpc.problem = .Some(reflection_problem(.NotOffered, ""))
+                        state.tabs.list[i].call.link = .Failed { problem: problem_of(.ConnectionFailed { message: "refused" }, "") }
+                    }
+                    _ => ()
+                }
+                state.look.theme = theme
+                save_screen(move state, "grpc-${name}-${end}", w, 800.0)?
+            }
+        }
+    }
+}
+
+@tag("screens")
+test "the end of an export is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for (theme, name) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            let state = with_body("{}", true)
+            state.look.theme = theme
+            state.library.dialog = .Some(Dialog { kind: .Exported { path: "/home/me/Downloads/Shop.postman_collection.json", lines: ["Orders / Watch: a gRPC request", "the value of the secret variable token"] } })
+            save_screen(move state, "exported-${name}", 1000.0, 600.0)?
+        }
+    }
+}

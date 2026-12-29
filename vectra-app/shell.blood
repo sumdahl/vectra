@@ -1,0 +1,536 @@
+/// The application window: its state, messages and layout.
+namespace vectra_app
+
+/// How often the window looks for a result while a send is running.
+priv const LOOK_EVERY: std.time.Duration = std.time.millis(4)
+
+priv const RAIL_WIDTH: f32 = 96.0
+priv const SIDEBAR_MIN: f32 = 200.0
+priv const SIDEBAR_MAX: f32 = 480.0
+priv const REQUEST_MIN: f32 = 96.0
+/// The height that the request area leaves for the response.
+priv const RESPONSE_MIN: f32 = 120.0
+/// How thick a divider is.
+priv const DIVIDER: f32 = 5.0
+/// How far an arrow key moves a divider.
+priv const NUDGE: f32 = 16.0
+/// Without this much room, the assistant covers the tabs.
+priv const LEAST_WORKSPACE: f32 = 400.0
+/// Below this window width the sidebar is hidden.
+priv const WIDE: f32 = 900.0
+
+pub enum Msg {
+    Tabs(TabsMsg),
+    Editor(EditorMsg),
+    Send,
+    /// Allows the files that the active tab asks about, and sends it.
+    AllowFiles,
+    AllowSecrets,
+    Cancel,
+    /// Something in the sidebar, the environment menu or a dialog.
+    Library(LibraryMsg),
+    /// Something in the runner.
+    Run(RunMsg),
+    /// Something in the assistant's panel.
+    Assist(AssistMsg),
+    /// Shows or hides the assistant.
+    ToggleAssistant,
+    /// Shows or hides the runner.
+    ToggleRunner,
+    /// Something in the log or the message of a WebSocket connection.
+    Socket(SocketMsg),
+    /// Something in the answer of a gRPC call.
+    Call(CallMsg),
+    /// Saves the active tab.
+    Save,
+    /// Time to look for finished sends, prepared bodies and disk jobs.
+    Look,
+    /// Opens a request from the history in a new tab.
+    Reopen { index: u64 },
+    /// Turns the history on or off.
+    KeepHistory { on: bool },
+    OlderHistory,
+    SearchHistory(ui.FieldChange),
+    ClearHistorySearch,
+    /// Removes one entry.
+    ForgetSent { entry: Sent },
+    /// Time to keep unsaved tabs for after a crash.
+    KeepUnsaved,
+    /// For the open part of the response.
+    Viewer(vectra_app.viewer.Msg),
+    Response(ResponseMsg),
+    ToggleSidebar,
+    ShowArea(Area),
+    SidebarWidth(f32),
+    RequestHeight(f32),
+    Quit,
+}
+
+/// What the sidebar shows.
+@derive(Copy, Eq)
+pub enum Area { Collections, Environments, History }
+
+pub struct State {
+    pub look: Look = Look {},
+    pub tabs: Tabs = Tabs.new(),
+    pub history: History = History {},
+    pub library: Library = Library {},
+    unsaved: Unsaved = Unsaved {},
+    pub area: Area = .Collections,
+    /// The last run, and whether its screen is over the tabs.
+    pub runner: Option<RunScreen> = .None,
+    pub runner_shown: bool = false,
+    pub assistant: AssistantPanel = AssistantPanel {},
+    /// The token of the open tab's request.
+    pub login: LoginPanel = LoginPanel {},
+    /// Whether the user chose to quit without saving.
+    pub quitting: bool = false,
+    /// Whether to quit as soon as every save has finished.
+    pub closing: bool = false,
+    /// Whether to send the active tab now, because the user decided about its scripts.
+    pub send_now: bool = false,
+    /// The user's home folder.
+    pub home: str = "",
+    pub sidebar: bool = true,
+    pub sidebar_width: f32 = 260.0,
+    pub request_height: f32 = 320.0,
+    /// The folder to suggest for saving a response.
+    pub save_folder: str = "",
+    /// The time now, updated while a send is running.
+    pub now: u64 = 0,
+    /// Whether a `Look` is on its way, so that there is never more than one.
+    pub looking: bool = false,
+    /// The sends that wait for a free worker, as of the last `Look`.
+    pub waiting: Vec<SendId> = [],
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = Palette.of(s.look.theme)
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'q' }, cmd, .Quit)
+    v.key(.Char { ch: 'b' }, cmd, .ToggleSidebar)
+    // With a connection open, there is nothing else to send.
+    v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else { .Send })
+    v.key(.Char { ch: 's' }, cmd, .Save)
+    v.key(.Char { ch: 'i' }, cmd, .ToggleAssistant)
+    v.key(.Char { ch: '.' }, cmd, if s.runner_shown { .Run(.Cancel) } else { .Cancel })
+    v.key(.Char { ch: 'f' }, cmd, .Viewer(.Find))
+    let sidebar_shown = shows_sidebar(s, v.width())
+    let workspace = workspace_width(s, v.width())
+    v.stack("window", ui.Box.fill()) { mut v =>
+        v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
+            rail(s, mut v)
+            if sidebar_shown {
+                sidebar(s, mut v)
+                divider(mut v, "sidebar_edge", true, s.sidebar_width, s.look.theme, |x, at| .SidebarWidth(if x is .Some(e) { e.x - RAIL_WIDTH } else { at }))
+            }
+            if s.assistant.shown && workspace < LEAST_WORKSPACE {
+                // There is no room for both.
+                v.scope("assistant", |move m| .Assist(move m)) { mut v => draw_assistant(s.assistant, s.attachable(), s.look, .Fill, mut v) }
+                return
+            }
+            v.col("workspace", ui.Box { h: .Fill }) { mut v =>
+                if s.library.settings is .Some(settings) {
+                    if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                    v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, mut v) }
+                    return
+                }
+                if s.runner_shown && s.runner is .Some(r) {
+                    if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                    v.scope("run", |move m| .Run(move m)) { mut v => draw_runner(r, s.look, workspace, mut v) }
+                    return
+                }
+                v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+                    v.scope("tabs", |move m| .Tabs(move m)) { mut v => draw_tabs(s.tabs, workspace - ENVIRONMENT_WIDTH, s.look.theme, mut v) }
+                    v.scope("library", |move m| .Library(move m)) { mut v => draw_environment(s.library, s.look, mut v) }
+                }
+                if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                let tab = s.tabs.current()
+                let tallest = v.height() - TAB_BAR_HEIGHT - DIVIDER - RESPONSE_MIN
+                let request_height = std.f32.min(std.f32.max(s.request_height, tab.request.least_height()), tallest)
+                v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
+                    v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
+                        request_line(tab, s.look, mut v)
+                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v, s.choice_of(tab), s.login) }
+                    }
+                    divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
+                    response_area(tab, s, tallest + RESPONSE_MIN - request_height, mut v)
+                }
+            }
+            if s.assistant.shown { v.scope("assistant", |move m| .Assist(move m)) { mut v => draw_assistant(s.assistant, s.attachable(), s.look, .Fixed { pt: ASSISTANT_WIDTH }, mut v) } }
+        }
+        v.scope("dialog", |move m| .Library(move m)) { mut v => draw_dialog(s.library, s.look, mut v) }
+    }
+}
+
+/// Whether the tabs can be seen, and not a screen that lies over them.
+priv fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && !s.runner_shown }
+
+priv fn shows_sidebar(s: State, window: f32) -> bool { s.sidebar && window >= WIDE + (if s.assistant.shown { ASSISTANT_WIDTH } else { 0.0 }) }
+
+/// The width beside the rail and the sidebar.
+priv fn workspace_width(s: State, window: f32) -> f32 {
+    window - RAIL_WIDTH - (if s.assistant.shown { ASSISTANT_WIDTH } else { 0.0 }) - (if shows_sidebar(s, window) { s.sidebar_width + DIVIDER } else { 0.0 })
+}
+
+/// The areas that work today. Each has a word, because Blood's symbols differ between platforms.
+priv fn rail(s: State, mut v: ui.View<Msg>) {
+    let p = Palette.of(s.look.theme)
+    v.col("rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Fill, pad: ui.Insets.all(SPACING_1), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+        for (area, name) in [(Area.Collections, "Collections"), (Area.Environments, "Environments"), (Area.History, "History")] {
+            let kind: ui.kit.ButtonKind = if s.sidebar && s.area == area { .Secondary } else { .Ghost }
+            ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ShowArea(area))
+        }
+        let asks = s.assistant.asked.is_some()
+        ui.kit.button(mut v, "assistant", if asks { "Allow?" } else { "Assistant" }, ui.kit.ButtonStyle { kind: if s.assistant.shown { .Secondary } else { .Ghost }, size: .Sm, fill: true }, s.look.theme, .ToggleAssistant)
+        if s.runner is .Some(r) {
+            let kind: ui.kit.ButtonKind = if s.runner_shown { .Secondary } else { .Ghost }
+            ui.kit.button(mut v, "runner", if r.is_running() { "Running" } else { "Runner" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleRunner)
+        }
+    }
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>) {
+    let p = Palette.of(s.look.theme)
+    v.col("sidebar", ui.Box { w: .Fixed { pt: s.sidebar_width }, h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_2), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+        match s.area {
+            .Collections => {
+                ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, s.tabs.current().node, s.look, mut v) }
+            }
+            .Environments => {
+                ui.kit.section_heading(mut v, "heading", "Environments", s.look.theme)
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_environments(s.library, s.look, mut v) }
+            }
+            .History => {
+                ui.kit.section_heading(mut v, "heading", "History", s.look.theme)
+                draw_history(s.history, s.look, mut v)
+            }
+        }
+    }
+}
+
+/// An edge that can be dragged, or moved with the arrow keys while it has focus. `send` gets the pointer, or the size an
+/// arrow key asks for.
+priv fn divider(mut v: ui.View<Msg>, key: str, upright: bool, size: f32, theme: ui.tokens.Theme, send: |Option<ui.DragEvent>, f32| -> Msg) {
+    let p = Palette.of(theme)
+    let grab = v.style(ui.Style { bg: .Some(p.base.surface), hover_bg: .Some(p.pressed), focus_for: v.scope_id().child(key) })
+    let (w, h): (ui.Sizing, ui.Sizing) = if upright { (.Fixed { pt: DIVIDER }, .Fill) } else { (.Fill, .Fixed { pt: DIVIDER }) }
+    v.button_box(key, "", w, h, grab, send(.None, size))
+    v.on_drag { event => if event.kind is .Move { .Some(send(.Some(event), size)) } else { .None } }
+    let (less, more): (ui.KeyIn, ui.KeyIn) = if upright { (.Left, .Right) } else { (.Up, .Down) }
+    v.on_key(less, ui.Mods {}, send(.None, size - NUDGE))
+    v.on_key(more, ui.Mods {}, send(.None, size + NUDGE))
+}
+
+priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
+    v.row("request", ui.Box { gap: SPACING_2, align: .Center, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        v.scope("line", |move m| .Editor(move m)) { mut v => draw_method_and_url(tab.request, look, mut v) }
+        if !tab.request.verify_tls { ui.kit.badge(mut v, "tls", "TLS not verified", .Warn, look.theme) }
+        // Send and Cancel share one place and width, so the button doesn't move under the pointer.
+        v.row("action", ui.Box { w: .Fixed(88.0) }) { mut v =>
+            if tab.socket.link is .Open || tab.socket.link is .Leaving {
+                let off = tab.socket.link is .Leaving
+                ui.kit.button(mut v, "disconnect", "Disconnect", ui.kit.ButtonStyle { kind: .Secondary, fill: true, disabled: off }, look.theme, .Cancel)
+            } else if tab.exchange is .Sending { .. } || tab.socket.is_alive() || tab.call.is_alive() {
+                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Cancel)
+            } else {
+                let empty = tab.request.url.value.is_empty()
+                let word = if vectra.is_socket_url(std.text.trim(tab.request.url.value)) { "Connect" } else { "Send" }
+                ui.kit.button(mut v, "send", word, ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: empty }, look.theme, .Send)
+            }
+        }
+        v.scope("jar", |move m| .Library(move m)) { mut v =>
+            ui.kit.button(mut v, "cookies", "Cookies", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Ask(.Cookies))
+            ui.kit.button(mut v, "code", "Code", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .ShowCode(.Curl))
+        }
+    }
+}
+
+/// `height` is the height of the area.
+priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
+    v.col("response", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        if tab.socket.is_shown() {
+            draw_socket(tab, s.look, s.now, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
+            return
+        }
+        if tab.call.is_shown() {
+            draw_call(tab, s.look, s.now, workspace_width(s, v.width()) - 2.0 * SPACING_3, mut v)
+            return
+        }
+        // A response has its own first line.
+        if !(tab.exchange is .Done { .. }) { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
+        match tab.exchange {
+            .Idle => if tab.request.is_grpc() { note(s.look, mut v, "Call a method to see its answer", "Type the server, fetch its methods and pick one. Then press Send.") }
+                else { note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.") }
+            .Sending { id, started, previous, .. } => {
+                let elapsed = std.time.Duration { ns: (s.now.saturating_sub(started)).to_i64() }
+                if s.waiting.contains(id) {
+                    note(s.look, mut v, "Waiting... ${time_text(elapsed)}", "${WORKERS} requests are being sent. This one starts when one of them ends.")
+                } else {
+                    note(s.look, mut v, "Sending... ${time_text(elapsed)}", "")
+                }
+                if previous is .Some(response) {
+                    v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v =>
+                        note(s.look, mut v, "Previous response", "")
+                        show_response(tab, response, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
+                    }
+                }
+            }
+            .Done { response } => show_response(tab, response, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
+            .Failed { problem } => {
+                ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), s.look.theme)
+                // What its scripts did can explain it.
+                if !tab.response.report.text.is_empty() {
+                    v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v =>
+                        vectra_app.viewer.draw(tab.response.tests, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, mut v)
+                    }
+                }
+            }
+            .AskingFiles { files } => draw_asked_files(files, s.look, mut v)
+            .AskingSecrets { secrets } => draw_asked_secrets(secrets, "Allow and send", s.look, mut v)
+            .Cancelled { after } => note(s.look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
+        }
+    }
+}
+
+/// Where the response of `tab` is in the window, to move the focus there.
+priv fn response_id(tab: Tab) -> ui.Id { ui.key("window").child("root").child("workspace").index(tab.id.n).child("response") }
+
+priv fn search_field(tab: Tab) -> ui.Id {
+    let around = if tab.call.is_shown() && tab.call.part is .Messages && tab.call.has_list() { response_id(tab).child("messages").child("picked") } else { response_id(tab) }
+    around.child("body").child("viewer").child("search").child("field")
+}
+
+priv fn save_name_field(tab: Tab) -> ui.Id {
+    response_id(tab).child("save_form").child("save").child("fields").child("name").child("field")
+}
+
+priv fn problem_text(problem: Problem) -> str {
+    if problem.detail.is_empty() { return problem.help.clone() }
+    if problem.help.is_empty() { return problem.detail.clone() }
+    "${problem.help}\n${problem.detail}"
+}
+
+fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
+    let p = Palette.of(look.theme)
+    v.col("note", ui.Box { gap: SPACING_1 }) { mut v =>
+        v.text("title", title, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+        if !detail.is_empty() {
+            v.text("detail", detail, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    apply(mut s, move msg, mut cmds)
+    if s.note_results() { look_again(mut s, mut cmds) }
+    keep_unsaved(mut s, mut cmds)
+}
+
+priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    match move msg {
+        .Tabs(m) => {
+            match move m {
+                .Close { id } => close_tab(mut s, id)
+                .CloseActive => {
+                    let id = s.tabs.current().id
+                    close_tab(mut s, id)
+                }
+                other => s.tabs.apply(move other)
+            }
+            s.tabs.stop_closed()
+        }
+        .Library(m) => {
+            let asked = s.library.dialog.is_some()
+            on_library(mut s, move m)
+            if s.quitting { cmds.quit() }
+            s.tabs.stop_closed()
+            if !asked && s.library.dialog.is_some() { cmds.focus(dialog_field()) }
+            if s.send_now {
+                s.send_now = false
+                send(mut s, mut cmds)
+            }
+            look_again(mut s, mut cmds)
+        }
+        .Save => {
+            save_tab(mut s)
+            if s.library.dialog.is_some() { cmds.focus(dialog_field()) }
+            look_again(mut s, mut cmds)
+        }
+        // The settings of a folder or environment lie over the tabs.
+        .Viewer(m) => if s.shows_tabs() {
+            let find = m is .Find
+            update_viewer(mut s.tabs.list[s.tabs.active], move m)
+            if find { cmds.focus(search_field(s.tabs.current())) }
+            look_again(mut s, mut cmds)
+        }
+        .Response(m) => {
+            let save = m is .OpenSave
+            update_response(mut s.tabs.list[s.tabs.active], move m, mut s.save_folder)
+            if save { cmds.focus(save_name_field(s.tabs.current())) }
+            look_again(mut s, mut cmds)
+        }
+        .Editor(m) => match move m {
+            .Submit => send(mut s, mut cmds)
+            .GraphQl(.Fetch) => {
+                let (variables, inherited) = s.library.context(s.tabs.current().node)
+                s.tabs.fetch_schema(variables, inherited, s.allowed_of(s.tabs.current()))
+                look_again(mut s, mut cmds)
+            }
+            .Grpc(.Fetch) => {
+                fetch_methods(mut s)
+                look_again(mut s, mut cmds)
+            }
+            .Grpc(m) => {
+                s.tabs.edit(.Grpc(move m))
+                look_again(mut s, mut cmds)
+            }
+            .ReviewScripts => {
+                ask_trust(mut s, false)
+                cmds.focus(dialog_cancel())
+            }
+            .StopTrusting => {
+                let tab = s.tabs.current().id
+                s.choose(tab, .NotAsked)
+                look_again(mut s, mut cmds)
+            }
+            .Login(m) => {
+                s.login.to_do.push(m)
+                look_again(mut s, mut cmds)
+            }
+            other => s.tabs.edit(move other)
+        }
+        .Send => if s.shows_tabs() { send(mut s, mut cmds) }
+        .AllowFiles => if s.shows_tabs() {
+            allow_files(mut s)
+            if s.tabs.current().call.link is .AskingFiles { fetching: true, .. } {
+                s.tabs.list[s.tabs.active].call.link = if s.tabs.current().call.answer.is_some() { .Answered } else { .Never }
+                fetch_methods(mut s)
+                look_again(mut s, mut cmds)
+            } else { send(mut s, mut cmds) }
+        }
+        .AllowSecrets => if s.shows_tabs() {
+            allow_secrets(mut s)
+            if !s.tabs.current().socket.asked.is_empty() { on_socket(mut s, .Say) } else if s.tabs.current().call.link is .AskingSecrets { fetching: true, .. } {
+                s.tabs.list[s.tabs.active].call.link = if s.tabs.current().call.answer.is_some() { .Answered } else { .Never }
+                fetch_methods(mut s)
+                look_again(mut s, mut cmds)
+            } else { send(mut s, mut cmds) }
+        }
+        .Run(m) => {
+            on_run(mut s, m)
+            if s.library.dialog.is_some() { cmds.focus(dialog_cancel()) }
+            look_again(mut s, mut cmds)
+        }
+        .ToggleRunner => if s.runner_shown { s.runner_shown = false } else if s.runner.is_some() && leave_settings(mut s) { s.runner_shown = true }
+        .Assist(m) => {
+            on_assist(mut s, move m, mut cmds)
+            look_again(mut s, mut cmds)
+        }
+        .ToggleAssistant => {
+            s.assistant.toggle()
+            if s.assistant.shown { cmds.focus(question_field()) }
+            look_again(mut s, mut cmds)
+        }
+        .Socket(m) => if s.shows_tabs() { on_socket(mut s, move m) }
+        .Call(m) => if s.shows_tabs() {
+            apply_call(mut s.tabs.list[s.tabs.active], move m)
+            look_again(mut s, mut cmds)
+        }
+        .Cancel => s.tabs.cancel()
+        .Look => {
+            s.looking = false
+            s.tabs.collect()
+            let changes = std.mem.replace(mut s.tabs.changes, [])
+            s.library.keep(changes)
+            if s.tabs.finished {
+                s.tabs.finished = false
+                s.library.give_quietly(.SaveCookies)
+            }
+            if s.runner is .Some(r) && r.ended {
+                with_runner(mut s.runner) { mut r => r.ended = false }
+                s.library.give_quietly(.SaveCookies)
+            }
+            collect_library(mut s)
+            if s.closing && !s.library.is_waiting() {
+                request_quit(mut s)
+                if s.quitting { cmds.quit() }
+            }
+            s.waiting = Sender.waiting()
+            look_again(mut s, mut cmds)
+        }
+        .Reopen { index } => if index < s.history.all().len() && leave_settings(mut s) {
+            let sent = s.history.all()[index]
+            s.tabs.open_request(sent.request())
+            // The history also has what was sent for somebody else's address.
+            s.tabs.list[s.tabs.active].by_user = s.library.wrote(sent.request())
+        }
+        .KeepHistory { on } => {
+            s.history.on = on
+            s.library.give_quietly(.History(.Turn { on }))
+            look_again(mut s, mut cmds)
+        }
+        .OlderHistory => s.history.show_older()
+        .SearchHistory(change) => s.history.edit_search(change)
+        .ClearHistorySearch => s.history.clear_search()
+        .ForgetSent { entry } => {
+            s.library.give_quietly(.History(.Forget { entry }))
+            look_again(mut s, mut cmds)
+        }
+        .KeepUnsaved => {
+            s.write_unsaved_tabs()
+            look_again(mut s, mut cmds)
+        }
+        .ToggleSidebar => s.sidebar = !s.sidebar
+        .ShowArea(area) => {
+            s.sidebar = !s.sidebar || s.area != area
+            s.area = area
+        }
+        .SidebarWidth(width) => s.sidebar_width = std.f32.clamp(width, SIDEBAR_MIN, SIDEBAR_MAX)
+        .RequestHeight(height) => s.request_height = std.f32.max(height, REQUEST_MIN)
+        .Quit => {
+            request_quit(mut s)
+            if s.quitting { cmds.quit() }
+            look_again(mut s, mut cmds)
+        }
+    }
+}
+
+priv fn fetch_methods(mut s: State) {
+    let (variables, inherited) = s.library.context(s.tabs.current().node)
+    s.tabs.fetch_methods(variables, inherited, s.files_of(s.tabs.current()), s.library.mask(), s.allowed_of(s.tabs.current()))
+}
+
+priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.sys.Clock } {
+    let already = !s.tabs.current().can_send()
+    let (around, variables) = s.library.around(s.tabs.current().node)
+    variables.collection = around.variables.clone()
+    let scripts: ScriptUse = .Nothing
+    if !already && !s.tabs.current().has_no_scripts(variables) && (!s.tabs.current().request.saved_scripts().is_empty() || around.scripts.any({ x => !x.is_empty() })) {
+        match s.choice_of(s.tabs.current()) {
+            .Trusted => scripts = .Run { around: around.clone(), sent_with: s.library.sent_with(s.tabs.current().node) }
+            .Without => scripts = .Refused
+            .NotAsked => {
+                ask_trust(mut s, true)
+                // Enter must not allow scripts by accident.
+                cmds.focus(dialog_cancel())
+                return
+            }
+        }
+    }
+    s.learn_secrets()
+    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()), if s.tabs.current().request.is_grpc() { .Some(s.library.mask()) } else { .None }, s.allowed_of(s.tabs.current()))
+    if !already && (s.tabs.current().call.is_alive() || s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
+        s.remember_sent()
+    }
+    look_again(mut s, mut cmds)
+}
+
+priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.quiet_jobs > 0
+    if s.looking || !(soon || s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy() || s.login.is_busy()) { return }
+    s.now = std.sys.Clock.now()
+    s.looking = true
+    cmds.after(if soon { LOOK_EVERY } else { SOCKET_LOOK_EVERY }, .Look)
+}

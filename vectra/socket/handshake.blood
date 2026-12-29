@@ -1,0 +1,75 @@
+/// Opening a WebSocket connection with an HTTP/1.1 request (RFC 6455, section 4), without a network.
+namespace vectra
+
+/// Headers that belong to the handshake or to a body. A row with one of these names isn't sent, because Vectra writes its own
+/// or has none. Copying a request from a browser's tools brings them along.
+priv const NOT_SENT: [str; 10] = [
+    "Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Accept", "Sec-WebSocket-Extensions",
+    "Content-Type", "Content-Length", "Transfer-Encoding", "Expect",
+]
+
+/// Whether `url` is for a WebSocket.
+pub fn is_socket_url(url: str) -> bool { http_url_of(url).is_some() }
+
+/// The HTTP URL for the same place as a `ws://` or `wss://` URL.
+pub fn http_url_of(url: str) -> Option<str> {
+    let end = url.find("://") ?? return .None
+    match url[0..end].lower() {
+        "ws" => .Some("http${url[end..url.len()]}")
+        "wss" => .Some("https${url[end..url.len()]}")
+        _ => .None
+    }
+}
+
+/// The headers of `request` that the handshake sends.
+pub fn socket_headers(request: Request) -> Vec<Header> {
+    [h.clone() for h in request.headers if NOT_SENT.find_index({ name => std.text.eq_ignore_ascii_case(name, h.name) }).is_none()]
+}
+
+/// The request that opens the connection. `key` is 16 random bytes in base64. The caller has checked `headers`.
+pub fn socket_request(host: str, path: str, headers: [Header], key: str) -> str {
+    let out = "GET $path HTTP/1.1\r\n"
+    if headers.find_index({ h => std.text.eq_ignore_ascii_case(h.name, "Host") }).is_none() { out.push("Host: $host\r\n") }
+    out.push("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n")
+    for h in headers { out.push("${h.name}: ${h.value}\r\n") }
+    out.push("\r\n")
+    out
+}
+
+/// Checks the server's answer to `socket_request`. `head` is everything before the empty line.
+pub fn check_socket_answer(head: str, headers: [Header], key: str) fails { SocketError } {
+    let lines = head.split("\r\n")
+    let words = lines[0].split(" ")
+    let status: Option<u16> = if words[0].starts_with("HTTP/1.") && words.len() > 1 { (try std.num.parse_u16(words[1])).ok() } else { .None }
+    match status {
+        .None => fail .NotWebSocket { why: "it didn't answer with HTTP/1.1" }
+        .Some(101) => ()
+        .Some(other) => fail .Refused { status: other }
+    }
+    let answer = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard)
+    if answers(lines, "Sec-WebSocket-Accept") != [answer] { fail .NotWebSocket { why: "its answer doesn't match Vectra's key" } }
+    if !lists(answers(lines, "Upgrade"), "websocket") || !lists(answers(lines, "Connection"), "upgrade") {
+        fail .NotWebSocket { why: "it didn't change to WebSocket" }
+    }
+    if !answers(lines, "Sec-WebSocket-Extensions").is_empty() { fail .NotWebSocket { why: "it uses an extension that Vectra didn't ask for" } }
+    let chosen = answers(lines, "Sec-WebSocket-Protocol")
+    let offered = [h.value.clone() for h in headers if std.text.eq_ignore_ascii_case(h.name, "Sec-WebSocket-Protocol")]
+    if chosen.len() > 1 || (chosen.len() == 1 && !lists(offered, chosen[0])) {
+        fail .NotWebSocket { why: "it chose a subprotocol that Vectra didn't offer" }
+    }
+}
+
+priv fn answers(lines: [str], name: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in lines {
+        let at = line.find(":") ?? continue
+        if std.text.eq_ignore_ascii_case(line[0..at], name) { found.push(std.text.trim(line[at + 1..line.len()])) }
+    }
+    found
+}
+
+/// Whether one of the comma-separated `values` is `word`.
+priv fn lists(values: [str], word: str) -> bool {
+    for value in values { for part in value.split(",") { if std.text.eq_ignore_ascii_case(std.text.trim(part), word) { return true } } }
+    false
+}
