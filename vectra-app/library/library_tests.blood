@@ -261,6 +261,8 @@ test "a Postman file is imported, saved and reported" {
                 settle(mut d)
                 assert d.state.library.dialog is .Some(dialog) && dialog.kind is .LeftOut { .. }
                 assert vectra.Collections.load("/work")?.collections.len() == 2
+                // A collection from somebody else serves nothing by itself.
+                assert d.state.mock.is_none() && !d.state.mock_shown
                 click(mut d, .Confirm)
                 click(mut d, .Ask(.Import))
                 answer(mut d, "/missing.json")

@@ -91,6 +91,10 @@ writes, in a saved request, and in a `run`. No option turns it on, and what you 
 refused before the disk is touched and before a script runs, with the same words whether the file exists or not. A saved request isn't an
 exception, because the folder may come from somebody else, and an agent could have edited its files.
 
+## Serve examples
+
+`vectra-cli mock FOLDER Shop` answers with the saved examples of a collection. See [Mock server](mock-server.md). An agent has no tool for it.
+
 ## Send files
 
 A file in a cURL command that you type is sent. A path that comes from a saved request, a request file or standard input is only sent when you

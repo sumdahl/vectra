@@ -1,0 +1,121 @@
+namespace vectra_app
+
+priv fn mock_of(d: Driver) -> MockScreen { d.state.mock.clone() ?? MockScreen { collection: NodeId { n: 0 }, name: "" } }
+
+/// Takes news until `done`, as the main loop does.
+priv fn mock_until(mut d: Driver, done: |MockScreen| -> bool) needs { vectra.mock.MockServer, Keeper, std.sys.Clock } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    let never = std.sync.WaitFlag.new()
+    defer never.close()
+    while !done(mock_of(d)) {
+        assert std.sys.Clock.now() < until
+        let _ = d.state.library.collect()
+        let _ = serve_mock(mut d.state)
+        let _ = never.wait_timeout(1_000_000)
+    }
+}
+
+priv fn asked_shop() -> vectra.Folder {
+    let e = vectra.Example { name: "OK", body: .Text { text: "{{token}}" }, request: vectra.ExampleRequest { url: "{{host}}/users" } }
+    vectra.Folder { name: "Mocked", variables: [vectra.Variable { name: "token", value: "hidden-value", secret: true }], items: [.Request { request: vectra.SavedRequest { name: "Get", url: "{{host}}/users", examples: [e] } }] }
+}
+
+priv fn ask_mock(port: u16) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7F00_0001), port), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move c)
+    std.sys.Net.send(c, "GET /users HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+    let out = std.bytes.Bytes.new()
+    loop { if std.sys.Net.recv_upto(c, mut out, 65_536)? == 0 { break } }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "a collection is served from the window until Stop, or until it is deleted" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads, vectra.mock.MockServer.Thread } {
+            scope {
+                let working = fork { vectra.mock.MockWork.work() }
+                let keeping = fork { KeeperWork.work() }
+                defer { vectra.mock.MockWork.finish(); KeeperWork.finish(); working.join_ok(); keeping.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let id = d.state.library.add_collection(asked_shop())
+                click(mut d, .OpenMock { collection: id })
+                // Opening the screen starts nothing.
+                let _ = serve_mock(mut d.state)
+                assert d.state.mock_shown && mock_of(d).phase is .Off
+                tell(mut d, .Mock(.Port(typed_over(mock_of(d).port, "0"))))
+                tell(mut d, .Mock(.Start))
+                mock_until(mut d) { m => m.phase is .On { .. } }
+                let .On { port, examples } = mock_of(d).phase else { assert false; return }
+                assert examples == 1 && mock_of(d).address() == "http://127.0.0.1:$port"
+                tell(mut d, .Mock(.Copy))
+                assert d.state.take_mock_address() == .Some("http://127.0.0.1:$port") && d.state.take_mock_address().is_none()
+                // The secret keeps its name.
+                assert ask_mock(port)?.ends_with("{{token}}")
+                mock_until(mut d) { m => m.total == 1 }
+                assert mock_of(d).lines[0].example == .Some("Mocked/Get/OK") && mock_of(d).unanswered == 0
+                tell(mut d, .Mock(.Hide))
+                assert !d.state.mock_shown && mock_of(d).is_on()
+                tell(mut d, .Mock(.Stop))
+                mock_until(mut d) { m => m.phase is .Off }
+                assert (try ask_mock(port)).is_err() && mock_of(d).total == 1
+
+                // Stopped before it started: nothing listens.
+                tell(mut d, .Mock(.Start))
+                tell(mut d, .Mock(.Stop))
+                assert mock_of(d).phase is .Off
+                settle(mut d)
+                let _ = serve_mock(mut d.state)
+                assert mock_of(d).phase is .Off && (try ask_mock(port)).is_err()
+
+                // The same port again, with the secret this time.
+                tell(mut d, .ToggleMock)
+                tell(mut d, .Mock(.Port(typed_over(mock_of(d).port, "$port"))))
+                tell(mut d, .Mock(.ToggleSecrets))
+                tell(mut d, .Mock(.Start))
+                mock_until(mut d) { m => m.phase is .On { .. } }
+                assert ask_mock(port)?.ends_with("hidden-value")
+                settle(mut d)
+                d.state.library.delete(id)
+                mock_until(mut d) { m => m.phase is .Off }
+                assert (try ask_mock(port)).is_err()
+            }
+        }
+    }
+}
+
+test "other computers are asked about, and wrong numbers start nothing" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            let d = open_driver()
+            let id = d.state.library.add_collection(asked_shop())
+            click(mut d, .OpenMock { collection: id })
+            for (port, delay) in [("65536", "0"), ("x", "0"), ("", "0"), ("80", "60001"), ("80", "-1")] {
+                tell(mut d, .Mock(.Port(typed_over(mock_of(d).port, port))))
+                tell(mut d, .Mock(.Delay(typed_over(mock_of(d).delay, delay))))
+                tell(mut d, .Mock(.Start))
+                assert mock_of(d).phase is .Off && !mock_of(d).problem.is_empty()
+            }
+            tell(mut d, .Mock(.Port(typed_over(mock_of(d).port, "0"))))
+            tell(mut d, .Mock(.Delay(typed_over(mock_of(d).delay, "0"))))
+            tell(mut d, .Mock(.ToggleAnywhere))
+            tell(mut d, .Mock(.Start))
+            assert d.state.library.dialog is .Some(asked) && asked.kind is .ServeOthers { secrets: false } && mock_of(d).phase is .Off
+            click(mut d, .Dismiss)
+            assert mock_of(d).planned.is_none()
+            tell(mut d, .Mock(.Start))
+            click(mut d, .Confirm)
+            assert mock_of(d).phase is .Starting && mock_of(d).planned is .Some(plan) && plan.anywhere && plan.delay_ms == 0
+        }
+    }
+}
+
+test "a long list drops its oldest requests, and what the user reads stays" {
+    let m = MockScreen { collection: NodeId { n: 1 }, name: "x", top: 3, rows: 10, picked: .Some(4_999) }
+    for i in 0..5_000u64 { m.add(vectra.mock.MockLine { method: "GET", target: "/$i", status: 200, example: .None }) }
+    m.picked = .Some(4_999)
+    let top = m.top
+    m.add(vectra.mock.MockLine { method: "GET", target: "/5000", status: 200, example: .None })
+    assert m.total == 5_001 && m.lines.len() == 4_001 && m.picked is .Some(i) && m.lines[i].target == "/4999" && m.top <= top + 1
+}

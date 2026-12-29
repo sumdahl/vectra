@@ -1,0 +1,11 @@
+/// `vectra.mock`: a mock server on this computer, which answers with the saved examples of a collection.
+Package {
+    name: "vectra.mock"
+    version: "0.1.0"
+    // `.Net` to listen. The other ones are what Blood's `http` can do, and nothing here uses its files or processes.
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "vectra", caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

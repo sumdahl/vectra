@@ -1,0 +1,36 @@
+/// `vectra-cli mock`: serves the examples of a collection until the program is stopped, and prints each request.
+namespace vectra_cli
+
+@derive(std.Json)
+struct ListeningJson { url: str, examples: u64 }
+
+@derive(std.Json)
+struct AskedJson { method: str, target: str, status: u16, example: Option<str> }
+
+fn mock(move plan: vectra.mock.MockPlan, json: bool) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    provide { vectra.mock.MockServer.Thread } {
+        scope {
+            let working = fork { vectra.mock.MockWork.work() }
+            defer { vectra.mock.MockWork.finish(); working.join_ok() }
+            let (anywhere, secrets) = (plan.anywhere, plan.rules.secrets)
+            let _ = vectra.mock.MockServer.start(move plan)
+            loop {
+                match vectra.mock.MockServer.next_news() {
+                    .Some(.Listening { port, examples }) => {
+                        let url = "http://127.0.0.1:$port"
+                        if json { print("${std.json.encode(ListeningJson { url, examples })}\n") } else { print("$url answers with $examples examples. Ctrl+C stops it.\n") }
+                        if anywhere { std.sys.Stdio.eprintln("note: everybody in your network can use it${if secrets { ", and read your secret variables" } else { "" }}") }
+                    }
+                    .Some(.Asked { line }) => if json {
+                        print("${std.json.encode(AskedJson { method: line.method, target: line.target, status: line.status, example: line.example })}\n")
+                    } else {
+                        print("${line.status} ${line.method} ${vectra.agent.one_line(line.target)}: ${if line.example is .Some(e) { vectra.agent.one_line(e) } else { "no example" }}\n")
+                    }
+                    .Some(.Missed { count }) => std.sys.Stdio.eprintln("note: $count requests came too fast to be listed")
+                    .Some(.Stopped { problem }) => return refuse(problem, json)
+                    .None => return FAILED
+                }
+            }
+        }
+    }
+}

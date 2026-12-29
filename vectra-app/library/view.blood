@@ -97,6 +97,7 @@ priv fn draw_actions(r: TreeRow, look: Look, mut v: ui.View<LibraryMsg>) {
         v.row("place", ui.Box { gap: SPACING_1 }) { mut v =>
             ui.kit.button(mut v, "duplicate", "Duplicate", small, look.theme, .Duplicate { id })
             if r.depth == 0 { ui.kit.button(mut v, "export", "Export", small, look.theme, .Ask(.Export { what: .Collection { id } })) }
+            if r.depth == 0 { ui.kit.button(mut v, "mock", "Mock", small, look.theme, .OpenMock { collection: id }) }
             if r.depth > 0 && r.kind != .Example { ui.kit.button(mut v, "move", "Move", small, look.theme, .Ask(.Move { id })) }
         }
     }
@@ -132,13 +133,13 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     let (title, help, action) = dialog_words(l, d.kind)
     ui.kit.dialog(mut v, "dialog", true, title, look.theme, .Dismiss) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
-        // Enter must not allow scripts or start a load test by accident.
-        let careful = d.kind is .TrustScripts { .. } || d.kind is .TrustRun { .. } || d.kind is .StartLoad { .. }
+        // Enter must not allow scripts, start a load test or let other computers in by accident.
+        let careful = d.kind is .TrustScripts { .. } || d.kind is .TrustRun { .. } || d.kind is .StartLoad { .. } || d.kind is .ServeOthers { .. }
         if !careful { v.key(.Enter, ui.Mods {}, .Confirm) }
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
-            .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .Move { .. } | .ClearHistory => ()
+            .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .Move { .. } | .ClearHistory | .ServeOthers { .. } => ()
             .StartLoad { sites, .. } => v.scroll("sites", ui.Box { h: .Fixed { pt: std.num.min(sites.len(), 8).to_f32() * 20.0 + 4.0 } }) { mut v =>
                 v.text_box("text", safe_lines(std.text.join(sites, "\n")), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
             }
@@ -237,6 +238,7 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
             "For ${shape.seconds} seconds, they send as much as they can to ${if sites.len() == 1 { "this address" } else { "these ${sites.len()} addresses" }}. That can slow a server down or cost money. Do this only with servers that are yours, or whose owner agreed.",
             "Start the load test"
         )
+        .ServeOthers { secrets } => ("Let other computers use it?", "Everybody in your network can then read the examples of this collection${if secrets { ", with your secret variables filled in" } else { "" }}. There is no password.", "Start for others")
         .TrustRun { name, .. } => ("Run the scripts of ${name}?", SCRIPTS_CAN, "Trust and run")
     }
 }

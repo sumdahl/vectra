@@ -63,6 +63,7 @@ A package exists only for a new permission, C code or an optional part. Everythi
 | `vectra.oauth` | `Transport.SignedIn` and `Tokens`: gets, keeps and refreshes OAuth 2.0 tokens | Listens on this computer, opens the browser |
 | `vectra.script` | `ScriptEngine.QuickJs`, the quickjs-ng shim | C code only |
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
+| `vectra.mock` | `MockServer.Thread`: answers with saved examples, on Blood's `http` | Listens, on this computer unless the user allows more |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |
 | `vectra-cli` | Command line, CI runner and MCP server | Wires the layers in `main` |
 | `vectra.load` | `LoadTest.Curl`: the load test. No package for agents may use it | Starts threads, network through `vectra.curl` |
@@ -172,6 +173,8 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 | A script | Read files, reach the network, or never end | No files or network of its own, time and memory limits |
 | A variable's value | Add a header or change the request | Line breaks refused in the method, URL and headers |
 | Someone reading the Git repository | Find secrets | Secret values kept outside the collection. A saved example is searched for them, and shown before it is written |
+| A web page, while a mock server is on | Read the examples, also by letting its own name point to this computer | A wrong `Host`, another `Origin` and `Sec-Fetch-Site` are refused before the body is read. The user can let web pages in |
+| A client of a mock server | Use up memory or connections, read secrets, or run a script in the browser with text from the path | Limits for connections, sizes and time. Secret variables keep their names unless the user allows it. Text from a request is escaped, never expanded, and pages are sandboxed |
 | Text read by an AI agent | Give it instructions | Treated as data. Sending and changing need permission |
 
 ### What a response may cost

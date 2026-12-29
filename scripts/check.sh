@@ -25,6 +25,6 @@ check blood pkg fetch
 check blood check
 check blood test --skip-tag network,screens,budget
 check ./scripts/test-network.sh
-check blood lint vectra vectra.agent vectra.assistant vectra.curl vectra.grpc vectra.load vectra.mcp vectra.oauth vectra.script vectra.store vectra-app vectra-cli
+check blood lint vectra vectra.agent vectra.assistant vectra.curl vectra.grpc vectra.load vectra.mcp vectra.mock vectra.oauth vectra.script vectra.store vectra-app vectra-cli
 [ "$failed" -eq 0 ] && echo "All checks passed." || echo "Some checks failed." >&2
 exit "$failed"

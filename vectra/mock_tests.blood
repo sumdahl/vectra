@@ -1,0 +1,225 @@
+namespace vectra
+
+priv struct Saved { name: str, url: str, method: str = "GET", status: u16 = 200, body: str = "", sent: Body = .Empty, kind: str = "application/json", headers: Vec<Header> = [] }
+
+/// A collection called Shop with a request for each example, which has the same name.
+priv fn shop(saved: [Saved]) -> Folder {
+    let items: Vec<Item> = []
+    for s in saved {
+        let kinds: Vec<Header> = if s.kind.is_empty() { [] } else { [Header { name: "Content-Type", value: s.kind.clone() }] }
+        kinds.append_cloned(s.headers)
+        let (url, params) = split_url_query(s.url)
+        let example = Example {
+            name: s.name.clone(), status: AnswerStatus.check(s.status) ?? AnswerStatus(200), headers: kinds, body: .Text { text: s.body.clone() }
+            request: ExampleRequest { method: s.method.clone(), url, params, body: s.sent.clone() }
+        }
+        items.push(.Request { request: SavedRequest { name: s.name.clone(), method: s.method.clone(), url: s.url.clone(), examples: [example] } })
+    }
+    Folder { name: "Shop", items }
+}
+
+priv fn known() -> Variables {
+    Variables { environment: [Variable { name: "host", value: "https://api.test" }, Variable { name: "base", value: "https://api.test/v1" }, Variable { name: "who", value: "Ann" }, Variable { name: "token", value: "s3cret-value", secret: true }] }
+}
+
+priv fn book(saved: [Saved], rules: MockRules = MockRules {}) -> MockBook { MockBook.new(shop(saved), known(), rules) }
+
+priv fn asked(target: str, method: str = "GET", headers: [(str, str)] = [], body: str = "") -> MockRequest {
+    let at = target.find("?") ?? target.len()
+    MockRequest {
+        method: method.clone(), path: target[0..at].clone(), query: if at < target.len() { target[at + 1..target.len()].clone() } else { "" }
+        headers: [Header { name: h.0.clone(), value: h.1.clone() } for h in headers], body: std.bytes.of_str(body)
+    }
+}
+
+/// The name of the example that answers, or an empty text.
+priv fn by(b: MockBook, r: MockRequest) -> str {
+    let .Some(place) = b.answer(r).example else { return "" }
+    let parts = place.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn said_by(a: MockAnswer) -> str { std.text.from_utf8_lossy(a.body) }
+
+test "a path fits in the order that Postman documents" {
+    let all: Vec<Saved> = [
+        Saved { name: "near", url: "{{host}}/shop/77a" }, Saved { name: "any", url: "{{host}}/shop/{{id}}" }, Saved { name: "case", url: "{{host}}/SHOP/12b" }
+        Saved { name: "slash", url: "{{host}}/shop/12b/" }, Saved { name: "exact", url: "{{host}}/shop/12b" }
+    ]
+    for name in ["exact", "slash", "case", "any", "near"] {
+        assert by(book(all), asked("/shop/12b")) == name
+        all.retain({ s => s.name != name })
+    }
+    assert by(book(all), asked("/shop/12b")) == ""
+    // The other way round, and both together.
+    assert by(book([Saved { name: "a", url: "{{host}}/Users" }]), asked("/users/")) == "a"
+    assert by(book([Saved { name: "a", url: "{{host}}/users/{{id}}" }]), asked("/users/5/")) == "a"
+    assert by(book([Saved { name: "a", url: "{{host}}/users/{{id}}" }]), asked("/users/")) == ""
+    // A version isn't an id.
+    assert by(book([Saved { name: "a", url: "{{host}}/v1/users" }]), asked("/v2/users")) == ""
+}
+
+test "a URL can start with a host, a variable or a variable with a path" {
+    for url in ["https://api.test/v1/users", "api.test/v1/users", "localhost:3000/v1/users", "{{host}}/v1/users", "{{nobody}}/v1/users", "{{base}}/users", "https://{{nobody}}/v1/users#top"] {
+        assert by(book([Saved { name: "a", url: url.clone() }]), asked("/v1/users")) == "a"
+    }
+    // The address of the mock server takes the place of the whole variable.
+    assert by(book([Saved { name: "a", url: "{{base}}/users" }]), asked("/users")) == "a"
+    assert by(book([Saved { name: "a", url: "{{host}}" }]), asked("/")) == "a"
+}
+
+test "the method has to be the same" {
+    let b = book([Saved { name: "get", url: "{{host}}/users" }, Saved { name: "add", url: "{{host}}/users", method: "POST" }])
+    assert by(b, asked("/users", "POST")) == "add" && by(b, asked("/users")) == "get" && by(b, asked("/users", "PUT")) == ""
+}
+
+test "the example with more of the same params answers" {
+    let b = book([Saved { name: "none", url: "{{host}}/u" }, Saved { name: "one", url: "{{host}}/u?a=1" }, Saved { name: "two", url: "{{host}}/u?a=1&b=x%20y" }, Saved { name: "any", url: "{{host}}/u?page={{page}}" }])
+    assert by(b, asked("/u")) == "none"
+    assert by(b, asked("/u?a=1")) == "one"
+    assert by(b, asked("/u?b=x+y&a=1")) == "two"
+    assert by(b, asked("/u?page=9")) == "any"
+    // With as many, the first one.
+    assert by(b, asked("/u?z=1")) == "none"
+}
+
+test "with as many points, the first example with the status 200 answers" {
+    let b = book([Saved { name: "bad", url: "{{host}}/u", status: 500 }, Saved { name: "made", url: "{{host}}/u", status: 201 }, Saved { name: "ok", url: "{{host}}/u" }, Saved { name: "ok too", url: "{{host}}/u" }])
+    assert by(b, asked("/u")) == "ok"
+    assert by(b, asked("/u", "GET", [("X-Mock-Response-Code", "201")])) == "made"
+    assert by(b, asked("/u", "GET", [("x-mock-response-code", "404")])) == ""
+}
+
+test "a header picks an example by its name" {
+    let b = book([Saved { name: "gone", url: "{{host}}/a", status: 410 }, Saved { name: "gone", url: "{{host}}/b", body: "ok" }, Saved { name: "gone", url: "{{host}}/c", method: "POST" }])
+    let a = b.answer(asked("/anything", "GET", [("x-mock-response-name", "gone")]))
+    assert a.status == 200 && said_by(a) == "ok"
+    assert b.answer(asked("/", "GET", [("x-mock-response-name", "gone"), ("x-mock-response-code", "410")])).status == 410
+    let none = b.answer(asked("/a", "GET", [("x-mock-response-name", "other")]))
+    assert none.status == 404 && none.example.is_none() && said_by(none).contains("is called other")
+    let id = b.answer(asked("/a", "GET", [("x-mock-response-id", "12")]))
+    assert id.status == 404 && said_by(id).contains("x-mock-response-name")
+}
+
+test "headers and bodies count when the user or the request asks for it" {
+    let one: Body = .Raw { format: .Json, text: "{\"a\":1,\"b\":[true,{\"c\":null,\"d\":2}]}" }
+    let all: Vec<Saved> = [Saved { name: "one", url: "{{host}}/u", method: "POST", sent: one }, Saved { name: "two", url: "{{host}}/u", method: "POST", sent: .Raw { format: .Json, text: "{\"a\":2}" } }]
+    let json: Vec<(str, str)> = [("Content-Type", "application/json; charset=utf-8")]
+    // The order of names and spaces don't count.
+    let same = "{ \"b\": [true, {\"d\":2, \"c\":null}], \"a\": 1 }"
+    assert by(book(all), asked("/u", "POST", json, "{\"a\":2}")) == "two"
+    assert by(book(all), asked("/u", "POST", json, same)) == "one"
+    // Another body isn't wrong, unless it has to be the same.
+    assert by(book(all), asked("/u", "POST", json, "{\"a\":3}")) == "one"
+    let strict = book(all, MockRules { body: true })
+    assert by(strict, asked("/u", "POST", json, "{\"a\":3}")) == "" && by(strict, asked("/u", "POST", json, same)) == "one"
+    // Postman needs the same type too.
+    assert by(strict, asked("/u", "POST", [], "{\"a\":2}")) == ""
+    let loose: Vec<(str, str)> = [("Content-Type", "application/json"), ("x-mock-match-request-body", "false")]
+    assert by(strict, asked("/u", "POST", loose, "{\"a\":3}")) == "one"
+
+    let kinds = book(all, MockRules { headers: ["content-type"] })
+    assert by(kinds, asked("/u", "POST", [("CONTENT-TYPE", "Application/JSON")])) == "one" && by(kinds, asked("/u", "POST")) == ""
+    assert by(book(all), asked("/u", "POST", [("x-mock-match-request-headers", "x-a, content-type")])) == ""
+}
+
+test "variables are filled, but no secret one unless the user said so" {
+    let saved: Vec<Saved> = [Saved { name: "a", url: "{{host}}/u", body: "{{who}} {{token}} {{other}}", kind: "text/plain", headers: [Header { name: "X-Who", value: "{{who}} {{token}}" }] }]
+    let a = book(saved).answer(asked("/u"))
+    assert said_by(a) == "Ann {{token}} {{other}}" && value_of_header(a.headers, "x-who") == .Some("Ann {{token}}")
+    let b = book(saved, MockRules { secrets: true }).answer(asked("/u"))
+    assert said_by(b) == "Ann s3cret-value {{other}}"
+}
+
+test "the closest folder's variable counts" {
+    let inner = shop([Saved { name: "a", url: "{{host}}/u", body: "{{x}}", kind: "" }])
+    inner.name = "In"
+    inner.variables = [Variable { name: "x", value: "inside" }]
+    let all = Folder { name: "Shop", variables: [Variable { name: "x", value: "outside" }], items: [.Folder { folder: inner }] }
+    let a = MockBook.new(all, known(), MockRules {}).answer(asked("/u"))
+    assert said_by(a) == "inside" && a.example == .Some("Shop/In/a/a")
+}
+
+priv fn answered(url: str, kind: str, body: str, target: str) -> str {
+    said_by(book([Saved { name: "a", url: url.clone(), kind: kind.clone(), body: body.clone() }]).answer(asked(target)))
+}
+
+test "what a request has in its path goes into the answer only as text" {
+    assert answered("{{host}}/u/{{id}}", "application/json", "{\"id\":{{id}},\"n\":\"{{who}}\"}", "/u/7") == "{\"id\":7,\"n\":\"Ann\"}"
+    assert answered("{{host}}/u/{{id}}", "application/json", "{\"id\":\"{{id}}\"}", "/u/%22,%22admin%22:%22x") == "{\"id\":\"\\\",\\\"admin\\\":\\\"x\"}"
+    // A link to a page of the mock server can't run a script there, where it could read all examples.
+    assert answered("{{host}}/u/{{id}}", "text/html", "<b>{{id}}</b>", "/u/%3Cscript%3Ealert(1)%3C%2Fscript%3E") == "<b>&lt;script&gt;alert(1)&lt;/script&gt;</b>"
+    // A name in the path isn't filled.
+    assert answered("{{host}}/u/{{id}}", "text/plain", "{{id}}", "/u/%7B%7Bwho%7D%7D") == "{{who}}"
+    assert said_by(book([Saved { name: "a", url: "{{host}}/u/{{id}}", kind: "text/plain", body: "{{id}}" }], MockRules { secrets: true }).answer(asked("/u/%7B%7Btoken%7D%7D"))) == "{{token}}"
+}
+
+test "no match names the closest examples, and no secret" {
+    let b = book([
+        Saved { name: "far", url: "{{host}}/a/b/c/d" }, Saved { name: "add", url: "{{host}}/users", method: "POST" }, Saved { name: "list", url: "{{host}}/users/{{token}}/all" }, Saved { name: "one", url: "{{host}}/user" }
+    ], MockRules { secrets: true })
+    let a = b.answer(asked("/users"))
+    let text = said_by(a)
+    assert a.status == 404 && a.example.is_none() && value_of_header(a.headers, "content-type") == .Some("application/json")
+    let read = parse_json(text)?
+    let .List { items } = read.get("closest")? else { assert false; return }
+    assert items.len() == 3 && items[0] == .Str { value: "Shop/add/add: it answers POST" } && !text.contains("s3cret") && !text.contains("far")
+    // What was asked for can't break out of the JSON.
+    let odd = parse_json(said_by(b.answer(asked("/\"},{\"x\":\""))))?
+    assert odd is .Object { .. }
+}
+
+test "headers of the connection and those for other web pages aren't sent" {
+    let headers: Vec<Header> = [Header { name: n.clone(), value: "x" } for n in ["Content-Length", "Transfer-Encoding", "Content-Encoding", "Connection", "Access-Control-Allow-Origin", "X-Mine", "Set-Cookie"]]
+    let saved: Vec<Saved> = [Saved { name: "a", url: "{{host}}/u", headers }]
+    let names = [h.name.clone() for h in book(saved).answer(asked("/u")).headers]
+    assert names == ["Content-Type", "X-Mine", "Set-Cookie", "Content-Security-Policy", "Cross-Origin-Resource-Policy"]
+    let open = book(saved, MockRules { web_pages: true })
+    let to_all = open.answer(asked("/u")).headers
+    assert value_of_header(to_all, "Access-Control-Allow-Origin") == .Some("*") && value_of_header(to_all, "Cross-Origin-Resource-Policy").is_none()
+    let first = open.answer(asked("/u", "OPTIONS", [("Origin", "https://a.test"), ("Access-Control-Request-Method", "PUT"), ("Access-Control-Request-Headers", "x-a")]))
+    assert first.status == 204 && value_of_header(first.headers, "Access-Control-Allow-Headers") == .Some("x-a") && value_of_header(first.headers, "Access-Control-Allow-Methods") == .Some("PUT")
+}
+
+test "an example that can't be sent says why" {
+    let folder = shop([Saved { name: "a", url: "{{host}}/u", status: 101 }, Saved { name: "b", url: "{{host}}/b" }])
+    let unread = Example { name: "b", body: .Unread { file: "b.example.json" }, request: ExampleRequest { url: "{{host}}/b" } }
+    folder.items[1] = .Request { request: SavedRequest { name: "b", url: "{{host}}/b", examples: [unread] } }
+    let b = MockBook.new(folder, known(), MockRules {})
+    assert b.answer(asked("/u")).status == 500
+    let broken = b.answer(asked("/b"))
+    assert broken.status == 500 && said_by(broken).contains("b.example.json")
+}
+
+/// The status that a request for this Host gets, or 0 when it is answered.
+priv fn status_for(host: str, anywhere: bool) -> u16 { match mock_refusal([Header { name: "Host", value: host.clone() }], MockAccess { other_computers: anywhere }) { .Some(a) => a.status, .None => 0 } }
+
+test "only a Host that nobody else can give out is answered" {
+    for host in ["127.0.0.1", "127.0.0.1:4010", "localhost:4010", "LOCALHOST"] { assert status_for(host, false) == 0 && status_for(host, true) == 0 }
+    for host in ["", "evil.test", "evil.test:4010", "127.0.0.1.evil.test", "localhost.evil.test:80", "127.0.0.1:x", "localhost:", "a@127.0.0.1", "0.0.0.0:4010", "2130706433"] { assert status_for(host, false) == 421 }
+    assert status_for("192.168.1.20:4010", false) == 421 && status_for("192.168.1.20:4010", true) == 0 && status_for("evil.test:4010", true) == 421
+}
+
+priv fn is_refused(name: str, value: str, web: bool) -> bool {
+    mock_refusal([Header { name: "Host", value: "127.0.0.1:4010" }, Header { name: name.clone(), value: value.clone() }], MockAccess { web_pages: web }).is_some()
+}
+
+test "a browser can't use it for another web page unless the user turned that on" {
+    for (name, value) in [("Origin", "https://evil.test"), ("Origin", "null"), ("Origin", "http://127.0.0.1:3000"), ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Site", "same-site")] {
+        assert is_refused(name, value, false) && !is_refused(name, value, true)
+    }
+    for (name, value) in [("Origin", "http://127.0.0.1:4010"), ("Sec-Fetch-Site", "none"), ("Sec-Fetch-Site", "same-origin"), ("Accept", "*/*")] { assert !is_refused(name, value, false) }
+}
+
+test "10,000 examples and a wide body are compared quickly" {
+    provide { std.sys.Clock.Live } {
+        let many: Vec<Saved> = [Saved { name: "e${i}", url: "{{host}}/list${i / 100}x/{{id}}", method: "POST", sent: .Raw { format: .Json, text: "{\"n\":${i}}" } } for i in 0..10_000u64]
+        let b = book(many)
+        let names = [ "\"k${i}\":${i}" for i in 0..50_000u64]
+        let started = std.sys.Clock.now()
+        assert by(b, asked("/list99x/5", "POST", [("Content-Type", "application/json")], "{${std.text.join(names, ",")}}")) == "e9900"
+        let params = ["a${i}=1" for i in 0..1_500u64]
+        assert by(b, asked("/list99x/5?${std.text.join(params, "&")}", "POST")) == "e9900"
+        assert std.sys.Clock.now() - started < 2_000_000_000
+    }
+}

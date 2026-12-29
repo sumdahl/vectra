@@ -1,6 +1,6 @@
 # Saved examples
 
-Keeps answers of a server with their request, so that everybody who has the collection sees what the API sends. The mock server will answer with them. Issue: #123.
+Keeps answers of a server with their request, so that everybody who has the collection sees what the API sends. The [mock server](mock-server.md) answers with them. Issue: #123.
 
 ## Try it
 

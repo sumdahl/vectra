@@ -117,6 +117,7 @@ fn leave_settings(mut s: State) -> bool {
     s.library.settings = .None
     s.library.example = .None
     s.runner_shown = false
+    s.mock_shown = false
     true
 }
 

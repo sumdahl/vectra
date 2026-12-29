@@ -185,6 +185,33 @@ pub enum Args {
         @cli.Command(help: "Print the results as JSON")
         json: bool,
     },
+    @cli.Command(help: "Serve the saved examples of a collection on this computer, as a server that isn't finished or can't be reached")
+    Mock {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(positional: true, help: "The collection, such as Shop")
+        collection: str,
+        @cli.Command(value_name: "N", help: "The port. Without it, any that is free")
+        port: Option<u16>,
+        @cli.Command(value_name: "NAME", help: "Use the variables of this environment")
+        env: Option<str>,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(value_name: "MS", help: "Wait before each answer, at most 60000")
+        delay: Option<u32>,
+        @cli.Command(value_name: "NAME", help: "This header has to be the same as in the example. Can be repeated")
+        match_header: Vec<str>,
+        @cli.Command(help: "The body has to be the same as in the example")
+        match_body: bool,
+        @cli.Command(help: "Fill in secret variables. Everybody who can use the server can read them")
+        fill_secrets: bool,
+        @cli.Command(help: "Let web pages use it. Every page that is open in a browser can then read the examples")
+        allow_web_pages: bool,
+        @cli.Command(help: "Let other computers use it. There is no password")
+        allow_others: bool,
+        @cli.Command(help: "Print the address and each request as a line of JSON")
+        json: bool,
+    },
     @cli.Command(help: "Call a gRPC method, or list the methods of a server")
     Grpc {
         @cli.Command(positional: true, help: "The server, such as https://api.example.com or http://localhost:50051. http has no TLS")
@@ -305,6 +332,14 @@ pub fn main() -> u8 {
                     let policy = vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off }, files, certificates, secret_hosts: hosts_for_secrets(allow_secret_host) }
                     let plan = vectra.load.LoadPlan { items, policy, users, seconds, ramp_up: ramp_up ?? 0, delay: std.time.millis((delay ?? 0).to_i64()) }
                     run_load(plan, allow_host, LoadLimits { middle: max_middle, p95: max_p95, p99: max_p99, max_errors: max_errors ?? 0.0 }, json)
+                }
+                .Mock { workspace, collection, port, env, var, delay, match_header, match_body, fill_secrets, allow_web_pages, allow_others, json } => {
+                    let given = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let (folder, variables) = loaded.mocked(collection, env, given) catch { e => return refuse(e.message(), json) }
+                    if (delay ?? 0) > vectra.mock.MAX_DELAY_MS { return refuse("--delay can be at most ${vectra.mock.MAX_DELAY_MS}", json) }
+                    let rules = vectra.MockRules { headers: match_header.clone(), body: match_body, secrets: fill_secrets, web_pages: allow_web_pages }
+                    mock(vectra.mock.MockPlan { collection: folder, variables, rules, port: port ?? 0, delay_ms: delay ?? 0, anywhere: allow_others }, json)
                 }
                 .Grpc { url, method, data, example, metadata, proto, proto_root, descriptors, timeout, count, insecure, json } => {
                     let server = vectra.agent.grpc_server(url, metadata, timeout ?? 30_000, insecure) catch { vectra.agent.Refused { message } => return refuse(message, json) }

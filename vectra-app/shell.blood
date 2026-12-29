@@ -3,6 +3,8 @@ namespace vectra_app
 
 /// How often the window looks for a result while a send is running.
 priv const LOOK_EVERY: std.time.Duration = std.time.millis(4)
+/// The same while only a mock server is on. It can stay on all day, so it wakes the window less often.
+priv const MOCK_LOOK_EVERY: std.time.Duration = std.time.millis(100)
 
 priv const RAIL_WIDTH: f32 = 96.0
 priv const SIDEBAR_MIN: f32 = 200.0
@@ -33,12 +35,15 @@ pub enum Msg {
     Library(LibraryMsg),
     /// Something in the runner.
     Run(RunMsg),
+    /// Something on the mock server's screen.
+    Mock(MockMsg),
     /// Something in the assistant's panel.
     Assist(AssistMsg),
     /// Shows or hides the assistant.
     ToggleAssistant,
     /// Shows or hides the runner.
     ToggleRunner,
+    ToggleMock,
     /// Something in the log or the message of a WebSocket connection.
     Socket(SocketMsg),
     /// Something in the list of an event stream.
@@ -84,6 +89,9 @@ pub struct State {
     /// The last run, and whether its screen is over the tabs.
     pub runner: Option<RunScreen> = .None,
     pub runner_shown: bool = false,
+    /// The mock server, and whether its screen is over the tabs.
+    pub mock: Option<MockScreen> = .None,
+    pub mock_shown: bool = false,
     pub assistant: AssistantPanel = AssistantPanel {},
     /// The token of the open tab's request.
     pub login: LoginPanel = LoginPanel {},
@@ -114,10 +122,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, cmd, .Quit)
     v.key(.Char { ch: 'b' }, cmd, .ToggleSidebar)
     // With a connection open, there is nothing else to send.
-    v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else if s.tabs.current().call.speaking is .Open { .Call(.Say) } else { .Send })
+    v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.mock_shown { .Mock(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else if s.tabs.current().call.speaking is .Open { .Call(.Say) } else { .Send })
     v.key(.Char { ch: 's' }, cmd, .Save)
     v.key(.Char { ch: 'i' }, cmd, .ToggleAssistant)
-    v.key(.Char { ch: '.' }, cmd, if s.runner_shown { .Run(.Cancel) } else { .Cancel })
+    v.key(.Char { ch: '.' }, cmd, if s.runner_shown { .Run(.Cancel) } else if s.mock_shown { .Mock(.Stop) } else { .Cancel })
     v.key(.Char { ch: 'f' }, cmd, .Viewer(.Find))
     let sidebar_shown = shows_sidebar(s, v.width())
     let workspace = workspace_width(s, v.width())
@@ -149,6 +157,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.scope("run", |move m| .Run(move m)) { mut v => draw_runner(r, s.look, workspace, mut v) }
                     return
                 }
+                if s.mock_shown && s.mock is .Some(m) {
+                    if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                    v.scope("mock", |move m| .Mock(move m)) { mut v => draw_mock(m, s.look, mut v) }
+                    return
+                }
                 v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
                     v.scope("tabs", |move m| .Tabs(move m)) { mut v => draw_tabs(s.tabs, workspace - ENVIRONMENT_WIDTH, s.look.theme, mut v) }
                     v.scope("library", |move m| .Library(move m)) { mut v => draw_environment(s.library, s.look, mut v) }
@@ -173,7 +186,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Whether the tabs can be seen, and not a screen that lies over them.
-priv fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && s.library.example.is_none() && !s.runner_shown }
+priv fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && s.library.example.is_none() && !s.runner_shown && !s.mock_shown }
 
 priv fn shows_sidebar(s: State, window: f32) -> bool { s.sidebar && window >= WIDE + (if s.assistant.shown { ASSISTANT_WIDTH } else { 0.0 }) }
 
@@ -195,6 +208,10 @@ priv fn rail(s: State, mut v: ui.View<Msg>) {
         if s.runner is .Some(r) {
             let kind: ui.kit.ButtonKind = if s.runner_shown { .Secondary } else { .Ghost }
             ui.kit.button(mut v, "runner", if r.is_running() { "Running" } else { "Runner" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleRunner)
+        }
+        if s.mock is .Some(m) {
+            let kind: ui.kit.ButtonKind = if s.mock_shown { .Secondary } else { .Ghost }
+            ui.kit.button(mut v, "mock", if m.is_on() { "Mock on" } else { "Mock" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleMock)
         }
     }
 }
@@ -464,6 +481,12 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             look_again(mut s, mut cmds)
         }
         .ToggleRunner => if s.runner_shown { s.runner_shown = false } else if s.runner.is_some() && leave_settings(mut s) { s.runner_shown = true }
+        .Mock(m) => {
+            on_mock(mut s, m)
+            if s.library.dialog.is_some() { cmds.focus(dialog_cancel()) }
+            look_again(mut s, mut cmds)
+        }
+        .ToggleMock => if s.mock_shown { s.mock_shown = false } else if s.mock.is_some() && leave_settings(mut s) { s.mock_shown = true }
         .Assist(m) => {
             on_assist(mut s, move m, mut cmds)
             look_again(mut s, mut cmds)
@@ -582,8 +605,10 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.s
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.quiet_jobs > 0
-    if s.looking || !(soon || s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy() || s.login.is_busy()) { return }
+    let live = s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy() || s.login.is_busy()
+    let mocking = s.mock is .Some(m) && m.is_on()
+    if s.looking || !(soon || live || mocking) { return }
     s.now = std.sys.Clock.now()
     s.looking = true
-    cmds.after(if soon { LOOK_EVERY } else { SOCKET_LOOK_EVERY }, .Look)
+    cmds.after(if soon { LOOK_EVERY } else if live { SOCKET_LOOK_EVERY } else { MOCK_LOOK_EVERY }, .Look)
 }

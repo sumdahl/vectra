@@ -1,0 +1,196 @@
+namespace vectra.mock
+
+priv fn example(name: str, method: str, url: str, body: str) -> vectra.Item {
+    let e = vectra.Example { name: name.clone(), headers: [vectra.Header { name: "Content-Type", value: "text/plain" }], body: .Text { text: body.clone() }, request: vectra.ExampleRequest { method: method.clone(), url: url.clone() } }
+    .Request { request: vectra.SavedRequest { name: name.clone(), method: method.clone(), url: url.clone(), examples: [e] } }
+}
+
+priv fn plan() -> MockPlan {
+    let large = std.text.repeat("x", 1_000_000)
+    MockPlan { collection: vectra.Folder { name: "Shop", items: [
+        example("get", "GET", "{{host}}/u/{{id}}", "user {{id}}"), example("add", "POST", "{{host}}/u", "added"), example("large", "GET", "{{host}}/large", large)
+    ] } }
+}
+
+/// Starts it, and returns its port.
+priv fn started(move p: MockPlan) -> u16 needs { MockServer } {
+    assert MockServer.start(move p)
+    let port: u16 = if MockServer.next_news() is .Some(.Listening { port, .. }) { port } else { 0 }
+    assert port != 0
+    port
+}
+
+priv fn stopped() -> str needs { MockServer } {
+    loop {
+        match MockServer.next_news() {
+            .Some(.Stopped { problem }) => return problem.clone()
+            .Some(_) => ()
+            .None => return "no news"
+        }
+    }
+}
+
+priv fn connected(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+}
+
+/// Sends text as it is, and reads until the server closes.
+priv fn said(port: u16, text: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = connected(port)?
+    defer std.sys.Net.close_quiet(move c)
+    std.sys.Net.send(c, text)?
+    let out = std.bytes.Bytes.new()
+    loop { if std.sys.Net.recv_upto(c, mut out, 65_536)? == 0 { break } }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn request(line: str, more: str = "") -> str { "${line} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n${more}\r\n" }
+
+test "examples are sent over a real connection, and every request is listed" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+        scope {
+            let working = fork { MockWork.work() }
+            defer { MockWork.finish(); working.join_ok() }
+            let port = started(plan())
+            // Only one runs at a time.
+            assert !MockServer.start(plan())
+            let got = said(port, request("GET /u/7?a=b"))?
+            assert got.starts_with("HTTP/1.1 200") && got.ends_with("\r\n\r\nuser 7") && got.contains("text/plain")
+            assert said(port, "${request("POST /u", "Content-Length: 2\r\n")}hi")?.ends_with("added")
+            assert said(port, "GET /u/7 HTTP/1.1\r\nHost: evil.test\r\n\r\n")?.starts_with("HTTP/1.1 421")
+            assert said(port, request("GET /u/7", "Origin: https://evil.test\r\n"))?.starts_with("HTTP/1.1 403")
+            let none = said(port, request("DELETE /u/7"))?
+            assert none.starts_with("HTTP/1.1 404") && none.contains("Shop/get/get: it answers GET")
+            assert said(port, request("GET /large"))?.len() > 1_000_000
+            MockServer.stop()
+            let lines: Vec<MockLine> = []
+            loop {
+                match MockServer.next_news() {
+                    .Some(.Asked { line }) => lines.push(line)
+                    .Some(.Stopped { problem }) => { assert problem.is_empty(); break }
+                    _ => { assert false; break }
+                }
+            }
+            assert lines.contains(MockLine { method: "GET", target: "/u/7?a=b", status: 200, example: .Some("Shop/get/get") })
+            assert lines.contains(MockLine { method: "GET", target: "/u/7", status: 403, example: .None })
+        }
+    } }
+}
+
+test "stopping frees the port at once, whatever its clients do" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+        scope {
+            let working = fork { MockWork.work() }
+            defer { MockWork.finish(); working.join_ok() }
+            let port: u16 = 0
+            // Without a delay, with one, and with the longest one.
+            for delay in [0u32, 10, 60_000] {
+                port = started(MockPlan { port, delay_ms: delay, ..plan() })
+                // One that is idle, one that sent half a head, one that sent half a body, one that doesn't read a large answer, and 20 that wait.
+                let idle = connected(port)?
+                defer std.sys.Net.close_quiet(move idle)
+                let head = connected(port)?
+                defer std.sys.Net.close_quiet(move head)
+                std.sys.Net.send(head, "GET /u/1 HTTP/1.1\r\nHost: 127")?
+                let body = connected(port)?
+                defer std.sys.Net.close_quiet(move body)
+                std.sys.Net.send(body, "POST /u HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\nhalf")?
+                let slow = connected(port)?
+                defer std.sys.Net.close_quiet(move slow)
+                std.sys.Net.send(slow, "GET /large HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /large HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /large HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?
+                let waiting = Vec.new_linear<std.os.Fd>()
+                defer Vec.drain_with(move waiting) { move c => std.sys.Net.close_quiet(move c) }
+                for _ in 0..20u64 { waiting.push_linear(connected(port)?) }
+                for c in waiting { std.sys.Net.send(c, "GET /u/1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")? }
+                // So that some are being answered.
+                let first = std.bytes.Bytes.new()
+                if delay < 1_000 { let _ = std.sys.Net.recv_upto(waiting[0], mut first, 100)? }
+                let from = std.sys.Clock.now()
+                MockServer.stop()
+                assert stopped().is_empty()
+                assert std.sys.Clock.now() - from < 500_000_000
+                // The next round listens on the same port.
+            }
+        }
+    } }
+}
+
+test "a delay holds up each answer, and not the others" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+        scope {
+            let working = fork { MockWork.work() }
+            defer { MockWork.finish(); working.join_ok() }
+            let port = started(MockPlan { delay_ms: 300, ..plan() })
+            let from = std.sys.Clock.now()
+            let asking = Vec.new_linear<std.os.Fd>()
+            defer Vec.drain_with(move asking) { move c => std.sys.Net.close_quiet(move c) }
+            for _ in 0..20u64 { asking.push_linear(connected(port)?) }
+            for c in asking { std.sys.Net.send(c, request("GET /u/1"))? }
+            for c in asking {
+                let out = std.bytes.Bytes.new()
+                loop { if std.sys.Net.recv_upto(c, mut out, 65_536)? == 0 { break } }
+                assert std.text.from_utf8_lossy(out.view_of()).ends_with("user 1")
+            }
+            let took = std.sys.Clock.now() - from
+            assert took >= 300_000_000 && took < 3_000_000_000
+        }
+    } }
+}
+
+test "a port that is taken is said, and stopping before it started is too" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+        let (other, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer handle.release()
+        defer other.close()
+        scope {
+            let working = fork { MockWork.work() }
+            defer { MockWork.finish(); working.join_ok() }
+            assert MockServer.start(MockPlan { port: handle.port(), ..plan() })
+            assert stopped() == "Another program uses the port ${handle.port()}. Pick another one, or 0 for any that is free"
+            for _ in 0..50 {
+                assert MockServer.start(plan())
+                MockServer.stop()
+                assert stopped().is_empty()
+            }
+        }
+    } }
+}
+
+test "a slash can be a part of a path's text, with a delay or without" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+        scope {
+            let working = fork { MockWork.work() }
+            defer { MockWork.finish(); working.join_ok() }
+            for delay in [0u32, 1] {
+                let port = started(MockPlan { delay_ms: delay, ..plan() })
+                assert said(port, request("GET /u/group%2Fname"))?.ends_with("user group/name")
+                assert said(port, request("GET /u/a%20b"))?.ends_with("user a b")
+                assert said(port, request("GET /u/%zz"))?.starts_with("HTTP/1.1 400")
+                assert said(port, request("GET /a/b/c/d/e/f/g/h/i/j/k/l/m/n/o"))?.starts_with("HTTP/1.1 404")
+                assert said(port, request("GET /"))?.starts_with("HTTP/1.1 404")
+                MockServer.stop()
+                assert stopped().is_empty()
+            }
+        }
+    } }
+}
+
+test "requests that nobody reads the news of don't fill the memory" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+        scope {
+            let working = fork { MockWork.work() }
+            defer { MockWork.finish(); working.join_ok() }
+            let port = started(plan())
+            let c = connected(port)?
+            defer std.sys.Net.close_quiet(move c)
+            for _ in 0..MAX_LINES + 100 {
+                std.sys.Net.send(c, "GET /u/1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?
+                let out = std.bytes.Bytes.new()
+                while !std.text.from_utf8_lossy(out.view_of()).ends_with("user 1") { assert std.sys.Net.recv_upto(c, mut out, 65_536)? > 0 }
+            }
+            let (listed, missed): (u64, u64) = (0, 0)
+            for news in MockServer.take_news() { match news { .Asked { .. } => listed += 1, .Missed { count } => missed += count, _ => () } }
+            assert listed == MAX_LINES && missed == 100
+        }
+    } }
+}

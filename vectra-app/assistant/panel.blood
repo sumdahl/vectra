@@ -158,7 +158,6 @@ fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { 
             if turn >= s.assistant.turns.len() || part >= s.assistant.turns[turn].parts.len() { return }
             let request: vectra.SavedRequest = if s.assistant.turns[turn].parts[part] is .Offered { request, .. } { request.clone() } else { return }
             if !leave_settings(mut s) { return }
-            s.runner_shown = false
             s.tabs.open_request(request)
             // Nobody saved it yet, so closing its tab has to ask.
             s.tabs.list[s.tabs.active].touch()

@@ -63,6 +63,8 @@ pub enum DialogKind {
     TrustRun { folder: NodeId, name: str, code: str },
     /// Asks before each load test. `sites` are the addresses that get it.
     StartLoad { shape: LoadShape, sites: Vec<str> },
+    /// Asks before a mock server listens to other computers. `secrets` is whether it fills in secret variables.
+    ServeOthers { secrets: bool },
 }
 
 @derive(Copy)
@@ -72,7 +74,12 @@ pub struct Dialog { pub kind: DialogKind, pub text: ui.TextField = ui.TextField 
 
 pub struct Trouble { pub title: str, pub reason: str }
 
+/// A collection that the mock server asked for.
+struct ForMock { id: NodeId, collection: Option<vectra.Folder> }
+
 pub struct Library {
+    /// It waits for `serve_mock`.
+    for_mock: Option<ForMock> = .None,
     /// The workspace's folder. Empty while none is open.
     pub path: str = "",
     pub collections: Vec<OpenCollection> = [],
@@ -471,6 +478,7 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
                 let _ = l.add_collection(move collection)
                 l.tell_left_out(left_out)
             }
+            .CopiedForMock { id, collection } => l.for_mock = .Some(ForMock { id, collection: move collection })
             other => if l.take_result(other) { written = true }
         }
     }
@@ -481,7 +489,7 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
     // Nothing else runs while a workspace is being opened, so this is its answer.
     l.loading = false
     match result {
-        .NoWorkspace | .Deleted | .Loaded { .. } | .CollectionImported { .. } | .Cookies { .. } | .HistoryRead { .. } | .Recovered { .. } | .UnsavedKept { .. } | .ExampleChecked(_) => ()
+        .NoWorkspace | .Deleted | .Loaded { .. } | .CollectionImported { .. } | .Cookies { .. } | .HistoryRead { .. } | .Recovered { .. } | .UnsavedKept { .. } | .ExampleChecked(_) | .CopiedForMock { .. } => ()
         .Failed { title, reason } => l.trouble = .Some(Trouble { title: title.clone(), reason: reason.clone() })
         .CollectionSaved { id, on_disk, error } => {
             let .Some(i) = l.collections.find_index({ c => c.root.id == id }) else { return false }

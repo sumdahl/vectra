@@ -943,3 +943,39 @@ test "saved examples are drawn in both themes" {
         save_screen(with_body("{\"id\": 1}", true), "example-button-narrow", 640.0, 800.0)?
     }
 }
+
+/// A mock server that answered some requests.
+priv fn with_mock_screen(phase: MockPhase) -> State {
+    let state = State {}
+    let m = MockScreen { collection: NodeId { n: 1 }, name: "Shop", phase }
+    m.port.set("4010")
+    m.delay.set("0")
+    if phase is .On { .. } {
+        m.web_pages = true
+        for i in 0..30u64 {
+            let found = i % 6 != 4
+            let target = ["/users", "/users/42?full=true", "/orders", "/orders/9/lines", "/nothing/here"][i % 5].clone()
+            m.add(vectra.mock.MockLine { method: ["GET", "GET", "POST", "DELETE"][i % 4].clone(), target, status: if found { 200 } else { 404 }, example: if found { .Some("Shop/Users/Get/a user") } else { .None } })
+        }
+    } else { m.problem = "Another program uses the port 4010. Pick another one, or 0 for any that is free" }
+    state.mock = .Some(move m)
+    state.mock_shown = true
+    state
+}
+
+@tag("screens")
+test "the mock server is drawn before and while it is on" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let end = if theme is .Dark { "dark" } else { "light" }
+            for (name, phase, w, h) in [("off", MockPhase.Off, 1280.0f32, 800.0f32), ("on", .On { port: 4010, examples: 12 }, 1280.0f32, 800.0f32), ("off_narrow", .Off, 640.0f32, 480.0f32), ("on_narrow", .On { port: 4010, examples: 12 }, 640.0f32, 480.0f32)] {
+                let state = with_mock_screen(phase)
+                state.look.theme = theme
+                save_screen(move state, "mock_${name}_$end", w, h)?
+            }
+        }
+        let state = with_mock_screen(.Off)
+        ask(mut state, .ServeOthers { secrets: true })
+        save_screen(move state, "mock_others", 1280.0, 800.0)?
+    }
+}
