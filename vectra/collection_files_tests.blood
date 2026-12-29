@@ -252,8 +252,16 @@ priv fn draw_rows(mut t: std.Tape) -> Vec<Row> {
 }
 
 priv fn draw_auth(mut t: std.Tape) -> Auth {
-    match t.pick(7) {
+    match t.pick(10) {
         0 => .Inherit
+        7 => .Aws { keys: AwsKeys { access_key: draw_text(mut t), secret_key: draw_secret(mut t), session_token: draw_secret(mut t), region_code: draw_text(mut t), service_code: draw_text(mut t) } }
+        8 => .Jwt { settings: JwtSettings {
+            algorithm: JWT_ALGORITHMS[t.pick(3)], secret: draw_secret(mut t), secret_is_base64: t.bool(), header: draw_text(mut t), payload: draw_text(mut t)
+            place: if t.bool() { .Header } else { .Query }, prefix: draw_text(mut t), param: draw_text(mut t)
+        } }
+        9 => .OAuth1 { settings: OAuth1Settings {
+            hash: if t.bool() { .Sha1 } else { .Sha256 }, consumer_key: draw_text(mut t), consumer_secret: draw_secret(mut t), token: draw_text(mut t), token_secret: draw_secret(mut t), realm: draw_text(mut t)
+        } }
         1 => .NoAuth
         5 => .Digest { username: draw_text(mut t), password: draw_secret(mut t) }
         6 => .OAuth2 { settings: OAuthSettings {

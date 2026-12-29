@@ -208,6 +208,7 @@ priv fn export_auth(auth: Auth, mut ex: Exporting) -> str {
             ("client_authentication", if o.client_secret_in == .Body { "body" } else { "header" }), ("scope", o.scope.clone()), ("audience", o.audience.clone())
             ("username", o.username.clone()), ("password", o.password.clone()), ("redirect_uri", o.redirect_uri.clone()), ("addTokenTo", "header")
         ])
+        .Aws { .. } | .Jwt { .. } | .OAuth1 { .. } => export_signing(shared)
     }
 }
 

@@ -1,0 +1,84 @@
+/// Logins that prove who the user is by signing the request: AWS Signature Version 4, JWT and OAuth 1.0. A signature covers what goes out,
+/// so whoever sends makes it last, and makes a new one after a redirect. The signatures themselves are pure functions of `Outgoing`.
+namespace vectra
+
+/// The request as it goes out. `host` and `target`, which is the path and query, are those that the network's library writes.
+pub struct Outgoing {
+    pub method: str,
+    /// Whether it is sent with TLS.
+    pub secure: bool = false,
+    pub host: str,
+    pub target: str,
+    pub headers: Vec<Header> = [],
+    /// The SHA-256 of the whole body, with its files, in hex.
+    pub body_hash: str = "",
+    /// The body, when it is a form with only text in it. Empty for every other kind.
+    pub form: str = "",
+    /// Seconds since 1970.
+    pub now: i64,
+    /// A random text of letters and digits, which is never used twice.
+    pub nonce: str = "",
+}
+
+/// The headers to send, and what in them lets others send the same request again. An answer that repeats it must not reach an agent.
+@derive(std.Eq)
+pub struct Signed { pub headers: Vec<Header>, pub proof: str }
+
+/// Whether the login needs `Outgoing`.
+pub fn Login.signs(login: Login) -> bool { login is .Aws { .. } | .OAuth1 { .. } }
+
+/// Signs `out`. `.None` when this login doesn't sign what is sent.
+pub fn Login.sign(login: Login, out: Outgoing) -> Option<Signed> fails { SendError } {
+    match login {
+        .Aws { keys } => .Some(sign_aws(keys, out)?)
+        .OAuth1 { settings } => .Some(sign_oauth1(settings, out)?)
+        _ => .None
+    }
+}
+
+/// The body for `Outgoing.form`.
+pub fn Request.form_text(r: Request) -> str {
+    let kind = value_of_header(r.headers, "Content-Type") ?? ""
+    let is_form = kind.split(";")[0].trim().lower() == "application/x-www-form-urlencoded"
+    if is_form && r.files.is_empty() { std.text.from_utf8_lossy(r.body) } else { "" }
+}
+
+/// A signature needs this, and the server would only say that the signature is wrong.
+priv fn need_text(value: str, name: str) fails { SendError } {
+    if value.is_empty() { fail .LoginFailed { message: "${name} is empty" } }
+    if has_control(value) { fail .LoginFailed { message: "${name} has a line break or another control character in it" } }
+}
+
+/// The pairs of a query or a form, without their percent codes. A `+` is a space, as servers read it.
+priv fn decoded_pairs(text: str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let pairs: Vec<(Vec<u8>, Vec<u8>)> = []
+    for pair in text.split("&") {
+        if pair.is_empty() { continue }
+        let (name, value) = split_once(pair, "=") ?? (pair.clone(), "")
+        pairs.push((form_decoded(name), form_decoded(value)))
+    }
+    pairs
+}
+
+/// A `%` that starts no code stands for itself.
+priv fn form_decoded(text: str) -> Vec<u8> {
+    let bytes = std.bytes.of_str(text)
+    (try std.enc.percent_decode_form_bytes(bytes)).ok() ?? bytes
+}
+
+/// Both AWS and OAuth 1.0 keep only letters, digits and `-._~`.
+priv fn strictly_encoded(bytes: [u8]) -> str {
+    let out = ""
+    std.enc.push_percent_bytes(mut out, bytes, .Component)
+    out
+}
+
+/// `name=value` for each pair, encoded, then sorted by name and value, with `&` between them.
+priv fn sorted_pairs(pairs: [(Vec<u8>, Vec<u8>)]) -> str {
+    let encoded = [(strictly_encoded(name), strictly_encoded(value)) for (name, value) in pairs]
+    encoded.sort_by({ a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+    std.text.join(["${name}=${value}" for (name, value) in encoded], "&")
+}
+
+/// The path, and the query without its `?`.
+priv fn split_target(target: str) -> (str, str) { split_once(target, "?") ?? (target.clone(), "") }

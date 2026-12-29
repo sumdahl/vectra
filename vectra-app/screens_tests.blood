@@ -162,6 +162,18 @@ test "every section of the request editor is drawn" {
             state.tabs.list[state.tabs.active].request = move e
             save_screen(move state, "editor-${name}", 1280.0, 800.0)?
         }
+        let keys = vectra.AwsKeys { access_key: "AKIDEXAMPLE", secret_key: "hunter2", region_code: "eu-central-1", service_code: "execute-api" }
+        let token = vectra.JwtSettings { secret: "hunter2", payload: "{\"sub\": \"ann\", \"admin\": true}" }
+        for (name, auth) in [("aws", vectra.Auth.Aws { keys }), ("jwt", .Jwt { settings: token }), ("oauth1", .OAuth1 { settings: vectra.OAuth1Settings { consumer_key: "app", consumer_secret: "hunter2" } })] {
+            for (theme, w) in [(ui.tokens.Theme.Dark, 1280.0f32), (ui.tokens.Theme.Light, 640.0f32)] {
+                let state = with_url(url, .Idle)
+                state.look.theme = theme
+                state.tabs.list[state.tabs.active].request = RequestEditor.open(vectra.SavedRequest { url: url.clone(), auth: auth.clone() })
+                state.tabs.list[state.tabs.active].request.section = .Authorization
+                if w < 1000.0 { state.request_height = 600.0 }
+                save_screen(move state, "editor-${name}${if w < 1000.0 { "-narrow" } else { "" }}", w, 800.0)?
+            }
+        }
         for (theme, w) in [(ui.tokens.Theme.Dark, 1280.0f32), (ui.tokens.Theme.Light, 700.0f32)] {
             let raw = with_url(url, .Idle)
             raw.tabs.list[raw.tabs.active].request = RequestEditor.open(vectra.SavedRequest {

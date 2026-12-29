@@ -16,7 +16,7 @@ pub enum BodyKind { Empty, Form, UrlEncoded, Raw, File, GraphQl, Kept, Grpc }
 const FORMATS: [vectra.RawFormat; 5] = [.Json, .Text, .JavaScript, .Xml, .Html]
 
 @derive(Copy, Eq, Show)
-pub enum AuthKind { Inherit, NoAuth, Basic, Bearer, ApiKey, Digest, OAuth2 }
+pub enum AuthKind { Inherit, NoAuth, Basic, Bearer, ApiKey, Digest, OAuth2, Aws, Jwt, OAuth1 }
 
 @derive(Copy, Eq, Show)
 pub enum AuthField { Username, Password, Token, KeyName, KeyValue, TokenUrl, ClientId, ClientSecret, Scope, Audience, AuthUrl, RedirectUri }
@@ -38,6 +38,7 @@ pub struct AuthEditor {
     pub audience: ui.TextField = ui.TextField {},
     pub auth_url: ui.TextField = ui.TextField {},
     pub redirect_uri: ui.TextField = ui.TextField {},
+    pub signing: SigningEditor = SigningEditor.new(),
     /// Whether secrets are shown. It ends when the user looks at something else.
     pub reveal: bool = false,
 }
@@ -107,6 +108,7 @@ pub enum EditorMsg {
     PickPlace(vectra.ApiKeyPlace),
     PickGrant(vectra.OAuthGrant),
     PickSecretPlace(vectra.ClientSecretPlace),
+    Signing(SigningMsg),
     /// Something about the token. The window handles it.
     Login(LoginMsg),
     Reveal,
@@ -199,6 +201,18 @@ priv fn open_auth(mut a: AuthEditor, auth: vectra.Auth) {
             a.password.set(settings.password)
             a.auth_url.set(settings.auth_url)
             a.redirect_uri.set(settings.redirect_uri)
+        }
+        .Aws { keys } => {
+            a.kind = .Aws
+            a.signing.open_aws(keys)
+        }
+        .Jwt { settings } => {
+            a.kind = .Jwt
+            a.signing.open_jwt(settings)
+        }
+        .OAuth1 { settings } => {
+            a.kind = .OAuth1
+            a.signing.open_oauth1(settings)
         }
     }
 }
@@ -336,6 +350,9 @@ priv fn saved_auth(a: AuthEditor, from: vectra.Auth) -> vectra.Auth {
                 auth_url: kept_text(a.auth_url, old.auth_url), redirect_uri: kept_text(a.redirect_uri, old.redirect_uri)
             } }
         }
+        .Aws => a.signing.saved_aws(from)
+        .Jwt => a.signing.saved_jwt(from)
+        .OAuth1 => a.signing.saved_oauth1(from)
     }
 }
 
@@ -460,6 +477,10 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
             set_to(mut e.auth.grant, grant)
         }
         .PickSecretPlace(place) => set_to(mut e.auth.secret_in, place)
+        .Signing(m) => {
+            if m is .Edit { field, .. } && field.is_secret() { e.auth.reveal = true }
+            e.auth.signing.apply(move m)
+        }
         .Reveal => {
             e.auth.reveal = !e.auth.reveal
             false

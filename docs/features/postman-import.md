@@ -31,7 +31,7 @@ It passes when every step matches. Step 5 matters most: nobody has tried it with
 
 ## Known problems
 
-- Basic, bearer, API key, digest and [OAuth 2.0](oauth.md) auth are imported. Tokens, the implicit grant and a redirect URI that isn't on this computer are left out and listed. Another kind becomes No Auth and is listed, so that the request never sends the
+- Basic, bearer, API key, digest, [OAuth 2.0](oauth.md), and [AWS, JWT and OAuth 1.0](signing.md) auth are imported. Tokens, the implicit grant and a redirect URI that isn't on this computer are left out and listed. Another kind becomes No Auth and is listed, so that the request never sends the
   folder's credentials instead.
 - Saved examples, disabled bodies, disabled scripts, proxies, certificates and settings of a folder are listed, not imported.
 - Variables of a single request, and settings other than redirects, TLS verification, cookies and HTTP version, are listed too.

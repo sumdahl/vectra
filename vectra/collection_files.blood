@@ -136,7 +136,7 @@ fn secret_values(folder: str, variables: Vec<Variable>) -> Vec<SecretValue> {
     [SecretValue { folder: folder.clone(), name: v.name.clone(), value: v.value.clone() } for v in variables if v.secret]
 }
 
-/// The auth as a collection's file has it: a client secret or password that somebody typed in full goes to `secrets`, with the path of
+/// The auth as a collection's file has it: a secret that somebody typed in full for OAuth, digest, AWS or JWT goes to `secrets`, with the path of
 /// the file as its folder. The older kinds of auth stay as they are.
 fn without_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Auth {
     match auth {
@@ -147,6 +147,19 @@ fn without_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Auth
             .OAuth2 { settings: s }
         }
         .Digest { username, password } => .Digest { username: username.clone(), password: keep_apart(password, "password", file, mut secrets) }
+        .Aws { keys } => {
+            let k = keys.clone()
+            k.secret_key = keep_apart(k.secret_key, "secret_key", file, mut secrets)
+            k.session_token = keep_apart(k.session_token, "session_token", file, mut secrets);
+            .Aws { keys: k }
+        }
+        .Jwt { settings } => .Jwt { settings: JwtSettings { secret: keep_apart(settings.secret, "secret", file, mut secrets), ..settings.clone() } }
+        .OAuth1 { settings } => {
+            let s = settings.clone()
+            s.consumer_secret = keep_apart(s.consumer_secret, "consumer_secret", file, mut secrets)
+            s.token_secret = keep_apart(s.token_secret, "token_secret", file, mut secrets);
+            .OAuth1 { settings: s }
+        }
         _ => auth.clone()
     }
 }
@@ -168,6 +181,19 @@ priv fn with_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Au
             .OAuth2 { settings: s }
         }
         .Digest { username, password } => .Digest { username: username.clone(), password: put_back(password, "password", file, mut secrets) }
+        .Aws { keys } => {
+            let k = keys.clone()
+            k.secret_key = put_back(k.secret_key, "secret_key", file, mut secrets)
+            k.session_token = put_back(k.session_token, "session_token", file, mut secrets);
+            .Aws { keys: k }
+        }
+        .Jwt { settings } => .Jwt { settings: JwtSettings { secret: put_back(settings.secret, "secret", file, mut secrets), ..settings.clone() } }
+        .OAuth1 { settings } => {
+            let s = settings.clone()
+            s.consumer_secret = put_back(s.consumer_secret, "consumer_secret", file, mut secrets)
+            s.token_secret = put_back(s.token_secret, "token_secret", file, mut secrets);
+            .OAuth1 { settings: s }
+        }
         _ => auth.clone()
     }
 }
