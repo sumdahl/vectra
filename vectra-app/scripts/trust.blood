@@ -44,11 +44,12 @@ fn record_trust(file: str, workspace: str, path: str, scripts: Option<str>) need
         if list.collections.any({ t => t.folder == folder && t.scripts == hash }) { return }
         new.push(TrustedCollection { folder, scripts: hash.clone() })
     }
-    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "") ?? ()
-    let _ = (try write_trust(file, std.json.encode(TrustList { collections: new }))).ok()
+    let _ = (try write_private(file, std.json.encode(TrustList { collections: new }))).ok()
 }
 
-priv fn write_trust(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Replaces a file that only the user can read, and makes its folder. After a crash it has either the old text or the new one.
+fn write_private(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
     let out = std.sys.AtomicFile.create(file, 0o600)?
     out.write_all(text) catch {
         e => {

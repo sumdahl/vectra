@@ -275,3 +275,70 @@ test "a query with empty parts is sent as it is typed" {
         assert RequestEditor.open(saved).saved() == saved
     }
 }
+
+priv fn path_of(e: RequestEditor) -> Vec<str> { ["${r.key.value}=${r.value.value}" for r in e.path.filled()] }
+
+priv fn set_path(mut e: RequestEditor, name: str, value: str) {
+    let .Some(i) = e.path.filled().find_index({ r => r.key.value == name }) else { assert false; return }
+    let row = e.path.filled()[i].clone()
+    assert e.apply(.Path(.Edit { row: row.id, column: .Value, change: typed_over(row.value, value) }))
+}
+
+test "only whole parts of the path are path variables, and a port isn't one" {
+    for (url, names) in [
+        ("/users/:id", "id"), ("http://a.test:8080", ""), ("http://a.test:8080/x", ""), ("localhost:8080/:id", "id"), (":8080/x", ""), ("{{base}}/:id/x/:b", "id b")
+        ("http://a.test/:id/:id", "id"), ("http://a.test/a:b/:", ""), ("http://a.test/x?y=/:no#/:no", ""), ("a.test/:id?u=http://:no/x", "id"), ("http://:no/:yes", "yes")
+        ("http://a.test/:{{x}}", ""), ("  http://a.test/:id  ", "id"), ("http://u:p@a.test/:id", "id"), ("http://[::1]:80/:id", "id"), ("", "")
+    ] { assert std.text.join(path_names(url), " ") == names }
+}
+
+test "typing a path variable adds its row, and removing it from the URL removes the row" {
+    let e = RequestEditor.new()
+    for url in ["/users", "/users/", "/users/:", "/users/:i", "/users/:id"] { type_url(mut e, url) }
+    assert path_of(e) == ["id="] && e.saved().path_variables.is_empty() && section_label(e, .Params) == "Params (1)"
+    set_path(mut e, "id", "a/b {{x}}%20")
+    let variables = vectra.Variables { local: [vectra.Variable { name: "x", value: "é/" }] }
+    type_url(mut e, "http://a.test:8080/users/:id?q=1")
+    assert e.saved().path_variables == [vectra.Row { name: "id", value: "a/b {{x}}%20" }]
+    assert e.saved().prepare(variables, .NoAuth).request.url == "http://a.test:8080/users/a%2Fb%20%C3%A9%2F%20?q=1"
+    type_url(mut e, "http://a.test:8080/users")
+    assert path_of(e).is_empty() && e.saved().path_variables.is_empty()
+}
+
+test "a path variable keeps its value while the URL is edited" {
+    let e = RequestEditor.new()
+    type_url(mut e, "/:id/:post")
+    set_path(mut e, "id", "7")
+    set_path(mut e, "post", "9")
+    // Its name is changed letter by letter, and the other one stays.
+    for url in ["/:i/:post", "/:ix/:post"] { type_url(mut e, url) }
+    assert path_of(e) == ["ix=7", "post=9"]
+    // It is erased and typed again, or the whole path is.
+    for url in ["/:i/:post", "/:/:post", "/:i/:post", "/:id/:post"] { type_url(mut e, url) }
+    assert path_of(e).contains("id=7") && path_of(e).contains("post=9")
+    for url in ["/", "/:", "/:p", "/:po", "/:pos", "/:post"] { type_url(mut e, url) }
+    assert path_of(e) == ["post=9"]
+    for url in ["/:post/:", "/:post/:i", "/:post/:id"] { type_url(mut e, url) }
+    assert path_of(e) == ["post=9", "id=7"]
+    // Editing a param doesn't touch them.
+    e.params.add("q", "1")
+    let row = e.params.filled()[0].id
+    assert e.apply(.Params(.Toggle { row })) && path_of(e) == ["post=9", "id=7"]
+    // Another URL that is pasted doesn't get the value of a different name.
+    let _ = e.apply(.Url(pasted_over(e.url, "http://b.test/:token")))
+    assert path_of(e) == ["token="]
+}
+
+test "path variables of a saved request stay as they are until the URL changes" {
+    let saved = vectra.SavedRequest { url: "http://a.test/:id/:new", path_variables: [
+        vectra.Row { name: "id", value: "a\nb", description: "x\ty" }, vectra.Row { name: "id", value: "2", enabled: false }, vectra.Row { name: "unused", value: "" }
+    ] }
+    let e = RequestEditor.open(saved)
+    assert e.saved() == saved && path_of(e).len() == 4
+    type_url(mut e, "http://a.test/:id")
+    assert e.saved().path_variables == [saved.path_variables[0].clone(), saved.path_variables[1].clone()]
+    // The URL has the names, so the table can't change them or remove a row.
+    let row = e.path.filled()[0].id
+    assert !e.apply(.Path(.Remove { row })) && !e.apply(.Path(.Edit { row, column: .Key, change: typed_over(ui.TextField {}, "x") }))
+    assert e.apply(.Path(.Toggle { row })) && !e.saved().path_variables[0].enabled
+}

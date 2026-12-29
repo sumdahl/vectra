@@ -73,7 +73,7 @@ priv fn open_demo(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Prepa
 test "a workspace opens, folders open and close, and a request is opened once" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -99,7 +99,7 @@ test "a workspace opens, folders open and close, and a request is opened once" {
 test "Ctrl+S saves a change, and the dot goes away" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -123,7 +123,7 @@ test "Ctrl+S saves a change, and the dot goes away" {
 test "a new request is saved in the folder that was picked" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -148,7 +148,7 @@ test "a new request is saved in the folder that was picked" {
 test "sending uses the environment, the closest folder's variables and the inherited auth" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -173,7 +173,7 @@ test "sending uses the environment, the closest folder's variables and the inher
 test "deleting asks first, and an open tab keeps its request" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -202,7 +202,7 @@ test "deleting asks first, and an open tab keeps its request" {
 test "renaming changes the tree, the tab and the file" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -224,7 +224,7 @@ test "renaming changes the tree, the tab and the file" {
 test "a tab with changes asks before it closes" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -247,7 +247,7 @@ test "a tab with changes asks before it closes" {
 test "a Postman file is imported, saved and reported" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -274,7 +274,7 @@ test "a Postman file is imported, saved and reported" {
 test "a failed save is shown, loses nothing, and can be repeated" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -302,7 +302,7 @@ test "a failed save is shown, loses nothing, and can be repeated" {
 test "a tab from another workspace can still be saved" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -326,7 +326,7 @@ test "a tab from another workspace can still be saved" {
 test "the workspace is remembered for the next start" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -345,7 +345,7 @@ test "the workspace is remembered for the next start" {
 test "an open dialog has the focus and covers the window's shortcuts" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -377,7 +377,7 @@ priv fn settings_of(d: Driver) -> Table {
 test "an environment is made, edited, used by the next send, and deleted" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -415,7 +415,7 @@ test "an environment is made, edited, used by the next send, and deleted" {
 test "a folder's auth and variables are saved, and a secret stays out of the shared files" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -452,7 +452,7 @@ test "a value with line breaks isn't changed unless it is edited" {
 test "leaving and quitting with unsaved variables ask first" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -483,7 +483,7 @@ test "leaving and quitting with unsaved variables ask first" {
 test "a failed save of an environment keeps the changes" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -511,7 +511,7 @@ priv fn Library.settings_name(l: Library) -> ui.TextField { if l.settings is .So
 test "searching finds names and URLs, and shows the folders above them" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -531,7 +531,7 @@ test "searching finds names and URLs, and shows the folders above them" {
 test "duplicating copies a folder with everything in it, and a request" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -553,7 +553,7 @@ test "duplicating copies a folder with everything in it, and a request" {
 test "moving keeps the tab connected, and never puts a folder into itself" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -580,7 +580,7 @@ test "moving keeps the tab connected, and never puts a folder into itself" {
 test "a move to another collection saves the new place first, and a failure loses nothing" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -610,7 +610,7 @@ test "a move to another collection saves the new place first, and a failure lose
 test "a request that moved to another collection is in one place" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -635,7 +635,7 @@ test "an import doesn't take over a new environment that is being typed" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -662,7 +662,7 @@ test "nothing can change while another workspace opens" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -688,7 +688,7 @@ test "quitting waits for every save" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -714,7 +714,7 @@ test "quitting asks after a failed save" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -739,7 +739,7 @@ test "opening another workspace asks after a failed save" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -763,7 +763,7 @@ test "a change is refused with a reason while a workspace opens" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -789,7 +789,7 @@ test "a failed environment doesn't look saved after an import" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -817,7 +817,7 @@ test "variables can't be opened while a workspace opens" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -838,7 +838,7 @@ test "deleting can't reach the next workspace" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -864,7 +864,7 @@ test "an empty workspace can open after a delete was asked" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -888,7 +888,7 @@ test "another workspace waits for an import" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -914,7 +914,7 @@ test "a tab with a body and no address asks" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -935,7 +935,7 @@ test "a saved request whose address was cleared asks" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -956,7 +956,7 @@ test "a path can start with the home folder" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -976,7 +976,7 @@ test "closed without saving isn't written later" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1008,7 +1008,7 @@ test "quitting waits for an import" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1030,7 +1030,7 @@ test "two new environments, one after the other, are both saved" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1058,7 +1058,7 @@ test "two quick changes are both saved" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1081,7 +1081,7 @@ test "two secrets with one name" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1103,7 +1103,7 @@ test "a remembered folder that is gone is reported" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.make_dir_all("/other")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1155,7 +1155,7 @@ priv fn break_files() -> Vec<(str, Vec<u8>)> needs { vectra.Collections, std.sys
 test "closing a tab while something else is saved keeps what the tab saved before" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1182,7 +1182,7 @@ test "closing a tab while something else is saved keeps what the tab saved befor
 test "closing a tab with newer changes keeps the save that is running" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1205,7 +1205,7 @@ test "closing a tab with newer changes keeps the save that is running" {
 test "closing a tab after a failed save goes back to the save before it" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1237,7 +1237,7 @@ test "closing a tab after a failed save goes back to the save before it" {
 test "closing a tab after a failed save keeps a new name" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1265,7 +1265,7 @@ test "closing a tab after a failed save keeps a new name" {
 test "leaving variables while something else is saved keeps what was saved before" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1292,7 +1292,7 @@ test "leaving variables while something else is saved keeps what was saved befor
 test "quitting doesn't ask after a failed save was taken back" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1317,7 +1317,7 @@ test "quitting doesn't ask after a failed save was taken back" {
 test "quitting during an import still shows what was left out" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1343,7 +1343,7 @@ test "quitting during an import still shows what was left out" {
 test "quitting during an import that fails says so" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }
@@ -1365,7 +1365,7 @@ test "quitting during an import that fails says so" {
 test "two saves in a row, of which the second fails, go back to the first" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
-        provide { Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let keeping = fork { KeeperWork.work() }
                 let sending = fork { SendWorkers.work() }

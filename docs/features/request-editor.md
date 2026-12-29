@@ -1,6 +1,6 @@
 # Request editor
 
-Edit a whole request: method, params, authorization, headers, body and settings. Issues: #22, #37.
+Edit a whole request: method, params, authorization, headers, body and settings. Issues: #22, #37, #57.
 
 ## Try it
 
@@ -13,6 +13,10 @@ Start the test server and Vectra as in [Sending](sending.md). `HTTP` and `EXPIRE
 | 3. Type `HTTP/anything?a=1&b=2` as the URL | Params shows two rows |
 | 4. Untick `b`, then change `a` to `x y&z` | The URL follows: `b` is gone, and the `&` is written `%26` |
 | 5. Send it as a POST | The response has `a` once, with the value `x y&z` |
+| 5a. Type `HTTP/anything/:id/x` as the URL | Params shows **Path variables** with `:id`. The port in `HTTP` has no row |
+| 5b. Give `:id` the value `a/b 100%`, and send | The response's URL has `/anything/a%2Fb%20100%25/x` |
+| 5c. Erase `id` letter by letter, and type it again | The value is still there |
+| 5d. Remove `/:id` from the URL | The row goes, and so does the title |
 | 6. Authorization, Basic: `sam` and `pw`. Send `HTTP/basic-auth/sam/pw` | `200 OK`. With a wrong password, `401` |
 | 7. Leave the Authorization tab and come back | The password is dots until you press Show |
 | 8. Body, form-data: add a field. Send to `HTTP/anything` | The response lists the field and `multipart/form-data` |
@@ -45,6 +49,7 @@ It passes when every step matches.
 Automated tests on Linux:
 
 - The URL and table follow each other, and a param is sent and encoded once.
+- A path variable gets and loses its row with the URL, keeps its value while its name is typed, and is sent encoded once, also to the Go test server.
 - Every kind of saved request is the same after it was opened and saved, also the parts that can't be edited here. Every text had
   line breaks, tabs and invisible characters: names, descriptions, scripts, params, headers, form fields, auth, bodies and GraphQL.
 - Editing one field keeps the line breaks of the others. A setting saved as `true` stays `true`.
@@ -66,8 +71,11 @@ Not checked: the steps above by hand, using it with only the keyboard, a screen 
 ## Known problems
 
 - The raw body has the limits of the [code editor](code-editor.md), such as `{{variables}}` outside quotes being shown as a mistake.
-- Files, path variables, HTTP version and cookies can't be edited yet. What a saved request has is kept.
+- Files and HTTP version can't be edited yet. What a saved request has is kept.
 - A credential typed in the Headers table under a name other than `Authorization` or `Cookie` is sent on when a redirect goes to another host. The API key type is safe.
+- A path variable without a value or description is sent as it is written, such as `/users/:id`, and isn't saved. One with only a description is sent as an empty text.
+- A `:name` that comes from a variable, such as `{{base}}` with `/users/:id` in it, has no row.
+- When several path variables change in one edit, or a URL is pasted, only those with the same names keep their values.
 - A field shows one line. A text with line breaks is kept while it isn't edited, and becomes one line once it is. Raw bodies don't
   have this limit.
 - In a URL that was edited, `?flag` is sent as `?flag=`. When a param has a description, empty parts such as in `?a&&b` are left out.

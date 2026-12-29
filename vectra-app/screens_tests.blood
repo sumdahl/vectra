@@ -171,6 +171,14 @@ test "every section of the request editor is drawn" {
             raw.tabs.list[raw.tabs.active].request.section = .Body
             save_screen(move raw, if w > 1000.0 { "editor-raw" } else { "editor-raw-narrow" }, w, 800.0)?
         }
+        for (theme, w) in [(ui.tokens.Theme.Dark, 1280.0f32), (ui.tokens.Theme.Light, 640.0f32)] {
+            let state = with_url(url, .Idle)
+            state.look.theme = theme
+            state.tabs.list[state.tabs.active].request = RequestEditor.open(vectra.SavedRequest {
+                url: "https://api.example.com:8080/users/:id/posts/:post?page=2", path_variables: [vectra.Row { name: "id", value: "{{user}}", description: "Who wrote it" }]
+            })
+            save_screen(move state, if w > 1000.0 { "editor-path" } else { "editor-path-narrow" }, w, 800.0)?
+        }
         let picking = with_url(url, .Idle)
         picking.tabs.list[picking.tabs.active].request.methods_open = true
         save_screen(move picking, "editor-methods", 1280.0, 800.0)?
@@ -392,5 +400,26 @@ test "scripts, the question about them, and their results are drawn" {
                 save_screen(move state, "scripts-${name}-${end}", w, h)?
             }
         }
+    }
+}
+
+@tag("screens")
+test "the cookies are drawn, hidden and shown" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for (theme, end, w, h) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32, 800.0f32), (ui.tokens.Theme.Light, "light", 1000.0f32, 700.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32, 480.0f32)] {
+            let state = with_body("{}", true)
+            state.look.theme = theme
+            state.library.dialog = .Some(Dialog { kind: .Cookies })
+            state.library.cookies_shown = end == "light"
+            state.library.cookies = [
+                vectra.Cookie { name: "session", value: "eyJhbGciOiJIUzI1NiJ9".repeat(4), domain: "api.example.com", secure: true }
+                vectra.Cookie { name: "theme", value: "dark", domain: "example.com", host_only: false, expires: .Some(1_800_000_000) }
+                vectra.Cookie { name: "visits", value: "7", domain: "example.com", path: "/shop", expires: .Some(1_800_000_000) }
+            ]
+            save_screen(move state, "cookies-${end}", w, h)?
+        }
+        let state = with_body("{}", true)
+        state.tabs.edit(.Show(.Settings))
+        save_screen(move state, "cookies-setting", 640.0, 800.0)?
     }
 }
