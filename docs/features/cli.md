@@ -54,7 +54,7 @@ agents take a configuration like this one:
 | `send` | Sends a request. A long body comes in parts of 20,000 bytes | Refused |
 | `read_response` | Reads the next part, without sending again | Works |
 | `list` | Names the saved requests and environments, without values or URLs | Works |
-| `send-saved` | Sends a saved request with its environment, folder variables and authorization | Refused |
+| `send-saved` | Sends a saved request with its environment, folder variables, globals and authorization | Refused |
 | `run` | Sends a whole collection or folder, and reports its tests. Scripts need `--allow-scripts` when you start the server | Refused |
 | `from-curl`, `to-curl` | Convert, and send nothing | Work |
 

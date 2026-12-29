@@ -13,7 +13,7 @@ priv struct CookieFile { cookies: Vec<vectra.Cookie> }
 
 fn cookie_file(remembered: str) -> str { std.path.join(std.path.parent(remembered) ?? "", "cookies.json") }
 
-priv fn seconds_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+fn seconds_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
 fn cookies_result(move trouble: Option<Trouble>) -> DiskResult needs { vectra.CookieControl, std.sys.Clock } {
     .Cookies { kept: vectra.CookieControl.current(seconds_now()), trouble }
@@ -45,14 +45,13 @@ fn save_cookies(file: str) -> Option<Trouble> needs { vectra.CookieControl, std.
     .None
 }
 
-/// Gives a cookie job. Unlike other disk jobs, it changes nothing in the workspace, so nothing waits for it.
-pub fn Library.give_cookies(mut l: Library, job: DiskJob) needs { Keeper } {
+/// Gives a job for cookies, the history or unsaved tabs. Unlike other disk jobs, it changes nothing in the workspace, so nothing waits for it.
+pub fn Library.give_quietly(mut l: Library, job: DiskJob) needs { Keeper } {
     Keeper.give(job)
-    l.cookie_jobs += 1
+    l.quiet_jobs += 1
 }
 
 fn Library.take_cookies(mut l: Library, kept: [vectra.Cookie], trouble: Option<Trouble>) {
-    l.cookie_jobs = l.cookie_jobs.saturating_sub(1)
     if trouble.is_some() { l.trouble = trouble.clone() }
     l.cookies = [c.clone() for c in kept]
     l.forget_cookies()

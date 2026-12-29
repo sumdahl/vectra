@@ -11,10 +11,10 @@ priv fn settle_cookies(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..5000 {
         tell(mut d, .Look)
-        if !d.state.tabs.is_waiting() && !d.state.library.is_waiting() && d.state.library.cookie_jobs == 0 { break }
+        if !d.state.tabs.is_waiting() && !d.state.library.is_waiting() && d.state.library.quiet_jobs == 0 { break }
         let _ = never.token().wait_timeout(1_000_000)
     }
-    assert d.state.library.cookie_jobs == 0
+    assert d.state.library.quiet_jobs == 0
     d.scene.invalidate()
     let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
 }
@@ -64,7 +64,7 @@ test "after a send, lasting cookies are in a private file, and the next start ha
                     let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                     defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
                     let d = open_driver()
-                    d.state.library.give_cookies(.LoadCookies)
+                    d.state.library.give_quietly(.LoadCookies)
                     settle_cookies(mut d)
                     if start == 0 {
                         // The network layer stores them while a request is sent.
@@ -93,7 +93,7 @@ test "a damaged file means no cookies, and the window says so" {
                 let keeping = fork { KeeperWork.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
                 let d = open_driver()
-                d.state.library.give_cookies(.LoadCookies)
+                d.state.library.give_quietly(.LoadCookies)
                 d.state.library.give(.Load { path: "/work" })
                 settle_cookies(mut d)
                 // Opening the workspace doesn't hide it.

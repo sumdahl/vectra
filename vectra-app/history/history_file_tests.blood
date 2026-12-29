@@ -1,0 +1,87 @@
+/// The history on the disk.
+namespace vectra_app
+
+priv const HISTORY: str = "/config/vectra/history.json"
+
+priv fn run_history(job: HistoryJob) -> HistoryRead needs { std.sys.Fs, std.sys.Clock } { run_history_job(job, REMEMBERED) }
+
+priv fn kept_urls(read: HistoryRead) -> Vec<str> { [s.url.clone() for s in read.sent] }
+
+priv fn sent_now(url: str) -> HistoryJob needs { std.sys.Clock } { .Add { entry: Sent { method: "GET", url: url.clone(), at: seconds_now() } } }
+
+test "history survives a restart without secrets, can be cleared, and writes nothing while it is off" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        for start in 0..3 {
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let d = open_driver()
+                    d.state.library.give_quietly(.History(.Read))
+                    settle_cookies(mut d)
+                    if start == 0 {
+                        open_demo(mut d)?
+                        d.state.library.globals.environment.variables = [vectra.Variable { name: "key", value: "s3cret", secret: true }]
+                        d.state.tabs.list[0].request.headers.add("Authorization", "Bearer typed-by-hand")
+                        send_to(mut d, "http://sam:pw@a.test/{{key}}?token=t0ken")
+                        settle_cookies(mut d)
+                        let text = std.sys.Fs.read_text(HISTORY)?
+                        assert text.contains("{{key}}")
+                        for secret in ["s3cret", "typed-by-hand", "pw", "t0ken"] { assert !text.contains(secret) }
+                    } else if start == 1 {
+                        assert [s.url.clone() for s in d.state.history.all()] == ["http://a.test/{{key}}?token="]
+                        tell(mut d, .ShowArea(.History))
+                        click(mut d, .Ask(.ClearHistory))
+                        assert d.state.history.all().len() == 1
+                        click(mut d, .Confirm)
+                        settle_cookies(mut d)
+                        assert d.state.history.all().is_empty() && !std.sys.Fs.exists(HISTORY)?
+                        tell(mut d, .KeepHistory { on: false })
+                        send_to(mut d, "http://off.test/")
+                        settle_cookies(mut d)
+                        assert d.state.history.all().is_empty() && !std.sys.Fs.exists(HISTORY)?
+                    } else {
+                        // Off stays off.
+                        assert !d.state.history.on
+                        send_to(mut d, "http://off.test/")
+                        settle_cookies(mut d)
+                        assert !std.sys.Fs.exists(HISTORY)?
+                        tell(mut d, .KeepHistory { on: true })
+                        tell(mut d, .Cancel)
+                        send_to(mut d, "http://on.test/")
+                        settle_cookies(mut d)
+                        assert d.state.history.all().len() == 1 && std.sys.Fs.read_text(HISTORY)?.contains("on.test")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "two windows share one history, and one that turns it off stops the other" {
+    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+        let _ = run_history(sent_now("a"))
+        assert kept_urls(run_history(sent_now("b"))) == ["b", "a"] && kept_urls(run_history(.Read)) == ["b", "a"]
+        assert !run_history(.Turn { on: false }).on
+        let refused = run_history(sent_now("c"))
+        assert !refused.on && kept_urls(refused) == ["b", "a"]
+    }
+}
+
+test "a damaged, huge or old history file is no problem" {
+    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/config/vectra")?
+        assert run_history(.Read).trouble.is_none()
+        for text in ["", "{", "[]", "{\"sent\":[{\"method\":1}]}", " ".repeat(MAX_HISTORY_FILE + 1)] {
+            std.sys.Fs.write(HISTORY, std.bytes.of_str(text))?
+            let read = run_history(.Read)
+            assert read.sent.is_empty() && read.on && read.trouble.is_some()
+            assert kept_urls(run_history(sent_now("a"))) == ["a"]
+        }
+        std.sys.Fs.write(HISTORY, std.bytes.of_str("{\"sent\":[{\"method\":\"GET\",\"url\":\"old\",\"at\":5}]}"))?
+        assert run_history(.Read).sent.is_empty() && !std.sys.Fs.read_text(HISTORY)?.contains("old")
+        // One that is too long isn't written down.
+        assert run_history(sent_now("x".repeat(MAX_KEPT_URL + 1))).sent.is_empty()
+    }
+}

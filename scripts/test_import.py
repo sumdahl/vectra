@@ -51,6 +51,19 @@ with tempfile.TemporaryDirectory() as top:
     assert code == 0 and json.loads(out)["without_scripts"] == 1 and json.loads(out)["tests"] == 0, (out, err)
     code, out, err = run("run", work, path, "--env", "Local", "--allow-scripts", "--json")
     assert code == 0 and json.loads(out)["tests"] == 1 and json.loads(out)["failed_tests"] == 0, (out, err)
+
+    # Globals join those that are there, and count last.
+    (top / "globals.json").write_text(json.dumps({"name": "My Globals", "_postman_variable_scope": "globals", "values": [
+        {"key": "base", "value": http}, {"key": "token", "value": "gl0bal", "type": "secret"}]}))
+    code, out, err = run("import", work, top / "globals.json", "--json")
+    assert code == 0 and json.loads(out)["files"][0]["kind"] == "globals" and "gl0bal" not in (work / "globals.toml").read_text(), (out, err)
+    assert "globals: base, token (secret)" in run("list", work)[1]
+    code, out, err = run("send-saved", work, path + "/Get", "--json")
+    assert code == 0 and "gl0bal" in out, (out, err)
+    code, out, err = run("send-saved", work, path + "/Get", "--env", "Local", "--json")
+    assert code == 0 and "t0ken" in out and "gl0bal" not in out, (out, err)
+    assert run("run", work, path)[0] == 0
+
     assert run("import", work)[0] != 0
     assert run("import", top / "nowhere", top / "env.json")[0] == 1
 print("ok: files from Postman are imported and run")

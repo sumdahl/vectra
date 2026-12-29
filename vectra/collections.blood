@@ -6,6 +6,8 @@ namespace vectra
 pub struct Workspace {
     pub collections: Vec<SavedCollection> = [],
     pub environments: Vec<SavedEnvironment> = [],
+    /// The variables that count after all others. It is saved with `save_environment`.
+    pub globals: SavedEnvironment = new_globals(),
     /// What couldn't be loaded. The rest is still here.
     pub problems: Vec<StoreError> = [],
 }
@@ -17,6 +19,25 @@ pub struct SavedCollection { pub collection: Folder, pub on_disk: OnDisk = OnDis
 /// An environment, and what is on the disk for it. One that was never saved has the default `on_disk`.
 @derive(std.Eq)
 pub struct SavedEnvironment { pub environment: Environment, pub on_disk: OnDisk = OnDisk {} }
+
+/// The file of the globals, from the top of the workspace.
+pub const GLOBALS_FILE: str = "globals.toml"
+
+/// Globals that aren't on the disk yet. They always have the same name and file.
+pub fn new_globals() -> SavedEnvironment {
+    SavedEnvironment { environment: Environment { name: "Globals" }, on_disk: OnDisk { path: GLOBALS_FILE.clone(), name: "Globals" } }
+}
+
+/// Adds the variables whose names aren't there yet. Returns a line for each one that differs from what is there, without its value.
+pub fn Environment.add_missing(mut e: Environment, new: [Variable]) -> Vec<str> {
+    let left: Vec<str> = []
+    for v in new {
+        if e.variables.find_index({ old => old.name == v.name }) is .Some(i) {
+            if e.variables[i].value != v.value { left.push("${v.name}, because the globals have it with another value") }
+        } else { e.variables.push(v.clone()) }
+    }
+    left
+}
 
 /// What Vectra last read or wrote for a collection or an environment. A save compares it with the disk, so keep it with the
 /// thing it belongs to and don't change it.

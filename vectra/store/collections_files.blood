@@ -24,9 +24,10 @@ pub layer vectra.Collections.Files: vectra.Collections needs { std.sys.Fs, vectr
         }
         for entry in list_folder(root, ENVIRONMENTS, mut found.problems) {
             if entry.kind is .File && entry.name.ends_with(".toml") {
-                load_environment(root, "$ENVIRONMENTS/${entry.name}", groups, mut found)
+                if load_environment(root, "$ENVIRONMENTS/${entry.name}", groups, mut found.problems) is .Some(e) { found.environments.push(e) }
             }
         }
+        load_globals(root, groups, mut found)
         found
     }
 
@@ -163,25 +164,36 @@ priv fn load_collection(root: str, path: str, groups: Vec<vectra.SecretGroup>, m
     workspace.collections.push(vectra.SavedCollection { collection: read.collection, on_disk })
 }
 
-priv fn load_environment(root: str, path: str, groups: Vec<vectra.SecretGroup>, mut workspace: vectra.Workspace) needs { std.sys.Fs } {
+priv fn load_globals(root: str, groups: Vec<vectra.SecretGroup>, mut workspace: vectra.Workspace) needs { std.sys.Fs } {
+    if (try kind_at(root, vectra.GLOBALS_FILE)) is .Ok(.None) { return }
+    let .Some(globals) = load_environment(root, vectra.GLOBALS_FILE, groups, mut workspace.problems) else { return }
+    // A name that was written by hand means nothing, and must not move the file.
+    globals.environment.name = "Globals"
+    globals.on_disk.name = "Globals"
+    workspace.globals = globals
+}
+
+priv fn load_environment(
+    root: str, path: str, groups: Vec<vectra.SecretGroup>, mut problems: Vec<vectra.StoreError>,
+) -> Option<vectra.SavedEnvironment> needs { std.sys.Fs } {
     let secrets = secrets_of(groups, path)
     let text = read_listed_file(root, path) catch {
         error => {
-            workspace.problems.push(error)
-            return
+            problems.push(error)
+            return .None
         }
     }
     let environment = vectra.read_environment(path, text, secrets) catch {
         error => {
-            workspace.problems.push(problem(path, .Broken { error }))
-            return
+            problems.push(problem(path, .Broken { error }))
+            return .None
         }
     }
     let version = vectra.FileVersion { path: path.clone(), held: hash(text), written: hash(vectra.write_environment(environment)) }
     let on_disk = vectra.OnDisk {
         path: path.clone(), name: environment.name.clone(), files: [version], secrets: group_list(path, secrets)
     }
-    workspace.environments.push(vectra.SavedEnvironment { environment, on_disk })
+    .Some(vectra.SavedEnvironment { environment, on_disk })
 }
 
 priv fn secrets_of(groups: Vec<vectra.SecretGroup>, owner: str) -> Vec<vectra.SecretValue> {

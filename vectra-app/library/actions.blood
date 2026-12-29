@@ -45,7 +45,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else if leave_settings(mut s) { show_request(mut s, id) }
         .ToggleMenu { id } => s.library.menu = if s.library.menu == .Some(id) { .None } else { .Some(id) }
         .Ask(kind) => if kind is .Workspace { ask_workspace(mut s) } else {
-            if kind is .Cookies { s.library.give_cookies(.ListCookies) }
+            if kind is .Cookies { s.library.give_quietly(.ListCookies) }
             ask(mut s, kind)
         }
         .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
@@ -75,9 +75,9 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .RevealCookies => s.library.cookies_shown = !s.library.cookies_shown
         .DeleteCookie { index } => if index < s.library.cookies.len() {
             let c = s.library.cookies[index].clone()
-            s.library.give_cookies(.DeleteCookie { domain: c.domain, path: c.path, name: c.name })
+            s.library.give_quietly(.DeleteCookie { domain: c.domain, path: c.path, name: c.name })
         }
-        .ClearCookies => s.library.give_cookies(.ClearCookies)
+        .ClearCookies => s.library.give_quietly(.ClearCookies)
         .CloseSettings => { let _ = leave_settings(mut s) }
     }
 }
@@ -148,7 +148,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } | .Cookies => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .TrustScripts { .. } | .Cookies | .ClearHistory => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -201,6 +201,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .AbandonFailed => ask(mut s, .Workspace)
         .Quit { .. } => s.quitting = true
         .LeftOut { .. } | .Cookies => ()
+        .ClearHistory => s.library.give_quietly(.History(.Clear))
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
     }
 }
@@ -244,6 +245,10 @@ fn save_tab(mut s: State) needs { Keeper } {
     let tab = s.tabs.active_index()
     if s.tabs.list[tab].node is .Some(id) {
         let request = s.tabs.list[tab].request.saved()
+        if s.tabs.list[tab].ask_scripts {
+            if !request.scripts.is_empty() && s.library.home_of(id) is .Some(home) { s.library.distrust(home) }
+            s.tabs.list[tab].ask_scripts = false
+        }
         s.library.change(id, .Replace { request })
     } else {
         ask(mut s, .SaveAs { tab: s.tabs.list[tab].id })
@@ -268,15 +273,18 @@ priv fn detach_tabs(mut s: State, unsaved: bool) {
             s.tabs.list[i].node = .None
             // Its scripts may be from somebody else.
             s.tabs.list[i].choice = .NotAsked
-            if unsaved { s.tabs.list[i].edited = true }
+            if unsaved { s.tabs.list[i].touch() }
         }
     }
 }
 
 /// Takes the results of disk jobs. Tabs whose request is now on the disk aren't unsaved any more.
-fn collect_library(mut s: State) needs { Keeper } {
+fn collect_library(mut s: State) needs { Sender, Keeper, std.sys.Clock } {
     let written = s.library.collect()
     detach_tabs(mut s, false)
+    if std.mem.replace(mut s.library.history, .None) is .Some(read) { s.history.take(read, std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0) }
+    let recovered = std.mem.take(mut s.library.recovered)
+    restore_tabs(mut s, recovered)
     settle_settings(mut s.library)
     if !written { return }
     for i in 0..s.tabs.list.len() {

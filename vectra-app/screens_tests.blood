@@ -46,8 +46,8 @@ priv fn with_url(url: str, move exchange: Exchange) -> State {
     state.tabs.list[state.tabs.active].request.headers.add("Accept", "application/json", "What the server should send")
     state.tabs.list[state.tabs.active].request.headers.add("X-Debug", "1", "", false)
     state.tabs.list[state.tabs.active].exchange = move exchange
-    state.history.add("GET", "https://api.example.com/users?page=2")
-    state.history.add("POST", url)
+    state.history.add("GET", "https://api.example.com/users?page=2", 1_799_900_000)
+    state.history.add("POST", url, 1_800_000_000)
     state
 }
 
@@ -421,5 +421,31 @@ test "the cookies are drawn, hidden and shown" {
         let state = with_body("{}", true)
         state.tabs.edit(.Show(.Settings))
         save_screen(move state, "cookies-setting", 640.0, 800.0)?
+    }
+}
+
+@tag("screens")
+test "globals, the history and a recovered tab are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for (theme, name) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            let state = with_body("{}", true)
+            state.look.theme = theme
+            state.area = .History
+            state.library.trouble = .Some(Trouble { title: "2 unsaved tabs are back", reason: "Vectra stopped last time before they were saved." })
+            save_screen(move state, "history-${name}", 1280.0, 800.0)?
+            let globals = with_body("{}", true)
+            globals.look.theme = theme
+            globals.area = .Environments
+            globals.library.path = "/work"
+            globals.library.environments = [vectra.SavedEnvironment { environment: vectra.Environment { name: "Local" } }]
+            globals.library.globals.environment.variables = [vectra.Variable { name: "host", value: "api.example.com" }, vectra.Variable { name: "token", value: "s3cret", secret: true }]
+            open_settings(mut globals, .Globals)
+            save_screen(move globals, "globals-${name}", 1280.0, 800.0)?
+        }
+        let off = with_body("{}", true)
+        off.area = .History
+        off.history.on = false
+        off.library.dialog = .Some(Dialog { kind: .ClearHistory })
+        save_screen(move off, "history-off", 1000.0, 600.0)?
     }
 }

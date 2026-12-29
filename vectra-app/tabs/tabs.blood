@@ -12,6 +12,10 @@ pub struct Tab {
     pub node: Option<NodeId> = .None,
     /// Whether there are changes that haven't been saved.
     pub edited: bool = false,
+    /// How often it was edited.
+    edits: u64 = 0,
+    /// Whether the scripts came back after a crash and differ from the saved ones, so that the trust in the collection isn't about them.
+    ask_scripts: bool = false,
     pub exchange: Exchange = .Idle,
     /// The URL of the latest send, to suggest a file name.
     priv sent_url: str = "",
@@ -29,6 +33,12 @@ pub struct Tab {
     priv refused_scripts: bool = false,
     /// A cURL command as the URL field shows it, on one line, until `serve_clipboard` reads it with its line breaks.
     priv pasted_curl: Option<str> = .None,
+}
+
+/// Marks the tab as changed.
+fn Tab.touch(mut t: Tab) {
+    t.edited = true
+    t.edits += 1
 }
 
 /// Whether closing the tab would lose something.
@@ -145,7 +155,7 @@ pub fn Tabs.edit(mut t: Tabs, move msg: EditorMsg) { edit_tab(mut t.list[t.activ
 priv fn edit_tab(mut tab: Tab, move msg: EditorMsg) {
     let pasted = if msg is .Url(change) { change.operation is .Paste } else { false }
     if !tab.request.apply(move msg) { return }
-    tab.edited = true
+    tab.touch()
     if pasted { take_curl(mut tab, tab.request.url.value.clone()) }
 }
 

@@ -68,7 +68,7 @@ pub struct ScriptedResult {
 }
 
 priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], options: RunOptions, policy: SendPolicy, cancel: std.tasks.CancelSource) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
-    let variables = Variables { local: [v.clone() for v in given] }
+    let variables = Variables { local: [v.clone() for v in given], global: w.globals.environment.variables.clone() }
     let items = find_run(w, path, variables)?
     if environment is .Some(name) {
         let saved_environment = find_environment(w, name)?
@@ -158,7 +158,7 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
     r.step.notes.append_cloned(problem_notes(prepared.problems)?)
     if policy.keep_host {
         // What the user saved decides, without the caller's variables and without scripts.
-        let plain = item.saved.prepare(Variables { environment: item.variables.environment.clone(), collection: item.around.variables.clone() }, item.around.auth)
+        let plain = item.saved.prepare(Variables { environment: item.variables.environment.clone(), collection: item.around.variables.clone(), global: item.variables.global.clone() }, item.around.auth)
         let target = url_target(plain.request.url)
         if target.contains("{{") { fail .NotAllowed { message: "the host of this request needs a variable from an environment" } }
         if target != url_target(prepared.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }

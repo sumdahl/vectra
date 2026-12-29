@@ -7,6 +7,7 @@ A workspace is a folder that the user picks:
     collections/Shop/collection.toml   a collection, as described in collections.md
     collections/Shop/Get user.toml
     environments/Staging.toml          one environment
+    globals.toml                       the global variables, in the same format
     .vectra/.gitignore                 keeps everything in .vectra out of Git
     .vectra/secrets.toml               the secret values, which only the user can read
 
@@ -63,7 +64,6 @@ There is nothing to see yet. Run `blood test vectra/store`: every test passes.
 - Links are checked just before a file is used. A program that runs as the same user could swap one in at that moment.
 - A save needs file locks, which some network drives don't have.
 - There is no limit on the number of files, so a huge folder takes long and uses much memory.
-- History isn't saved yet.
 
 ## Where it lives
 

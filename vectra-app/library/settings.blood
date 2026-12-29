@@ -1,4 +1,4 @@
-/// The screen for the variables of an environment, collection or folder, and for the auth of the last two.
+/// The screen for the variables of an environment, a collection or a folder, for the globals, and for the auth of the last two.
 namespace vectra_app
 
 @derive(Copy)
@@ -6,6 +6,7 @@ pub enum SettingsTarget {
     /// `.None` is one that hasn't been saved yet.
     Environment { index: Option<u64> },
     Folder { id: NodeId },
+    Globals,
 }
 
 /// A variable as it was opened, and the text that its field showed. A one-line field can't show a line break, so a value that
@@ -95,6 +96,11 @@ fn open_settings(mut s: State, target: SettingsTarget) {
             opened.screen = .Some(screen)
             s.library.settings = .Some(move opened)
         }
+        .Globals => {
+            let opened = Settings.of_environment(s.library.globals.environment, .None)
+            opened.target = .Globals
+            s.library.settings = .Some(move opened)
+        }
         .Folder { id } => if s.library.folder(id) is .Some(folder) { s.library.settings = .Some(Settings.of_folder(folder, id)) }
     }
 }
@@ -125,6 +131,7 @@ fn save_settings(mut s: State) needs { Keeper } {
             s.library.change(id, change)
             if s.library.collection_of(.Some(id)) is .Some(collection) { s.library.forget_changes(.Collection { id: collection }) }
         }
+        .Globals => s.library.save_globals(settings.saved_variables())
         .Environment { index } => {
             let environment = settings.environment()
             if environment.name.is_empty() {
@@ -147,6 +154,7 @@ fn settle_settings(mut l: Library) {
                 return
             }
         }
+        .Globals => l.globals.environment.variables == settings.saved_variables()
         .Environment { index } => match index {
             .Some(i) => i < l.environments.len() && l.environments[i].environment == settings.environment()
             .None => false
