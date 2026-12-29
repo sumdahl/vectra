@@ -38,6 +38,8 @@ jobs:
           sudo unzip -q "$RUNNER_TEMP/wgpu.zip" 'include/*' 'lib/*' -d /usr/local
           sudo ldconfig
           echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
+      - name: Install the script engine
+        run: sudo ./scripts/install_quickjs.sh
       - name: Install Blood
         run: |
           curl -fsSL "$BLOOD_INSTALLERS/install.sh" | sh -s -- --version "$BLOOD_VERSION"
@@ -60,6 +62,8 @@ jobs:
         with:
           go-version-file: testserver/go.mod
           cache-dependency-path: testserver/go.sum
+      - name: Install the script engine
+        run: sudo ./scripts/install_quickjs.sh
       - name: Install Blood
         run: |
           curl -fsSL "$BLOOD_INSTALLERS/install.sh" | sh -s -- --version "$BLOOD_VERSION"

@@ -1,0 +1,18 @@
+/// `vectra.script`: runs JavaScript with quickjs-ng. A script gets no files, network or processes.
+Package {
+    name: "vectra.script"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Clock, .Scheduler]
+    deps: [Dep { name: "vectra", caps: [] }]
+    ffi: Ffi {
+        symbols: ["vectra_script_*"]
+        common: Link {
+            c_sources: ["shim.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"]
+            // `scripts/install_quickjs.sh` puts the library there, where the linker on Linux doesn't look by itself.
+            ld_flags: ["-L/usr/local/lib"]
+            libs: ["qjs"]
+        }
+    }
+}

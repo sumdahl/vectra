@@ -13,16 +13,18 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.26, and:
 
 | Platform | Also install |
 |---|---|
-| Linux | libcurl 7.87 or newer, Clang 19 or newer, a Vulkan driver, `wgpu-native` v29, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig |
-| macOS (Apple silicon) | Xcode Command Line Tools 16.3 or newer |
+| Linux | libcurl 7.87 or newer, quickjs-ng 0.18, Clang 19 or newer, a Vulkan driver, `wgpu-native` v29, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig |
+| macOS (Apple silicon) | Xcode Command Line Tools 16.3 or newer, and quickjs-ng 0.18 |
 | Windows | Nothing more is known to be needed. Blood calls its Windows support experimental, and Vectra hasn't been tried there by hand |
 
 On Arch Linux:
 
 ```sh
-sudo pacman -S --needed curl clang lld wayland libxcb libxkbcommon libxkbcommon-x11 freetype2 harfbuzz fontconfig
+sudo pacman -S --needed curl quickjs-ng clang lld wayland libxcb libxkbcommon libxkbcommon-x11 freetype2 harfbuzz fontconfig
 yay -S wgpu-native
 ```
+
+If your system has no quickjs-ng 0.18 package, `sudo ./scripts/install_quickjs.sh` builds the official release into `/usr/local`.
 
 Then:
 

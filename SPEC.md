@@ -60,7 +60,7 @@ A package exists only for a new permission, C code or an optional part. Everythi
 |---|---|---|
 | `vectra` | Request model, variables, auth, import, export, and the service definitions | None (`caps: []`) |
 | `vectra.curl` | `Transport.Curl`, the libcurl shim | C code, network |
-| `vectra.script` | `Scripts.QuickJs`, the quickjs-ng shim | C code only |
+| `vectra.script` | `ScriptEngine.QuickJs`, the quickjs-ng shim | C code only |
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |
 | `vectra-cli` | Command line, CI runner and MCP server | Wires the layers in `main` |
@@ -73,7 +73,7 @@ Dependencies point one way: both programs use the packages, every package uses `
 | Service | Real layer | Test layer |
 |---|---|---|
 | `Transport`: sends a request, returns a response with timings | `Transport.Curl` | `Transport.Memory` |
-| `Scripts`: runs a script against a request and response | `Scripts.QuickJs` | `Scripts.Memory` |
+| `ScriptEngine`: runs a script against a request and response | `ScriptEngine.QuickJs` | `ScriptEngine.Memory` |
 | `Collections`: loads and saves collections | `Collections.Files` | `Collections.Memory` |
 | `Secrets`: reads and writes secret values | `Secrets.Files` | `Secrets.Memory` |
 
