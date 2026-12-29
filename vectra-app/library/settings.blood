@@ -16,8 +16,6 @@ pub struct Settings {
     pub target: SettingsTarget,
     /// Tells this screen from others, also from another one for a new environment.
     pub screen: Option<NodeId> = .None,
-    /// What is on the disk for a folder.
-    pub original: vectra.Folder = vectra.Folder {},
     /// The name of an environment. Folders are renamed in the tree.
     pub name: ui.TextField = ui.TextField {},
     pub variables: Table = Table.new(),
@@ -38,7 +36,6 @@ pub fn Settings.of_environment(e: vectra.Environment, index: Option<u64>) -> Set
 
 pub fn Settings.of_folder(f: vectra.Folder, id: NodeId) -> Settings {
     let s = Settings { target: .Folder { id }, auth: RequestEditor.open(vectra.SavedRequest { auth: f.auth.clone() }) }
-    s.original = f.clone()
     s.name.set(f.name)
     s.fill(f.variables)
     s
@@ -114,9 +111,8 @@ fn leave_settings(mut s: State) -> bool {
 
 /// Closes the screen without its changes, also when a save of them failed.
 fn discard_settings(mut s: State) {
-    if s.library.settings is .Some(settings) && settings.target is .Folder { id } && !s.library.is_written(id) {
-        let change = NodeChange.Settings { variables: settings.original.variables.clone(), auth: settings.original.auth.clone() }
-        s.library.revert(id, change)
+    if s.library.settings is .Some(settings) && settings.target is .Folder { id } && s.library.folder(id) is .Some(f) {
+        s.library.discard(id, f.variables == settings.saved_variables() && f.auth == settings.saved_auth())
     }
     s.library.settings = .None
 }
@@ -161,8 +157,6 @@ fn settle_settings(mut l: Library) {
 priv fn mark_settings_saved(mut settings: Option<Settings>) {
     if move std.mem.replace(mut settings, .None) is .Some(s) {
         s.edited = false
-        s.original.variables = s.saved_variables()
-        s.original.auth = s.saved_auth()
         settings = .Some(move s)
     }
 }
@@ -190,7 +184,10 @@ fn request_quit(mut s: State) {
         return
     }
     if s.closing && !waiting && s.library.trouble is .Some(t) && t.title.starts_with("Saving before") { s.library.trouble = .None }
+    let waited = s.closing && !waiting
     s.closing = false
     let unsaved = unsaved_count(s) + (if waiting { 1 } else { 0 })
+    // What came up while it waited has to be read first: what an import left out, or something that failed.
+    if waited && (s.library.dialog is .Some(d) && d.kind is .LeftOut { .. } || unsaved == 0 && s.library.trouble.is_some()) { return }
     if unsaved == 0 { s.quitting = true } else { ask(mut s, .Quit { unsaved }) }
 }
