@@ -164,6 +164,22 @@ test "an example's body isn't read or written through a symbolic link" {
     }
 }
 
+test "one large body that many examples name can't fill the memory" {
+    provide { std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
+        std.sys.Fs.make_dir_all("/work/collections/Shop")?
+        std.sys.Fs.write("/work/collections/Shop/collection.toml", std.bytes.of_str("name = \"Shop\""))?
+        std.sys.Fs.write("/work/collections/Shop/a.example.txt", std.bytes.of_str("x".repeat(vectra.MAX_EXAMPLE_BODY)))?
+        // Two requests can share one, as after somebody copied a file.
+        for name in ["A", "B"] { std.sys.Fs.write("/work/collections/Shop/${name}.toml", std.bytes.of_str("[[examples]]\nbody_file = \"a.example.txt\""))? }
+        std.sys.Fs.write("/work/collections/Shop/C.toml", std.bytes.of_str("[[examples]]\nbody_file = \"a.example.txt\"\n".repeat(500)))?
+        let loaded = vectra.Collections.load("/work")?
+        let bytes: u64 = 0
+        for item in loaded.collections[0].collection.items { if item is .Request { request } { for e in request.examples { bytes += e.body.len() } } }
+        assert bytes >= 2 * vectra.MAX_EXAMPLE_BODY && bytes <= 64 * vectra.MAX_EXAMPLE_BODY
+        assert loaded.problems.any({ p => p.path == "collections/Shop/C.toml" })
+    }
+}
+
 test "a body file that a crash left behind is named with what to do about it" {
     provide { std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
         std.sys.Fs.make_dir_all("/work")?
