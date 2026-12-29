@@ -1,0 +1,52 @@
+/// Reads YAML as the JSON that it stands for.
+namespace vectra
+
+/// The most values that a file may stand for. In YAML, a small file can repeat its parts without end.
+priv const MAX_YAML_VALUES: u64 = 3_000_000
+
+/// Text, numbers, `true`, `false` and `null` are read as in JSON, and anything else is text. The failure says what is wrong and where.
+fn value_of_yaml(text: str) -> std.json.Value fails { ImportError } {
+    let doc = yaml.parse(text) catch { e => fail ImportError { message: "it isn't valid YAML, at line ${e.line}, column ${e.col}: ${e.msg}" } }
+    let .Some(root) = doc.root_id() else { return .Null }
+    let left = MAX_YAML_VALUES
+    yaml_value(doc, root, 0, mut left)?
+}
+
+priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut left: u64) -> std.json.Value fails { ImportError } {
+    if left == 0 || depth > std.json.MAX_DEPTH { fail ImportError { message: "it is nested too deeply, or repeats its parts too often" } }
+    left -= 1
+    let .Some(node) = doc.resolve(id) else { return .Null }
+    match doc.kind(node) {
+        .Map => {
+            let object = std.json.object()
+            let next = doc.first_child(node)
+            while next is .Some(key) {
+                let .Some(value) = doc.next_child(node, key) else { break }
+                let name = if doc.resolve(key) is .Some(k) { doc.as_str(k) ?? "" } else { "" }
+                object.keys.push(name)
+                object.values.push(yaml_value(doc, value, depth + 1, mut left)?)
+                next = doc.next_child(node, value)
+            }
+            object.finish()
+        }
+        .Seq => {
+            let items = std.buf.new<std.json.Value>()
+            let next = doc.first_child(node)
+            while next is .Some(item) {
+                items.push(yaml_value(doc, item, depth + 1, mut left)?)
+                next = doc.next_child(node, item)
+            }
+            .List { items }
+        }
+        _ => {
+            let text = doc.as_str(node) ?? ""
+            if !(doc.scalar_style(node) is .Plain) { return .Str { value: text } }
+            match text {
+                "" | "~" | "null" | "Null" | "NULL" => .Null
+                "true" | "True" | "TRUE" => .Bool { value: true }
+                "false" | "False" | "FALSE" => .Bool { value: false }
+                _ => if (text.byte(0) >= '0' && text.byte(0) <= '9') || text.byte(0) == '-' { (try std.json.Value.parse(text)).ok() ?? .Str { value: text } } else { .Str { value: text } }
+            }
+        }
+    }
+}

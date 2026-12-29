@@ -1,0 +1,441 @@
+/// Makes a collection from an OpenAPI description: a folder for each tag, and a request for each operation. The description isn't trusted.
+/// It can only point into itself, and how much work it can cause is limited.
+namespace vectra
+
+/// How much an import may do. Reading a value costs 1, and looking up a name costs more in a large description.
+priv const OPENAPI_WORK: u64 = 30_000_000
+
+/// How much one example body may do, so that a type with very many parts gives a short example.
+priv const EXAMPLE_WORK: u64 = 20_000
+
+priv const EXAMPLE_LEVELS: u64 = 12
+
+priv const METHODS: [str; 9] = ["get", "post", "put", "patch", "delete", "head", "options", "trace", "query"]
+
+/// What the import still may do, and what it left out.
+priv struct Work { left: u64 = OPENAPI_WORK, place: str = "", notes: Vec<ImportNote> = [], unlisted: u64 = 0, variables: Vec<Variable> = [] }
+
+/// Whether there is work left for this.
+fn Work.spend(mut w: Work, cost: u64) -> bool {
+    w.left = w.left.saturating_sub(cost)
+    w.left > 0
+}
+
+fn Work.note(mut w: Work, item: str) {
+    if w.notes.len() == MAX_NOTES { w.unlisted += 1 } else { w.notes.push(ImportNote { place: if w.place.is_empty() { [] } else { [w.place.clone()] }, item: item.clone() }) }
+}
+
+/// Adds a variable to the collection, once.
+fn Work.variable(mut w: Work, name: str, value: str, secret: bool) {
+    if !w.variables.any({ v => v.name == name }) { w.variables.push(Variable { name: name.clone(), value: value.clone(), secret }) }
+}
+
+fn import_openapi(root: std.json.Value) -> CollectionImport fails { ImportError } {
+    let version = text_at(root, "openapi")
+    if version.is_empty() { fail ImportError { message: "it is a Swagger ${text_at(root, "swagger")} description. Convert it to OpenAPI 3 first, for example with editor.swagger.io" } }
+    if !version.starts_with("3.") { fail ImportError { message: "it is an OpenAPI ${short_name(version)} description. Vectra reads version 3" } }
+    let w = Work {}
+    let collection = Folder {}
+    if root.get_view("info") is .Some(info) {
+        collection.name = text_at(info, "title")
+        collection.description = text_at(info, "description")
+    }
+    if collection.name.is_empty() { collection.name = "API" }
+    w.variable("baseUrl", server_url(root, mut w), false)
+    if first_security(root) is .Some(needed) { collection.auth = auth_of(root, needed, mut w) }
+
+    // The folders have the order of the description's own list of tags.
+    let folders: Vec<Folder> = []
+    if root.get_view("tags") is .Some(tags) {
+        for i in 0..tags.len() {
+            if tags.at_view(i) is .Some(t) && w.spend(folders.len() + 1) && !folders.any({ f => f.name == text_at(t, "name") }) {
+                folders.push(Folder { name: text_at(t, "name"), description: text_at(t, "description") })
+            }
+        }
+    }
+    let loose: Vec<Item> = []
+    if root.get_view("paths") is .Some(paths) && paths is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let .Some(item) = follow(root, values[i], mut w) else { continue }
+            for method in METHODS {
+                let .Some(operation) = item.get_view(method) else { continue }
+                if !w.spend(100 + folders.len()) { break }
+                w.place = "${method.upper()} ${short_name(keys[i])}"
+                let request = read_operation(root, keys[i], method, item, operation, mut w)
+                let tag = if operation.get_view("tags") is .Some(t) && t.at_view(0) is .Some(first) { first.as_str() ?? "" } else { "" }
+                if tag.is_empty() { loose.push(.Request { request }) } else {
+                    let at = folders.find_index({ f => f.name == tag }) ?? {
+                        folders.push(Folder { name: tag.clone() })
+                        folders.len() - 1
+                    }
+                    folders[at].items.push(.Request { request })
+                }
+            }
+        }
+    }
+    w.place = ""
+    if w.left == 0 { w.note("the rest of the description, which is too large") }
+    if root.get_view("webhooks") is .Some(hooks) && hooks.len() > 0 { w.note("${hooks.len()} webhooks") }
+    for f in folders { if !f.items.is_empty() { collection.items.push(.Folder { folder: f.clone() }) } }
+    collection.items.append_cloned(loose)
+    if collection.items.is_empty() { fail ImportError { message: "it describes no operations" } }
+    collection.variables = w.variables.clone()
+    CollectionImport { collection, notes: w.notes.clone(), unlisted: w.unlisted }
+}
+
+/// The text or number of a field, or nothing.
+priv fn text_at(object: std.json.Value, key: str) -> str {
+    match object.get_view(key) { .Some(.Str { value }) => value.clone(), .Some(.Number { value }) => value.text.clone(), _ => "" }
+}
+
+priv fn is_set(object: std.json.Value, key: str) -> bool { if object.get_view(key) is .Some(v) { v.as_bool() ?? false } else { false } }
+
+/// What `value` stands for: itself, or what its `$ref` points to in the same description.
+priv fn follow(root: std.json.Value, value: std.json.Value, mut w: Work, hops: u64 = 0) -> Option<view std.json.Value> from { root, value } {
+    let target = text_at(value, "$$ref")
+    if target.is_empty() { return .Some(value) }
+    if hops > 20 { return .None }
+    if !target.starts_with("#/") {
+        w.note("${short_name(target)}, which is outside of this file")
+        return .None
+    }
+    let path = target[2..target.len()].clone()
+    let names: Vec<str> = [decoded_name(p) for p in path.split("/")]
+    let .Some(found) = value_at_path(root, names, 0, mut w) else {
+        w.note("${short_name(target)}, which isn't in the file")
+        return .None
+    }
+    follow(root, found, mut w, hops + 1)
+}
+
+/// The value at `names[from..]` inside `now`.
+priv fn value_at_path(now: std.json.Value, names: Vec<str>, from: u64, mut w: Work) -> Option<view std.json.Value> from { now } {
+    if from == names.len() { return .Some(now) }
+    // Names are compared one after the other.
+    if !w.spend(1 + now.len() / 16) { return .None }
+    let .Some(next) = now.get_view(names[from]) else { return .None }
+    value_at_path(next, names, from + 1, mut w)
+}
+
+/// A name in a `$ref`, where `~1` is a slash and `~0` is a tilde.
+priv fn decoded_name(part: str) -> str {
+    let plain = ""
+    std.enc.push_percent_decode_lossy(mut plain, part)
+    let slashes = plain.replace("~1", "/")
+    slashes.replace("~0", "~")
+}
+
+/// The first server's address, with the usual values of its variables.
+priv fn server_url(root: std.json.Value, mut w: Work) -> str {
+    let .Some(servers) = root.get_view("servers") else { return "http://localhost" }
+    let .Some(server) = servers.at_view(0) else { return "http://localhost" }
+    if servers.len() > 1 { w.note("${servers.len() - 1} other servers. Change the variable baseUrl to use one") }
+    let url = text_at(server, "url")
+    if server.get_view("variables") is .Some(all) && all is .Object { keys, values } {
+        for i in 0..std.num.min(keys.len(), 100) { url = url.replace("{${keys[i]}}", text_at(values[i], "default")) }
+    }
+    if url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if !url.contains("://") {
+        w.note("the server's address, which is only a path. Set the variable baseUrl")
+        url = "http://localhost${url}"
+    }
+    url
+}
+
+/// The first requirement of the operation or the description. `.None` when it says nothing, and an empty text when it needs nothing.
+priv fn first_security(object: std.json.Value) -> Option<str> {
+    let .Some(all) = object.get_view("security") else { return .None }
+    let .Some(first) = all.at_view(0) else { return .Some("") }
+    if first is .Object { keys, .. } { if keys.len() > 0 { return .Some(keys[0].clone()) } }
+    .Some("")
+}
+
+/// The auth of the security scheme `name`. Its secrets are empty variables of the collection.
+priv fn auth_of(root: std.json.Value, name: str, mut w: Work) -> Auth {
+    if name.is_empty() { return .NoAuth }
+    let .Some(scheme) = value_at_path(root, ["components", "securitySchemes", name.clone()], 0, mut w) else {
+        w.note("auth ${short_name(name)}, which isn't described")
+        return .NoAuth
+    }
+    let kind = text_at(scheme, "type")
+    let http = text_at(scheme, "scheme").lower()
+    if kind == "http" && http == "basic" {
+        w.variable("username", "", false)
+        w.variable("password", "", true)
+        return .Basic { username: "{{username}}", password: "{{password}}" }
+    }
+    if kind == "apiKey" && text_at(scheme, "in") != "cookie" {
+        w.variable("apiKey", "", true)
+        return .ApiKey { name: text_at(scheme, "name"), value: "{{apiKey}}", place: if text_at(scheme, "in") == "query" { .Query } else { .Header } }
+    }
+    if (kind == "http" && http == "bearer") || kind == "oauth2" || kind == "openIdConnect" {
+        if kind != "http" && !w.variables.any({ v => v.name == "token" }) { w.note("how to get a token with ${kind}. Put one in the variable token") }
+        w.variable("token", "", true)
+        return .Bearer { token: "{{token}}" }
+    }
+    w.note("auth ${short_name(name)}, of the kind ${short_name("${kind} ${http}")}")
+    .NoAuth
+}
+
+priv fn read_operation(root: std.json.Value, path: str, method: str, item: std.json.Value, operation: std.json.Value, mut w: Work) -> SavedRequest {
+    let request = SavedRequest { method: method.upper(), description: text_at(operation, "description") }
+    request.name = text_at(operation, "summary")
+    if request.name.is_empty() { request.name = text_at(operation, "operationId") }
+    if request.name.is_empty() { request.name = "${request.method} ${path}" }
+    // Some summaries are as long as a description.
+    if request.name.len() > 200 { request.name = short_name(request.name) }
+    if first_security(operation) is .Some(needed) { request.auth = auth_of(root, needed, mut w) }
+
+    let in_path = std.BTreeMap.new<str, Row>()
+    // What the operation says about a parameter counts more than what the path says.
+    let seen: Vec<str> = []
+    for owner in [parameters_of(operation), parameters_of(item)] {
+        for i in 0..owner.len() {
+            let .Some(p) = follow(root, owner[i], mut w) else { continue }
+            let name = text_at(p, "name")
+            let place = text_at(p, "in")
+            if name.is_empty() || seen.contains("${place} ${name}") || !w.spend(seen.len() + 1) { continue }
+            seen.push("${place} ${name}")
+            let row = Row { name: name.clone(), value: parameter_value(root, p, mut w), description: text_at(p, "description"), enabled: is_set(p, "required") }
+            match place {
+                "path" => in_path.insert(name, Row { enabled: true, ..row })
+                "query" => request.params.push(row)
+                // OpenAPI says that these three are described elsewhere.
+                "header" => if !["accept", "content-type", "authorization"].any({ n => n == name.lower() }) { request.headers.push(row) }
+                "querystring" => w.note("the query string ${short_name(name)}")
+                _ => w.note("the ${short_name(place)} ${short_name(name)}")
+            }
+        }
+    }
+    request.url = "{{baseUrl}}${path_text(path, in_path, mut request, mut w)}"
+    if operation.get_view("requestBody") is .Some(given) && follow(root, given, mut w) is .Some(body) && body.get_view("content") is .Some(content) { read_body(root, content, mut request, mut w) }
+    if operation.get_view("callbacks") is .Some(c) && c.len() > 0 { w.note("callbacks") }
+    request
+}
+
+priv fn parameters_of(object: std.json.Value) -> Vec<std.json.Value> {
+    let .Some(all) = object.get_view("parameters") else { return [] }
+    let .List { items } = all else { return [] }
+    [items[i].clone() for i in 0..items.len()]
+}
+
+/// `/users/{id}` becomes `/users/:id` with a row for its value. A name that is only a part of its place becomes a variable.
+priv fn path_text(path: str, rows: std.BTreeMap<str, Row>, mut request: SavedRequest, mut w: Work) -> str {
+    let out: Vec<str> = []
+    for part in path.split("/") {
+        if part.starts_with("{") && part.ends_with("}") && !part[0..part.len() - 1].contains("}") {
+            let name = part[1..part.len() - 1].clone()
+            out.push(":${name}")
+            if !request.path_variables.any({ r => r.name == name }) { request.path_variables.push(rows.get_cloned(name) ?? Row { name: name.clone() }) }
+        } else if part.contains("{") {
+            for (name, row) in rows.entries_cloned() { if part.contains("{${name}}") { w.variable(name, row.value, false) } }
+            out.push(part.replace("{", "{{").replace("}", "}}").clone())
+        } else { out.push(part.clone()) }
+    }
+    std.text.join(out, "/")
+}
+
+/// An example of the parameter as plain text, or nothing when the description has none and it isn't needed.
+priv fn parameter_value(root: std.json.Value, p: std.json.Value, mut w: Work) -> str {
+    let text = if own_example(root, p, mut w) is .Some(given) { given } else {
+        let schema = p.get_view("schema") ?? return ""
+        if !is_set(p, "required") && !has_example(schema) { return "" }
+        let left = EXAMPLE_WORK
+        example_of(root, schema, [], mut left, mut w)
+    }
+    match (try std.json.Value.parse(text)).ok() {
+        // Without an example, the user has to fill it in.
+        .Some(.Str { value }) => if value == "string" { "" } else { value.clone() }
+        .Some(.Null) | .None => ""
+        .Some(.List { items }) if items.len() > 0 => if items[0] is .Str { value } { value.clone() } else { std.json.encode(items[0]) }
+        _ => text
+    }
+}
+
+/// The `example` or the first of the `examples` of a parameter or a body, as JSON.
+priv fn own_example(root: std.json.Value, object: std.json.Value, mut w: Work) -> Option<str> {
+    if object.get_view("example") is .Some(e) { return kept_example(e, mut w) }
+    let .Some(all) = object.get_view("examples") else { return .None }
+    let .Object { values, .. } = all else { return .None }
+    if values.len() == 0 { return .None }
+    let .Some(first) = follow(root, values[0], mut w) else { return .None }
+    kept_example(first.get_view("value") ?? return .None, mut w)
+}
+
+/// The JSON of an example. Many places can point to one large example, so its size counts.
+priv fn kept_example(e: std.json.Value, mut w: Work) -> Option<str> {
+    let text = std.json.encode(e)
+    if w.spend(text.len() / 16) { .Some(text) } else { .None }
+}
+
+priv fn has_example(schema: std.json.Value) -> bool { ["example", "examples", "default", "const"].any({ key => schema.get_view(key).is_some() }) }
+
+/// Fills in the body with the kind that is easiest to edit: JSON, then a form, then anything else.
+priv fn read_body(root: std.json.Value, content: std.json.Value, mut request: SavedRequest, mut w: Work) {
+    let .Object { keys, values } = content else { return }
+    if keys.len() == 0 { return }
+    let at: u64 = 0
+    let best: u64 = 0
+    for i in 0..std.num.min(keys.len(), 50) {
+        let kind = plain_type(keys[i])
+        let worth: u64 = if kind == "application/json" { 5 } else if kind.ends_with("+json") { 4 } else if kind == "application/x-www-form-urlencoded" { 3 } else if kind == "multipart/form-data" { 2 } else { 1 }
+        if worth > best {
+            best = worth
+            at = i
+        }
+    }
+    if keys.len() > 1 { w.note("${keys.len() - 1} other types of its body") }
+    let kind = plain_type(keys[at])
+    let media = values[at].clone()
+    if kind == "application/x-www-form-urlencoded" || kind == "multipart/form-data" {
+        let fields = form_fields(root, media, mut w)
+        request.body = if kind == "multipart/form-data" {
+            .Form { fields: [FormField { name: r.name.clone(), value: if is_file { .File { path: "" } } else { .Text { text: r.value.clone() } }, description: r.description.clone(), enabled: r.enabled } for (r, is_file) in fields] }
+        } else { .UrlEncoded { fields: [r.clone() for (r, _) in fields] } }
+        return
+    }
+    let is_json = kind == "application/json" || kind.ends_with("+json")
+    let text = if own_example(root, media, mut w) is .Some(given) { given } else if is_json && media.get_view("schema") is .Some(schema) {
+        let left = EXAMPLE_WORK
+        example_of(root, schema, [], mut left, mut w)
+    } else { "" }
+    if is_json {
+        if (try std.json.Value.parse(text)).ok() is .Some(value) { text = std.json.encode_pretty(value) }
+        request.body = .Raw { format: .Json, text }
+    } else {
+        if (try std.json.Value.parse(text)).ok() is .Some(.Str { value }) { text = value.clone() }
+        request.body = .Raw { format: if kind.ends_with("xml") { .Xml } else if kind == "text/html" { .Html } else { .Text }, text }
+    }
+    if kind != "application/json" && !request.headers.any({ h => std.text.eq_ignore_ascii_case(h.name, "Content-Type") }) {
+        request.headers.push(Row { name: "Content-Type", value: keys[at].clone() })
+    }
+}
+
+/// The type without its parameters, such as `; charset=utf-8`.
+priv fn plain_type(kind: str) -> str { std.text.trim(kind.split(";")[0]).lower() }
+
+/// Whether the list `required` has the name.
+priv fn needs_name(list: std.json.Value, name: str) -> bool {
+    for i in 0..std.num.min(list.len(), 1_000) { if list.at_view(i) is .Some(v) && v.as_str() == .Some(name.clone()) { return true } }
+    false
+}
+
+/// The fields of a form, and whether each one is a file.
+priv fn form_fields(root: std.json.Value, media: std.json.Value, mut w: Work) -> Vec<(Row, bool)> {
+    let out: Vec<(Row, bool)> = []
+    let .Some(given) = media.get_view("schema") else { return out }
+    let .Some(schema) = follow(root, given, mut w) else { return out }
+    let needed = schema.get_view("required")
+    let .Some(all) = schema.get_view("properties") else { return out }
+    let .Object { keys, values } = all else { return out }
+    for i in 0..keys.len() {
+        let .Some(field) = follow(root, values[i], mut w) else { continue }
+        if !w.spend(10) { break }
+        let is_file = text_at(field, "format") == "binary" || field.get_view("contentMediaType").is_some()
+        let is_needed = if needed is .Some(list) { needs_name(list, keys[i]) } else { false }
+        let left = EXAMPLE_WORK
+        let value = if is_file || !(is_needed || has_example(field)) { "" } else { example_of(root, field, [], mut left, mut w) }
+        if (try std.json.Value.parse(value)).ok() is .Some(.Str { value: plain }) { value = plain.clone() }
+        out.push((Row { name: keys[i].clone(), value, description: text_at(field, "description"), enabled: is_needed }, is_file))
+    }
+    out
+}
+
+/// JSON that fits the schema. `inside` has the references that lead here, so that a type that contains itself ends.
+priv fn example_of(root: std.json.Value, schema: std.json.Value, inside: Vec<str>, mut left: u64, mut w: Work) -> str {
+    if left == 0 || !w.spend(1) { return "null" }
+    left -= 1
+    let target = text_at(schema, "$$ref")
+    let now = inside.clone()
+    if !target.is_empty() {
+        if inside.contains(target) || inside.len() > EXAMPLE_LEVELS { return "null" }
+        now.push(target)
+    }
+    let .Some(s) = follow(root, schema, mut w) else { return "null" }
+    if s.get_view("example") is .Some(e) { return kept_example(e, mut w) ?? "null" }
+    if s.get_view("examples") is .Some(e) && e.at_view(0) is .Some(first) { return kept_example(first, mut w) ?? "null" }
+    for key in ["const", "default"] { if s.get_view(key) is .Some(e) { return kept_example(e, mut w) ?? "null" } }
+    if s.get_view("enum") is .Some(e) && e.at_view(0) is .Some(first) { return kept_example(first, mut w) ?? "null" }
+    for key in ["oneOf", "anyOf"] {
+        if s.get_view(key) is .Some(all) && s.get_view("properties").is_none() {
+            for i in 0..std.num.min(all.len(), 20) {
+                if all.at_view(i) is .Some(one) {
+                    let text = example_of(root, one, now, mut left, mut w)
+                    // The first one can be `null`, or a type that contains this one.
+                    if text != "null" { return text }
+                }
+            }
+        }
+    }
+    let kind = type_of(s)
+    if kind == "object" || s.get_view("properties").is_some() || s.get_view("allOf").is_some() {
+        let parts = properties_of(root, s, now, mut left, mut w)
+        // `allOf` can also hold a single type that isn't an object.
+        if parts.is_empty() && s.get_view("allOf") is .Some(all) && all.at_view(0) is .Some(one) { return example_of(root, one, now, mut left, mut w) }
+        return "{${std.text.join(["${std.json.encode(name)}:${value}" for (name, value) in parts], ",")}}"
+    }
+    match kind {
+        "array" => {
+            let .Some(items) = s.get_view("items") else { return "[]" }
+            if inside.len() + now.len() > 2 * EXAMPLE_LEVELS { return "[]" }
+            let one = example_of(root, items, now, mut left, mut w)
+            if one == "null" { "[]" } else { "[${one}]" }
+        }
+        "string" => match text_at(s, "format") {
+            "date-time" => "\"2026-01-31T10:00:00Z\""
+            "date" => "\"2026-01-31\""
+            "time" => "\"10:00:00Z\""
+            "uuid" => "\"3fa85f64-5717-4562-b3fc-2c963f66afa6\""
+            "email" => "\"user@example.com\""
+            "uri" | "url" => "\"https://example.com\""
+            _ => "\"string\""
+        }
+        "integer" | "number" => if s.get_view("minimum") is .Some(least) && least is .Number { std.json.encode(least) } else { "0" }
+        "boolean" => "true"
+        _ => "null"
+    }
+}
+
+/// `type`, which can be a list since version 3.1. Without one, the other fields tell.
+priv fn type_of(s: std.json.Value) -> str {
+    if s.get_view("type") is .Some(t) {
+        if t is .Str { value } { return value.clone() }
+        for i in 0..std.num.min(t.len(), 10) { if t.at_view(i) is .Some(.Str { value }) && value != "null" { return value.clone() } }
+    }
+    if s.get_view("items").is_some() { "array" } else { "" }
+}
+
+/// The properties of an object and of everything in its `allOf`, each once. Those that only a server sends are left out.
+priv fn properties_of(root: std.json.Value, s: std.json.Value, inside: Vec<str>, mut left: u64, mut w: Work) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if s.get_view("allOf") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(one) = all.at_view(i) else { break }
+            if left == 0 { break }
+            left -= 1
+            let target = text_at(one, "$$ref")
+            let now = inside.clone()
+            if !target.is_empty() {
+                if inside.contains(target) || inside.len() > EXAMPLE_LEVELS { continue }
+                now.push(target)
+            }
+            if follow(root, one, mut w) is .Some(part) {
+                for (name, value) in properties_of(root, part, now, mut left, mut w) { put_property(mut out, name, value) }
+            }
+        }
+    }
+    if s.get_view("properties") is .Some(all) && all is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if left == 0 || !w.spend(1 + out.len() / 16) { break }
+            if is_set(values[i], "readOnly") { continue }
+            let value = example_of(root, values[i], inside, mut left, mut w)
+            // A part that would contain itself is left out.
+            if value != "null" { put_property(mut out, keys[i], value) }
+        }
+    }
+    out
+}
+
+priv fn put_property(mut out: Vec<(str, str)>, name: str, value: str) {
+    if out.find_index({ p => p.0 == name }) is .Some(at) { out[at].1 = value.clone() } else { out.push((name.clone(), value.clone())) }
+}
