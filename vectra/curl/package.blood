@@ -12,5 +12,8 @@ Package {
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
             libs: ["curl"]
         }
+        // `scripts/install_windows.sh` fills these.
+        // The DLL is loaded when it is first used, so a program that sends nothing also starts without it.
+        windows: Link { include_dirs: ["vendor/include"], lib_dirs: ["vendor/lib"], ld_flags: ["-Wl,/DELAYLOAD:libcurl-x64.dll"] }
     }
 }

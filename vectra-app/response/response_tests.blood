@@ -23,7 +23,7 @@ test "the suggested name comes from the server, the URL or the type" {
     ] { assert suggested_name([json.clone(), header("Content-Disposition", disposition)], url) == name }
 }
 
-test "no name can leave the chosen folder, and no file is replaced" {
+test "no name can leave the chosen folder, and no two names share a file" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
@@ -43,7 +43,18 @@ test "no name can leave the chosen folder, and no file is replaced" {
         }
         assert [e.name.clone() for e in std.sys.Fs.list(root)?] == ["chosen"]
         assert std.sys.Fs.list(folder)?.len() == names.len() * 2
+    }
+}
 
+/// Windows lets only administrators make a link.
+@target(os: "linux", os: "macos")
+test "saving never writes through a link" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let folder = "${root}/chosen"
+        std.sys.Fs.make_dir_all(folder)?
         std.sys.Fs.write("${folder}/report.json", b"first".to_vec())?
         std.sys.Fs.symlink("${root}/target", "${folder}/report 2.json")?
         assert save_file(folder, "report.json", b"second")? == "${folder}/report 3.json"
@@ -55,6 +66,13 @@ test "a folder that can't be used is explained" {
     provide { std.sys.Host } {
         assert (try save_file("Downloads", "a", b"")) is .Err(.NotAFullPath)
         assert (try save_file("/no/such/folder", "a", b"")) is .Err(.NoFolder { .. })
+    }
+}
+
+// Windows has no read-only folders in this sense.
+@target(os: "linux", os: "macos")
+test "a folder that refuses new files is explained" {
+    provide { std.sys.Host } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let locked = "${dir.path()}/locked"
@@ -141,7 +159,7 @@ test "a response is looked at, searched, copied and saved with the keyboard alon
             give(mut d, .Focus { id: save_name_field(d.state.tabs.current()) })
             press(mut d, .Enter, ui.Mods {})
             settle_response(mut d)
-            assert d.state.tabs.current().response.save.state is .Saved { path } && path == "${dir.path()}/notes.txt"
+            assert d.state.tabs.current().response.save.state is .Saved { path } && path == std.path.join(dir.path(), "notes.txt")
             assert std.sys.Fs.read("${dir.path()}/notes.txt")? == b"find me, FIND me"
             press(mut d, .Escape, ui.Mods {})
             assert !d.state.tabs.current().response.save.open

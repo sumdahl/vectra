@@ -90,6 +90,12 @@ jobs:
           Invoke-WebRequest "$env:BLOOD_INSTALLERS/install.ps1" -OutFile "$env:RUNNER_TEMP/install.ps1"
           & "$env:RUNNER_TEMP/install.ps1" -Version $env:BLOOD_VERSION
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - name: Install libcurl and the script engine
+        run: |
+          clang --version
+          ./scripts/install_windows.sh
+          cygpath -w "$PWD/vectra/curl/vendor/bin" >> "$GITHUB_PATH"
+        shell: bash
       - run: ./scripts/check.sh
         shell: bash
       - run: blood build vectra_app.main --release -o "$env:RUNNER_TEMP/vectra.exe"
