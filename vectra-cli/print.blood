@@ -63,7 +63,7 @@ pub fn RunJson.hide(move r: RunJson, mask: vectra.SecretMask) -> RunJson {
 priv fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
 
 priv fn refuse(message: str, json: bool) -> u8 needs { std.sys.Stdio } {
-    if json { print("${std.json.encode(ErrorJson { error: message.clone() })}\n") } else { std.sys.Stdio.eprintln("vectra-cli: ${message}") }
+    if json { print("${std.json.encode(ErrorJson { error: message.clone() })}\n") } else { std.sys.Stdio.eprintln("vectra-cli: ${plain(message)}") }
     FAILED
 }
 
@@ -186,7 +186,10 @@ priv fn read_source(source: str) -> str needs { std.sys.Fs, std.sys.Stdio } fail
         return bytes.to_str() catch { _ => fail Refused { message: "standard input isn't text" } }
     }
     if source.starts_with("curl ") || source.contains("://") { return source.clone() }
-    std.sys.Fs.read_text(source) catch { _ => fail Refused { message: "the file ${source} can't be read" } }
+    std.sys.Fs.read_text(source) catch {
+        std.Malformed { .. } => fail Refused { message: "the file ${source} isn't UTF-8 text. Save it as UTF-8 and try again" }
+        std.sys.IoError { .. } => fail Refused { message: "the file ${source} can't be read" }
+    }
 }
 
 priv const MAX_INPUT: u64 = 67_108_864

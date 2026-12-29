@@ -84,7 +84,8 @@ priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Var
     let report = RunReport { name: std.text.trim(path) }
     let iterations = options.iterations ?? std.num.max(options.data.len(), 1).to_u32()
     let total = items.len() * iterations.to_u64()
-    for iteration in 1..iterations + 1 {
+    for before in 0..iterations {
+        let iteration = before + 1
         // `pm.variables` counts for one iteration, so that it can't hide the next row.
         changes.retain({ c => !(c.scope is .Local) })
         for i in 0..items.len() {

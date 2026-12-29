@@ -1,7 +1,7 @@
 /// Asks a server for its own schema, with gRPC's reflection service.
 namespace vectra.grpc
 
-/// The most files to ask for.
+/// The most files to ask for, and the most services.
 priv const MAX_FILES: u64 = 2_000
 
 @derive(std.Eq, std.Show)
@@ -13,7 +13,7 @@ pub enum ReflectionError {
     Broken { reason: str },
 }
 
-/// The schema of the service `only`, or of every service when it is empty.
+/// The schema of the service `only`, or of every service when it is empty. All questions together may take as long as one call.
 pub fn Server.schema(server: Server, only: str, cancel: std.tasks.CancelSource) -> Schema needs { vectra.Transport } fails { ReflectionError } {
     // Older servers only have the second name.
     for version in ["v1", "v1alpha"] {
@@ -29,22 +29,24 @@ pub fn Server.schema(server: Server, only: str, cancel: std.tasks.CancelSource) 
 
 priv fn Server.schema_with(server: Server, version: str, only: str, cancel: std.tasks.CancelSource) -> Schema needs { vectra.Transport } fails { ReflectionError } {
     let schema = Schema {}
+    let left = server.timeout
     let services: Vec<str> = []
     if only.is_empty() {
-        for answer in server.ask(version, [question(7, "")], cancel)? { add_services(answer, mut services)? }
+        for answer in server.ask(version, [question(7, "")], mut left, cancel)? { add_services(answer, mut services)? }
         services.retain({ s => !s.starts_with("grpc.reflection.") })
     } else { services.push(only.clone()) }
     if services.is_empty() { return schema }
-    for answer in server.ask(version, [question(4, s) for s in services], cancel)? { schema.add_answer(answer)? }
+    if services.len() > MAX_FILES { fail .Broken { reason: "The server has more than ${MAX_FILES} services." } }
+    for answer in server.ask(version, [question(4, s) for s in services], mut left, cancel)? { schema.add_answer(answer)? }
     // Most servers send every file that is needed. Some send one, and have to be asked for the others by name.
-    let asked: Vec<str> = []
+    let asked = std.BTreeSet.new<str>()
     for _ in 0..MAX_FILES {
         let missing: Vec<str> = []
-        for n in schema.needs { if !schema.files.contains(n) && !asked.contains(n) && !missing.contains(n) { missing.push(n.clone()) } }
+        schema.needs.for_each({ n => if !schema.files.contains(n) && !asked.contains(n) { missing.push(n.clone()) } })
         if missing.is_empty() { break }
         if schema.files.len() + missing.len() > MAX_FILES { fail .Broken { reason: "The schema has more than ${MAX_FILES} files." } }
-        for answer in server.ask(version, [question(3, n) for n in missing], cancel)? { schema.add_answer(answer)? }
-        for n in missing { asked.push(n.clone()) }
+        for answer in server.ask(version, [question(3, n) for n in missing], mut left, cancel)? { schema.add_answer(answer)? }
+        for n in missing { asked.insert(n.clone()) }
     }
     schema
 }
@@ -56,9 +58,12 @@ priv fn question(field: u32, text: str) -> Vec<u8> {
     w.finish()
 }
 
-/// Sends all questions in one call, and returns the answers.
-priv fn Server.ask(server: Server, version: str, move questions: Vec<Vec<u8>>, cancel: std.tasks.CancelSource) -> Vec<Vec<u8>> needs { vectra.Transport } fails { ReflectionError } {
-    let call = Call { server: server.clone(), path: "grpc.reflection.${version}.ServerReflection/ServerReflectionInfo", messages: questions }
+/// Sends all questions in one call, and returns the answers. It takes its time from `left`.
+priv fn Server.ask(server: Server, version: str, move questions: Vec<Vec<u8>>, mut left: std.time.Duration, cancel: std.tasks.CancelSource) -> Vec<Vec<u8>> needs { vectra.Transport } fails { ReflectionError } {
+    if left.ns <= 0 { fail .Call { error: .Send { error: .TimedOut { phase: .Wait } } } }
+    let limited = server.clone()
+    limited.timeout = left
+    let call = Call { server: limited, path: "grpc.reflection.${version}.ServerReflection/ServerReflectionInfo", messages: questions }
     let answer = call.send(cancel) catch {
         // A web server answers 404 for an unknown path.
         error => {
@@ -66,6 +71,8 @@ priv fn Server.ask(server: Server, version: str, move questions: Vec<Vec<u8>>, c
             fail .Call { error }
         }
     }
+    let t = answer.timings
+    left = std.time.Duration { ns: left.ns - t.dns.ns - t.connect.ns - t.tls.ns - t.wait.ns - t.download.ns }
     if answer.status == 12 { fail .NotOffered }
     if answer.status != 0 { fail .Refused { status: answer.status, message: answer.message.clone() } }
     answer.messages.clone()

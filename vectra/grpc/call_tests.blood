@@ -50,7 +50,7 @@ test "an older server is asked with the older name, and missing files are asked 
         vectra.TransportControl.respond(answer_with("0", "", [file_answer("a.proto", "b.proto")]))
         vectra.TransportControl.respond(answer_with("0", "", [file_answer("b.proto", "a.proto")]))
         let s = Server { url: "http://a.test" }.schema("a.B", cancel)?
-        assert s.files == ["a.proto", "b.proto"]
+        assert s.files.to_vec_cloned() == ["a.proto", "b.proto"]
         let sent = vectra.TransportControl.sent()
         assert sent.len() == 3 && sent[0].url.contains(".v1.") && sent[2].url == "http://a.test/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo"
         // An error for one question.

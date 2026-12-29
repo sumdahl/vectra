@@ -82,6 +82,17 @@ assert sent[1]["status_name"] == "OK" and json.loads(sent[1]["text"]) == [{"payl
 assert long[1]["size"] > 40000 and len(long[1]["text"]) == 20000 and long[1]["next"] == 20000 and len(rest[1]["text"]) == 20000, long
 assert smuggled[0], smuggled
 
+# A server gives a secret back in every place that it has. gRPC writes a message in an encoding of its own.
+with tempfile.TemporaryDirectory() as folder:
+    secret = "p\u00e9 \"ss% w/rd"
+    saved = pathlib.Path(folder) / "env.json"
+    saved.write_text(json.dumps({"name": "Local", "values": [{"key": "token", "value": secret, "type": "secret", "enabled": True}]}))
+    subprocess.run([program, "import", folder, str(saved)], check=True, capture_output=True)
+    ((_, told),) = agent(["--allow-send", "--workspace", folder], ("grpc", {**tool, "data": json.dumps({"responseStatus": {"code": 5, "message": secret}})}))
+    assert told["message"] == "{{token}}" and "rd" not in json.dumps([told["headers"], told["trailers"], told["text"]]), told
+    ((refused, why),) = agent(["--allow-send", "--workspace", folder], ("run", {"path": "Shop", "data": "/etc/passwd"}))
+    assert refused and "arguments" in why, why
+
 # An example can be sent as it is.
 example = run(at["grpc"], f"{SERVICE}/StreamingOutputCall", "--example")[0]
 assert "responseParameters" in example
@@ -100,6 +111,19 @@ with tempfile.TemporaryDirectory() as folder:
     assert "--proto-root" in run(at["grpc"], "--proto", file, code=1)[1]
     (root / "bad.proto").write_text('syntax = "proto3"; import "../secret.proto";')
     assert "leaves the folder" in run(at["grpc"], "--proto", str(root / "bad.proto"), code=1)[1]
+    # A link is followed only inside the folder.
+    if os.name == "posix":
+        (root / "in").mkdir()
+        (root / "in/links.proto").write_text('syntax = "proto3"; import "here.proto";')
+        (root / "in/real.proto").write_text('syntax = "proto3";')
+        (root / "in/here.proto").symlink_to("real.proto")
+        run(at["grpc"], "--proto", str(root / "in/links.proto"))
+        (root / "in/here.proto").unlink()
+        (root / "in/here.proto").symlink_to("../a/types.proto")
+        assert "is a link that leaves the folder" in run(at["grpc"], "--proto", str(root / "in/links.proto"), code=1)[1]
+        (root / "in/here.proto").unlink()
+        os.mkfifo(root / "in/here.proto")
+        assert "can't be read" in run(at["grpc"], "--proto", str(root / "in/links.proto"), code=1)[1]
     # What protoc writes: a set with one file, whose service has one method.
     def field(number, value):
         return bytes([number << 3 | 2, len(value)]) + value

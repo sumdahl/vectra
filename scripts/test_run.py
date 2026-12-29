@@ -68,6 +68,9 @@ with tempfile.TemporaryDirectory() as top:
     data.write_text("who,note\nsam\n")
     code, out, err = run("run", top, "Shop/Users/Row", "--data", str(data))
     assert code == 1 and "line 2 of the data file has 1 values" in err and not out, (code, out, err)
+    data.write_bytes("who\nJos\u00e9\n".encode("latin-1"))
+    code, out, err = run("run", top, "Shop/Users/Row", "--data", str(data))
+    assert code == 1 and "isn't UTF-8 text" in err and not out, (code, out, err)
 
     code, out, _ = run("run", top, "Shop/Users/Login", "--var", "nonce=x")
     assert code == 0 and "The scripts of 1 requests didn't run" in out, out

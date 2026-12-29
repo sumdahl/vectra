@@ -13,12 +13,14 @@ pub struct DataError { pub message: str }
 pub fn read_run_data(text: str) -> Vec<Vec<Variable>> fails { DataError } {
     // Excel starts its files with this mark.
     let plain = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() }
-    let rows = if std.text.trim(plain).starts_with("[") { json_rows(plain)? } else { csv_rows(plain)? }
+    let start = std.text.trim(plain)
+    let rows = if start.starts_with("[") || start.starts_with("{") { json_rows(plain)? } else { csv_rows(plain)? }
     if rows.is_empty() { fail DataError { message: "the data file has no rows" } }
     rows
 }
 
 priv fn json_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
+    if std.text.trim(text).starts_with("{") { fail DataError { message: "a data file in JSON has to be one list of objects, in square brackets" } }
     let root = std.json.Value.parse(text) catch { e => fail DataError { message: "the data file isn't valid JSON: ${e.format()}" } }
     let .List { items } = root else { return [] }
     let rows: Vec<Vec<Variable>> = []
@@ -27,6 +29,8 @@ priv fn json_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
         let .Object { keys, values } = items[i] else { fail DataError { message: "row ${i + 1} of the data file isn't an object" } }
         count += keys.len()
         if count > MAX_DATA_VALUES { fail too_much_data() }
+        let seen = std.BTreeSet.new<str>()
+        for k in 0..keys.len() { if !seen.insert(keys[k].clone()) { fail DataError { message: "row ${i + 1} of the data file has the name ${keys[k]} twice" } } }
         rows.push([Variable { name: keys[k].clone(), value: match values[k] { .Str { value } => value.clone(), _ => std.json.encode(values[k]) } } for k in 0..keys.len()])
     }
     rows
@@ -38,6 +42,7 @@ priv fn csv_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
     let cursor = csv.Cursor.new(0, 1)
     let record = csv.OwnedRecord.new()
     let names: Vec<str> = []
+    let seen = std.BTreeSet.new<str>()
     let rows: Vec<Vec<Variable>> = []
     let count: u64 = 0
     let line: u64 = 1
@@ -50,7 +55,7 @@ priv fn csv_rows(text: str) -> Vec<Vec<Variable>> fails { DataError } {
             for i in 0..fields.len() {
                 let name = std.text.trim(fields[i]).clone()
                 if name.is_empty() { fail DataError { message: "column ${i + 1} of the data file has no name in line ${at}" } }
-                if names.contains(name) { fail DataError { message: "the data file has two columns with the name ${name}" } }
+                if !seen.insert(name.clone()) { fail DataError { message: "the data file has two columns with the name ${name}" } }
                 names.push(name)
             }
             continue
