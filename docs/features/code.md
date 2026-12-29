@@ -38,7 +38,8 @@ It passes when every step matches. Steps 1 to 4 also work with only Tab, Enter a
 - `fetch` in Node adds `Cache-Control` when there is a header such as `If-None-Match`. Go sends an empty `Host` if the header `Host` isn't a valid name.
 - Bodies with files work only in cURL, and there only when the body is one file.
 - A tab with a WebSocket URL has no useful code.
-- cURL code is for a Unix shell, not for Windows' `cmd`.
+- cURL code is for a Unix shell, not for Windows' `cmd`. On Windows, `curl` also changes characters outside of the system's language, such as emoji.
+- Before some version of libcurl, Vectra sends `%2e%2e` in a path as it is. The code for Python and Go always resolves it, like newer versions do.
 
 ## Where it lives
 

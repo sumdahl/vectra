@@ -5,16 +5,18 @@ priv const COOKIE_FILE: str = "/config/vectra/cookies.json"
 
 priv fn cookie_names(d: Driver) -> Vec<str> { [c.name.clone() for c in d.state.library.cookies] }
 
+priv fn is_settled(d: Driver) -> bool { !d.state.tabs.is_waiting() && !d.state.library.is_waiting() && d.state.library.quiet_jobs == 0 }
+
 /// Waits for sends, their cookies, and every disk job.
 priv fn settle_cookies(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..5000 {
         tell(mut d, .Look)
-        if !d.state.tabs.is_waiting() && !d.state.library.is_waiting() && d.state.library.quiet_jobs == 0 { break }
+        if is_settled(d) { break }
         let _ = never.token().wait_timeout(1_000_000)
     }
-    assert d.state.library.quiet_jobs == 0
+    assert is_settled(d)
     d.scene.invalidate()
     let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
 }

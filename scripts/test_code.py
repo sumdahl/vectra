@@ -10,7 +10,7 @@ requests = [
     {"method": "PUT", "url": f"{http}/anything", "body": "no type", "headers": []},
     {"method": "GET", "url": f"{http}/anything", "body": "", "headers": [("Accept", "text/plain")]},
     # Programs don't agree on a URL without a scheme, on dots, on a user in the URL, and on spaces around a value.
-    {"method": "POST", "url": f"{http.removeprefix('http://')}/x/.././y/%2e%2e/anything?q=/../", "body": '"b"', "headers": [("X-Space", " a ")]},
+    {"method": "POST", "url": f"{http.removeprefix('http://')}/x/.././y/../anything?q=/../", "body": '"b"', "headers": [("X-Space", " a ")]},
     {"method": "PATCH", "url": f"{http.replace('://', '://me%40x:p@')}/anything", "body": '"b"', "headers": []},
     {"method": "PUT", "url": f"{http.replace('://', '://me:p@')}/anything", "body": '"b"', "headers": [("Authorization", "Bearer x")]},
 ]
@@ -41,6 +41,9 @@ with tempfile.TemporaryDirectory() as top:
         for language, (file, command) in programs.items():
             if not shutil.which(command[0]) or (language == "python" and not have_requests):
                 print(f"{language} isn't installed, so its code isn't run")
+                continue
+            if os.name == "nt" and language == "curl" and not source.isascii():
+                print("curl on Windows can't take every character from a command line, so that code isn't run")
                 continue
             made = subprocess.run([cli, "to-code", "-", "--language", language], input=source.encode(), capture_output=True, timeout=30)
             assert made.returncode == 0, made.stderr

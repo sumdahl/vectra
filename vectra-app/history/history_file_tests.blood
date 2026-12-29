@@ -16,7 +16,8 @@ test "history survives a restart without secrets, can be cleared, and writes not
             provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
                 scope {
                     let keeping = fork { KeeperWork.work() }
-                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let sending = fork { SendWorkers.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
                     let d = open_driver()
                     d.state.library.give_quietly(.History(.Read))
                     settle_cookies(mut d)
