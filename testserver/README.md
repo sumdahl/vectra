@@ -38,6 +38,6 @@ Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) en
 | `/vectra/ws/ping` | WebSocket. Pings in the middle of a message, and ends the message with the answer |
 | `/vectra/ws/deaf` | WebSocket. Never reads |
 | `/vectra/ws/wrong-key` | Accepts a WebSocket with the wrong key |
-| `/vectra/ws/open` | How many of these connections are open now |
+| `/vectra/ws/open?name=x` | How many of these connections with the same `?name=` are open now |
 
 Run the tests with `go test ./...`.

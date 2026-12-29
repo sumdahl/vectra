@@ -164,14 +164,18 @@ pub fn Exchange.into_completed(move e: Exchange) -> Option<Completed> {
 fn problem_before_sending(prepared: vectra.PreparedRequest) -> Option<Problem> {
     for problem in prepared.problems {
         match problem {
-            .Variable { problem: v } => return .Some(match v {
-                .Unknown { name } => Problem { title: "The variable ${name} has no value", help: "Replace {{${name}}} with a value." }
-                _ => Problem { title: "A variable can't be filled", help: "Check the names between {{ and }}." }
-            })
+            .Variable { problem: v } => return .Some(variable_problem(v))
             .FileNotRead { path } => return .Some(Problem { title: "Sending files isn't supported yet", help: path.clone() })
             .InvalidGraphQlVariables => return .Some(Problem { title: "The GraphQL variables aren't valid JSON", help: "" })
             .SettingNotUsed { .. } => ()
         }
     }
     .None
+}
+
+fn variable_problem(problem: vectra.VariableProblem) -> Problem {
+    match problem {
+        .Unknown { name } => Problem { title: "The variable ${name} has no value", help: "Replace {{${name}}} with a value." }
+        _ => Problem { title: "A variable can't be filled", help: "Check the names between {{ and }}." }
+    }
 }

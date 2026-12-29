@@ -86,13 +86,20 @@ test "the server gets the URL, headers and credentials, and no others" {
 test "a goodbye, a cut connection and a broken server are told apart" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Sockets.Curl("") } {
+        provide { Sys } { provide { Transport.Curl(""), Sockets.Curl("") } {
             let base = "${ws(at.http)}/vectra/ws"
             assert all_from("$base/close?code=4001&reason=bye")? == [said("almost done"), vectra.SocketEvent.Ended { end: .Closed { code: .Some(4001), reason: "bye" } }]
             let cut = all_from("$base/cut")?
             assert cut.len() == 2 && cut[0] == said("whole") && cut[1] is .Ended { end: .Lost { .. } }
             let broken = all_from("$base/broken")?
             assert broken.len() == 1 && broken[0] is .Ended { end: .Broken { .. } }
+            // The server was told why: a goodbye with code 1002.
+            let told = ""
+            for _ in 0..100 {
+                told = std.text.from_utf8_lossy(send(vectra.Request { url: "${at.http}/vectra/ws/reaction" })?.body)
+                if told == "88 03ea" { break }
+            }
+            assert told == "88 03ea"
             let large = all_from("$base/large?size=${vectra.MAX_SOCKET_MESSAGE + 1}")?
             assert large == [vectra.SocketEvent.Ended { end: .TooLarge { limit: vectra.MAX_SOCKET_MESSAGE } }]
         } }

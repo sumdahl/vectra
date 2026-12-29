@@ -19,6 +19,10 @@ fn Tabs.serve_clipboard_with(mut t: Tabs, read: || -> Option<str>, write: |str| 
             reread_curl(mut tab, read())
             served = true
         }
+        if tab.socket.composer.needs_clipboard() {
+            let _ = tab.socket.composer.serve_clipboard_with(read, write)
+            served = true
+        }
         if tab.request.body.text.needs_clipboard() {
             if tab.request.body.text.serve_clipboard_with(read, write) { tab.edited = true }
             served = true

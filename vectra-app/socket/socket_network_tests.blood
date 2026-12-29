@@ -1,0 +1,108 @@
+/// The whole path, from the window to a real WebSocket server.
+namespace vectra_app
+
+priv fn socket_url(path: str) -> str needs { std.sys.Env } fails { std.json.Bad } { "ws${test_server()?["http".len()..].clone()}$path" }
+
+/// How many connections with the name `window` the server has open.
+priv fn open_at_server() -> str needs { vectra.Transport, std.sys.Env } fails { std.json.Bad, vectra.SendError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    std.text.from_utf8_lossy(vectra.Transport.send(vectra.Request { url: "${test_server()?}/vectra/ws/open?name=window" }, cancel)?.body)
+}
+
+priv fn wait_for_count(count: str) -> bool needs { vectra.Transport, std.sys.Env, std.tasks.Tasks } fails { std.json.Bad, vectra.SendError } {
+    for _ in 0..200 {
+        if open_at_server()? == count { return true }
+        pause_for(10)
+    }
+    false
+}
+
+@tag("network")
+test "the window talks to a real server, and closing the tab hangs up" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        provide { vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl("") } { provide { Keeper.Idle, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SocketWorkers.work() }
+                defer { SocketWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                send_to(mut d, socket_url("/websocket/echo")?)
+                serve_until(mut d, { s => s.link is .Open })
+                compose(mut d, "héllo")
+                tell(mut d, .Socket(.Say))
+                serve_until(mut d, { s => s.log.len() == 3 })
+                assert texts(d.state.tabs.current().socket.log) == ["Connected", "héllo", "héllo"]
+                tell(mut d, .Cancel)
+                serve_until(mut d, { s => !s.is_alive() })
+                assert d.state.tabs.current().socket.link is .Ended { how: .ByUser }
+                send_to(mut d, socket_url("/vectra/ws/headers?name=window")?)
+                serve_until(mut d, { s => s.link is .Open })
+                assert wait_for_count("1")?
+                tell(mut d, .Tabs(.CloseActive))
+                click_confirm(mut d)
+                let _ = d.state.tabs.serve_sockets()
+                assert wait_for_count("0")?
+            }
+        } }
+    }
+}
+
+/// The tab has unsaved changes, so closing it asks.
+priv fn click_confirm(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    if d.state.library.dialog.is_some() { tell(mut d, .Library(.Confirm)) }
+}
+
+@tag("network")
+test "closing the window hangs up in less than a second" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        provide { vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl("") } { provide { Connector.Threads } {
+            let url = socket_url("/vectra/ws/deaf")?
+            let started = scope {
+                let workers = [fork { SocketWorkers.work() } for _ in 0..SOCKETS]
+                for _ in 0..SOCKETS { assert Connector.connect(vectra.Request { url: url.clone() }).is_some() }
+                pause_for(300)
+                let started = std.sys.Clock.now()
+                SocketWorkers.stop()
+                Vec.drain_with(move workers) { move worker => worker.join_ok() }
+                started
+            }
+            assert std.sys.Clock.now() - started < 1_000_000_000
+        } }
+    }
+}
+
+@tag("network")
+test "ten thousand quick messages never hold up a frame or typing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        provide { vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl("") } { provide { Keeper.Idle, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SocketWorkers.work() }
+                defer { SocketWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                send_to(mut d, socket_url("/vectra/ws/flood?count=10000")?)
+                let turns: Vec<u64> = []
+                let until = std.sys.Clock.now() + 20_000_000_000
+                let received: u64 = 0
+                while received < 10_000 && std.sys.Clock.now() < until {
+                    let started = std.sys.Clock.now()
+                    let _ = d.state.tabs.serve_sockets()
+                    // One typed letter and one frame in each turn.
+                    let text = d.state.tabs.current().socket.composer.text()
+                    if turns.len() < 200 { compose(mut d, "${text}x") }
+                    d.scene.invalidate()
+                    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+                    turns.push(std.sys.Clock.now() - started)
+                    let log = d.state.tabs.current().socket.log
+                    received = log.dropped + log.len().saturating_sub(1)
+                    pause_for(4)
+                }
+                assert received >= 10_000 - 1
+                let worst: u64 = 0
+                for t in turns { worst = std.num.max(worst, t) }
+                std.sys.Stdio.eprintln("socket-flood-turns ${turns.len()} worst-ns ${worst}")
+                // Generous, because this isn't an optimised build. It fails when a turn waits for the whole flood.
+                assert worst < 100_000_000
+            }
+        } }
+    }
+}

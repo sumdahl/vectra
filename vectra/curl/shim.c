@@ -199,10 +199,10 @@ int64_t vectra_curl_write(vectra_curl *x, const uint8_t *data, size_t len) {
     return code == CURLE_OK || code == CURLE_AGAIN ? (int64_t)sent : -2;
 }
 
-int32_t vectra_curl_wait(vectra_curl *x, int32_t to_write, int32_t wait_ms) {
+int32_t vectra_curl_wait(vectra_curl *x, int32_t to_read, int32_t to_write, int32_t wait_ms) {
     curl_socket_t socket = CURL_SOCKET_BAD;
     if (curl_easy_getinfo(x->easy, CURLINFO_ACTIVESOCKET, &socket) != CURLE_OK || socket == CURL_SOCKET_BAD) return -2;
-    struct curl_waitfd fd = {socket, (short)(CURL_WAIT_POLLIN | (to_write ? CURL_WAIT_POLLOUT : 0)), 0};
+    struct curl_waitfd fd = {socket, (short)((to_read ? CURL_WAIT_POLLIN : 0) | (to_write ? CURL_WAIT_POLLOUT : 0)), 0};
     return curl_multi_poll(x->multi, &fd, 1, wait_ms, NULL) == CURLM_OK ? 0 : -2;
 }
 

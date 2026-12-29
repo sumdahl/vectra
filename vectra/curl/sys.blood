@@ -17,7 +17,7 @@ pub shareable extern service Sys {
     priv fn connect_only(x: Handle) -> i32 = "vectra_curl_connect_only"
     priv fn read(x: Handle, mut out: [u8]) -> i64 = "vectra_curl_read"
     priv fn write(x: Handle, data: [u8]) -> i64 = "vectra_curl_write"
-    priv fn wait(x: Handle, to_write: i32, wait_ms: i32) -> i32 = "vectra_curl_wait"
+    priv fn wait(x: Handle, to_read: i32, to_write: i32, wait_ms: i32) -> i32 = "vectra_curl_wait"
     priv fn result(x: Handle, mut out: [i64]) = "vectra_curl_result"
     priv fn len(x: Handle, part: i32) -> u64 = "vectra_curl_len"
     priv fn copy(x: Handle, part: i32, mut out: [u8]) = "vectra_curl_copy"

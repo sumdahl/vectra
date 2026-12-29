@@ -53,7 +53,7 @@ pub layer Sockets.Curl(ca_pem: str): vectra.Sockets needs { Sys, std.sys.Clock, 
         }
         // An answer to a ping or a goodbye may wait now.
         if push(x, mut socket.wire) { moved = true }
-        if !moved && events.is_empty() { let _ = Sys.wait(x, if socket.wire.waiting().len() > 0 { 1 } else { 0 }, wait_ms.to_i32()) }
+        if !moved && events.is_empty() { let _ = Sys.wait(x, flag(read), flag(socket.wire.waiting().len() > 0), wait_ms.to_i32()) }
         events
     }
     fn close(move socket: vectra.Socket) {
@@ -66,8 +66,7 @@ priv fn failed(error: vectra.SendError) -> vectra.SocketError { .Failed { error:
 /// Opens the connection, with TLS for `https`, and sends nothing on it yet.
 priv fn connect(request: vectra.Request, ca_pem: str, cancel: std.tasks.CancelSource) -> Handle needs { Sys } fails { vectra.SendError } {
     check(request)?
-    let verify: i32 = if request.verify_tls { 1 } else { 0 }
-    let .Some(x) = Sys.open(request.method, request.url, [], ca_pem, milliseconds(request.timeout), 0, verify) else {
+    let .Some(x) = Sys.open(request.method, request.url, [], ca_pem, milliseconds(request.timeout), 0, flag(request.verify_tls)) else {
         fail .Other { message: "libcurl couldn't prepare the connection" }
     }
     errdefer Sys.close(x)
@@ -75,6 +74,8 @@ priv fn connect(request: vectra.Request, ca_pem: str, cancel: std.tasks.CancelSo
     run(x, request, cancel)?
     x
 }
+
+priv fn flag(on: bool) -> i32 { if on { 1 } else { 0 } }
 
 priv fn milliseconds(time: std.time.Duration) -> i64 { std.num.max(time.ns / 1_000_000, 1) }
 
@@ -110,7 +111,7 @@ priv fn shake_hands(x: Handle, request: vectra.Request, cancel: std.tasks.Cancel
             return answer.view_of()[end + 4..answer.len()].to_vec()
         }
         if answer.len() > MAX_ANSWER { fail .NotWebSocket { why: "its answer is too long" } }
-        if n == 0 { let _ = Sys.wait(x, if sent < leaving.len() { 1 } else { 0 }, STEP_MS) }
+        if n == 0 { let _ = Sys.wait(x, 1, flag(sent < leaving.len()), STEP_MS) }
     }
 }
 

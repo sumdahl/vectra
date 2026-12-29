@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -28,13 +29,18 @@ const (
 	maxSocket = 64 << 20
 )
 
-// openSockets counts the connections that addSockets has open now.
-var openSockets atomic.Int64
+// openSockets counts the connections that addSockets has open now, by their ?name=, so that tests don't count each other's.
+var openSockets sync.Map
+
+func countOf(r *http.Request) *atomic.Int64 {
+	count, _ := openSockets.LoadOrStore(r.URL.Query().Get("name"), new(atomic.Int64))
+	return count.(*atomic.Int64)
+}
 
 // addSockets adds WebSocket servers that go-httpbin doesn't offer: fast, silent, closing and broken ones. For an echo, use
 // go-httpbin's /websocket/echo.
 func addSockets(mux *http.ServeMux) {
-	mux.HandleFunc("GET /vectra/ws/open", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, openSockets.Load()) })
+	mux.HandleFunc("GET /vectra/ws/open", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, countOf(r).Load()) })
 	mux.HandleFunc("GET /vectra/ws/headers", socket(func(c *socketConn, r *http.Request) {
 		seen, _ := json.Marshal(map[string]any{"host": r.Host, "uri": r.RequestURI, "headers": r.Header})
 		c.send(text, seen)
@@ -107,8 +113,8 @@ func socket(serve func(*socketConn, *http.Request)) http.HandlerFunc {
 			return
 		}
 		defer conn.Close()
-		openSockets.Add(1)
-		defer openSockets.Add(-1)
+		countOf(r).Add(1)
+		defer countOf(r).Add(-1)
 		sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 		fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
 			base64.StdEncoding.EncodeToString(sum[:]))

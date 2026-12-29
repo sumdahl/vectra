@@ -1,0 +1,264 @@
+/// A tab's WebSocket connection: its state, its log and the message being written.
+///
+/// Handling an input only notes what to do in `orders`. `Tabs.serve_sockets` carries them out after each turn of the runner, like
+/// the clipboard, so that only it needs the connections.
+namespace vectra_app
+
+/// How often the window looks for messages while a connection is open and nothing else runs.
+const SOCKET_LOOK_EVERY: std.time.Duration = std.time.millis(30)
+
+pub enum Link {
+    /// The tab has no connection to show.
+    Never,
+    Connecting { started: u64 },
+    Open,
+    /// The user disconnected, and the server hasn't answered yet.
+    Leaving,
+    NotOpened { problem: Problem },
+    Ended { how: Ending },
+}
+
+pub enum Ending { ByUser, ByServer { code: Option<u16>, reason: str }, Failed { problem: Problem } }
+
+@derive(Copy, Eq, Show)
+pub enum MessageFormat { Text, Json, Hex, Base64 }
+
+const MESSAGE_FORMATS: [MessageFormat; 4] = [.Text, .Json, .Hex, .Base64]
+
+pub enum SocketMsg {
+    Composer(vectra_app.code_editor.Msg),
+    PickFormat(MessageFormat),
+    Say,
+    Log { event: ui.InputEvent },
+    Clear,
+}
+
+priv enum Order { Connect { request: vectra.Request }, Say { message: Outgoing }, Disconnect, Abandon }
+
+pub struct Session {
+    pub link: Link = .Never,
+    pub log: SocketLog = SocketLog {},
+    pub format: MessageFormat = .Text,
+    pub composer: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
+    /// Why the message couldn't be sent.
+    pub problem: Option<Problem> = .None,
+    priv id: Option<SocketId> = .None,
+    priv orders: Vec<Order> = [],
+}
+
+/// Whether the tab shows a connection instead of a response.
+pub fn Session.is_shown(s: Session) -> bool { !(s.link is .Never) }
+
+/// Whether there is a connection to end.
+pub fn Session.is_alive(s: Session) -> bool { s.link is .Connecting { .. } || s.link is .Open || s.link is .Leaving }
+
+pub fn Session.connect(mut s: Session, request: vectra.Request, now: u64) {
+    if s.is_alive() { return }
+    s.problem = .None
+    s.link = .Connecting { started: now }
+    s.orders.push(.Connect { request: request.clone() })
+}
+
+/// Disconnects, or stops connecting.
+pub fn Session.disconnect(mut s: Session) {
+    match s.link {
+        .Connecting { .. } => {
+            s.link = .NotOpened { problem: Problem { title: "Cancelled", help: "Press Connect to try again." } }
+            s.orders.push(.Abandon)
+        }
+        .Open => {
+            s.link = .Leaving
+            s.orders.push(.Disconnect)
+        }
+        _ => ()
+    }
+}
+
+/// Goes back to showing responses. The message being written stays.
+pub fn Session.hide(mut s: Session) {
+    if s.is_alive() { return }
+    s.link = .Never
+    s.log = SocketLog {}
+    s.problem = .None
+}
+
+/// Sends the message being written, with its variables filled in.
+fn Session.say(mut s: Session, variables: vectra.Variables) {
+    s.problem = .None
+    if !(s.link is .Open) || s.composer.text().is_empty() { return }
+    let typed = s.composer.text()
+    let filled = variables.fill(typed)
+    if filled.problems.len() > 0 {
+        s.problem = .Some(variable_problem(filled.problems[0]))
+        return
+    }
+    let .Some(message) = message_of(filled.text, s.format) else {
+        s.problem = .Some(if s.format is .Hex {
+            Problem { title: "This isn't hex", help: "Write two digits, 0 to 9 or a to f, for each byte." }
+        } else {
+            Problem { title: "This isn't base64", help: "Check for missing characters. Padding with = is needed." }
+        })
+        return
+    }
+    if message.len() > vectra.MAX_SOCKET_MESSAGE {
+        s.problem = .Some(Problem { title: "The message is larger than ${size_text(vectra.MAX_SOCKET_MESSAGE)}", help: "" })
+        return
+    }
+    // The log shows the names of secret variables, not their values.
+    let shown = if filled.has_secret { vectra.SocketMessage.Text { text: typed } } else { message.clone() }
+    s.orders.push(.Say { message: Outgoing { message, shown } })
+}
+
+priv fn message_of(text: str, format: MessageFormat) -> Option<vectra.SocketMessage> {
+    if format is .Text || format is .Json { return .Some(.Text { text: text.clone() }) }
+    let digits = std.text.join([part.clone() for part in text.split_whitespace()], "")
+    let bytes = if format is .Hex { (try std.enc.hex_decode_vec(digits)).ok()? } else { (try std.enc.base64_decode_vec(std.bytes.of_str(digits), .Standard)).ok()? }
+    .Some(.Binary { bytes })
+}
+
+/// Handles what the user does with the active tab's connection.
+fn on_socket(mut s: State, move msg: SocketMsg) needs { vectra_app.viewer.Preparer } {
+    let (variables, _) = s.library.context(s.tabs.current().node)
+    apply_socket(mut s.tabs.list[s.tabs.active_index()], move msg, variables)
+}
+
+priv fn apply_socket(mut tab: Tab, move msg: SocketMsg, variables: vectra.Variables) needs { vectra_app.viewer.Preparer } {
+    match move msg {
+        .Composer(m) => { let _ = vectra_app.code_editor.update(mut tab.socket.composer, move m) }
+        .PickFormat(format) => {
+            tab.socket.format = format
+            tab.socket.composer.set_json(format is .Json)
+        }
+        .Say => tab.socket.say(variables)
+        .Log { event } => if tab.socket.log.input(event) {
+            let (body, json) = tab.socket.log.picked_body()
+            tab.viewer.open(move body, json)
+        }
+        .Clear => {
+            tab.socket.log = SocketLog {}
+            tab.viewer.close()
+            tab.viewer = vectra_app.viewer.Viewer {}
+        }
+    }
+}
+
+/// Carries out what the tabs asked for, and takes the news. Returns whether there is something new to draw.
+fn Tabs.serve_sockets(mut t: Tabs) -> bool needs { Connector } {
+    for id in t.closed_sockets { Connector.abandon(id) }
+    t.closed_sockets.clear()
+    let changed = false
+    for tab in mut t.list { if tab.socket.serve() { changed = true } }
+    changed
+}
+
+priv fn Session.serve(mut s: Session) -> bool needs { Connector } {
+    let changed = false
+    for order in std.mem.replace(mut s.orders, []) {
+        match order {
+            .Connect { request } => {
+                s.id = Connector.connect(request)
+                if s.id is .None {
+                    s.link = .NotOpened { problem: Problem { title: "Too many connections are open", help: "Vectra keeps up to ${SOCKETS}. Disconnect one, and try again." } }
+                    changed = true
+                }
+            }
+            .Say { message } => if s.id is .Some(id) { Connector.say(id, message) }
+            .Disconnect => if s.id is .Some(id) { Connector.disconnect(id) }
+            .Abandon => s.let_go()
+        }
+    }
+    let id = s.id ?? return changed
+    let entries: Vec<LogEntry> = []
+    let over = false
+    for news in Connector.take_news(id) {
+        changed = true
+        match news {
+            .Opened { at } => {
+                // The user may have disconnected already.
+                if s.link is .Connecting { .. } { s.link = .Open }
+                entries.push(note_entry("Connected", at))
+            }
+            .NotOpened { error } => {
+                s.link = .NotOpened { problem: problem_opening(error) }
+                over = true
+            }
+            .Received { message, at } => entries.push(LogEntry { n: 0, kind: .Received, at: at.clone(), size: message.len(), message: message.clone() })
+            .Sent { shown, size, at } => entries.push(LogEntry { n: 0, kind: .Sent, at: at.clone(), size, message: shown.clone() })
+            .Ended { end, at } => {
+                let how = ending_of(end, s.link is .Leaving)
+                entries.push(note_entry(ending_title(how), at))
+                s.link = .Ended { how }
+                over = true
+            }
+        }
+    }
+    s.log.add(move entries)
+    if over { s.let_go() }
+    changed
+}
+
+/// Frees what the connector still keeps for the connection.
+priv fn Session.let_go(mut s: Session) needs { Connector } {
+    if s.id is .Some(id) { Connector.abandon(id) }
+    s.id = .None
+}
+
+priv fn note_entry(text: str, at: str) -> LogEntry {
+    LogEntry { n: 0, kind: .Note, at: at.clone(), size: 0, message: .Text { text: text.clone() } }
+}
+
+priv fn ending_of(end: vectra.SocketEnd, by_user: bool) -> Ending {
+    match end {
+        .Closed { code, reason } => if by_user { .ByUser } else { .ByServer { code, reason: one_line(reason) } }
+        .Lost { message } => if by_user { .ByUser } else {
+            .Failed { problem: Problem { title: "The connection was lost", help: "Check your network and the server, then connect again.", detail: message.clone() } }
+        }
+        .Broken { why } => .Failed { problem: Problem { title: "The server broke the WebSocket rules", help: "Vectra closed the connection.", detail: why.clone() } }
+        .TooLarge { limit } => .Failed { problem: Problem { title: "A message is larger than ${size_text(limit)}", help: "Vectra closed the connection." } }
+    }
+}
+
+fn ending_title(how: Ending) -> str {
+    match how {
+        .ByUser => "Disconnected"
+        .ByServer { .. } => "Closed by the server"
+        .Failed { problem } => problem.title.clone()
+    }
+}
+
+/// `4001: bye`, or `1001: going away` when the server gave no reason of its own.
+fn closing_words(code: Option<u16>, reason: str) -> str {
+    let n = code ?? return "It gave no code."
+    let known = match n {
+        1000 => "normal"
+        1001 => "going away"
+        1002 => "protocol error"
+        1003 => "unsupported data"
+        1007 => "invalid data"
+        1008 => "against its policy"
+        1009 => "message too large"
+        1011 => "server error"
+        1012 => "restarting"
+        1013 => "try again later"
+        _ => ""
+    }
+    let why = if reason.is_empty() { known } else { reason }
+    if why.is_empty() { "Code ${n}" } else { "Code ${n}: ${why}" }
+}
+
+priv fn problem_opening(error: vectra.SocketError) -> Problem {
+    match error {
+        .Failed { error: .InvalidUrl { url } } => Problem { title: "The URL isn't valid", help: "Check it, and use ws:// or wss://.", detail: url.clone() }
+        .Failed { error: why } => problem_of(why)
+        .Refused { status } => {
+            let redirect = status >= 300 && status < 400
+            Problem {
+                title: "The server answered ${std.text.trim("${status} ${reason_of(status)}")} instead of connecting"
+                help: if redirect { "Vectra doesn't follow redirects for a WebSocket, so that your credentials go to no other host. Use the new address." }
+                    else if status == 401 || status == 403 { "Check the authorization and the headers." }
+                    else { "Check the path, and that this server speaks WebSocket." }
+            }
+        }
+        .NotWebSocket { why } => Problem { title: "This isn't a WebSocket server", help: "Check the address and the port.", detail: "The problem: ${why}." }
+    }
+}
