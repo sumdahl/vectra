@@ -6,8 +6,11 @@ Package {
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "vectra", caps: [] }
+        Dep { name: "vectra.agent", caps: [] }
+        Dep { name: "vectra.assistant", caps: [] }
         Dep { name: "vectra.curl", caps: [.Clock, .Fs, .Random], allow_ffi: true }
         Dep { name: "vectra.grpc", caps: [] }
+        Dep { name: "vectra.oauth", caps: [.Clock, .Net, .Process, .Random] }
         Dep { name: "vectra.script", caps: [.Process], allow_ffi: true }
         Dep { name: "vectra.store", caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

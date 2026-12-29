@@ -4,7 +4,7 @@ A fast, native desktop API client, written in [Blood](https://github.com/anomaly
 does, without the cloud, the account or the weight.
 
 **It is early**, and nobody has tested it by hand yet. Today it edits and sends HTTP requests in tabs, keeps collections and environments as files in
-a folder, imports from Postman and OpenAPI, writes GraphQL requests with the server's schema, connects to WebSocket servers, and lets shells, CI and AI agents use the same requests and run their tests. gRPC works only on the command line and for AI agents. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
+a folder, imports from Postman and OpenAPI, writes GraphQL requests with the server's schema, calls gRPC methods, connects to WebSocket servers, runs whole collections, and lets shells, CI and AI agents use the same requests and run their tests. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
 interface, [`docs/features`](docs/features/README.md) what works today, and [`docs/milestones`](docs/milestones/README.md) how to test it.
 
 ## Build it
@@ -34,7 +34,7 @@ mkdir -p build && blood build vectra_app.main --release -o build/vectra
 ./scripts/check.sh  # check types, run the tests, and lint
 ```
 
-`vectra-cli` sends requests from a shell, and is an MCP server for AI agents. See [Command line and AI agents](docs/features/cli.md).
+`vectra-cli` sends requests from a shell, and is an MCP server for AI agents. See [Command line and AI agents](docs/features/cli.md). [The assistant](docs/features/assistant.md) asks a model of your choice inside the window, and shows each request before it is sent.
 
 `./scripts/budgets.py` measures launch, memory, idle processor use, sending, typing and a 10 MB response against the limits in `SPEC.md`, in about a
 minute. It needs a Hyprland desktop for now. `./scripts/screens.sh` draws every screen into picture files.

@@ -111,6 +111,19 @@ test "the value of a secret variable is kept apart from the files" {
     assert without.variables[1] == Variable { name: "token", secret: true, enabled: false }
 }
 
+test "a client secret or digest password typed in full stays out of the files, and the name of a variable stays in" {
+    let typed = OAuthSettings { grant: .Password, token_url: "https://a.test/token", client_id: "i", client_secret: "s3cret", username: "u", password: "hunter2" }
+    let named = OAuthSettings { token_url: "https://a.test/token", client_id: "i", client_secret: "{{secret}}" }
+    let shop = Folder { name: "Shop", auth: .OAuth2 { settings: typed }, items: [
+        .Request { request: SavedRequest { name: "A", auth: .Digest { username: "u", password: "{{x}}hunter3" } } }
+        .Request { request: SavedRequest { name: "B", auth: .OAuth2 { settings: named } } }
+    ] }
+    let written = write_collection(shop)?
+    for file in written.files { assert !file.text.contains("s3cret") && !file.text.contains("hunter") }
+    assert written.files.any({ f => f.text.contains("{{secret}}") })
+    assert [s.value.clone() for s in written.secrets].len() == 3 && read_collection(written)? == shop
+}
+
 test "a file can't make its own scripts trusted" {
     let trusted = Scripts { pre_request: "x", trust: .Trusted }
     let written = write_collection(Folder { items: [.Request(SavedRequest { scripts: trusted })] })?
@@ -220,6 +233,9 @@ priv fn draw_text(mut t: std.Tape) -> str {
     out
 }
 
+/// Some have to go to the private file, and some not.
+priv fn draw_secret(mut t: std.Tape) -> str { if t.bool() { "{{a}}" } else { draw_text(mut t) } }
+
 priv fn draw_name(mut t: std.Tape) -> str {
     let names: Vec<str> = ["a", "A", "a 2", "a.toml", "..", "folder", "con", "é"]
     if t.bool() { draw_text(mut t) } else { names[t.pick(names.len())].clone() }
@@ -236,9 +252,15 @@ priv fn draw_rows(mut t: std.Tape) -> Vec<Row> {
 }
 
 priv fn draw_auth(mut t: std.Tape) -> Auth {
-    match t.pick(5) {
+    match t.pick(7) {
         0 => .Inherit
         1 => .NoAuth
+        5 => .Digest { username: draw_text(mut t), password: draw_secret(mut t) }
+        6 => .OAuth2 { settings: OAuthSettings {
+            grant: [OAuthGrant.ClientCredentials, .Password, .AuthorizationCode][t.pick(3)], client_secret_in: if t.bool() { .Header } else { .Body }
+            token_url: draw_text(mut t), client_id: draw_text(mut t), client_secret: draw_secret(mut t), scope: draw_text(mut t), audience: draw_text(mut t)
+            username: draw_text(mut t), password: draw_secret(mut t), auth_url: draw_text(mut t), redirect_uri: draw_text(mut t)
+        } }
         2 => .Basic { username: draw_text(mut t), password: draw_text(mut t) }
         3 => .Bearer { token: draw_text(mut t) }
         _ => .ApiKey {

@@ -1,0 +1,141 @@
+namespace vectra_app
+
+/// What the browser was asked to open.
+priv shareable service BrowserSeen { fn urls() -> Vec<str>; }
+
+priv layer Browser.Remembering: vectra.oauth.Browser, BrowserSeen {
+    let seen: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn open(url: str) fails { vectra.oauth.BrowserError } { std.sync.Shared.with_mutex(seen, |mut all: Vec<str>| { all.push(url.clone()) }) }
+    fn urls() -> Vec<str> { std.sync.Shared.with_mutex(seen, |mut all: Vec<str>| { all.clone() }) }
+}
+
+priv fn login_request(grant: vectra.OAuthGrant) -> vectra.SavedRequest {
+    vectra.SavedRequest { name: "Orders", url: "https://api.test/orders", auth: .OAuth2 { settings: vectra.OAuthSettings {
+        grant, token_url: "https://login.test/token", client_id: "shop", client_secret: "s3cret", scope: "read", auth_url: "https://login.test/authorize"
+    } } }
+}
+
+priv fn login_driver(grant: vectra.OAuthGrant) -> Driver {
+    let d = open_driver()
+    d.state.tabs.open_request(login_request(grant))
+    d.state.tabs.edit(.Show(.Authorization))
+    d
+}
+
+/// Serves and draws, as the window does, until `ready` or for 5 seconds.
+priv fn serve_until_login(mut d: Driver, ready: |LoginPanel| -> bool) -> bool needs { Logins, vectra.oauth.Tokens, std.sys.Clock, std.tasks.Tasks } {
+    for _ in 0..1000 {
+        let _ = serve_logins(mut d.state)
+        d.scene.invalidate()
+        let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+        if ready(d.state.login) { return true }
+        pause_for(5)
+    }
+    false
+}
+
+priv fn shown_status(l: LoginPanel) -> str { if l.shown is .Some(now) { now.status.clone() } else { "" } }
+
+test "the editor keeps every kind of login as it was, and a password doesn't move to another kind unseen" {
+    let digest = vectra.SavedRequest { auth: .Digest { username: "u", password: "p" } }
+    for saved in [login_request(.ClientCredentials), login_request(.AuthorizationCode), digest] { assert RequestEditor.open(saved).saved() == saved }
+    let e = RequestEditor.open(vectra.SavedRequest { auth: .Basic { username: "u", password: "hidden" } })
+    assert e.apply(.PickAuth(.OAuth2)) && e.apply(.Auth { field: .TokenUrl, change: typed_over(e.auth.token_url, "https://login.test/token") })
+    assert e.saved().auth is .OAuth2 { settings } && settings.token_url == "https://login.test/token" && settings.password.is_empty() && settings.username.is_empty()
+    assert e.apply(.PickGrant(.Password)) && e.saved().auth is .OAuth2 { settings } && settings.password == "hidden"
+}
+
+test "Get token gets one, the tab says how long it lasts, and Forget token takes it away" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads, vectra.oauth.Tokens.InMemory, Browser.Remembering } { provide { Logins.Threads } {
+        scope {
+            let worker = fork { LoginWorkers.work() }
+            defer { LoginWorkers.stop(); worker.join_ok() }
+            vectra.TransportControl.respond(vectra.Response { status: 200, body: b"{\"access_token\":\"t0ken\",\"expires_in\":3600}".to_vec() })
+            let d = login_driver(.ClientCredentials)
+            assert serve_until_login(mut d) { l => shown_status(l).contains("no token yet") }
+            tell(mut d, .Editor(.Login(.GetToken)))
+            assert serve_until_login(mut d) { l => shown_status(l).contains("for 59 min") }
+            assert vectra.TransportControl.sent().len() == 1
+            tell(mut d, .Editor(.Login(.ForgetToken)))
+            assert serve_until_login(mut d) { l => shown_status(l).contains("no token yet") }
+            // The server says no.
+            vectra.TransportControl.respond(vectra.Response { status: 401, body: b"{\"error\":\"invalid_client\"}".to_vec() })
+            tell(mut d, .Editor(.Login(.GetToken)))
+            assert serve_until_login(mut d) { l => l.problem is .Some(p) && p.1.contains("invalid_client") && !l.is_busy() }
+            // Another section doesn't look for tokens.
+            d.state.tabs.edit(.Show(.Headers))
+            assert serve_until_login(mut d) { l => l.shown.is_none() }
+        }
+    } }
+}
+
+test "a login shows its address first, opens the browser only when asked, and ends with its tab" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads, vectra.oauth.Tokens.InMemory, Browser.Remembering } { provide { Logins.Threads } {
+        scope {
+            let workers = [fork { LoginWorkers.work() } for _ in 0..LOGINS]
+            defer { LoginWorkers.stop(); Vec.drain_with(move workers) { move w => w.join_ok() } }
+            let d = login_driver(.AuthorizationCode)
+            assert serve_until_login(mut d) { l => shown_status(l).contains("log in with your browser") }
+            tell(mut d, .Editor(.Login(.GetToken)))
+            assert serve_until_login(mut d) { l => l.running is .Some(r) && r.address.starts_with("https://login.test/authorize?response_type=code") }
+            assert BrowserSeen.urls().is_empty()
+            tell(mut d, .Editor(.Login(.CopyAddress)))
+            let _ = serve_logins(mut d.state)
+            assert d.state.login.take_copied() is .Some(text) && text.contains("code_challenge_method=S256") && d.state.login.take_copied().is_none()
+            tell(mut d, .Editor(.Login(.OpenBrowser)))
+            assert serve_until_login(mut d) { _ => BrowserSeen.urls().len() == 1 }
+            tell(mut d, .Editor(.Login(.CancelLogin)))
+            assert serve_until_login(mut d) { l => !l.is_busy() }
+
+            tell(mut d, .Editor(.Login(.GetToken)))
+            assert serve_until_login(mut d) { l => l.running is .Some(r) && !r.address.is_empty() }
+            tell(mut d, .Tabs(.CloseActive))
+            assert serve_until_login(mut d) { l => !l.is_busy() }
+            assert vectra.TransportControl.sent().is_empty() && BrowserSeen.urls().len() == 1
+        }
+    } }
+}
+
+test "a request that needs a login says where to do it" {
+    let p = problem_of(.LoginNeeded, "https://api.test")
+    assert p.help.contains("Get token") && problem_of(.LoginFailed { message: "why" }, "").detail == "why"
+}
+
+test "a token that a server repeats doesn't go to an AI provider" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        vectra.TransportControl.respond(vectra.Response { status: 200, body: b"you sent t0ken".to_vec(), headers: [vectra.Header { name: "X-Echo", value: "Bearer t0ken" }], tokens: ["t0ken"] })
+        scope {
+            let worker = fork { SendWorkers.work() }
+            let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+            defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+            let d = open_driver()
+            send_to(mut d, "https://api.test")
+            settle_response(mut d)
+            assert d.state.attachment().contains("you sent {{token}}") && d.state.attachment().contains("Bearer {{token}}") && !d.state.attachment().contains("t0ken")
+        }
+    }
+}
+
+/// The Authorization tab for each grant, and while a login waits, in both themes.
+@tag("screens")
+test "pictures of the login" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.oauth.Tokens.InMemory, vectra.Transport.Memory, Browser.Remembering } { provide { Logins.Threads } {
+        let cases: Vec<(str, vectra.OAuthGrant, ui.tokens.Theme, f32)> = [("login-client", .ClientCredentials, .Dark, 1200.0), ("login-code", .AuthorizationCode, .Light, 1200.0), ("login-narrow", .Password, .Dark, 640.0)]
+        for (name, grant, theme, w) in cases {
+            let s = State { request_height: 620.0 }
+            s.look.theme = theme
+            s.tabs.open_request(login_request(grant))
+            s.tabs.edit(.Show(.Authorization))
+            let _ = serve_logins(mut s)
+            save_screen(move s, name, w, 860.0)?
+        }
+        let s = State { request_height: 700.0 }
+        s.tabs.open_request(login_request(.AuthorizationCode))
+        s.tabs.edit(.Show(.Authorization))
+        let _ = serve_logins(mut s)
+        let key = if s.login.shown is .Some(now) { now.key.clone() } else { vectra.oauth.TokenKey { settings: vectra.OAuthSettings { token_url: "", client_id: "" }, site: "" } }
+        s.login.running = .Some(RunningLogin { id: LoginId { n: 1 }, tab: s.tabs.current().id, key, address: "https://login.test/authorize?response_type=code&client_id=shop&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=Zt0qXy&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=read" })
+        save_screen(move s, "login-waiting", 1200.0, 900.0)?
+    } }
+}

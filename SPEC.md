@@ -60,10 +60,12 @@ A package exists only for a new permission, C code or an optional part. Everythi
 |---|---|---|
 | `vectra` | Request model, variables, auth, import, export, and the service definitions | None (`caps: []`) |
 | `vectra.curl` | `Transport.Curl`, the libcurl shim | C code, network, files that the user allowed |
+| `vectra.oauth` | `Transport.SignedIn` and `Tokens`: gets, keeps and refreshes OAuth 2.0 tokens | Listens on this computer, opens the browser |
 | `vectra.script` | `ScriptEngine.QuickJs`, the quickjs-ng shim | C code only |
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |
 | `vectra-cli` | Command line, CI runner and MCP server | Wires the layers in `main` |
+| `vectra.agent` | `Toolbox`: what an AI agent or a model can do, for the MCP server, `vectra-cli ask` and the window | None (`caps: []`) |
 | `vectra.assistant` | `Conversation`: talks to AI providers through `Transport`. The caller runs the tools | None (`caps: []`) |
 
 Dependencies point one way: both programs use the packages, every package uses `vectra`, and `vectra` uses none of them.

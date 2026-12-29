@@ -3,6 +3,7 @@
 import hashlib, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
+# Paths in cURL commands have slashes, because a shell takes a backslash away.
 cli, http = os.path.abspath(sys.argv[1]), json.loads(os.environ["VECTRA_TESTSERVER"])["http"]
 MB = 1 << 20
 
@@ -16,6 +17,10 @@ def peak_memory(*args):
     """What the program printed, and the most memory it had, in MB."""
     program = subprocess.Popen([cli, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out = program.stdout.read()
+    if sys.platform == "win32":
+        import windows_process
+        assert program.wait() == 0, program.stderr.read()
+        return out, windows_process.peak_memory(program._handle) / MB
     _, status, usage = os.wait4(program.pid, 0)
     program.returncode = os.waitstatus_to_exitcode(status)
     assert program.returncode == 0, program.stderr.read()
@@ -39,15 +44,14 @@ with tempfile.TemporaryDirectory() as top:
 
     # 100 MB. The program needs about 20 MB without a file, so it can't have had the whole file once.
     _, before = peak_memory("send", f"{http}/get")
-    for command in [f"curl -T {large} {http}/vectra/upload", f"curl -F a=1 -F f=@{large} {http}/vectra/upload",
-                    f"curl -L --data-binary @{large} '{http}/redirect-to?status_code=307&url={http}/vectra/upload'"]:
+    for command in [f"curl -T {large.as_posix()} {http}/vectra/upload", f"curl -F a=1 -F f=@{large.as_posix()} {http}/vectra/upload",
+                    f"curl -L --data-binary @{large.as_posix()} '{http}/redirect-to?status_code=307&url={http}/vectra/upload'"]:
         started = time.monotonic()
         out, memory = peak_memory("send", command)
         got = json.loads(out)["parts"][-1]
         assert got["size"] == 100 * MB and got["sha256"] == hash.hexdigest(), got
         print(f"100 MB in {time.monotonic() - started:.2f} s, with {memory:.0f} MB of memory instead of {before:.0f} MB")
-        if sys.platform != "win32":
-            assert memory < before + 30, memory
+        assert memory < before + 30, memory
 
     # A workspace that somebody else wrote.
     shop = top / "work/collections/Shop"
@@ -74,18 +78,18 @@ with tempfile.TemporaryDirectory() as top:
     assert code == 4 and steps["Shop/In"]["passed"] and not steps["Shop/Out"]["passed"] and not steps["Shop/Gone"]["passed"], out
 
     # A command that the user typed names its own files. One from a file or from standard input doesn't.
-    typed = f"curl -F f=@{small} {http}/vectra/upload"
+    typed = f"curl -F f=@{small.as_posix()} {http}/vectra/upload"
     (top / "copied.txt").write_text(typed)
     assert run("send", typed)[0] == 0
     assert run("send", "-", stdin=typed)[0] == 1 and run("send", str(top / "copied.txt"))[0] == 1
     assert run("send", "-", "--allow-file", str(small), stdin=typed)[0] == 0
-    assert "doesn't exist" in run("send", f"curl -T {top}/none {http}/vectra/upload")[2]
-    assert "regular file" in run("send", f"curl -T {top} {http}/vectra/upload")[2]
+    assert "doesn't exist" in run("send", f"curl -T {top.as_posix()}/none {http}/vectra/upload")[2]
+    assert "regular file" in run("send", f"curl -T {top.as_posix()} {http}/vectra/upload")[2]
     text = run("from-curl", typed)[1]
-    assert f'file = "{small}"' in text and run("send", "-", "--allow-file", str(small), stdin=text)[0] == 0
+    assert f'file = "{small.as_posix()}"' in text and run("send", "-", "--allow-file", str(small), stdin=text)[0] == 0
 
     # An agent, with everything that can be allowed.
-    calls = [("send", {"request": f"curl -T {secret} {http}/vectra/upload"}), ("send", {"request": f"curl -T {top}/none {http}/vectra/upload"}),
+    calls = [("send", {"request": f"curl -T {secret.as_posix()} {http}/vectra/upload"}), ("send", {"request": f"curl -T {top.as_posix()}/none {http}/vectra/upload"}),
              ("send", {"request": (shop / "Out.toml").read_text()}), ("send-saved", {"path": "Shop/In"}), ("send-saved", {"path": "Shop/Gone"}), ("run", {"path": "Shop"})]
     hello = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
     messages = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": hello}, {"jsonrpc": "2.0", "method": "notifications/initialized"}]

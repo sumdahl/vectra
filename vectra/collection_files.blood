@@ -85,13 +85,16 @@ priv fn write_folder(folder: Folder, path: str, depth: u64, mut out: CollectionF
             }
             .Request(request) => {
                 let name = names.take(request.name, ".toml")
-                add_text(mut out, join_path(path, name), write_request(request))?
+                let file = join_path(path, name)
+                let shared = request.clone()
+                shared.auth = without_secrets(request.auth, file, mut out.secrets)
+                add_text(mut out, file, write_request(shared))?
                 order.push(name)
             }
         }
     }
     out.secrets.append_cloned(secret_values(path, folder.variables))
-    let text = write_folder_text(folder, order)
+    let text = write_folder_text(folder, without_secrets(folder.auth, out.files[own].path, mut out.secrets), order)
     check_size(out.files[own].path, text)?
     out.files[own].text = text
 }
@@ -108,7 +111,7 @@ priv fn check_size(path: str, text: str) fails { CollectionError } {
     }
 }
 
-priv fn write_folder_text(folder: Folder, order: Vec<str>) -> str {
+priv fn write_folder_text(folder: Folder, auth: Auth, order: Vec<str>) -> str {
     let out = ""
     write_field(mut out, "name", folder.name)
     write_optional_field(mut out, "description", folder.description)
@@ -118,7 +121,7 @@ priv fn write_folder_text(folder: Folder, order: Vec<str>) -> str {
         out.push("]\n")
     }
     write_tables(mut out, "variables", [variable_text(v) for v in folder.variables])
-    write_auth(mut out, folder.auth)
+    write_auth(mut out, auth)
     write_scripts(mut out, folder.scripts)
     out
 }
@@ -131,6 +134,48 @@ fn variable_text(v: Variable) -> str {
 
 fn secret_values(folder: str, variables: Vec<Variable>) -> Vec<SecretValue> {
     [SecretValue { folder: folder.clone(), name: v.name.clone(), value: v.value.clone() } for v in variables if v.secret]
+}
+
+/// The auth as a collection's file has it: a client secret or password that somebody typed in full goes to `secrets`, with the path of
+/// the file as its folder. The older kinds of auth stay as they are.
+priv fn without_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Auth {
+    match auth {
+        .OAuth2 { settings } => {
+            let s = settings.clone()
+            s.client_secret = keep_apart(s.client_secret, "client_secret", file, mut secrets)
+            s.password = keep_apart(s.password, "password", file, mut secrets);
+            .OAuth2 { settings: s }
+        }
+        .Digest { username, password } => .Digest { username: username.clone(), password: keep_apart(password, "password", file, mut secrets) }
+        _ => auth.clone()
+    }
+}
+
+/// `value` when it is empty or the name of a variable. Everything else goes to `secrets`.
+priv fn keep_apart(value: str, name: str, file: str, mut secrets: Vec<SecretValue>) -> str {
+    if value.is_empty() || (next_reference(value, 0) is .Some(n) && n.start == 0 && n.end == value.len()) { return value.clone() }
+    secrets.push(SecretValue { folder: file.clone(), name: name.clone(), value: value.clone() })
+    ""
+}
+
+/// Puts back what `without_secrets` took out.
+priv fn with_secrets(auth: Auth, file: str, mut secrets: Vec<SecretValue>) -> Auth {
+    match auth {
+        .OAuth2 { settings } => {
+            let s = settings.clone()
+            s.client_secret = put_back(s.client_secret, "client_secret", file, mut secrets)
+            s.password = put_back(s.password, "password", file, mut secrets);
+            .OAuth2 { settings: s }
+        }
+        .Digest { username, password } => .Digest { username: username.clone(), password: put_back(password, "password", file, mut secrets) }
+        _ => auth.clone()
+    }
+}
+
+priv fn put_back(value: str, name: str, file: str, mut secrets: Vec<SecretValue>) -> str {
+    if !value.is_empty() { return value.clone() }
+    let .Some(i) = secrets.find_index({ s => s.folder == file && s.name == name }) else { return "" }
+    if secrets.try_remove(i) is .Some(found) { found.value.clone() } else { "" }
 }
 
 /// Which files and folders are in each folder.
@@ -195,7 +240,11 @@ priv fn read_folder(
         } else if child != own {
             let i = tree.files.get_cloned(child) ?? continue
             match try read_request(child, files[i].text) {
-                .Ok(request) => folder.items.push(.Request(request))
+                .Ok(request) => {
+                    let whole = request.clone()
+                    whole.auth = with_secrets(request.auth, child, mut secrets)
+                    folder.items.push(.Request(whole))
+                }
                 .Err(error) => problems.push(FileProblem { path: child, error })
             }
         }
@@ -211,7 +260,7 @@ priv fn read_folder_file(
         name: f.take_text("name")? ?? file_stem(path)
         description: f.take_text("description")? ?? ""
         variables: take_variables(mut f, path, mut secrets)?
-        auth: f.take_auth()?
+        auth: with_secrets(f.take_auth()?, own, mut secrets)
         scripts: f.take_scripts()?
     }
     let order = f.take_texts("order")?

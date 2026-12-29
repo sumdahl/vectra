@@ -130,6 +130,10 @@ pub fn Request.to_curl(request: Request) -> str fails { CurlExportError } {
         let line = if h.value.trim().is_empty() { "${h.name};" } else { "${h.name}: ${h.value}" }
         lines.push("-H ${quote_shell(line)}")
     }
+    if request.login is .Digest { username, password } {
+        lines.push("--digest")
+        lines.push("--user ${quote_shell("${username}:${password}")}")
+    }
     if has_body {
         // cURL adds a form's type to a body that has none, unless it is told not to.
         if !has_header(request.headers, "Content-Type") { lines.push("-H 'Content-Type:'") }
@@ -162,6 +166,7 @@ priv struct CurlReading {
     is_head: bool = false,
     /// `name:password`, from `--user`.
     user: Option<str> = .None,
+    digest: bool = false,
     /// Another auth scheme was asked for, so the password must not be sent as basic auth.
     other_auth: bool = false,
     follow_redirects: bool = false,
@@ -250,7 +255,8 @@ priv fn read_flag(name: str, option: str, mut r: CurlReading) {
         }
         // These ask for what Vectra always does.
         "compressed" | "globoff" | "basic" => ()
-        "digest" | "ntlm" | "ntlm-wb" | "negotiate" | "anyauth" => {
+        "digest" => r.digest = true
+        "ntlm" | "ntlm-wb" | "negotiate" | "anyauth" => {
             r.other_auth = true
             r.note(.Unsupported { option: option.clone() })
         }
@@ -436,9 +442,13 @@ priv fn read_form_word(text: str, mut at: u64) -> str {
 priv fn finish_request(move r: CurlReading) -> CurlImport fails { CurlError } {
     let .Some(url) = r.url.clone() else { fail .NoUrl }
     if !r.cookies.is_empty() { r.headers.push(Header { name: "Cookie", value: std.text.join(r.cookies, "; ") }) }
+    let login: Login = .Nothing
     if r.user.clone() is .Some(user) {
         if r.other_auth {
             r.note(.Unsupported { option: "--user" })
+        } else if r.digest {
+            let (username, password) = split_once(user, ":") ?? (user.clone(), "")
+            if !has_header(r.headers, "Authorization") { login = .Digest { username, password } }
         } else {
             add_default_header(mut r, "Authorization", "Basic ${std.enc.base64_str(std.bytes.of_str(user), .Standard)}")
         }
@@ -485,7 +495,7 @@ priv fn finish_request(move r: CurlReading) -> CurlImport fails { CurlError } {
         else if r.is_head { "HEAD" }
         else if has_data && !r.is_get { "POST" }
         else { "GET" }
-    let request = Request { method, url, headers: r.headers, body, follow_redirects: r.follow_redirects, verify_tls: r.verify_tls }
+    let request = Request { method, url, headers: r.headers, body, login, follow_redirects: r.follow_redirects, verify_tls: r.verify_tls }
     if r.timeout is .Some(timeout) { request.timeout = timeout }
     if r.max_body is .Some(max_body) { request.max_body = max_body }
     CurlImport { request, notes: r.notes, file_body }

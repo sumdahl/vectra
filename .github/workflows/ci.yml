@@ -71,11 +71,9 @@ jobs:
       - run: ./scripts/check.sh
       - run: blood build vectra_app.main --release -o "$RUNNER_TEMP/vectra"
 
-  # Blood calls its Windows support experimental, so a failure here is shown but doesn't block merging.
   windows:
     runs-on: windows-2025
     timeout-minutes: 25
-    continue-on-error: true
     defaults:
       run:
         shell: pwsh

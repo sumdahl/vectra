@@ -59,6 +59,8 @@ priv fn prepare_saved(w: Workspace, path: str, environment: Option<str>, given: 
         let target = url_target(plain.request.url)
         if target.contains("{{") { fail .NotAllowed { message: "the host of this request needs a variable from an environment" } }
         if target != url_target(prepared.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }
+        // The client secret goes to the address of the token.
+        if changes_login(plain.request, prepared.request) { fail .NotAllowed { message: LOGIN_CHANGED.clone() } }
     }
     (prepared.request, notes)
 }
@@ -84,6 +86,9 @@ priv fn find_environment(w: Workspace, name: str) -> Vec<Variable> fails { Comma
     if found.is_empty() { fail .BadInput { message: "there is no environment ${name}. Use list to see them" } }
     found[0].clone()
 }
+
+/// Whether `now` logs in differently from `saved`. Without a login of its own it sends no secret.
+priv fn changes_login(saved: Request, now: Request) -> bool { !(now.login is .Nothing) && now.login != saved.login }
 
 /// The scheme, user, host and port of `url`, as they are written.
 priv fn url_target(url: str) -> str {

@@ -277,12 +277,54 @@ priv fn import_auth(object: std.json.Value, mut im: Importing) -> Auth {
                 place: if place == "query" { .Query } else { .Header }
             }
         }
+        "digest" => {
+            // The server says all of the others each time.
+            note_attributes(auth, kind, ["username", "password", "realm", "nonce", "algorithm", "qop", "nonceCount", "clientNonce", "opaque", "disableRetryingRequest"], mut im)
+            let username = auth_value(auth, kind, "username", mut im);
+            .Digest { username, password: auth_value(auth, kind, "password", mut im) }
+        }
+        "oauth2" => import_oauth(auth, mut im)
         _ => {
             im.note("auth ${short_name(kind)}")
             // Inheriting here would send the folder's credentials, which the request never asked for.
             .NoAuth
         }
     }
+}
+
+priv fn import_oauth(auth: std.json.Value, mut im: Importing) -> Auth {
+    let kind = "oauth2"
+    // Vectra makes `state` and `code_verifier` anew for each login. Tokens are never imported, so they are noted like all that is unknown.
+    note_attributes(auth, kind, [
+        "grant_type", "accessTokenUrl", "authUrl", "clientId", "clientSecret", "client_authentication", "scope", "audience", "username", "password", "redirect_uri"
+        "addTokenTo", "headerPrefix", "state", "code_verifier", "challengeAlgorithm", "useBrowser", "tokenName", "tokenType"
+    ], mut im)
+    let grant: OAuthGrant = match auth_value(auth, kind, "grant_type", mut im) {
+        "client_credentials" => .ClientCredentials
+        "password_credentials" => .Password
+        "" | "authorization_code" | "authorization_code_with_pkce" => .AuthorizationCode
+        other => {
+            im.note("auth oauth2 grant ${short_name(other)}")
+            return .NoAuth
+        }
+    }
+    if auth_value(auth, kind, "addTokenTo", mut im) == "queryParams" { im.note("auth oauth2 token in the URL. It goes into a header") }
+    let prefix = auth_value(auth, kind, "headerPrefix", mut im).trim()
+    if !prefix.is_empty() && prefix != "Bearer" { im.note("auth oauth2 headerPrefix") }
+    let redirect_uri = auth_value(auth, kind, "redirect_uri", mut im)
+    let here = redirect_uri.starts_with("http://127.0.0.1") || redirect_uri.starts_with("http://localhost") || redirect_uri.starts_with("{{")
+    if !here && !redirect_uri.is_empty() {
+        im.note("auth oauth2 redirect_uri, which isn't on this computer")
+        redirect_uri = ""
+    };
+    .OAuth2 { settings: OAuthSettings {
+        grant, redirect_uri
+        token_url: auth_value(auth, kind, "accessTokenUrl", mut im), auth_url: auth_value(auth, kind, "authUrl", mut im)
+        client_id: auth_value(auth, kind, "clientId", mut im), client_secret: auth_value(auth, kind, "clientSecret", mut im)
+        client_secret_in: if auth_value(auth, kind, "client_authentication", mut im) == "body" { .Body } else { .Header }
+        scope: auth_value(auth, kind, "scope", mut im), audience: auth_value(auth, kind, "audience", mut im)
+        username: auth_value(auth, kind, "username", mut im), password: auth_value(auth, kind, "password", mut im)
+    } }
 }
 
 /// Notes each attribute of the auth called `kind` that isn't in `known`.

@@ -258,7 +258,9 @@ priv fn save_files(
     // The secrets go first. If the files then fail, the values are still there for the next try.
     on_disk.path = path.clone()
     on_disk.name = name.clone()
-    save_secrets(root, path, [s.clone() for s in out.secrets if !s.value.is_empty()], mut on_disk)?
+    let secrets = [s.clone() for s in out.secrets if !s.value.is_empty()]
+    secrets.append_cloned(secrets_of_unread(root, path, wanted, places, on_disk)?)
+    save_secrets(root, path, secrets, mut on_disk)?
     for i in changed {
         let file = out.files[i].clone()
         replace_file(root, file.path, file.text, .Shared)?
@@ -273,6 +275,19 @@ priv fn save_files(
     remove_empty_folders(root, gone)?
     let left = [g.owner.clone() for g in on_disk.secrets if g.owner != path]
     for owner in left { save_secrets(root, owner, [], mut on_disk)? }
+}
+
+/// The secrets of files that are there but couldn't be read, such as after a merge. The files stay, so their secrets do too.
+priv fn secrets_of_unread(
+    root: str, path: str, wanted: std.BTreeSet<str>, known: std.BTreeMap<str, u64>, on_disk: vectra.OnDisk,
+) -> Vec<vectra.SecretValue> needs { std.sys.Fs } fails { vectra.StoreError } {
+    let found: Vec<vectra.SecretValue> = []
+    for s in secrets_of(on_disk.secrets, path) {
+        let file = "$path/${s.folder}"
+        if !s.folder.ends_with(".toml") || wanted.contains(file) || known.contains(file) { continue }
+        if kind_at(root, file)?.is_some() { found.push(s.clone()) }
+    }
+    found
 }
 
 /// Replaces the secret values of `owner`, and remembers them in `on_disk`.

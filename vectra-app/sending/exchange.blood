@@ -26,6 +26,8 @@ pub struct Completed {
     pub head_size: u64 = 0,
     /// The size of the body as the server sent it.
     pub received: u64 = 0,
+    /// See `vectra.Response.tokens`.
+    pub tokens: Vec<str> = [],
 }
 
 /// Why there is no response, in words for the user.
@@ -39,7 +41,7 @@ priv fn completed(response: vectra.Response) -> Completed {
         reason: vectra.reason_of(response.status)
         time: std.time.Duration { ns: t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns }
         size: response.body.len()
-        version: response.version, headers: response.headers.clone(), timings: t, head_size: response.head_size, received: response.received
+        version: response.version, headers: response.headers.clone(), timings: t, head_size: response.head_size, received: response.received, tokens: response.tokens.clone()
     }
 }
 
@@ -78,6 +80,8 @@ priv fn problem_of(error: vectra.SendError, written: str) -> Problem {
         .Cancelled => Problem { title: "Cancelled", help: "" }
         .FilesNotPicked { .. } => Problem { title: "Files have to be allowed first", help: "Press Send again to see them." }
         .BadFile { path, problem } => Problem { title: "A file can't be sent", help: "${shown_path(path)}: ${problem.message()}." }
+        .LoginNeeded => Problem { title: "This request needs a token", help: "Open its Authorization tab and press Get token. Then log in with your browser." }
+        .LoginFailed { message } => Problem { title: "Couldn't log in", help: "The request wasn't sent. Check its Authorization tab.", detail: message.clone() }
         .Other { message } => Problem { title: "The request failed", help: "", detail: message.clone() }
     }
 }

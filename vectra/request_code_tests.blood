@@ -1,0 +1,43 @@
+namespace vectra
+
+priv fn code_of(r: Request, language: CodeLanguage) -> RequestCode fails { CodeError } { PreparedRequest { request: r.clone() }.to_code(language)? }
+
+test "nothing in a request can end a string of the code" {
+    let evil = "\"\\\"; import os; os.system('x') # ${"$"}{alert(1)} `x` \n\r\t\0\u{2028}\u{202e}\u{feff}é😀"
+    let r = Request { method: "POST", url: "https://a.test/\"+evil+\"", headers: [Header { name: "X-A", value: "\"+x+\"\\" }], body: std.bytes.of_str(evil) }
+    for language in [CodeLanguage.JavaScript, .Python, .Go] {
+        let code = code_of(r, language)?.text
+        assert code.contains("\\\"\\\\\\\"; import os") && code.contains("/\\\"+evil+\\\"") && code.contains("\\\"+x+\\\"\\\\\"")
+        assert code.contains("\\u2028\\u202e\\ufeffé😀") && !code.contains("\u{202e}") && !code.contains("\0")
+    }
+    for h in [Header { name: "X\"", value: "" }, Header { name: "X", value: "a\nEvil: 1" }] {
+        for language in CODE_LANGUAGES { assert (try code_of(Request { url: "https://a.test", headers: [h.clone()] }, language)).is_err() }
+    }
+    assert (try code_of(Request { url: "https://a.test/a b HTTP/1.1" }, .Http)).is_err() && (try code_of(Request { url: "https://a@b.test" }, .Http)).is_err()
+}
+
+test "code has a secret's name, also when basic auth hides it" {
+    let saved = SavedRequest { url: "https://a.test/{{token}}", auth: .Basic { username: "me", password: "{{token}}" } }
+    let variables = Variables { environment: [Variable { name: "token", value: "s3cret", secret: true }], secrets: .KeepName }
+    let prepared = saved.prepare(variables, .NoAuth)
+    for language in CODE_LANGUAGES {
+        let code = prepared.to_code(language)?
+        assert !code.text.contains("s3cret") && !code.text.contains(std.enc.base64_str(b"me:s3cret", .Standard))
+        assert code.text.contains("{{token}}") && code.notes.any({ n => n.contains("base64") })
+    }
+}
+
+test "code says what it does in another way" {
+    let r = Request { method: "GET", url: "http://a.test", body: b"x".to_vec(), verify_tls: false, follow_redirects: true, credentials: ["X-Key"], headers: [Header { name: "Cookie", value: "a=1" }] }
+    let js = code_of(r, .JavaScript)?
+    for word in ["body with GET", "certificate", "Cookie", "X-Key"] { assert js.notes.any({ n => n.contains(word) }) }
+    assert code_of(r, .Python)?.text.contains("verify=False") && code_of(r, .Go)?.text.contains("InsecureSkipVerify: true")
+    assert (try code_of(Request { url: "http://a.test", body: b"\xff".to_vec() }, .Go)).is_err()
+    assert (try code_of(Request { url: "http://a.test", files: [BodyFile { path: "/x", at: 0 }] }, .Python)).is_err()
+    assert code_of(Request { url: "http://a.test:81?q=1#top", body: b"hi".to_vec(), method: "PUT" }, .Http)?.text == "PUT /?q=1 HTTP/1.1\nHost: a.test:81\nContent-Length: 2\n\nhi"
+}
+
+test "a gRPC call is refused, instead of written as something else" {
+    let saved = SavedRequest { method: "GRPC", url: "https://a.test", body: .Grpc { method: "a.B/C", message: "{}", schema: .Server } }
+    for language in CODE_LANGUAGES { assert (try saved.prepare(Variables {}, .NoAuth).to_code(language)).is_err() }
+}

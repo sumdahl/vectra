@@ -27,6 +27,8 @@ pub struct Request {
     pub follow_redirects: bool = false,
     /// Headers that a redirect to another scheme, host or port never gets, besides `Authorization` and `Cookie`.
     pub credentials: Vec<str> = [],
+    /// What has to happen before the server accepts it. It never goes along with a redirect to another scheme, host or port.
+    pub login: Login = .Nothing,
     /// Whether the server must prove who it is.
     pub verify_tls: bool = true,
     /// Whether to send and keep cookies, if the program keeps any. A `Cookie` header in `headers` is sent instead of the kept ones.
@@ -34,6 +36,15 @@ pub struct Request {
     /// Whether to speak HTTP/2 from the first byte over plain `http`, as gRPC does. A server without HTTP/2 then can't be reached.
     /// With TLS, both sides always agree on the version.
     pub plain_http2: bool = false,
+}
+
+/// A login that `headers` can't hold, because the server has a part in it. Variables are filled.
+@derive(std.Eq)
+pub enum Login {
+    Nothing,
+    Digest { username: str, password: str },
+    /// `Transport.SignedIn` of `vectra.oauth` replaces it by a token.
+    OAuth { settings: OAuthSettings },
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -64,6 +75,8 @@ pub struct Response {
     pub head_size: u64 = 0,
     /// The size of the body as it was received, in bytes. It is less than `body` when the server compressed it.
     pub received: u64 = 0,
+    /// Tokens that were added while sending. The server can repeat them, so an agent has to get the answer without them.
+    pub tokens: Vec<str> = [],
 }
 
 /// What a send was doing.
@@ -86,6 +99,10 @@ pub enum SendError {
     FilesNotPicked { files: Vec<AskedFile> },
     /// `path` is as the request has it.
     BadFile { path: str, problem: BodyFileProblem },
+    /// The user has to log in first, in a browser.
+    LoginNeeded,
+    /// The authorization server gave no token. The message has no secret in it.
+    LoginFailed { message: str },
     Other { message: str },
 }
 

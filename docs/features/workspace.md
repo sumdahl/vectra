@@ -46,7 +46,7 @@ Start with an empty folder. Run `cd testserver && go run .` in another terminal.
 | 16. Search for a part of a URL | Only what matches and its folders are shown. Escape clears it |
 | 17. Move a request to another collection, then look in both folders on the disk | The file is only in the new one, and its tab still works |
 | 18. Import a large collection and press Ctrl+Q at once | Vectra closes when it is saved. After a restart the collection is there |
-| 19. Import a collection that uses OAuth 2 and press Ctrl+Q at once | The window stays open and says what was left out. Ctrl+Q then closes it |
+| 19. Import a collection that uses Hawk auth and press Ctrl+Q at once | The window stays open and says what was left out. Ctrl+Q then closes it |
 | 20. Save a request, change it again, and close the tab without saving | Opened again, it is as it was saved |
 
 ## Known problems

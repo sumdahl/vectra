@@ -1,0 +1,110 @@
+/// Gets tokens and opens the browser on threads of their own, because a login waits for the user.
+namespace vectra_app
+
+/// One for a login that waits, one for a login that was cancelled and still ends, and one for the browser.
+pub const LOGINS: u64 = 3
+priv const LOGIN_QUEUE: u64 = 16
+
+/// Names one piece of work, so that late news can't be mistaken for newer news.
+@derive(Copy, Eq, Show)
+pub struct LoginId { priv n: u64 }
+
+pub enum LoginWork {
+    /// Gets a new token. With `browser`, the user has to log in there.
+    Get { key: vectra.oauth.TokenKey, browser: bool, verify_tls: bool, timeout: std.time.Duration },
+    OpenBrowser { url: str },
+}
+
+pub enum LoginNews {
+    /// The address that the user has to open.
+    Address { url: str },
+    /// The work is done. `problem` is why it didn't work, or an empty text.
+    Ended { problem: str },
+}
+
+pub shareable service Logins {
+    /// `.None` when too much is waiting.
+    fn start(work: LoginWork) -> Option<LoginId>;
+    /// Stops it soon. Its end is still in the news.
+    fn cancel(id: LoginId);
+    fn take_news() -> Vec<(LoginId, LoginNews)>;
+}
+
+/// The threads behind `Logins.Threads`. `main` runs `work` on `LOGINS` threads.
+pub shareable service LoginWorkers {
+    fn work();
+    /// Cancels everything and lets each `work` return.
+    fn stop();
+}
+
+priv struct LoginJob { n: u64, work: LoginWork, cancel: std.tasks.CancelSource }
+
+pub layer Logins.Threads: Logins, LoginWorkers needs { vectra.Transport, vectra.oauth.Tokens, vectra.oauth.Browser, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<LoginJob> = std.sync.Channel.new<LoginJob>(LOGIN_QUEUE)
+    defer drop_login_jobs(move jobs)
+    // It has no limit, so that a worker never waits here when the window is closing.
+    let news: std.sync.Channel<(LoginId, LoginNews)> = std.sync.Channel.new<(LoginId, LoginNews)>(0)
+    defer drop_login_news(move news)
+    let running: std.sync.Mutex<Running> = new_running()
+    defer drop_running(move running)
+
+    fn start(work: LoginWork) -> Option<LoginId> {
+        let cancel = std.tasks.CancelSource.new()
+        let handle = cancel.share()
+        let n = running.with { mut r =>
+            r.last += 1
+            r.sends.push(Pending { n: r.last, cancel: move handle })
+            r.last
+        }
+        match jobs.try_send(LoginJob { n, work: work.clone(), cancel: move cancel }) {
+            .Ok(_) => .Some(LoginId { n })
+            .Err(.Full { item } | .Closed { item }) => {
+                close_login_job(move item)
+                forget(running, n)
+                .None
+            }
+        }
+    }
+    fn cancel(id: LoginId) { running.with { mut r => for send in r.sends { if send.n == id.n { send.cancel.cancel() } } } }
+    fn take_news() -> Vec<(LoginId, LoginNews)> {
+        let out: Vec<(LoginId, LoginNews)> = []
+        while move news.try_recv().ok() is .Some(one) { out.push(move one) }
+        out
+    }
+    fn work() {
+        loop {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let id = LoginId { n: job.n }
+            let problem = match job.work {
+                .Get { key, browser, verify_tls, timeout } => {
+                    let done = if browser { try vectra.oauth.log_in(key, verify_tls, timeout, job.cancel, |url| { let _ = news.send((id, .Address { url: url.clone() })) }) }
+                        else { try vectra.oauth.renew(key, verify_tls, timeout, job.cancel) }
+                    match done {
+                        .Ok(_) | .Err(.Cancelled) => ""
+                        .Err(e) => vectra.send_error_text(e)
+                    }
+                }
+                .OpenBrowser { url } => match try vectra.oauth.Browser.open(url) {
+                    .Ok(_) => ""
+                    .Err(e) => "The browser didn't open: ${e.message}. Copy the address instead"
+                }
+            }
+            close_login_job(move job)
+            forget(running, id.n)
+            let _ = news.send((id, .Ended { problem }))
+        }
+    }
+    fn stop() {
+        running.with { mut r => for send in r.sends { send.cancel.cancel() } }
+        jobs.close()
+    }
+}
+
+priv fn drop_login_jobs(move jobs: std.sync.Channel<LoginJob>) { std.sync.Channel.close_drain(move jobs) { move job => close_login_job(move job) } }
+
+priv fn drop_login_news(move news: std.sync.Channel<(LoginId, LoginNews)>) { std.sync.Channel.release(move news) }
+
+priv fn close_login_job(move job: LoginJob) {
+    let LoginJob { cancel, .. } = move job
+    std.tasks.CancelSource.close(move cancel)
+}

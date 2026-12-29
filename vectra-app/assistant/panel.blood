@@ -1,0 +1,448 @@
+/// The assistant's panel beside the tabs. It shows everything that goes to the provider, and asks before anything is sent for the model.
+namespace vectra_app
+
+const ASSISTANT_WIDTH: f32 = 380.0
+/// The most of a response that a question can carry, in bytes.
+priv const MAX_ATTACHED: u64 = 100_000
+/// How many questions stay on the screen.
+priv const MAX_TURNS: u64 = 100
+/// A click sooner than this after a question appeared was meant for what was there before.
+priv const SETTLE_NS: u64 = 400_000_000
+
+pub enum AssistMsg {
+    Question(ui.FieldChange),
+    Ask,
+    /// Adds the response of the open tab to the next question, or not.
+    ToggleAttach,
+    Cancel,
+    NewChat,
+    /// Answers question `n` of `Approvals`.
+    Decide { n: u64, decision: Decision },
+    /// Shows or hides what a tool got.
+    Unfold { turn: u64, part: u64 },
+    /// Opens a request that the model wrote in a new tab.
+    Open { turn: u64, part: u64 },
+    Copy { turn: u64, part: u64 },
+    EditProvider,
+    Pick(ProviderChoice),
+    Address(ui.FieldChange),
+    ModelName(ui.FieldChange),
+    Key(ui.FieldChange),
+    SaveProvider,
+    RemoveProvider,
+    CloseProvider,
+    Hide,
+}
+
+@derive(Copy, Eq)
+pub enum ProviderChoice { Anthropic, OpenAi, Other }
+
+/// `choice` stays empty until the user picks one, because there is no default provider.
+pub struct ProviderForm {
+    pub choice: Option<ProviderChoice> = .None,
+    pub address: ui.TextField = ui.TextField {},
+    pub model: ui.TextField = ui.TextField {},
+    pub key: ui.TextField = ui.TextField {},
+}
+
+pub enum ChatPart {
+    Said { text: str },
+    Used { name: str, arguments: str, result: str, failed: bool },
+    Offered { request: vectra.SavedRequest, notes: Vec<str> },
+}
+
+/// A question with everything that followed. `attached` says what went with it.
+pub struct ChatTurn { pub question: str, pub attached: str, pub parts: Vec<ChatPart> = [], pub cancelled: bool = false, pub problem: str = "" }
+
+pub struct AssistantPanel {
+    pub shown: bool = false,
+    pub provider: Option<ProviderInfo> = .None,
+    pub form: Option<ProviderForm> = .None,
+    pub question: ui.TextField = ui.TextField {},
+    pub attach: bool = false,
+    /// Oldest first. They are drawn the other way round, so that the newest can always be seen.
+    pub turns: Vec<ChatTurn> = [],
+    /// The tool whose result is shown.
+    pub unfolded: Option<(u64, u64)> = .None,
+    pub problem: str = "",
+    /// What waits for the user's permission.
+    pub asked: Option<(u64, AskedSend)> = .None,
+    /// When that appeared.
+    priv asked_at: u64 = 0,
+    /// Whether the provider was read from the disk.
+    priv loaded: bool = false,
+    /// What `serve` has to do, because only the main loop can reach the thread.
+    priv to_give: Vec<AssistantJob> = [],
+    priv to_cancel: bool = false,
+    priv to_decide: Option<(u64, Decision)> = .None,
+    /// The question that has no answer yet, and the jobs for the provider.
+    priv asking: Option<u64> = .None,
+    priv settings: Vec<u64> = [],
+}
+
+/// Whether a question is being answered.
+fn AssistantPanel.is_asking(a: AssistantPanel) -> bool { a.asking.is_some() || a.to_give.any({ j => j is .Ask { .. } }) }
+
+fn AssistantPanel.is_busy(a: AssistantPanel) -> bool { a.asking.is_some() || !a.settings.is_empty() || !a.to_give.is_empty() || a.to_decide.is_some() }
+
+fn AssistantPanel.toggle(mut a: AssistantPanel) {
+    a.shown = !a.shown
+    // Until the panel is used, nothing of the assistant runs.
+    if a.shown && !a.loaded {
+        a.loaded = true
+        a.to_give.push(.Load)
+    }
+}
+
+fn question_field() -> ui.Id { ui.key("window").child("root").child("assistant").child("panel").child("ask").child("question") }
+
+priv fn address_field() -> ui.Id { ui.key("window").child("root").child("assistant").child("panel").child("form").child("address") }
+
+/// What the open tab has to attach, in words.
+fn State.attachable(s: State) -> Option<str> {
+    let tab = s.tabs.current()
+    if tab.exchange is .Done { response } && tab.viewer.is_ready() { .Some("${tab.request.method.value} ${one_line(tab.request.url.value)}, status ${response.status}, ${size_text(response.size)}") } else { .None }
+}
+
+/// The response as text for a model. Cookies that it sets stay here.
+fn State.attachment(s: State) -> str {
+    let tab = s.tabs.current()
+    if !(tab.exchange is .Done { .. }) || !tab.viewer.is_ready() { return "" }
+    let (body, whole) = tab.viewer.body_start(MAX_ATTACHED)
+    if tab.exchange is .Done { response } {
+        // A server can repeat the token that it got, and a provider must not get one.
+        let mask = vectra.SecretMask.of(vectra.Workspace {})
+        let longest: u64 = 0
+        let tokens = response.tokens.clone()
+        for t in tokens {
+            mask.add("token", t)
+            longest = std.num.max(longest, t.len())
+        }
+        // The end can have the first part of a token, which the mask doesn't know.
+        let sure = if whole { body.len() } else { body.floor_char_boundary(body.len().saturating_sub(longest)) }
+        let shown = mask.hide(if whole { body.clone() } else { "${body[..sure]}\n[The rest is left out]" })
+        let headers = ["${h.name}: ${h.value}" for h in response.headers if !std.text.eq_ignore_ascii_case(h.name, "Set-Cookie")]
+        return "Status: ${response.status} ${response.reason}\n${mask.hide(std.text.join(headers, "\n"))}\n\n${shown}"
+    }
+    ""
+}
+
+fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    match move msg {
+        .Ask => {
+            let question = std.text.trim(s.assistant.question.value)
+            if question.is_empty() || s.assistant.is_asking() || s.assistant.provider.is_none() { return }
+            let label = if s.assistant.attach { s.attachable() ?? "" } else { "" }
+            let attached = if label.is_empty() { "" } else { s.attachment() }
+            let workspace: Option<str> = if s.library.is_open() { .Some(s.library.path.clone()) } else { .None }
+            s.assistant.ask(question, label, attached, workspace)
+        }
+        .Open { turn, part } => {
+            if turn >= s.assistant.turns.len() || part >= s.assistant.turns[turn].parts.len() { return }
+            let request: vectra.SavedRequest = if s.assistant.turns[turn].parts[part] is .Offered { request, .. } { request.clone() } else { return }
+            if !leave_settings(mut s) { return }
+            s.runner_shown = false
+            s.tabs.open_request(request)
+            // Nobody saved it yet, so closing its tab has to ask.
+            s.tabs.list[s.tabs.active].touch()
+            // A tab outside of a collection has the user's own scripts, except here.
+            s.tabs.list[s.tabs.active].choice = .NotAsked
+        }
+        .Copy { turn, part } => {
+            if turn >= s.assistant.turns.len() || part >= s.assistant.turns[turn].parts.len() { return }
+            let text = if s.assistant.turns[turn].parts[part] is .Said { text } { text.clone() } else { return }
+            s.tabs.list[s.tabs.active].viewer.copy_text(text)
+        }
+        .Decide { n, decision } => if std.sys.Clock.now().saturating_sub(s.assistant.asked_at) >= SETTLE_NS { s.assistant.decide(n, decision) }
+        .EditProvider => {
+            s.assistant.edit_provider()
+            cmds.focus(address_field())
+        }
+        .Hide => s.assistant.shown = false
+        other => s.assistant.apply(move other)
+    }
+}
+
+priv fn AssistantPanel.ask(mut a: AssistantPanel, question: str, label: str, attached: str, workspace: Option<str>) {
+    if a.turns.len() >= MAX_TURNS { let _ = a.turns.try_remove(0) }
+    a.unfolded = .None
+    a.turns.push(ChatTurn { question: question.clone(), attached: label.clone() })
+    a.to_give.push(.Ask { question: question.clone(), attached: attached.clone(), workspace: workspace.clone() })
+    a.question.set("")
+    a.attach = false
+    a.problem = ""
+}
+
+/// Only the question that is on the screen can be answered.
+priv fn AssistantPanel.decide(mut a: AssistantPanel, n: u64, decision: Decision) {
+    if !(a.asked is .Some((shown, _)) && shown == n) { return }
+    a.to_decide = .Some((n, decision))
+    a.asked = .None
+}
+
+priv fn AssistantPanel.edit_provider(mut a: AssistantPanel) {
+    let form = ProviderForm {}
+    if a.provider is .Some(p) {
+        form.choice = .Some(match p.format { .Anthropic => .Anthropic, .OpenAi => if p.url == address_of(.OpenAi) { .OpenAi } else { .Other } })
+        form.address.set(p.url)
+        form.model.set(p.model)
+    }
+    a.form = .Some(move form)
+    a.problem = ""
+}
+
+priv fn address_of(choice: ProviderChoice) -> str {
+    match choice { .Anthropic => "https://api.anthropic.com/v1", .OpenAi => "https://api.openai.com/v1", .Other => "" }
+}
+
+/// Applies what changes only the panel.
+priv fn AssistantPanel.apply(mut a: AssistantPanel, move msg: AssistMsg) {
+    match move msg {
+        .Question(change) => { let _ = edit_field(mut a.question, change) }
+        .ToggleAttach => a.attach = !a.attach
+        .Cancel => a.to_cancel = a.is_asking()
+        .NewChat => if !a.is_asking() {
+            a.turns = []
+            a.unfolded = .None
+            a.problem = ""
+            a.to_give.push(.NewChat)
+        }
+        .Unfold { turn, part } => a.unfolded = if a.unfolded == .Some((turn, part)) { .None } else { .Some((turn, part)) }
+        .Pick(choice) => with_form(mut a.form) { mut f =>
+            f.choice = .Some(choice)
+            f.address.set(address_of(choice))
+        }
+        .Address(change) => with_form(mut a.form) { mut f => let _ = edit_field(mut f.address, change) }
+        .ModelName(change) => with_form(mut a.form) { mut f => let _ = edit_field(mut f.model, change) }
+        .Key(change) => with_form(mut a.form) { mut f => let _ = edit_field(mut f.key, change) }
+        .SaveProvider => a.save_provider_form()
+        .RemoveProvider => if !a.is_asking() { a.to_give.push(.Remove) }
+        .CloseProvider => {
+            a.form = .None
+            a.problem = ""
+        }
+        _ => ()
+    }
+}
+
+priv fn with_form(mut form: Option<ProviderForm>, change: |mut ProviderForm| -> ()) {
+    if move std.mem.replace(mut form, .None) is .Some(f) {
+        change(mut f)
+        form = .Some(move f)
+    }
+}
+
+priv fn AssistantPanel.save_provider_form(mut a: AssistantPanel) {
+    let .Some(f) = a.form else { return }
+    if a.is_asking() { return }
+    let .Some(choice) = f.choice else {
+        a.problem = "Pick which provider it is first."
+        return
+    }
+    a.to_give.push(.Save { provider: vectra.assistant.Provider {
+        format: if choice is .Anthropic { .Anthropic } else { .OpenAi }, url: std.text.trim(f.address.value), model: std.text.trim(f.model.value), key: std.text.trim(f.key.value)
+    } })
+}
+
+/// Gives the thread what the user asked for, and takes its news. Returns whether something changed.
+fn AssistantPanel.serve(mut a: AssistantPanel) -> bool needs { Assistant, Approvals, std.sys.Clock } {
+    if !a.is_busy() { return false }
+    let changed = false
+    for job in std.mem.replace(mut a.to_give, []) {
+        let n = Assistant.give(job)
+        match job {
+            .Ask { .. } => a.asking = .Some(n)
+            .NewChat => ()
+            _ => a.settings.push(n)
+        }
+    }
+    if a.to_cancel {
+        a.to_cancel = false
+        if a.asking is .Some(n) { Assistant.cancel(n) }
+    }
+    if std.mem.replace(mut a.to_decide, .None) is .Some((n, decision)) { Approvals.decide(n, decision) }
+    for (n, news) in Assistant.take_news() {
+        changed = true
+        a.take(n, news)
+    }
+    let waiting = Approvals.waiting()
+    let before: u64 = if a.asked is .Some((n, _)) { n } else { 0 }
+    let now: u64 = if waiting is .Some((n, _)) { n } else { 0 }
+    if before != now {
+        a.asked = waiting
+        a.asked_at = std.sys.Clock.now()
+        // The user has to see what is asked.
+        if now != 0 { a.shown = true }
+        changed = true
+    }
+    changed
+}
+
+priv fn AssistantPanel.take(mut a: AssistantPanel, n: u64, news: AssistantNews) {
+    if news is .Provider { provider, problem } {
+        if a.settings.find_index({ s => s == n }) is .Some(i) { let _ = a.settings.try_remove(i) }
+        a.problem = problem.clone()
+        if problem.is_empty() {
+            // A new provider doesn't know the old conversation. The key isn't kept here either.
+            if a.form.is_some() { a.turns = [] }
+            a.form = .None
+        }
+        a.provider = provider.clone()
+        return
+    }
+    if a.asking != .Some(n) || a.turns.is_empty() { return }
+    let last = a.turns.len() - 1
+    match news {
+        .Said { text } => a.turns[last].parts.push(.Said { text: text.clone() })
+        .Used { name, arguments, result, failed } => a.turns[last].parts.push(.Used { name: name.clone(), arguments: arguments.clone(), result: result.clone(), failed })
+        .Offered { request, notes } => a.turns[last].parts.push(.Offered { request: request.clone(), notes: notes.clone() })
+        .Ended { cancelled, problem } => {
+            a.turns[last].cancelled = cancelled
+            a.turns[last].problem = problem.clone()
+            a.asking = .None
+        }
+        .Provider { .. } => ()
+    }
+}
+
+fn draw_assistant(a: AssistantPanel, attachable: Option<str>, look: Look, w: ui.Sizing, mut v: ui.View<AssistMsg>) {
+    let p = Palette.of(look.theme)
+    let small = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+    v.col("panel", ui.Box { w, h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3), style: v.style(ui.Style { bg: .Some(p.base.surface), clip_children: true }) }) { mut v =>
+        v.row("head", ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
+            v.row("title", ui.Box { w: .Fill }) { mut v => ui.kit.section_heading(mut v, "heading", "Assistant", look.theme) }
+            if !a.turns.is_empty() && !a.is_asking() { ui.kit.button(mut v, "new", "New chat", small, look.theme, .NewChat) }
+            if a.provider.is_some() && a.form.is_none() && !a.is_asking() { ui.kit.button(mut v, "provider", "Provider", small, look.theme, .EditProvider) }
+            ui.kit.button(mut v, "close", "Close", small, look.theme, .Hide)
+        }
+        if !a.problem.is_empty() { ui.kit.callout(mut v, "problem", .Danger, "That didn't work", safe_lines(a.problem), look.theme) }
+        if a.form is .Some(form) {
+            draw_provider_form(form, a.provider, look, mut v)
+            return
+        }
+        let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+        let .Some(provider) = a.provider else {
+            v.text_box("about", "Ask an AI model about your API. It can look at your saved requests, send requests after you allow each one, and write new ones for you.\n\nIt is off until you add a provider: Anthropic, OpenAI, another service that understands OpenAI's format, or a model on this computer. Your questions, and what the model reads with its tools, go to that provider.", .Fill, .Hug, quiet)
+            ui.kit.button(mut v, "add", "Add a provider", ui.kit.ButtonStyle { kind: .Primary }, look.theme, .EditProvider)
+            return
+        }
+        v.row("ask", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            text_input(mut v, "question", "Ask about your API", a.question, look.theme, |move change| .Question(move change))
+            v.on_key(.Enter, ui.Mods {}, .Ask)
+            if a.is_asking() {
+                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Cancel)
+            } else {
+                ui.kit.button(mut v, "send", "Ask", ui.kit.ButtonStyle { kind: .Primary, disabled: std.text.trim(a.question.value).is_empty() }, look.theme, .Ask)
+            }
+        }
+        if attachable is .Some(what) {
+            v.row("attach", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+                tick_box(mut v, "box", "Attach the response of the open tab", a.attach, look, .ToggleAttach)
+                v.text_box("label", "Attach the response: ${what}", .Fill, .Fixed { pt: 16.0 }, quiet)
+            }
+        }
+        v.text_box("where", "${one_line(provider.model)} at ${one_line(provider.url)}", .Fill, .Fixed { pt: 16.0 }, quiet)
+        if a.asked is .Some((n, send)) { draw_asked_send(n, send, look, mut v) }
+        v.scroll("chat", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+            for back in 0..a.turns.len() {
+                let i = a.turns.len() - 1 - back
+                v.col_ix(i, ui.Box { h: .Hug, gap: SPACING_2 }) { mut v => draw_turn(i, a.turns[i], back == 0 && a.is_asking(), a.asked.is_some(), a.unfolded, look, mut v) }
+            }
+        }
+    }
+}
+
+priv fn draw_provider_form(f: ProviderForm, current: Option<ProviderInfo>, look: Look, mut v: ui.View<AssistMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    v.col("form", ui.Box { h: .Hug, gap: SPACING_2 }) { mut v =>
+        v.row("choices", ui.Box { gap: SPACING_1 }) { mut v =>
+            for (choice, name) in [(ProviderChoice.Anthropic, "Anthropic"), (.OpenAi, "OpenAI"), (.Other, "Other")] {
+                let kind: ui.kit.ButtonKind = if f.choice == .Some(choice) { .Primary } else { .Secondary }
+                ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm }, look.theme, .Pick(choice))
+            }
+        }
+        if f.choice == .Some(.Other) { v.text_box("other", "For services that understand OpenAI's format, such as Gemini, or Ollama at http://localhost:11434/v1.", .Fill, .Hug, quiet) }
+        v.text("address_label", "Address", quiet)
+        text_input(mut v, "address", "https://", f.address, look.theme, |move change| .Address(move change))
+        v.text("model_label", "Model", quiet)
+        text_input(mut v, "model", "The model's name, as the provider writes it", f.model, look.theme, |move change| .ModelName(move change))
+        v.text("key_label", "API key", quiet)
+        let has_key = current is .Some(c) && c.has_key
+        text_input(mut v, "key", if has_key { "Leave it empty to keep the saved one" } else { "Empty if it needs none" }, f.key, look.theme, |move change| .Key(move change))
+        v.on_key(.Enter, ui.Mods {}, .SaveProvider)
+        v.text_box("about", "The key is kept in a file of this computer that only you can read. It goes to this address only, and isn't shown again. Saving starts a new chat.", .Fill, .Hug, quiet)
+        v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
+            ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, look.theme, .SaveProvider)
+            ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .CloseProvider)
+            if current.is_some() { ui.kit.button(mut v, "remove", "Remove", ui.kit.ButtonStyle { kind: .Ghost }, look.theme, .RemoveProvider) }
+        }
+    }
+}
+
+/// What the model wants to send. It is never in the scrolled part, so that it can't be missed.
+priv fn draw_asked_send(n: u64, send: AskedSend, look: Look, mut v: ui.View<AssistMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let code = v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) })
+    let box = v.style(ui.Style { bg: .Some(p.base.bg), radius: RADIUS, border_w: 1.0, border: .Some(p.base.accent) })
+    v.col_ix(n, ui.Box { h: .Hug, gap: SPACING_2, pad: ui.Insets.all(SPACING_2), style: box }) { mut v =>
+        v.text_box("title", "The model wants to send this request", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+        v.describe_live_polite()
+        if send.site is .Some(site) { v.text_box("site", "To ${site}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: body_font() })) } else {
+            v.text_box("odd", "Check the address: it is written in a way that can hide where it goes.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.danger), font: small_font() }))
+        }
+        if !send.verify_tls { v.text_box("tls", "The server's certificate isn't checked.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.danger), font: small_font() })) }
+        v.scroll("request", ui.Box { h: .Fixed { pt: 120.0 }, gap: SPACING_1 }) { mut v =>
+            v.text_box("line", "${one_line(send.method)} ${safe_lines(send.url)}", .Fill, .Hug, code)
+            if !send.headers.is_empty() { v.text_box("headers", "With the headers ${safe_lines(send.headers)}", .Fill, .Hug, quiet) }
+            if !send.body.is_empty() { v.text_box("body", safe_lines(send.body), .Fill, .Hug, code) }
+        }
+        v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
+            ui.kit.button(mut v, "refuse", "Don't send", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Decide { n, decision: .Refuse })
+            ui.kit.button(mut v, "once", "Send once", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, look.theme, .Decide { n, decision: .Once })
+            if send.can_allow_site { ui.kit.button(mut v, "site", "Allow this site", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Decide { n, decision: .Site }) }
+        }
+        if send.can_allow_site { v.text_box("means", "Allowing the site lasts until you start a new chat. Deleting still asks each time.", .Fill, .Hug, quiet) }
+    }
+}
+
+priv fn draw_turn(i: u64, t: ChatTurn, going: bool, waits: bool, unfolded: Option<(u64, u64)>, look: Look, mut v: ui.View<AssistMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let plain = v.style(ui.Style { color: .Some(p.base.text), font: body_font() })
+    v.text_box("question", safe_lines(t.question), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+    if !t.attached.is_empty() { v.text_box("attached", "With the response: ${t.attached}", .Fill, .Hug, quiet) }
+    if going {
+        v.text("going", if waits { "Waiting for you..." } else { "Working..." }, quiet)
+        v.describe_live_polite()
+    }
+    for k in 0..t.parts.len() {
+        v.col_ix(k, ui.Box { h: .Hug, gap: SPACING_1 }) { mut v =>
+            match t.parts[k] {
+                .Said { text } => {
+                    v.text_box("text", safe_lines(text), .Fill, .Hug, plain)
+                    v.describe_live_polite()
+                    ui.kit.button(mut v, "copy", "Copy", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Copy { turn: i, part: k })
+                }
+                .Used { name, arguments, result, failed } => {
+                    let open = unfolded == .Some((i, k))
+                    let word = "${if open { "Hide" } else { "Show" }} ${one_line(name)}${if failed { ", which failed" } else { "" }}"
+                    ui.kit.button(mut v, "tool", word, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Unfold { turn: i, part: k })
+                    if open {
+                        let code = v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) })
+                        v.text_box("arguments", safe_lines(arguments), .Fill, .Hug, code)
+                        v.text_box("result", safe_lines(result), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: code_font(look.code_face) }))
+                    }
+                }
+                .Offered { request, notes } => {
+                    v.text_box("offer", "It wrote ${one_line(if request.name.is_empty() { "a request" } else { request.name })}: ${one_line(request.method)} ${one_line(request.url)}", .Fill, .Hug, plain)
+                    for note in notes { v.text_box("note", safe_lines(note), .Fill, .Hug, quiet) }
+                    ui.kit.button(mut v, "open", "Open in a new tab", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Open { turn: i, part: k })
+                }
+            }
+        }
+    }
+    if t.cancelled { v.text("cancelled", "Cancelled", quiet) }
+    if !t.problem.is_empty() { ui.kit.callout(mut v, "failed", .Danger, "There is no answer", safe_lines(t.problem), look.theme) }
+}

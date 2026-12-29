@@ -136,3 +136,8 @@ test "what the user picked goes along with the request" {
         assert TransportControl.sent()[0].file_use == files
     }
 }
+
+test "the site of a URL is known only when it is written plainly" {
+    assert site_of("HTTPS://A.test:8443/x?y#z") == .Some("https://a.test:8443") && site_of("http://[::1]:80") == .Some("http://[::1]:80")
+    for url in ["a.test/x", "ftp://a.test", "https://a.test@b.test/", "https://a.test\\\\@b.test", "https://%61.test", "https://", "https://\u{430}.test"] { assert site_of(url) == .None }
+}

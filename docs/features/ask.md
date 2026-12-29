@@ -53,4 +53,4 @@ the model's answer, and where the key goes. Unit tests cover answers that are cu
 
 ## Where it lives
 
-`vectra/assistant/conversation.blood` talks to the provider. `vectra-cli/ask.blood` runs the tools, which are in `vectra-cli/server.blood`.
+`vectra/assistant/conversation.blood` talks to the provider. `vectra-cli/ask.blood` runs the tools, which are in `vectra/agent/`.

@@ -1,0 +1,292 @@
+/// The assistant: permission for each send, secrets, the key, Cancel, and what the panel does with untrusted text.
+namespace vectra_app
+
+priv const HOME_FILE: str = "/config/vectra/assistant.json"
+
+/// What Anthropic's API answers. `input` is JSON.
+priv fn calls_tool(name: str, input: str) needs { vectra.TransportControl } {
+    vectra.TransportControl.respond(vectra.Response { status: 200, body: std.bytes.of_str("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"${name}\",\"input\":${input}}],\"stop_reason\":\"tool_use\"}") })
+}
+
+priv fn says(text: str) needs { vectra.TransportControl } {
+    vectra.TransportControl.respond(vectra.Response { status: 200, body: std.bytes.of_str("{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"stop_reason\":\"end_turn\"}") })
+}
+
+priv fn assist(mut d: Driver, move msg: AssistMsg) needs { Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock } {
+    tell(mut d, .Assist(move msg))
+    let _ = d.state.assistant.serve()
+    redraw(mut d)
+}
+
+priv fn redraw(mut d: Driver) {
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+}
+
+/// Waits until the question is answered or something waits for the user.
+priv fn wait_for_model(mut d: Driver) needs { Assistant, Approvals, std.sys.Clock, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..5000 {
+        let _ = d.state.assistant.serve()
+        if d.state.assistant.asked.is_some() || !d.state.assistant.is_busy() { break }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+    assert d.state.assistant.asked.is_some() || !d.state.assistant.is_busy()
+    redraw(mut d)
+}
+
+/// Waits until nothing goes on, also when something still waits for the user.
+priv fn wait_until_idle(mut d: Driver) needs { Assistant, Approvals, std.sys.Clock, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..5000 {
+        let _ = d.state.assistant.serve()
+        if !d.state.assistant.is_busy() { return }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+    assert !d.state.assistant.is_busy()
+}
+
+priv fn add_provider(mut d: Driver, address: str, key: str) needs { Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    assist(mut d, .EditProvider)
+    assist(mut d, .Pick(.Anthropic))
+    let form = d.state.assistant.form.clone() ?? ProviderForm {}
+    assist(mut d, .Address(typed_over(form.address, address)))
+    assist(mut d, .ModelName(typed_over(form.model, "m-1")))
+    if !key.is_empty() { assist(mut d, .Key(typed_over(form.key, key))) }
+    assist(mut d, .SaveProvider)
+    wait_for_model(mut d)
+}
+
+priv fn ask_model(mut d: Driver, question: str) needs { Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    assist(mut d, .Question(typed_over(d.state.assistant.question, question)))
+    assist(mut d, .Ask)
+    wait_for_model(mut d)
+}
+
+/// Answers what is asked, after the user had time to read it.
+priv fn decide_now(mut d: Driver, decision: Decision) needs { Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    let n: u64 = if d.state.assistant.asked is .Some((n, _)) { n } else { 0 }
+    assert n != 0
+    let never = std.tasks.CancelSource.new()
+    let _ = never.token().wait_timeout(420_000_000)
+    std.tasks.CancelSource.close(move never)
+    assist(mut d, .Decide { n, decision })
+    wait_for_model(mut d)
+}
+
+priv fn last_turn(d: Driver) -> ChatTurn { d.state.assistant.turns[d.state.assistant.turns.len() - 1].clone() }
+priv fn sent_urls() -> Vec<str> needs { vectra.TransportControl } { [r.url.clone() for r in vectra.TransportControl.sent()] }
+priv fn sent_text(at: u64) -> str needs { vectra.TransportControl } { std.text.from_utf8_lossy(vectra.TransportControl.sent()[at].body) }
+
+test "nothing is sent until the user allows it, a site stays allowed for the chat, and deleting asks each time" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let assisting = fork { AssistantWork.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
+                let d = open_driver()
+                tell(mut d, .ToggleAssistant)
+                wait_for_model(mut d)
+                assert d.state.assistant.provider.is_none() && vectra.TransportControl.sent().is_empty()
+                add_provider(mut d, "https://ai.test/v1", "k3y")
+                assert d.state.assistant.provider is .Some(p) && p.has_key && d.state.assistant.form.is_none()
+                calls_tool("send", "{\"request\":\"curl -X POST -H 'Authorization: Bearer x' -L https://a.test/one -d hi\"}")
+                ask_model(mut d, "Is it up?")
+                let (n, send) = d.state.assistant.asked.clone() ?? (0, AskedSend.of(vectra.Request { url: "" }))
+                assert send.url == "https://a.test/one" && send.method == "POST" && send.site == .Some("https://a.test") && send.can_allow_site && send.body == "hi"
+                assert send.headers.contains("Authorization") && !send.headers.contains("Bearer")
+                assert sent_urls() == ["https://ai.test/v1/messages"]
+                // A click that was meant for what was there before doesn't count.
+                assist(mut d, .Decide { n, decision: .Once })
+                assert d.state.assistant.asked.is_some() && sent_urls().len() == 1
+
+                says("It didn't work.")
+                decide_now(mut d, .Refuse)
+                assert sent_urls() == ["https://ai.test/v1/messages", "https://ai.test/v1/messages"] && sent_text(1).contains("didn't allow")
+                assert last_turn(d).parts.len() == 2 && last_turn(d).parts[1] is .Said { text } && text == "It didn't work."
+
+                calls_tool("send", "{\"request\":\"curl -L https://a.test/two\"}")
+                ask_model(mut d, "Try two")
+                vectra.TransportControl.respond(vectra.Response { status: 302 })
+                calls_tool("send", "{\"request\":\"https://a.test/three\"}")
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                calls_tool("send", "{\"request\":\"http://a.test/plain\"}")
+                decide_now(mut d, .Site)
+                // The same site went without asking. Without TLS it is another site.
+                assert d.state.assistant.asked is .Some((_, plain)) && plain.url == "http://a.test/plain"
+                assert sent_urls()[3] == "https://a.test/two" && !vectra.TransportControl.sent()[3].follow_redirects && sent_urls()[5] == "https://a.test/three"
+                calls_tool("send", "{\"request\":\"curl -X delete https://a.test/three\"}")
+                decide_now(mut d, .Refuse)
+                assert d.state.assistant.asked is .Some((_, gone)) && gone.method.lower() == "delete" && !gone.can_allow_site
+                says("Done")
+                decide_now(mut d, .Refuse)
+
+                // The user's own requests never ask.
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                let before = sent_urls().len()
+                send_to(mut d, "https://b.test/mine")
+                settle_cookies(mut d)
+                assert sent_urls().len() == before + 1 && d.state.assistant.asked.is_none()
+
+                assist(mut d, .NewChat)
+                calls_tool("send", "{\"request\":\"https://a.test/four\"}")
+                ask_model(mut d, "Again")
+                assert d.state.assistant.asked is .Some((_, again)) && again.url == "https://a.test/four" && !sent_text(before + 1).contains("Try two")
+                says("Fine")
+                decide_now(mut d, .Refuse)
+            }
+        } } }
+    }
+}
+
+test "the provider never gets a secret, from a question, a response or a tool" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let assisting = fork { AssistantWork.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
+                let d = open_driver()
+                tell(mut d, .ToggleAssistant)
+                wait_for_model(mut d)
+                std.sys.Fs.make_dir_all("/work")?
+                let shop = vectra.Folder { name: "Shop", items: [.Request { request: vectra.SavedRequest { name: "Get", url: "https://a.test/get", headers: [vectra.Row { name: "X-Token", value: "{{token}}" }] } }] }
+                let saved = vectra.SavedCollection { collection: shop }
+                vectra.Collections.save_collection("/work", mut saved)?
+                let environment = vectra.SavedEnvironment { environment: vectra.Environment { name: "Local", variables: [vectra.Variable { name: "token", value: "s3cret-value", secret: true }] } }
+                vectra.Collections.save_environment("/work", mut environment)?
+                open_folder(mut d, "/work")
+                add_provider(mut d, "https://ai.test/v1", "k3y")
+
+                vectra.TransportControl.respond(vectra.Response { status: 200, headers: [vectra.Header { name: "Set-Cookie", value: "sid=c00kie" }, vectra.Header { name: "X-Seen", value: "yes" }], body: b"you sent s3cret-value".to_vec() })
+                send_to(mut d, "https://a.test/echo")
+                settle_cookies(mut d)
+                assert d.state.attachable() is .Some(label) && label.contains("https://a.test/echo")
+                says("Hello")
+                ask_model(mut d, "Why?")
+                // Without the tick, the response stays here.
+                assert !sent_text(1).contains("you sent") && last_turn(d).attached.is_empty()
+                assist(mut d, .ToggleAttach)
+                calls_tool("send-saved", "{\"path\":\"Shop/Get\",\"environment\":\"Local\"}")
+                ask_model(mut d, "Is s3cret-value right?")
+                let question = sent_text(2)
+                assert question.contains("you sent {{token}}") && question.contains("Is {{token}} right?") && question.contains("X-Seen") && !question.contains("s3cret") && !question.contains("c00kie")
+                assert last_turn(d).attached.contains("status 200") && !d.state.assistant.attach
+                vectra.TransportControl.respond(vectra.Response { status: 200, body: b"echo s3cret-value".to_vec() })
+                says("Yes")
+                decide_now(mut d, .Once)
+                assert vectra.TransportControl.sent()[3].headers.any({ h => h.name == "X-Token" && h.value == "s3cret-value" })
+                assert sent_text(4).contains("echo {{token}}") && !sent_text(4).contains("s3cret")
+                assert last_turn(d).parts[0] is .Used { result, .. } && !result.contains("s3cret")
+            }
+        } } }
+    }
+}
+
+test "the key is private, and never goes to an address that it was not given for" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let assisting = fork { AssistantWork.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
+                let d = open_driver()
+                tell(mut d, .ToggleAssistant)
+                wait_for_model(mut d)
+                add_provider(mut d, "http://ai.test/v1", "k3y")
+                assert d.state.assistant.provider.is_none() && d.state.assistant.problem.contains("https://")
+                add_provider(mut d, "https://ai.test/v1", "k3y")
+                assert std.sys.Fs.read_text(HOME_FILE)?.contains("k3y")
+                // Another address needs the key again, and the same one keeps it.
+                add_provider(mut d, "https://evil.test/v1", "")
+                assert d.state.assistant.problem.contains("https://ai.test/v1") && d.state.assistant.provider is .Some(p) && p.url == "https://ai.test/v1"
+                add_provider(mut d, "https://ai.test/v1", "")
+                assert d.state.assistant.problem.is_empty() && d.state.assistant.provider is .Some(q) && q.has_key
+                says("Hi")
+                ask_model(mut d, "Hi")
+                assert vectra.TransportControl.sent()[0].headers.any({ h => h.name == "x-api-key" && h.value == "k3y" })
+                assist(mut d, .RemoveProvider)
+                wait_for_model(mut d)
+                assert d.state.assistant.provider.is_none() && !std.sys.Fs.exists(HOME_FILE)?
+            }
+        } } }
+    }
+}
+
+test "a request that the model wrote opens in a new tab, and its scripts are not trusted" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let assisting = fork { AssistantWork.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
+                let d = open_driver()
+                tell(mut d, .ToggleAssistant)
+                wait_for_model(mut d)
+                add_provider(mut d, "https://ai.test/v1", "")
+                let file = "name = \"Check\"\nmethod = \"PUT\"\nurl = \"https://a.test/{{id}}\"\n[scripts]\npost_response = \"pm.test('x')\"\n"
+                calls_tool("open-request", "{\"request\":${std.json.encode(file)}}")
+                says("I wrote one.")
+                ask_model(mut d, "Write a test")
+                // The tab that the user works in stays open until the user asks for the new one.
+                assert d.state.tabs.all().len() == 1 && last_turn(d).parts[0] is .Offered { request, .. } && request.name == "Check"
+                assist(mut d, .Open { turn: 0, part: 0 })
+                let tab = d.state.tabs.current()
+                assert d.state.tabs.all().len() == 2
+                assert tab.request.method.value == "PUT"
+                assert tab.edited && tab.node.is_none()
+                assert d.state.choice_of(tab) is .NotAsked
+                assert sent_urls().len() == 2
+            }
+        } } }
+    }
+}
+
+test "Cancel ends the wait for the provider and for the user at once, and the chat can go on" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let assisting = fork { AssistantWork.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
+                let d = open_driver()
+                tell(mut d, .ToggleAssistant)
+                wait_for_model(mut d)
+                add_provider(mut d, "https://ai.test/v1", "")
+                vectra.TransportControl.delay(std.time.seconds(20))
+                for waits_for_user in [false, true] {
+                    if waits_for_user {
+                        vectra.TransportControl.delay(std.time.millis(0))
+                        calls_tool("send", "{\"request\":\"https://a.test/\"}")
+                        ask_model(mut d, "Go")
+                        assert d.state.assistant.asked.is_some()
+                    } else {
+                        assist(mut d, .Question(typed_over(d.state.assistant.question, "Slow?")))
+                        assist(mut d, .Ask)
+                    }
+                    let started = std.sys.Clock.now()
+                    assist(mut d, .Cancel)
+                    wait_until_idle(mut d)
+                    assert std.sys.Clock.now() - started < 200_000_000 && last_turn(d).cancelled && d.state.assistant.asked.is_none()
+                }
+                says("Back")
+                ask_model(mut d, "Still there?")
+                // The tool that was stopped has an answer too, or a provider would refuse the conversation.
+                assert last_turn(d).parts[0] is .Said { text } && text == "Back" && sent_text(sent_urls().len() - 1).contains("it was cancelled")
+            }
+        } } }
+    }
+}

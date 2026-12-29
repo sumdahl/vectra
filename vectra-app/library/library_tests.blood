@@ -254,7 +254,7 @@ test "a Postman file is imported, saved and reported" {
                 defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
                 let d = open_driver()
                 open_demo(mut d)?
-                let text = "{\"info\":{\"name\":\"Old\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"auth\":{\"type\":\"oauth2\"},\"item\":[{\"name\":\"One\",\"request\":{\"method\":\"GET\",\"url\":\"http://a.test/1\"}}]}"
+                let text = "{\"info\":{\"name\":\"Old\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"auth\":{\"type\":\"hawk\"},\"item\":[{\"name\":\"One\",\"request\":{\"method\":\"GET\",\"url\":\"http://a.test/1\"}}]}"
                 std.sys.Fs.write("/old.json", std.bytes.of_str(text))?
                 click(mut d, .Ask(.Import))
                 answer(mut d, "/old.json")
@@ -1324,7 +1324,7 @@ test "quitting during an import still shows what was left out" {
                 defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
                 let d = open_driver()
                 open_demo(mut d)?
-                let text = "{\"info\":{\"name\":\"Old\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"auth\":{\"type\":\"oauth2\"},\"item\":[]}"
+                let text = "{\"info\":{\"name\":\"Old\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"auth\":{\"type\":\"hawk\"},\"item\":[]}"
                 std.sys.Fs.write("/old.json", std.bytes.of_str(text))?
                 click(mut d, .Ask(.Import))
                 answer(mut d, "/old.json")
@@ -1390,6 +1390,27 @@ test "two saves in a row, of which the second fails, go back to the first" {
                 settle(mut d)
                 assert saved_url()? == "http://a.test/one"
             }
+        }
+    }
+}
+
+test "the request of the open tab is shown as code, with the names of secrets, and can be copied" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            let d = open_driver()
+            d.state.library.environments = [vectra.SavedEnvironment { environment: vectra.Environment { name: "Local", variables: [vectra.Variable { name: "token", value: "s3cret", secret: true }, vectra.Variable { name: "host", value: "a.test" }] } }]
+            d.state.library.active = .Some(0)
+            d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "https://{{host}}/{{token}}/{{gone}}")))
+            click(mut d, .ShowCode(.Curl))
+            click(mut d, .ShowCode(.Python))
+            let text = ""
+            if d.state.library.dialog is .Some(dialog) && dialog.kind is .Code { language, code, notes } {
+                assert language is .Python && notes.any({ n => n.contains("gone") })
+                text = code.clone()
+            }
+            assert text.contains("https://a.test/{{token}}/{{gone}}") && !text.contains("s3cret")
+            click(mut d, .Confirm)
+            assert d.state.library.dialog.is_none() && d.state.tabs.list[d.state.tabs.active].viewer.take_copied() == .Some(text)
         }
     }
 }

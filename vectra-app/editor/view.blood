@@ -37,7 +37,7 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
 }
 
 /// The tabs of the request, and the one that is open, `width` points wide. `choice` is whether its scripts may run.
-fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>, choice: ScriptChoice = .Trusted) {
+fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>, choice: ScriptChoice = .Trusted, login: LoginPanel = LoginPanel {}) {
     let sections = e.sections()
     let open = sections.find_index({ s => s == e.section }) ?? 0
     v.row("sections", ui.Box { pad: ui.Insets.xy(SPACING_3, 0.0) }) { mut v =>
@@ -79,7 +79,12 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
                 v.scope("headers", |move m| .Headers(move m)) { mut v => draw_table(e.headers, if e.is_grpc() { "Metadata" } else { "Header" }, look, mut v) }
                 generated_headers(e, look, mut v)
             }
-            .Authorization => draw_auth(e.auth, look, mut v)
+            .Authorization => {
+                pick_auth(e.auth, look, mut v)
+                // Above the fields, because those can be higher than the window's part for them.
+                if e.auth.kind is .OAuth2 || e.auth.kind is .Inherit { v.scope("login", |move m| .Login(move m)) { mut v => draw_login(login, e.auth.kind is .OAuth2, look, mut v) } }
+                draw_auth_fields(e.auth, look, mut v)
+            }
             .Body => draw_body(e.body, look, mut v)
             .Scripts => {}
             .Settings => draw_settings(e, look, mut v)
@@ -118,7 +123,7 @@ priv fn generated_headers(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg
         if !has_row(e.headers, "Content-Type") { lines.push("Content-Type, from the body") }
     }
     match e.auth.kind {
-        .Basic | .Bearer => if !has_row(e.headers, "Authorization") { lines.push("Authorization, from the Authorization tab") }
+        .Basic | .Bearer | .Digest | .OAuth2 => if !has_row(e.headers, "Authorization") { lines.push("Authorization, from the Authorization tab") }
         .ApiKey => {
             let name = std.text.trim(e.auth.key_name.value)
             if e.auth.place is .Header && !name.is_empty() && !has_row(e.headers, name) { lines.push("${name}, from the Authorization tab") }
@@ -132,10 +137,19 @@ priv fn has_row(headers: Table, name: str) -> bool {
     headers.filled().find_index({ r => r.enabled && std.text.eq_ignore_ascii_case(std.text.trim(r.key.value), name) }).is_some()
 }
 
-priv fn draw_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
-    let kinds: [AuthKind; 5] = [.Inherit, .NoAuth, .Basic, .Bearer, .ApiKey]
-    let labels = ["Inherit", "No auth", "Basic", "Bearer token", "API key"]
-    ui.kit.segments(mut v, "kind", labels, kinds.find_index({ k => k == a.kind }) ?? 0, 520.0, look.theme, |i| .PickAuth(kinds[i]))
+fn draw_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    pick_auth(a, look, mut v)
+    draw_auth_fields(a, look, mut v)
+}
+
+priv fn pick_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let kinds: [AuthKind; 7] = [.Inherit, .NoAuth, .Basic, .Bearer, .ApiKey, .Digest, .OAuth2]
+    let labels = ["Inherit", "No auth", "Basic", "Bearer token", "API key", "Digest", "OAuth 2.0"]
+    // Each is as wide as its text, so that all of them fit in a narrow window.
+    v.row("kinds", ui.Box {}) { mut v => ui.kit.tabs(mut v, "kind", labels, kinds.find_index({ k => k == a.kind }) ?? 0, .Pill, look.theme, |i| .PickAuth(kinds[i])) }
+}
+
+priv fn draw_auth_fields(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
     match a.kind {
         .Inherit => quiet(look, mut v, "help", "Uses the authorization of the folder that the request is in. Without one, nothing is sent.")
         .NoAuth => quiet(look, mut v, "help", "Nothing is sent.")
@@ -155,7 +169,38 @@ priv fn draw_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
             ui.kit.segments(mut v, "place", ["Header", "Query param"], place, 240.0, look.theme, |i| .PickPlace(if i == 0 { .Header } else { .Query }))
             quiet(look, mut v, "help", if a.place is .Header { "Sent as a header with this name." } else { "Added to the URL. Servers often keep URLs in their logs, so a header is safer." })
         }
+        .Digest => {
+            auth_line("Username", a.username, .Username, false, a.reveal, look, mut v)
+            auth_line("Password", a.password, .Password, true, a.reveal, look, mut v)
+            quiet(look, mut v, "help", "The server asks first, and gets a proof that you know the password, never the password. In a collection, a password that you type here goes to a private file.")
+        }
+        .OAuth2 => draw_oauth(a, look, mut v)
     }
+}
+
+priv fn draw_oauth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let grants: [vectra.OAuthGrant; 3] = [.ClientCredentials, .Password, .AuthorizationCode]
+    v.row("grants", ui.Box {}) { mut v =>
+        ui.kit.tabs(mut v, "grant", ["Client credentials", "Password", "Authorization code (PKCE)"], grants.find_index({ g => g == a.grant }) ?? 0, .Pill, look.theme, |i| .PickGrant(grants[i]))
+    }
+    if a.grant is .AuthorizationCode { auth_line("Auth URL", a.auth_url, .AuthUrl, false, a.reveal, look, mut v) }
+    auth_line("Token URL", a.token_url, .TokenUrl, false, a.reveal, look, mut v)
+    auth_line("Client ID", a.client_id, .ClientId, false, a.reveal, look, mut v)
+    auth_line("Client secret", a.client_secret, .ClientSecret, true, a.reveal, look, mut v)
+    if a.grant is .Password {
+        auth_line("Username", a.username, .Username, false, a.reveal, look, mut v)
+        auth_line("Password", a.password, .Password, true, a.reveal, look, mut v)
+    }
+    auth_line("Scope", a.scope, .Scope, false, a.reveal, look, mut v)
+    auth_line("Audience", a.audience, .Audience, false, a.reveal, look, mut v)
+    if a.grant is .AuthorizationCode {
+        auth_line("Redirect URI", a.redirect_uri, .RedirectUri, false, a.reveal, look, mut v)
+        quiet(look, mut v, "redirect_help", "It has to be on this computer. Empty means http://127.0.0.1/callback with any free port. Type one with a port, such as http://127.0.0.1:8080/callback, if the server wants to know it.")
+    }
+    labelled("Send secret in", look, mut v) { mut v =>
+        ui.kit.segments(mut v, "secret_in", ["Header", "Body"], if a.secret_in is .Header { 0 } else { 1 }, 240.0, look.theme, |i| .PickSecretPlace(if i == 0 { .Header } else { .Body }))
+    }
+    quiet(look, mut v, "help", "The token goes into an Authorization header, only to this request's site. In a collection, a client secret or password that you type here goes to a private file. Tokens are kept until Vectra closes, and never in a file.")
 }
 
 priv fn auth_line(label: str, text: ui.TextField, field: AuthField, secret: bool, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {

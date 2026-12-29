@@ -68,7 +68,7 @@ pub fn AssistantError.message(e: AssistantError) -> str {
             "the provider answered ${status}: ${message}${hint}"
         }
         .NoResponse { error } => "the provider can't be reached: ${vectra.CommandError.message(.NoResponse { error: error.clone() })}"
-        .NotUnderstood => "the provider's answer isn't in the expected format. Check --provider and the address"
+        .NotUnderstood => "the provider's answer isn't in the expected format. Check the provider's format and address"
         .Declined { reason } => if reason.is_empty() { "the model declined to answer" } else { "the model declined to answer: ${reason}" }
         .CutOff => "the model's answer was cut off because it was too long"
     }
@@ -83,7 +83,7 @@ pub struct Conversation {
 }
 
 pub fn Conversation.new(provider: Provider, instructions: str, tools: [Tool], question: str) -> Conversation fails { AssistantError } {
-    check_address(provider)?
+    provider.check()?
     let listed: Vec<str> = []
     for t in tools {
         listed.push(match provider.format {
@@ -115,6 +115,9 @@ pub fn Conversation.next(mut c: Conversation, cancel: std.tasks.CancelSource) ->
     turn
 }
 
+/// Adds another question, after the model finished or an answer failed.
+pub fn Conversation.say(mut c: Conversation, question: str) { c.messages.push("{\"role\":\"user\",\"content\":${json(question)}}") }
+
 /// Adds what the tools did. Every call of the last turn needs an answer.
 pub fn Conversation.answer(mut c: Conversation, answers: [ToolAnswer]) {
     match c.provider.format {
@@ -134,7 +137,7 @@ pub fn Conversation.answer(mut c: Conversation, answers: [ToolAnswer]) {
 priv fn json(text: str) -> str { std.json.encode(text) }
 
 /// Refuses an address that would show the key or the conversation to others on the network.
-priv fn check_address(p: Provider) fails { AssistantError } {
+pub fn Provider.check(p: Provider) fails { AssistantError } {
     let url = p.url.lower()
     if p.model.is_empty() { fail .BadAddress { message: "the model has no name" } }
     if url.contains("@") || url.contains("?") || url.contains("#") { fail .BadAddress { message: "the provider's address can't have a user, a query or a fragment" } }

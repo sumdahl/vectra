@@ -209,6 +209,23 @@ test "a save never replaces or removes a file that couldn't be loaded" {
     }
 }
 
+test "a password of a request whose file can't be read is kept until the file is good again" {
+    provide { vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let login = vectra.SavedRequest { name: "Login", auth: .Digest { username: "u", password: "hunter2" } }
+        let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Shop", items: [.Request { request: login }] } }
+        vectra.Collections.save_collection(TOP, mut saved)?
+        let good = std.sys.Fs.read_text("$TOP/collections/Shop/Login.toml")?
+        assert !good.contains("hunter2")
+        write("collections/Shop/Login.toml", "<<<<<<< ours")?
+        let loaded = vectra.Collections.load(TOP)?.collections[0].clone()
+        loaded.collection.description = "New"
+        vectra.Collections.save_collection(TOP, mut loaded)?
+        write("collections/Shop/Login.toml", good)?
+        assert vectra.Collections.load(TOP)?.collections[0].collection.items == saved.collection.items
+    }
+}
+
 test "broken secrets are a problem, and a save doesn't replace them" {
     provide { vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
