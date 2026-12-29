@@ -292,6 +292,11 @@ void vectra_curl_idle(vectra_curl *x, int32_t ms) { curl_multi_poll(x->multi, NU
 
 int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
     int running = 0, left = 0;
+    /* While sending is paused, libcurl 8.5 doesn't send what it still has of the last part over TLS. Asking again for more makes it do that. */
+    if (x->more_body && x->starved) {
+        x->starved = 0;
+        if (curl_easy_pause(x->easy, CURLPAUSE_CONT) != CURLE_OK) return CURLE_FAILED_INIT;
+    }
     if (curl_multi_perform(x->multi, &running) != CURLM_OK) return CURLE_FAILED_INIT;
     if (running && x->starved && !x->more_body) return -1;
     if (running) return curl_multi_poll(x->multi, NULL, 0, wait_ms, NULL) == CURLM_OK ? -1 : CURLE_FAILED_INIT;

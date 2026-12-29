@@ -51,6 +51,8 @@ priv fn open_streams(http: str, name: str) -> str needs { vectra.Transport } fai
     count
 }
 
+priv fn without_digits(text: str) -> str { std.text.from_utf8_lossy([b for b in std.bytes.of_str(text) if b < '0' || b > '9']) }
+
 @tag("network")
 test "a response that isn't followed is the same from converse as from send" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -82,7 +84,10 @@ test "a response that isn't followed is the same from converse as from send" {
                         assert a.body == b.body && a.version == b.version && [h.name.clone() for h in a.headers] == [h.name.clone() for h in b.headers]
                         assert told <= 1
                     }
-                    (.Err(a), .Err(b)) => { assert (r.url.clone(), "${a}") == (r.url.clone(), "${b}") }
+                    (.Err(a), .Err(b)) => {
+                        // libcurl says after how many ms a connection was refused.
+                        assert without_digits("${a}") == without_digits("${b}")
+                    }
                     _ => { assert r.url == "the same kind of result" }
                 }
             }
@@ -146,7 +151,9 @@ test "a body is said part by part while answers arrive, over HTTP/2" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let at = addresses()?
         provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
-            for base in [at.grpc.clone(), at.grpcs.clone()] {
+            // Many times, because libcurl 8.5 sometimes kept the first part to itself over TLS.
+            for n in 0..40u64 {
+                let base = if n % 4 == 0 { at.grpc.clone() } else { at.grpcs.clone() }
                 let request = vectra.Request {
                     method: "POST", url: "${base}/grpc.testing.TestService/FullDuplexCall", plain_http2: true, more_body: true
                     headers: [vectra.Header { name: "content-type", value: "application/grpc" }, vectra.Header { name: "te", value: "trailers" }]
@@ -175,6 +182,29 @@ test "a body is said part by part while answers arrive, over HTTP/2" {
                 }?
                 assert sizes.len() == 3 && response.trailers.any({ h => h.name == "grpc-status" && h.value == "0" })
             }
+        } }
+    }
+}
+
+@tag("network")
+test "an open exchange that waits for more to say only looks a few times" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let request = vectra.Request {
+                method: "POST", url: "${at.grpcs}/grpc.testing.TestService/FullDuplexCall", more_body: true
+                headers: [vectra.Header { name: "content-type", value: "application/grpc" }, vectra.Header { name: "te", value: "trailers" }]
+            }
+            let cancel = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move cancel)
+            let looks: u64 = 0
+            let since = std.sys.Clock.now()
+            let _ = vectra.Transport.converse(request, cancel) { _ =>
+                looks += 1
+                if std.sys.Clock.now() - since > 1_000_000_000 { .Stop } else { .Go }
+            }?
+            // One each 20 ms, and some while it connects.
+            assert looks < 200
         } }
     }
 }
