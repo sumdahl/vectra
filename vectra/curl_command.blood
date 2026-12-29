@@ -477,7 +477,7 @@ priv fn is_token_byte(b: u8) -> bool {
 }
 
 /// Whether `text` has a control character other than a tab, such as a line break that would start another header.
-priv fn has_control(text: str) -> bool {
+fn has_control(text: str) -> bool {
     std.text.skip_bytes(text, 0, { b => (b >= 0x20 && b != 0x7F) || b == '\t' }) < text.len()
 }
 

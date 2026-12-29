@@ -1,0 +1,123 @@
+/// The cookies that are kept: their file, and the dialog that shows them. The jar itself is `vectra.CookieJar`, which the workers that send
+/// requests share. The window's thread never touches it: it asks the `Keeper`.
+namespace vectra_app
+
+/// The largest file to read. It holds the 3,000 cookies of a full jar with room to spare.
+priv const MAX_COOKIE_FILE: u64 = 67_108_864
+/// How many cookies the dialog lists.
+priv const MAX_LISTED: u64 = 200
+priv const NOT_READ: str = "The saved cookies couldn't be read"
+
+@derive(std.Json)
+priv struct CookieFile { cookies: Vec<vectra.Cookie> }
+
+fn cookie_file(remembered: str) -> str { std.path.join(std.path.parent(remembered) ?? "", "cookies.json") }
+
+priv fn seconds_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+fn cookies_result(move trouble: Option<Trouble>) -> DiskResult needs { vectra.CookieControl, std.sys.Clock } {
+    .Cookies { kept: vectra.CookieControl.current(seconds_now()), trouble }
+}
+
+/// Fills the jar. A file that can't be read leaves it as it is, and the next change replaces that file.
+fn load_cookies(file: str) -> Option<Trouble> needs { vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, MAX_COOKIE_FILE) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        e => return .Some(Trouble { title: NOT_READ.clone(), reason: "${file}: ${e.kind.message()}. You may have to log in again." })
+    }
+    let text = (try bytes.into_str()).ok() ?? ""
+    let .Some(read) = (try std.json.decode<CookieFile>(text)).ok() else {
+        return .Some(Trouble { title: NOT_READ.clone(), reason: "${file} is damaged, so Vectra starts without cookies. You may have to log in again." })
+    }
+    vectra.CookieControl.restore(read.cookies, seconds_now())
+    .None
+}
+
+/// Writes the cookies that outlive the program, if they changed. The jar isn't locked while the disk works.
+fn save_cookies(file: str) -> Option<Trouble> needs { vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
+    let .Some(cookies) = vectra.CookieControl.take_changed(seconds_now()) else { return .None }
+    write_private(file, std.json.encode(CookieFile { cookies })) catch {
+        e => {
+            vectra.CookieControl.mark_changed()
+            return .Some(Trouble { title: "The cookies couldn't be saved", reason: "${file}: ${e.kind.message()}. The file may still have older ones." })
+        }
+    }
+    .None
+}
+
+/// Gives a cookie job. Unlike other disk jobs, it changes nothing in the workspace, so nothing waits for it.
+pub fn Library.give_cookies(mut l: Library, job: DiskJob) needs { Keeper } {
+    Keeper.give(job)
+    l.cookie_jobs += 1
+}
+
+fn Library.take_cookies(mut l: Library, kept: [vectra.Cookie], trouble: Option<Trouble>) {
+    l.cookie_jobs = l.cookie_jobs.saturating_sub(1)
+    if trouble.is_some() { l.trouble = trouble.clone() }
+    l.cookies = [c.clone() for c in kept]
+    l.forget_cookies()
+}
+
+/// The window has the cookies only while it shows them, and hides the values again each time.
+fn Library.forget_cookies(mut l: Library) {
+    if l.dialog is .Some(d) && d.kind is .Cookies { return }
+    l.cookies = []
+    l.cookies_shown = false
+}
+
+/// What is left of a problem when a workspace opens: the cookies aren't a part of it.
+fn cookie_trouble(old: Option<Trouble>) -> Option<Trouble> { if old is .Some(t) && t.title == NOT_READ { old.clone() } else { .None } }
+
+/// The list in the dialog.
+fn draw_cookies(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
+    let p = Palette.of(look.theme)
+    let muted = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    if l.cookies.is_empty() {
+        v.text_box("none", "There are no cookies.", .Fill, .Hug, muted)
+        return
+    }
+    v.scroll("cookies", ui.Box { h: .Fixed { pt: 200.0 }, gap: SPACING_1 }) { mut v =>
+        for i in 0..std.num.min(l.cookies.len(), MAX_LISTED) {
+            let c = l.cookies[i]
+            if i == 0 || l.cookies[i - 1].domain != c.domain {
+                v.row_ix(i * 2, ui.Box {}) { mut v => v.text_box("domain", one_line(c.domain), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() })) }
+            }
+            v.row_ix(i * 2 + 1, ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+                v.col("about", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    // Always the same length, so that it says nothing about the value.
+                    let value = if l.cookies_shown { one_line(c.value) } else { "••••••••" }
+                    v.text_box("name", "${one_line(c.name)} = ${value}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
+                    v.text_box("rules", cookie_rules(c), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+                }
+                ui.kit.button(mut v, "delete", "Delete", small, look.theme, .DeleteCookie { index: i })
+                v.describe(0u8, "The cookie ${one_line(c.name)} of ${c.domain}")
+            }
+        }
+    }
+    if l.cookies.len() > MAX_LISTED { v.text_box("more", "And ${l.cookies.len() - MAX_LISTED} more. Delete some to see them.", .Fill, .Hug, muted) }
+    v.row("tools", ui.Box { gap: SPACING_2 }) { mut v =>
+        ui.kit.button(mut v, "reveal", if l.cookies_shown { "Hide values" } else { "Show values" }, small, look.theme, .RevealCookies)
+        ui.kit.button(mut v, "clear", "Delete all", small, look.theme, .ClearCookies)
+    }
+}
+
+/// Where a cookie goes and how long it lasts.
+fn cookie_rules(c: vectra.Cookie) -> str {
+    let parts: Vec<str> = [one_line(c.path)]
+    if !c.host_only { parts.push("also below ${c.domain}") }
+    if c.secure { parts.push("only https") }
+    parts.push(match c.expires {
+        .Some(at) => "until ${date_text(at)}"
+        .None => "until Vectra closes"
+    })
+    std.text.join(parts, ", ")
+}
+
+/// The day in UTC, such as `2027-01-15`. A server can ask for a year that has no day.
+fn date_text(at: i64) -> str {
+    if at >= 253_402_300_800 { return "after the year 9999" }
+    if at < 0 { return "1970" }
+    let day = std.time.civil_from_days(at / 86_400)
+    "${day.year}-${two_digits(day.month.to_u64())}-${two_digits(day.day.to_u64())}"
+}

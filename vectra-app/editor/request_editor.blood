@@ -69,6 +69,7 @@ pub struct RequestEditor {
     pub timeout: ui.TextField = ui.TextField {},
     pub follow_redirects: bool = true,
     pub verify_tls: bool = true,
+    pub cookies: bool = true,
 }
 
 pub enum EditorMsg {
@@ -100,6 +101,7 @@ pub enum EditorMsg {
     Timeout(ui.FieldChange),
     ToggleRedirects,
     ToggleVerify,
+    ToggleCookies,
 }
 
 pub fn RequestEditor.new() -> RequestEditor { RequestEditor.open(vectra.SavedRequest {}) }
@@ -122,6 +124,7 @@ pub fn RequestEditor.open(saved: vectra.SavedRequest) -> RequestEditor {
     if saved.settings.timeout is .Some(ms) { e.timeout.set("${ms.to_u64()}") }
     e.follow_redirects = saved.settings.follow_redirects ?? true
     e.verify_tls = saved.settings.verify_tls ?? true
+    e.cookies = saved.settings.cookies ?? true
     e
 }
 
@@ -199,6 +202,7 @@ pub fn RequestEditor.saved(e: RequestEditor) -> vectra.SavedRequest {
     saved.settings.timeout = e.timeout_ms()
     saved.settings.follow_redirects = kept_switch(e.follow_redirects, e.from.settings.follow_redirects)
     saved.settings.verify_tls = kept_switch(e.verify_tls, e.from.settings.verify_tls)
+    saved.settings.cookies = kept_switch(e.cookies, e.from.settings.cookies)
     saved
 }
 
@@ -354,6 +358,10 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         .Timeout(change) => edit_field(mut e.timeout, change)
         .ToggleRedirects => {
             e.follow_redirects = !e.follow_redirects
+            true
+        }
+        .ToggleCookies => {
+            e.cookies = !e.cookies
             true
         }
         .ToggleVerify => {

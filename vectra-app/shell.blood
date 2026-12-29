@@ -192,6 +192,9 @@ priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
                 ui.kit.button(mut v, "send", word, ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: empty }, look.theme, .Send)
             }
         }
+        v.scope("jar", |move m| .Library(move m)) { mut v =>
+            ui.kit.button(mut v, "cookies", "Cookies", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Ask(.Cookies))
+        }
     }
 }
 
@@ -329,6 +332,10 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             s.tabs.collect()
             let changes = std.mem.replace(mut s.tabs.changes, [])
             s.library.keep(changes)
+            if s.tabs.finished {
+                s.tabs.finished = false
+                s.library.give_cookies(.SaveCookies)
+            }
             collect_library(mut s)
             if s.closing && !s.library.is_waiting() {
                 request_quit(mut s)
@@ -381,7 +388,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock
 }
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
-    let soon = s.tabs.is_waiting() || s.library.is_waiting()
+    let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.cookie_jobs > 0
     if s.looking || !(soon || s.tabs.is_connected()) { return }
     s.now = std.sys.Clock.now()
     s.looking = true

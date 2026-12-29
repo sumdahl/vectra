@@ -77,3 +77,36 @@ test "dates are read in every form that servers write" {
     assert read_date("Thu, 01 Jan 1970 00:00:00 GMT") == .Some(0) && read_date("29 Feb 2000 00:00:00") == .Some(951_782_400) && read_date("31 Dec 1969 23:59:59") == .Some(-1)
     for bad in ["", "never", "21 Oct 2026", "21 Oct 2026 24:00:00", "32 Oct 2026 00:00:00", "21 Foo 2026 00:00:00", "0"] { assert read_date(bad) == .None }
 }
+
+test "the jar gives what a file needs only after a change, and takes it back without replacing newer cookies" {
+    let jar = CookieJar.new(SUFFIXES.clone())
+    jar.store("https://shop.com/", "session=1; Path=/", NOW)
+    assert jar.take_changed(NOW).is_none()
+    jar.store("https://shop.com/", "a=1; Path=/; Max-Age=100", NOW)
+    jar.store("https://shop.com/", "b=1; Path=/; Max-Age=10", NOW)
+    let .Some(saved) = jar.take_changed(NOW + 50) else { assert false; return }
+    assert [c.name.clone() for c in saved] == ["a"] && jar.take_changed(NOW).is_none()
+    // A lasting cookie that becomes one for the session leaves the file.
+    jar.store("https://shop.com/", "a=2; Path=/", NOW)
+    assert jar.take_changed(NOW) is .Some(left) && [c.name.clone() for c in left] == ["b"]
+
+    let next = CookieJar.new(SUFFIXES.clone())
+    next.store("https://shop.com/", "a=new; Path=/", NOW)
+    let bad = vectra.Cookie { name: "x", value: "1\r\nHost: evil", domain: "shop.com", expires: .Some(NOW + 100) }
+    let endless = vectra.Cookie { name: "y", value: "1", domain: "shop.com" }
+    next.restore([saved[0].clone(), bad, endless, vectra.Cookie { name: "c", value: "3", domain: "shop.com", expires: .Some(NOW + 9) }], NOW)
+    assert next.header_for("https://shop.com/", NOW) == "c=3; a=new" && next.take_changed(NOW).is_none()
+}
+
+test "cookies are listed by domain, and deleted one by one or all together" {
+    let jar = CookieJar.new(SUFFIXES.clone())
+    for url in ["https://b.com/", "https://a.com/"] { for name in ["x", "y"] { jar.store(url, "${name}=1; Path=/; Max-Age=100", NOW) } }
+    let _ = jar.take_changed(NOW)
+    assert ["${c.domain} ${c.name}" for c in jar.current(NOW)] == ["a.com x", "a.com y", "b.com x", "b.com y"] && jar.current(NOW + 100).is_empty()
+    jar.delete("a.com", "/", "nothing")
+    assert jar.take_changed(NOW).is_none()
+    jar.delete("a.com", "/", "x")
+    assert ["${c.domain} ${c.name}" for c in jar.current(NOW)] == ["a.com y", "b.com x", "b.com y"] && jar.take_changed(NOW).is_some()
+    jar.clear()
+    assert jar.all().is_empty() && jar.take_changed(NOW) is .Some(none) && none.is_empty()
+}

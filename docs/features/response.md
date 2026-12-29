@@ -60,7 +60,7 @@ Not checked: the steps above by hand, the system's clipboard, a screen reader, m
 - Images over 32 million pixels aren't shown. Those with an edge over 2048 pixels are shown smaller. Saving keeps the original.
 - The size of the headers is their size as text. HTTP/2 sends them smaller.
 - Copy response has the type and size in the place of a body that isn't text.
-- Cookies are only shown. They aren't kept or sent again yet.
+- The Cookies tab shows what this response sets. The kept [cookies](cookies.md) are behind the button beside Send.
 - Saving copies the body once in the window's own thread before a worker writes it.
 
 ## Where it lives

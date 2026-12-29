@@ -5,7 +5,7 @@ namespace vectra
 priv const MAX_COOKIE_BYTES: u64 = 4096
 priv const MAX_COOKIES: u64 = 3000
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Json, std.Show)
 pub struct Cookie {
     pub name: str,
     pub value: str,
@@ -27,11 +27,57 @@ pub struct CookieJar {
     priv cookies: Vec<Cookie> = [],
     /// The public suffix list, as publicsuffix.org writes it.
     priv suffixes: str,
+    /// Whether what belongs in the file changed since `take_changed`.
+    priv changed: bool = false,
 }
 
 pub fn CookieJar.new(move suffixes: str) -> CookieJar { CookieJar { suffixes } }
 
 pub fn CookieJar.all(jar: CookieJar) -> Vec<Cookie> { jar.cookies.clone() }
+
+/// The cookies that haven't ended, by domain.
+pub fn CookieJar.current(jar: CookieJar, now: i64) -> Vec<Cookie> {
+    let found = [c.clone() for c in jar.cookies if !is_over(c.expires, now)]
+    found.sort_by({ a, b => a.domain.cmp(b.domain) })
+    found
+}
+
+pub fn CookieJar.delete(mut jar: CookieJar, domain: str, path: str, name: str) {
+    if jar.cookies.find_index({ c => c.name == name && c.domain == domain && c.path == path }) is .Some(at) {
+        if jar.cookies[at].expires.is_some() { jar.changed = true }
+        let _ = jar.cookies.try_remove(at)
+    }
+}
+
+pub fn CookieJar.clear(mut jar: CookieJar) {
+    jar.cookies.clear()
+    jar.changed = true
+}
+
+/// The cookies that outlive the program, if any of them changed since the last call.
+pub fn CookieJar.take_changed(mut jar: CookieJar, now: i64) -> Option<Vec<Cookie>> {
+    if !jar.changed { return .None }
+    jar.changed = false
+    .Some([c.clone() for c in jar.cookies if c.expires is .Some(at) && at > now])
+}
+
+/// What the last `take_changed` gave couldn't be saved, so the next one gives it again.
+pub fn CookieJar.mark_changed(mut jar: CookieJar) { jar.changed = true }
+
+/// Adds the cookies of an earlier time. One that is in the jar already is newer, and stays. Their domains were checked against the public
+/// suffix list when they came from a server. What could break a request is left out.
+pub fn CookieJar.restore(mut jar: CookieJar, saved: [Cookie], now: i64) {
+    let all = [c.clone() for c in saved if c.expires is .Some(at) && at > now && is_sound(c)
+        && !jar.cookies.any({ new => new.name == c.name && new.domain == c.domain && new.path == c.path })]
+    for c in jar.cookies { all.push(c.clone()) }
+    let first = all.len().saturating_sub(MAX_COOKIES)
+    jar.cookies = [all[i].clone() for i in first..all.len()]
+}
+
+priv fn is_sound(c: Cookie) -> bool {
+    let plain = !"${c.name}${c.value}".contains(";") && !has_control("${c.name}${c.value}")
+    plain && !c.name.is_empty() && c.name.len() + c.value.len() <= MAX_COOKIE_BYTES && !c.domain.is_empty() && c.domain == c.domain.lower() && c.path.starts_with("/")
+}
 
 /// The `Cookie` header for a request to `url`, or an empty text. `now` is in seconds since 1970.
 pub fn CookieJar.header_for(jar: CookieJar, url: str, now: i64) -> str {
@@ -54,6 +100,7 @@ pub fn CookieJar.store(mut jar: CookieJar, url: str, header: str, now: i64) {
         }
     }
     let same = jar.cookies.find_index({ c => c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path })
+    if cookie.expires.is_some() || (same is .Some(old) && jar.cookies[old].expires.is_some()) { jar.changed = true }
     if is_over(cookie.expires, now) {
         if same is .Some(at) { let _ = jar.cookies.try_remove(at) }
         return
@@ -103,7 +150,7 @@ priv fn path_matches(path: str, wanted: str) -> bool {
 }
 
 priv fn read_cookie(from: Place, header: str, now: i64, suffixes: str) -> Option<Cookie> {
-    for b in std.bytes.of_str(header) { if (b < 0x20 && b != '\t') || b == 0x7F { return .None } }
+    if has_control(header) { return .None }
     let parts = header.split(";")
     let (name, value) = split_once(parts[0], "=") ?? return .None
     let last_slash = from.path.rfind("/") ?? 0

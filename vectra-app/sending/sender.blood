@@ -109,7 +109,7 @@ priv fn do_work(job: Job) -> (Result<vectra.Response, vectra.SendError>, Option<
     match job.work {
         .Plain(request) => (try vectra.Transport.send(request, job.cancel), .None)
         .Scripted(item) => {
-            let (result, scripts) = split_result(item.send([], vectra.SendPolicy { allowed: true, scripts: .Trusted }, job.cancel))
+            let (result, scripts) = split_result(item.send([], vectra.SendPolicy { allowed: true, scripts: .Trusted, cookies: .Keep }, job.cancel))
             (move result, .Some(move scripts))
         }
     }

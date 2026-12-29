@@ -230,3 +230,27 @@ test "scripts change what is sent, and check the answer of a real server" {
         } }
     }
 }
+
+@tag("network")
+test "a login's cookie is sent by the next request, also with scripts, and not when it is turned off" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()) } { provide { vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                // The server sets it in an answer that redirects.
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/cookies/set?login=yes" })
+                let seen = echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies" })
+                assert seen.contains("\"login\"") && seen.contains("\"yes\"")
+                let scripts = vectra.Scripts { pre_request: "pm.request.headers.add({ key: 'X-A', value: '1' })" }
+                assert echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", scripts }).contains("\"yes\"")
+                assert !echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", settings: vectra.RequestSettings { cookies: .Some(false) } }).contains("yes")
+                let own = echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", headers: [vectra.Row { name: "Cookie", value: "mine=1" }] })
+                assert own.contains("mine") && !own.contains("login")
+            }
+        } } }
+    }
+}

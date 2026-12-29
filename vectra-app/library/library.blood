@@ -43,6 +43,8 @@ pub enum DialogKind {
     Quit { unsaved: u64 },
     /// Says what an import left out.
     LeftOut { lines: Vec<str> },
+    /// Shows the kept cookies.
+    Cookies,
     /// Asks whether the scripts around a request may run, and shows them in `code`. `send` is whether to send it after that.
     TrustScripts { tab: TabId, name: str, code: str, send: bool },
 }
@@ -71,6 +73,12 @@ pub struct Library {
     pub trouble: Option<Trouble> = .None,
     /// What scripts set. No file gets it.
     kept: Vec<KeptChange> = [],
+    /// The cookies of the dialog, while it is open.
+    cookies: Vec<vectra.Cookie> = [],
+    /// Whether the dialog shows their values.
+    cookies_shown: bool = false,
+    /// How many cookie jobs haven't answered yet. Nothing else has to wait for them.
+    cookie_jobs: u64 = 0,
     /// How many disk jobs haven't answered yet.
     priv waiting: u64 = 0,
     priv ids: NodeIds = NodeIds {},
@@ -338,6 +346,10 @@ fn Library.save(mut l: Library, i: u64) needs { Keeper } {
 pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
     let written = false
     while move Keeper.next_result() is .Some(result) {
+        if result is .Cookies { kept, trouble } {
+            l.take_cookies(kept, trouble)
+            continue
+        }
         l.waiting = l.waiting.saturating_sub(1)
         if l.take_result(result) { written = true }
     }
@@ -348,7 +360,7 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
     // Nothing else runs while a workspace is being opened, so this is its answer.
     l.loading = false
     match result {
-        .NoWorkspace | .Deleted => ()
+        .NoWorkspace | .Deleted | .Cookies { .. } => ()
         .Failed { title, reason } => l.trouble = .Some(Trouble { title: title.clone(), reason: reason.clone() })
         .Loaded { path, workspace, trusted } => l.show(path, workspace, trusted)
         .CollectionSaved { id, on_disk, error } => {
@@ -423,7 +435,7 @@ priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, tru
     l.environments = workspace.environments.clone()
     l.active = .None
     l.settings = .None
-    l.trouble = if workspace.problems.is_empty() { .None } else {
+    l.trouble = if workspace.problems.is_empty() { cookie_trouble(l.trouble) } else {
         .Some(Trouble { title: "Some files couldn't be loaded", reason: std.text.join([store_text(e) for e in workspace.problems], "\n") })
     }
 }
