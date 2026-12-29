@@ -46,7 +46,7 @@ fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.
     let since = std.sys.Clock.now()
     match work {
         .Example { schema } => {
-            let text = if (try std.json.Value.parse(schema)).ok() is .Some(s) { vectra.schema_example(s) } else { "{}" };
+            let text = if (try vectra.parse_json(schema)).ok() is .Some(s) { vectra.schema_example(s) } else { "{}" };
             .Example { text }
         }
         .Leave { target, link } => {
@@ -105,7 +105,7 @@ priv fn call_or_check(mut client: vectra.mcp.Client, call: McpCall, sure: bool, 
 priv fn misfits(schema: str, arguments: str, mask: vectra.SecretMask) -> Vec<str> fails { vectra.mcp.CallError } {
     let given = if std.text.trim(arguments).is_empty() { "{}" } else { arguments.clone() }
     let value = std.json.Value.parse(given) catch { _ => fail .BadArguments { reason: "The arguments aren't JSON" } }
-    let .Some(s) = (try std.json.Value.parse(schema)).ok() else { return [] }
+    let .Some(s) = (try vectra.parse_json(schema)).ok() else { return [] }
     // The names of arguments come from the user, and can have a secret in them.
     [one_line(mask.hide(m)) for m in vectra.schema_misfits(s, value)]
 }

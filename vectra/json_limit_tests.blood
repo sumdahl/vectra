@@ -1,0 +1,12 @@
+namespace vectra
+
+test "JSON from somebody else is read up to a limit on the memory of its values" {
+    assert (try parse_json("{\"a\": [1, \"b\"]}")) is .Ok(v) && v.encode() == "{\"a\":[1,\"b\"]}"
+    assert (try parse_json("[1,")) is .Err(.Bad { .. })
+    for piece in ["0,", "[],", "\"\",", "{\"\":0},"] { assert (try parse_json("[${std.text.repeat(piece, 5_000_000)}0]")) == .Err(.TooManyValues) }
+    // What is inside a string isn't a value.
+    let text = "[\"${std.text.repeat("[,\\\"{:", 3_000_000)}\"]"
+    assert json_memory(text) < 20_000_000 && (try parse_json(text)).is_ok()
+    // A text that ends in the middle of a string.
+    for end in ["\"", "\"\\", "[\"a\\"] { assert (try parse_json(end)) is .Err(.Bad { .. }) }
+}

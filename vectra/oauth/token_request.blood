@@ -67,7 +67,7 @@ priv struct NoToken { code: str = "", message: str }
 
 /// Reads the server's answer. `now` is in seconds since 1970. `mask` hides what was sent in the server's words.
 priv fn read_token(r: vectra.Response, now: i64, mask: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {})) -> Token fails { NoToken } {
-    let json = if (try r.body.to_str()) is .Ok(text) { (try std.json.Value.parse(text)).ok() } else { Option<std.json.Value>.None }
+    let json = if (try r.body.to_str()) is .Ok(text) { (try vectra.parse_json(text)).ok() } else { Option<std.json.Value>.None }
     let fields = json ?? fail NoToken { message: if r.status == 200 { "The server's answer isn't JSON, so it isn't a token" } else { "The server answered with the status ${r.status}, and gave no reason" } }
     if r.status != 200 || fields.get_view("error").is_some() {
         let code = shown_words(mask.hide(text_in(fields, "error")))

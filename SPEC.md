@@ -162,7 +162,7 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 
 | Untrusted | It could try to | Defence |
 |---|---|---|
-| A server's response | Fill memory, freeze the window, or attack the screen that shows it | Size limit, work outside the window's thread, only visible lines laid out, text shown as text |
+| A server's response | Fill memory, freeze the window, or attack the screen that shows it | Size limit, a limit on the memory to read it (below), work outside the window's thread, only visible lines laid out, text shown as text |
 | A redirect | Collect credentials, or reach a local file | Credentials dropped for another host, only `http` and `https` |
 | An imported collection, cURL command or OpenAPI file | Run code, send a request, or write outside its folder | Parsed without running anything, scripts not trusted until allowed, file names made safe, depth and size limits |
 | A path in a request that somebody else wrote | Send a private file to a server | Asked for each file, collection and host, with its real path. Never for an agent |
@@ -171,6 +171,21 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 | A variable's value | Add a header or change the request | Line breaks refused in the method, URL and headers |
 | Someone reading the Git repository | Find secrets | Secret values kept outside the collection |
 | Text read by an AI agent | Give it instructions | Treated as data. Sending and changing need permission |
+
+### What a response may cost
+
+A few bytes can become a value that needs more than 100 times as much memory. So what Vectra reads from a server has a limit on memory, not only on size.
+`vectra-app/memory_tests.blood` measures each with the worst texts that we know. Over a limit, Vectra says so and the text can still be read.
+
+| What reads it | Memory at most, above the response itself |
+|---|---|
+| The viewer | 8 times the size of the response, and 256 MB for the formatted text. About 1 GB for 100 MB, which is the default limit of a response |
+| Values of JSON: MCP, OAuth and hiding secrets in events | 256 MB for each text, counted before it is read (`vectra/json_limit.blood`) |
+| A GraphQL schema | 500,000 names. About 80 MB and the text of its descriptions |
+| Looking for secrets that are spread over events | 500,000 values. About 300 MB with the values of the event that is read |
+| A gRPC message | 64 MB, 1,000,000 fields and 256 MB of JSON |
+| A model's answer | 16 MB, and 150 MB to read it |
+| A script | 200 MB of JSON, and 450 MB to write it. Its own process has the limit of the script |
 
 ## Security rules
 

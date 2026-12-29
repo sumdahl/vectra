@@ -239,7 +239,7 @@ priv fn Client.exchange(c: Client, id: jsonrpc.Id, method: str, params: str, mor
         match answer.outcome {
             .Result { raw } if response.status < 400 => return Reply { result: raw.clone(), headers: response.headers.clone() }
             .Error { error } => {
-                if error.code == UNSUPPORTED_VERSION && error.data is .Some(data) && (try std.json.Value.parse(data)).ok() is .Some(value) { fail .Unsupported { theirs: texts_at(value, "supported") } }
+                if error.code == UNSUPPORTED_VERSION && error.data is .Some(data) && (try vectra.parse_json(data)).ok() is .Some(value) { fail .Unsupported { theirs: texts_at(value, "supported") } }
                 fail .Call { error: .Refused { code: error.code, message: error.message.clone() } }
             }
             _ => ()
@@ -362,7 +362,7 @@ priv fn is_json(headers: [vectra.Header]) -> bool {
 
 /// A result is always an object.
 priv fn object_of(text: str) -> std.json.Value fails { CallError } {
-    let value = std.json.Value.parse(text) catch { _ => fail .Broken { reason: "The server's result can't be read." } }
+    let value = vectra.parse_json(text) catch { e => fail .Broken { reason: "The server's result ${e.reason()}." } }
     if !(value is .Object { .. }) { fail .Broken { reason: "The server's result isn't an object." } }
     value
 }

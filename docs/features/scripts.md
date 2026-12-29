@@ -80,6 +80,7 @@ Windows can only take away files and network when it starts a process in an app 
 ## Limits
 
 - 5 seconds and 256 MB for each script. The first 1,000 lines of output and 10,000 characters of each line are kept, and at most 64 MB of results
+- A response and a request that are larger than 200 MB as JSON aren't given to a script, and the script fails with that reason. JSON can write one byte as six
 - No files, network, processes or modules. Nothing stays for the next script
 - A script that isn't trusted doesn't run
 

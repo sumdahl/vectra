@@ -144,7 +144,7 @@ priv fn title_of(error: vectra.FormatError) -> str {
 priv fn help_for(error: vectra.FormatError) -> str {
     match error {
         .Invalid { reason, .. } => "The parser ${reason}. The text is shown as it was received."
-        _ => "The text is shown as it was received."
+        _ => "Formatted, it would have more than ${vectra.MAX_FORMATTED / 1_048_576} MB. The text is shown as it was received."
     }
 }
 

@@ -36,6 +36,14 @@ fn Document.empty() -> Document { Document { text: "", lines: [0], cells: [0], c
 /// Prepares `text`. `.None` means that `cancel` was used.
 fn Document.build(move text: str, coloured: bool, cancel: std.tasks.CancelSource) -> Option<Document> {
     let doc = Document { text: move text, lines: [0], cells: [0], coloured, long: [] }
+    // A text can be nothing but line breaks, and a list that grows needs up to twice its size.
+    let breaks: u64 = 0
+    let next = std.bytes.find_byte(doc.text, 0, doc.text.len(), '\n')
+    while next < doc.text.len() {
+        breaks += 1
+        next = std.bytes.find_byte(doc.text, next + 1, doc.text.len(), '\n')
+    }
+    doc.lines.reserve(breaks)
     let cells: u64 = 0
     let at: u64 = 0
     while at < doc.text.len() {

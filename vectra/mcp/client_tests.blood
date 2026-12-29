@@ -224,6 +224,9 @@ test "answers that end early, are no messages or come from a lost session are er
     provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
         assert call(old_client(), "t", "{}", .None, [json_answer(200, "[1")]).result is .Err(.Broken { .. })
         assert call(old_client(), "t", "{", .None, []).result is .Err(.BadArguments { .. })
+        // A small message can need very much memory as values. The window has its text already.
+        let many = call(old_client(), "t", "{}", .None, [result_of(10, "{\"content\":[${std.text.repeat("0,", 5_000_000)}0]}")])
+        assert many.result == .Err(.Broken { reason: "The server's result has too many values. Vectra uses at most 256 MB of memory to read one." }) && many.told.contains("< result")
         // It can be sent though it isn't an object.
         assert call(old_client(), "t", "[1]", .None, [result_of(10, "{}")]).result.is_ok()
     }

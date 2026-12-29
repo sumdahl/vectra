@@ -28,7 +28,7 @@ pub fn Client.call(mut c: Client, kind: vectra.McpKind, name: str, arguments: st
     let value = std.json.Value.parse(given) catch { _ => fail .BadArguments { reason: "The arguments aren't JSON" } }
     let headers: Vec<vectra.Header> = []
     // Only a tool has them, and only since the version without sessions.
-    if kind == .Tool && c.link.version.era() is .Modern && offer is .Some(o) && (try std.json.Value.parse(o.schema)).ok() is .Some(schema) {
+    if kind == .Tool && c.link.version.era() is .Modern && offer is .Some(o) && (try vectra.parse_json(o.schema)).ok() is .Some(schema) {
         headers = headers_for(param_headers(schema) catch { BadHeader { why } => fail .BadArguments { reason: why } }, value)?
     }
     let method = if kind == .Tool { "tools/call" } else { "prompts/get" }
@@ -45,7 +45,7 @@ priv fn read_result(result: std.json.Value, schema: str) -> Answer {
     let a = Answer { failed: result.get_view("isError") is .Some(.Bool { value: true }) }
     if result.get_view("structuredContent") is .Some(value) {
         a.add("Structured", "application/json", std.bytes.of_str(value.encode()))
-        if (try std.json.Value.parse(schema)).ok() is .Some(s) { a.misfits = vectra.schema_misfits(s, value) }
+        if (try vectra.parse_json(schema)).ok() is .Some(s) { a.misfits = vectra.schema_misfits(s, value) }
     }
     if result.get_view("content") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(one) { a.add_content(one, "") } } }
     a

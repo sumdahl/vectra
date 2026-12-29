@@ -12,6 +12,8 @@ priv const SCRIPT_ARGUMENT: str = "--vectra-script-process"
 
 // The most that is taken from a script's process. `api.js` keeps to these too, but the process isn't trusted.
 priv const MAX_OUTPUT: u64 = 67_108_864
+/// The most JSON that a script's process gets, in bytes. JSON can write one byte of a response as six.
+priv const MAX_INPUT: u64 = 209_715_200
 priv const MAX_TESTS: u64 = 10_000
 priv const MAX_LOGS: u64 = 1_001
 
@@ -82,13 +84,19 @@ priv enum Ending { Ended { code: u8, output: std.bytes.Bytes }, Broken { why: st
 priv fn run_process(input: vectra.ScriptInput, ms: i64, memory: u64, cancel: std.tasks.CancelSource) -> Ending needs { Sys, std.sys.Process } {
     if cancel.is_cancelled() { return .Cancelled }
     if !Sys.ready() { return .Broken { why: "scripts don't run on this system yet" } }
+    let size = json_size(input.request.body) + (if input.response is .Some(r) { json_size(r.body) } else { 0 })
+    if size > MAX_INPUT { return .Broken { why: "the response is too large for a script: as JSON it has more than ${MAX_INPUT / 1_048_576} MB" } }
     let budget = std.time.Duration { ns: ms * 1_000_000 + SPARE_TIME.ns }
     let child = start_process(budget) catch { e => return .Broken { why: "its process couldn't be started: ${e}" } }
     let given = std.json.encode(input_json(input))
     let head = "${ms} ${memory} ${input.code.len()} ${given.len()}\n"
-    if (try child.write_all(std.bytes.of_str("${head}${input.code}${given}"))) is .Err(e) && e.kind != .BrokenPipe {
-        child.abort()
-        return .Broken { why: "its process didn't take the script" }
+    // Joining them would need the memory of a large response twice.
+    for part in ["${head}${input.code}", given] {
+        if (try child.write_all(std.bytes.of_str(part))) is .Err(e) {
+            if e.kind == .BrokenPipe { break }
+            child.abort()
+            return .Broken { why: "its process didn't take the script" }
+        }
     }
     // After a broken pipe the process has ended already, and how it ended says more.
 
@@ -124,6 +132,13 @@ priv fn run_process(input: vectra.ScriptInput, ms: i64, memory: u64, cancel: std
         .Ok(.Signal { number }) => .Broken { why: "its process crashed with signal ${number}" }
         _ => .Broken { why: "its process didn't end" }
     }
+}
+
+/// How many bytes `body` takes as a JSON text, at most.
+priv fn json_size(body: [u8]) -> u64 {
+    let size: u64 = 0
+    for b in body { size += if b < 0x20 { 6 } else if b == '"' || b == '\\' { 2 } else if b >= 0x80 { 3 } else { 1 } }
+    size
 }
 
 /// Starts this same program again, with no environment and only its three standard streams.
