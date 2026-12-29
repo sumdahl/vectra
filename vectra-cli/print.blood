@@ -146,9 +146,12 @@ priv fn show_report(r: vectra.RunReport, json: bool) -> u8 needs { std.sys.Stdio
 }
 
 /// Text from a server or a script, without what could move the terminal's cursor or change its colours.
-fn one_line(text: str) -> str {
+fn one_line(text: str) -> str { plain(text).replace("\n", " ").replace("\t", " ") }
+
+/// The same for text of several lines.
+fn plain(text: str) -> str {
     let out = ""
-    for c in text.chars() { if c < ' ' || (c >= '\u{7F}' && c <= '\u{9F}') { out.push(" ") } else { out.push_char(c) } }
+    for c in text.chars() { if (c < ' ' && c != '\n' && c != '\t') || (c >= '\u{7F}' && c <= '\u{9F}') { out.push(" ") } else { out.push_char(c) } }
     out
 }
 

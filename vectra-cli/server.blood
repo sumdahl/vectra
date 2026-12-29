@@ -40,6 +40,8 @@ priv struct KeptBody { id: u64, text: str }
 /// `workspace` is the only folder that an agent can use. It comes from the user, never from the agent.
 pub struct Server { priv policy: vectra.SendPolicy, priv workspace: Option<str> = .None, priv kept: Vec<KeptBody> = [], priv next: u64 = 1 }
 
+pub fn Server.new(policy: vectra.SendPolicy, workspace: Option<str>) -> Server { Server { policy: policy.clone(), workspace: workspace.clone() } }
+
 /// The tools for `COMMAND_NAMES`, and `read_response` for the rest of a long body.
 pub fn tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
     let reads = mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) }
@@ -66,39 +68,40 @@ pub fn tools(policy: vectra.SendPolicy) -> Vec<mcp.Tool> fails { mcp.Error } {
     ]
 }
 
-pub fn Server.call(mut s: Server, call: mcp.Tool.Call) -> mcp.Tool.Result needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
+/// Runs one tool. `arguments` is JSON that an agent wrote.
+pub fn Server.call(mut s: Server, name: str, arguments: str) -> mcp.Tool.Result needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
     try {
-        match call.name {
+        match name {
             "send" => {
-                let args = read_args<RequestArgs>(call)?
+                let args = read_args<RequestArgs>(arguments)?
                 s.run(vectra.Command.Send { request: args.request.clone(), variables: variables_of(args.variables) })?
             }
             "list" => {
-                let _ = read_args<NoArgs>(call)?
+                let _ = read_args<NoArgs>(arguments)?
                 s.run(vectra.Command.List { workspace: s.saved_work()? })?
             }
             "send-saved" => {
-                let args = read_args<SavedArgs>(call)?
+                let args = read_args<SavedArgs>(arguments)?
                 let command = vectra.Command.SendSaved {
                     workspace: s.saved_work()?, path: args.path.clone(), environment: args.environment.clone(), variables: variables_of(args.variables)
                 }
                 s.run(command)?
             }
             "run" => {
-                let args = read_args<SavedArgs>(call)?
+                let args = read_args<SavedArgs>(arguments)?
                 let command = vectra.Command.Run {
                     workspace: s.saved_work()?, path: args.path.clone(), environment: args.environment.clone(), variables: variables_of(args.variables)
                     options: vectra.RunOptions {}
                 }
                 s.run(command)?
             }
-            "from-curl" => s.run(vectra.Command.FromCurl { command: read_args<CurlArgs>(call)?.command })?
+            "from-curl" => s.run(vectra.Command.FromCurl { command: read_args<CurlArgs>(arguments)?.command })?
             "to-curl" => {
-                let args = read_args<RequestArgs>(call)?
+                let args = read_args<RequestArgs>(arguments)?
                 s.run(vectra.Command.ToCurl { request: args.request.clone(), variables: variables_of(args.variables) })?
             }
             "read_response" => {
-                let args = read_args<PartArgs>(call)?
+                let args = read_args<PartArgs>(arguments)?
                 let .Some(i) = s.kept.find_index({ k => k.id == args.id }) else {
                     return mcp.Tool.Result.error("response ${args.id} isn't kept any more. Only the last ${KEPT} are")
                 }
@@ -122,8 +125,8 @@ priv fn variables_of(given: std.Map<str, str>) -> Vec<vectra.Variable> {
     [vectra.Variable { name: name.clone(), value: value.clone() } for (name, value) in given.entries()]
 }
 
-priv fn read_args<T: std.Json>(call: mcp.Tool.Call) -> T fails { Refused } {
-    call.decode<T>() catch { bad => fail Refused { message: "the arguments aren't valid: ${bad.format()}" } }
+priv fn read_args<T: std.Json>(arguments: str) -> T fails { Refused } {
+    std.json.decode<T>(arguments) catch { bad => fail Refused { message: "the arguments aren't valid: ${bad.format()}" } }
 }
 
 priv fn structured<T: std.Json>(value: T) -> mcp.Tool.Result fails { Refused } {
@@ -199,9 +202,9 @@ priv fn serve(policy: vectra.SendPolicy, workspace: Option<str>) -> u8 needs { s
         let catalog = mcp.Catalog.new(tools: tools(policy)?)?
         let session = mcp.Session.new(mcp.Session.Config.new("vectra", vectra.VERSION.clone()), move catalog)?
         let runner = mcp.stdio.Runner.new()
-        let server = Server { policy: policy.clone(), workspace: workspace.clone() }
+        let server = Server.new(policy, workspace)
         while runner.next(mut session)? is .Some(event) {
-            if event is .CallTool(call) { let _ = session.reply_tool(call.id, server.call(call)) }
+            if event is .CallTool(call) { let _ = session.reply_tool(call.id, server.call(call.name, call.arguments_raw)) }
         }
         SENT
     } catch {

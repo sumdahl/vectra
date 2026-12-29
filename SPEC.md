@@ -64,7 +64,7 @@ A package exists only for a new permission, C code or an optional part. Everythi
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |
 | `vectra-cli` | Command line, CI runner and MCP server | Wires the layers in `main` |
-| `vectra.assistant` | `Model`: talks to AI providers through `Transport`, and runs the assistant | None (`caps: []`) |
+| `vectra.assistant` | `Conversation`: talks to AI providers through `Transport`. The caller runs the tools | None (`caps: []`) |
 
 Dependencies point one way: both programs use the packages, every package uses `vectra`, and `vectra` uses none of them.
 
@@ -142,8 +142,8 @@ reaches people. A test fails if a command is missing from the CLI or the MCP ser
 - Large responses are returned in parts, with their full size, so they don't fill an agent's context.
 
 **Vectra uses AI.** An optional assistant can write requests and tests, explain failures and run multi-step work with the same
-commands. `Model` is a service with one layer per provider API: Anthropic, OpenAI-compatible (which also covers local servers such
-as Ollama) and Gemini. The user picks the provider, the model and the address. No provider is built in as the default.
+commands. `vectra.assistant` writes two formats: Anthropic's, and the OpenAI-compatible one, which also covers Gemini and local servers such as
+Ollama. The user picks the provider, the model and the address. No provider is built in as the default.
 
 ### Decision 6: how work runs at the same time
 

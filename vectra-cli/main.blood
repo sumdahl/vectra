@@ -85,6 +85,27 @@ pub enum Args {
         @cli.Command(help: "Print the results as JSON")
         json: bool,
     },
+    @cli.Command(help: "Ask an AI model to work with your API. It uses the same tools as an agent over mcp")
+    Ask {
+        @cli.Command(positional: true, help: "What to do, or - for standard input")
+        question: str,
+        @cli.Command(value_name: "FORMAT", help: "anthropic, or openai for every service with an OpenAI-compatible API")
+        provider: str,
+        @cli.Command(value_name: "NAME", help: "The model's name, as the provider writes it")
+        model: str,
+        @cli.Command(value_name: "URL", help: "The provider's address, such as http://localhost:11434/v1")
+        url: Option<str>,
+        @cli.Command(value_name: "NAME", help: "The environment variable that has the key")
+        key_env: Option<str>,
+        @cli.Command(value_name: "FOLDER", help: "Let the model list and use the saved requests in this workspace")
+        workspace: Option<str>,
+        @cli.Command(help: "Let the model send requests. Without it, it can only read and convert")
+        allow_send: bool,
+        @cli.Command(value_name: "HOST", help: "Limit sending to this host. Can be repeated")
+        allow_host: Vec<str>,
+        @cli.Command(help: "Run the scripts of your saved requests when the model uses run")
+        allow_scripts: bool,
+    },
     @cli.Command(help: "Serve these commands to an AI agent over standard input and output")
     Mcp {
         @cli.Command(help: "Let the agent send requests. Without it, it can only read and convert")
@@ -127,6 +148,13 @@ pub fn main() -> u8 {
                     let options = vectra.RunOptions { iterations: repeat ?? 1, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
                     let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
                     run_and_report(command, trust_from(allow_scripts), junit, json)
+                }
+                .Ask { question, provider, model, url, key_env, workspace, allow_send, allow_host, allow_scripts } => {
+                    let policy = vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, scripts: trust_from(allow_scripts) }
+                    let from = provider_from(provider, model, url, key_env) catch { Refused { message } => return refuse(message, false) }
+                    // A question isn't a file name, so only `-` is special.
+                    let asked = if question == "-" { read_source(question) catch { Refused { message } => return refuse(message, false) } } else { question.clone() }
+                    ask(from, asked, Server.new(policy, workspace))
                 }
                 .Mcp { allow_send, allow_host, workspace, allow_scripts } =>
                     serve(vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, scripts: trust_from(allow_scripts) }, workspace)

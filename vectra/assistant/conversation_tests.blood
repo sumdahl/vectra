@@ -1,0 +1,95 @@
+namespace vectra.assistant
+
+priv fn provider(format: Format, url: str = "https://ai.test/v1/") -> Provider { Provider { format, url: url.clone(), model: "m-1", key: "k3y" } }
+
+priv fn begin(format: Format) -> Conversation fails { AssistantError } {
+    Conversation.new(provider(format), "Be \"brief\"", [Tool { name: "list", description: "Lists", schema: "{\"type\":\"object\"}" }], "why\n?")?
+}
+
+/// The next turn, with an answer that the provider gives.
+priv fn turn_from(mut c: Conversation, status: u16, body: str) -> Turn needs { vectra.Transport, vectra.TransportControl, std.tasks.Tasks } fails { AssistantError } {
+    vectra.TransportControl.respond(vectra.Response { status, body: std.bytes.of_str(body) })
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    c.next(cancel)?
+}
+
+priv fn sent_body(at: u64) -> str needs { vectra.TransportControl } { std.text.from_utf8_lossy(vectra.TransportControl.sent()[at].body) }
+
+test "Anthropic: a tool is used, and the model's own message goes back unchanged" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let c = begin(.Anthropic)?
+        let content = "[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"s\\u0041==\"}, {\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"list\",\"input\":{ \"a\": 1.0 }}]"
+        let turn = turn_from(mut c, 200, "{\"content\":${content},\"stop_reason\":\"tool_use\",\"new_field\":[]}")?
+        assert turn == Turn { text: "Looking.", calls: [ToolCall { id: "t1", name: "list", arguments: "{ \"a\": 1.0 }" }] }
+        c.answer([ToolAnswer { id: "t1", text: "no \"way\"", failed: true }])
+        let last = turn_from(mut c, 200, "{\"content\":[{\"type\":\"text\",\"text\":\"Done\"}],\"stop_reason\":\"end_turn\"}")?
+        assert last == Turn { text: "Done" }
+
+        let first = vectra.TransportControl.sent()[0].clone()
+        assert first.url == "https://ai.test/v1/messages" && first.method == "POST" && !first.follow_redirects && first.verify_tls
+        assert first.headers.any({ h => h.name == "x-api-key" && h.value == "k3y" })
+        assert sent_body(0) == "{\"model\":\"m-1\",\"tools\":[{\"name\":\"list\",\"description\":\"Lists\",\"input_schema\":{\"type\":\"object\"}}],\"max_tokens\":16000,\"cache_control\":{\"type\":\"ephemeral\"},\"system\":\"Be \\\"brief\\\"\",\"messages\":[{\"role\":\"user\",\"content\":\"why\\n?\"}]}"
+        assert sent_body(1).ends_with("{\"role\":\"assistant\",\"content\":${content}},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"no \\\"way\\\"\",\"is_error\":true}]}]}")
+    }
+}
+
+test "OpenAI: a tool is used, and the model's own message goes back unchanged" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let c = begin(.OpenAi)?
+        let message = "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"list\",\"arguments\":\"{\\\"a\\\":1}\"},\"extra_content\":{\"google\":{\"thought_signature\":\"x\"}}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"list\",\"arguments\":\"\"}}]}"
+        let turn = turn_from(mut c, 200, "{\"choices\":[{\"index\":0,\"message\":${message},\"finish_reason\":\"stop\"}]}")?
+        assert turn.text.is_empty() && turn.calls == [ToolCall { id: "c1", name: "list", arguments: "{\"a\":1}" }, ToolCall { id: "c2", name: "list", arguments: "" }]
+        c.answer([ToolAnswer { id: "c1", text: "one" }, ToolAnswer { id: "c2", text: "two", failed: true }])
+        assert turn_from(mut c, 200, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Done\"},\"finish_reason\":\"stop\"}]}")? == Turn { text: "Done" }
+
+        let first = vectra.TransportControl.sent()[0].clone()
+        assert first.url == "https://ai.test/v1/chat/completions" && first.headers.any({ h => h.name == "Authorization" && h.value == "Bearer k3y" })
+        assert sent_body(1).contains("${message},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"one\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"Error: two\"}]")
+    }
+}
+
+test "a cut-off, declined or strange answer is an error, and none of its tools run" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let call = "{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"list\",\"input\":{}}"
+        let cases: Vec<(str, AssistantError)> = [
+            ("{\"content\":[${call}],\"stop_reason\":\"max_tokens\"}", .CutOff)
+            ("{\"content\":[${call}],\"stop_reason\":\"something_new\"}", .CutOff)
+            ("{\"content\":[],\"stop_reason\":\"refusal\",\"stop_details\":{\"explanation\":\"No.\"}}", .Declined { reason: "No." })
+            ("{\"content\":[],\"stop_reason\":\"refusal\",\"stop_details\":null}", .Declined { reason: "" })
+            ("{\"choices\":[]}", .NotUnderstood)
+            ("<html>", .NotUnderstood)
+            ("", .NotUnderstood)
+        ]
+        for (body, wanted) in cases {
+            let c = begin(.Anthropic)?
+            assert (try turn_from(mut c, 200, body)).err() == .Some(wanted.clone())
+        }
+        let c = begin(.OpenAi)?
+        assert (try turn_from(mut c, 200, "{\"choices\":[{\"message\":{\"content\":\"a\"},\"finish_reason\":\"length\"}]}")).err() == .Some(.CutOff)
+        assert (try turn_from(mut c, 200, "{\"choices\":[{\"message\":{\"content\":null,\"refusal\":\"No.\"},\"finish_reason\":\"stop\"}]}")).err() == .Some(.Declined { reason: "No." })
+    }
+}
+
+test "the provider's own explanation is shown, and a busy provider is asked again" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory } {
+        let c = begin(.Anthropic)?
+        let wrong = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}"
+        let e = (try turn_from(mut c, 401, wrong)).err()
+        assert e is .Some(problem) && problem.message() == "the provider answered 401: invalid x-api-key Check the key."
+        assert vectra.TransportControl.sent().len() == 1
+
+        for _ in 0..2 { vectra.TransportControl.respond(vectra.Response { status: 529, headers: [vectra.Header { name: "retry-after", value: "0" }] }) }
+        assert turn_from(mut c, 200, "{\"content\":[],\"stop_reason\":\"end_turn\"}")? == Turn {}
+        assert vectra.TransportControl.sent().len() == 4
+    }
+}
+
+test "a key only goes to a safe address" {
+    for url in ["http://ai.test/v1", "http://localhost.evil.test/", "http://127.0.0.1.evil.test", "ftp://a", "ai.test", "https://a@b.test", "https://b.test?x=1", "http://localhost@evil.test"] {
+        assert (try Conversation.new(provider(.OpenAi, url), "", [], "")).err() is .Some(.BadAddress { .. })
+    }
+    for url in ["https://ai.test/v1", "HTTPS://ai.test", "http://localhost:11434/v1", "http://127.0.0.1:8/v1", "http://[::1]:8", "http://localhost"] {
+        assert (try Conversation.new(provider(.OpenAi, url), "", [], "")).is_ok()
+    }
+}
