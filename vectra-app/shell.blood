@@ -383,7 +383,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             .Submit => send(mut s, mut cmds)
             .GraphQl(.Fetch) => {
                 let (variables, inherited) = s.library.context(s.tabs.current().node)
-                s.tabs.fetch_schema(variables, inherited, s.allowed_of(s.tabs.current()))
+                s.tabs.fetch_schema(variables, inherited, s.allowed_of(s.tabs.current()), s.files_of(s.tabs.current()))
                 look_again(mut s, mut cmds)
             }
             .Grpc(.Fetch) => {

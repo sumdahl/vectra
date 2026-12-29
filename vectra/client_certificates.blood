@@ -1,0 +1,60 @@
+/// Client certificates, which prove to a server who the caller is while TLS starts. Each belongs to a host, and not to a request. This package
+/// only knows where their files are.
+namespace vectra
+
+/// `host` is a name, or `name:port`. `certificate` and `key` are paths, written like those of `BodyFile`. An empty `key` means that the
+/// certificate's file has it.
+@derive(std.Eq)
+pub struct ClientCertificate { pub host: str = "", pub certificate: str = "", pub key: str = "", pub password: str = "" }
+
+/// The certificates of a request's collection, and whether their files may be read.
+@derive(std.Eq)
+pub struct CertificateUse { pub list: Vec<ClientCertificate> = [], pub files: FileUse = .Refused }
+
+/// The certificate for the host and port of `url`. There is none without TLS.
+pub fn CertificateUse.for_url(u: CertificateUse, url: str) -> Option<ClientCertificate> {
+    let site = secret_site(url)
+    for c in u.list { if certificate_site(c.host) is .Some(own) && own == site { return .Some(c.clone()) } }
+    .None
+}
+
+/// The address that a certificate with this `host` is for, as `secret_site` writes it. `.None` when it isn't exactly one host.
+pub fn certificate_site(host: str) -> Option<str> {
+    let name = std.text.trim(host).lower()
+    let url = if name.starts_with("https://") { name.clone() } else { "https://${name}" }
+    if site_of(url)? != url { return .None }
+    .Some(secret_site(url))
+}
+
+/// `PickedFile.to` for a file of a certificate. It is never one of a body, so allowing a key for logging in doesn't allow sending it.
+pub fn certificate_mark(site: str) -> str { "certificate ${site}" }
+
+/// The address in a `certificate_mark`, or `.None` for a file that goes into a body.
+pub fn marked_site(to: str) -> Option<str> { if to.starts_with("certificate ") { .Some(to["certificate ".len()..to.len()].clone()) } else { .None } }
+
+fn Variables.filled_certificates(v: Variables) -> Vec<ClientCertificate> { [ClientCertificate { password: v.fill(c.password).text, ..c.clone() } for c in v.certificates] }
+
+/// Without the passwords that somebody typed in full. They go to `secrets`.
+priv fn shared_certificates(list: [ClientCertificate], file: str, mut secrets: Vec<SecretValue>) -> Vec<ClientCertificate> {
+    [ClientCertificate { password: keep_apart(c.password, password_name(c), file, mut secrets), ..c.clone() } for c in list]
+}
+
+priv fn password_name(c: ClientCertificate) -> str { "password of the certificate for ${c.host}" }
+
+priv fn certificate_text(c: ClientCertificate) -> str {
+    let out = "host = ${toml.format_toml_string(c.host)}, certificate = ${toml.format_toml_string(c.certificate)}"
+    for (name, value) in [("key", c.key.clone()), ("password", c.password.clone())] { if !value.is_empty() { out.push(", $name = ${toml.format_toml_string(value)}") } }
+    out
+}
+
+fn take_certificates(mut f: Fields, file: str, mut secrets: Vec<SecretValue>) -> Vec<ClientCertificate> fails { CollectionError } {
+    let list: Vec<ClientCertificate> = []
+    for table in f.take_tables("certificates")? {
+        let t = table.clone()
+        let c = ClientCertificate { host: t.take_text("host")? ?? "", certificate: t.take_text("certificate")? ?? "", key: t.take_text("key")? ?? "", password: t.take_text("password")? ?? "" }
+        c.password = put_back(c.password, password_name(c), file, mut secrets)
+        t.finish()?
+        list.push(c)
+    }
+    list
+}

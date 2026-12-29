@@ -244,6 +244,7 @@ priv fn call_with(
         .Ok(.Some(a)) => a.clone()
         .Ok(.None) => fail trouble("Cancelled", "")
         .Err(.Send { error }) if talk.received > 0 => fail .Problem { problem: broken_off(error, target.written) }
+        .Err(.Send { error: .FilesNotPicked { files } }) => fail .Files { files: files.clone() }
         .Err(e) => fail .Problem { problem: call_problem(e, target.written) }
     }
     let t = answer.timings
@@ -298,7 +299,10 @@ priv fn unfit(m: vectra.grpc.Method, e: vectra.grpc.InputError, mask: vectra.Sec
 /// The schema of the service `only`, or of everything when it is empty. A file always has everything.
 priv fn load_schema(t: CallTarget, only: str, cancel: std.tasks.CancelSource) -> vectra.grpc.Schema needs { vectra.Transport, std.sys.Fs } fails { CallTrouble } {
     match t.schema {
-        .Server => t.server.schema(only, cancel) catch { e => fail .Problem { problem: reflection_problem(e, t.written) } }
+        .Server => t.server.schema(only, cancel) catch {
+            vectra.grpc.ReflectionError.Call { error: .Send { error: .FilesNotPicked { files } } } => fail .Files { files: files.clone() }
+            e => fail .Problem { problem: reflection_problem(e, t.written) }
+        }
         .Descriptors { file } => {
             let found = vectra.grpc.Schema.new()
             for bytes in read_allowed(t, [file.clone()])? { found.add_set(bytes) catch { _ => fail trouble("The file isn't a descriptor set", "Make one with protoc --include_imports --descriptor_set_out=FILE.") } }

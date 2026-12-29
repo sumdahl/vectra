@@ -18,7 +18,7 @@ pub fn NodeIds.take(mut ids: NodeIds) -> NodeId {
     NodeId { n: ids.next - 1 }
 }
 
-pub enum NodeChange { Toggle, Open, Rename { name: str }, Replace { request: vectra.SavedRequest }, Settings { variables: Vec<vectra.Variable>, auth: vectra.Auth }, Add { node: Node }, Remove }
+pub enum NodeChange { Toggle, Open, Rename { name: str }, Replace { request: vectra.SavedRequest }, Settings { variables: Vec<vectra.Variable>, auth: vectra.Auth, certificates: Vec<vectra.ClientCertificate> }, Add { node: Node }, Remove }
 
 pub fn Node.of_folder(folder: vectra.Folder, mut ids: NodeIds) -> Node {
     let node = Node { id: ids.take(), kind: .Folder { folder: vectra.Folder { items: [], ..folder.clone() } } }
@@ -170,7 +170,7 @@ pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
             .Open => n.open = true
             .Rename { name } => rename_node(mut n.kind, name)
             .Replace { request } => n.kind = .Request { request: request.clone() }
-            .Settings { variables, auth } => set_folder(mut n.kind, variables, auth)
+            .Settings { variables, auth, certificates } => set_folder(mut n.kind, variables, auth, certificates)
             .Add { node } => {
                 n.children.push(node.clone())
                 n.open = true
@@ -187,11 +187,12 @@ pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
     false
 }
 
-priv fn set_folder(mut kind: NodeKind, variables: [vectra.Variable], auth: vectra.Auth) {
+priv fn set_folder(mut kind: NodeKind, variables: [vectra.Variable], auth: vectra.Auth, certificates: [vectra.ClientCertificate]) {
     let .Folder { folder } = kind else { return }
     let whole = folder.clone()
     whole.variables = [v.clone() for v in variables]
     whole.auth = auth.clone()
+    whole.certificates = [c.clone() for c in certificates]
     kind = .Folder { folder: whole }
 }
 

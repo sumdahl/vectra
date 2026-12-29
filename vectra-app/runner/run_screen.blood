@@ -190,6 +190,7 @@ priv fn plan_run(s: State) -> RunPlan fails { BadRun } {
     let policy = vectra.SendPolicy {
         allowed: true, scripts: trust, cookies: if r.cookies { .Keep } else { .Off }
         files: .Picked { folder: s.library.path.clone(), home: s.home.clone(), files: home.picked.clone() }
+        certificates: .Picked { folder: s.library.path.clone(), home: s.home.clone(), files: home.picked.clone() }
     }
     RunPlan { collection: home.root.to_folder(), at, variables, changes: s.library.kept_for(s.library.sent_with(.Some(r.folder))), data, options, policy, known: s.library.known_hosts(i) }
 }

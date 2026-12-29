@@ -11,6 +11,7 @@ priv fn redirected(request: vectra.Request, status: u16, target: str) -> vectra.
     next.url = target.clone()
     if origin_of(request.url) != origin_of(target) {
         next.login = .Nothing
+        next.certificates = vectra.CertificateUse {}
         // `Host` names the old host, and libcurl writes the new one.
         next.headers = [h.clone() for h in request.headers
             if !is_credential(h.name, request.credentials) && !std.text.eq_ignore_ascii_case(h.name, "Host")]

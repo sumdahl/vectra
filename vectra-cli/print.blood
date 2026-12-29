@@ -107,6 +107,20 @@ priv fn allowed_files(paths: [str], folder: str) -> vectra.FileUse needs { std.s
     .Picked { folder: folder.clone(), home, files }
 }
 
+/// Lets requests log in with the client certificates that the user named, each file only for its host. So a workspace that changes, such as by
+/// a pull or by an agent, can't show them to another one.
+priv fn allowed_certificates(given: [str], folder: str) -> vectra.FileUse needs { std.sys.Env, std.sys.Fs } fails { vectra.agent.Refused } {
+    let picked: Vec<vectra.PickedFile> = []
+    for text in given {
+        let at = text.find("=") ?? 0
+        let site = vectra.certificate_site(text[0..at].clone()) ?? fail vectra.agent.Refused { message: "--allow-certificate needs HOST=FILE, such as api.example.com=certs/me.pem" }
+        let .Picked { files, .. } = allowed_files([text[at + 1..text.len()].clone()], folder)? else { continue }
+        for f in files { picked.push(vectra.PickedFile { to: vectra.certificate_mark(site), ..f.clone() }) }
+    }
+    let .Picked { home, .. } = allowed_files([], folder)? else { return .Refused };
+    .Picked { folder: folder.clone(), home, files: picked }
+}
+
 priv const MAX_INPUT: u64 = 67_108_864
 
 priv fn read_variables(given: [str]) -> Vec<vectra.Variable> fails { vectra.agent.Refused } {

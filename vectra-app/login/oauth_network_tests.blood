@@ -120,7 +120,7 @@ test "Cancel ends a wait for the authorization server within 200 ms" {
             assert cancelled_in_time { cancel => (try vectra.Transport.send(api_request(s, http), cancel)) is .Err(.Cancelled) }
             // The browser's answer never comes.
             let key = vectra.oauth.TokenKey { settings: real(http, .AuthorizationCode, "stalled"), site: http.clone() }
-            assert cancelled_in_time { cancel => (try vectra.oauth.log_in(key, true, std.time.seconds(5), cancel, |_| ())) is .Err(.Cancelled) }
+            assert cancelled_in_time { cancel => (try vectra.oauth.log_in(key, true, std.time.seconds(5), vectra.CertificateUse {}, cancel, |_| ())) is .Err(.Cancelled) }
         } }
     }
 }
@@ -159,7 +159,7 @@ test "a login in the browser gets a token with PKCE, past visitors that don't be
             let cancel = std.tasks.CancelSource.new()
             defer std.tasks.CancelSource.close(move cancel)
             scope {
-                let waiting = fork { (try vectra.oauth.log_in(key, true, std.time.seconds(5), cancel, |url| { let _ = addresses.send(url.clone()) })).is_ok() }
+                let waiting = fork { (try vectra.oauth.log_in(key, true, std.time.seconds(5), vectra.CertificateUse {}, cancel, |url| { let _ = addresses.send(url.clone()) })).is_ok() }
                 let url = addresses.recv() ?? ""
                 let callback = std.url.query_param(url[(url.find("?") ?? 0) + 1..], "redirect_uri") ?? ""
                 assert callback.starts_with("http://127.0.0.1:")

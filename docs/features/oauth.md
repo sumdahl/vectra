@@ -86,7 +86,7 @@ On Linux, with automatic tests:
 
 ## Known problems
 
-- Not there: the implicit grant, the device grant, client certificates, a signed JWT as the client's secret, OpenID Connect's ID tokens, and a token in the URL. OAuth 1.0 is one of the [logins that sign](signing.md).
+- Not there: the implicit grant, the device grant, a signed JWT as the client's secret, OpenID Connect's ID tokens, and a token in the URL. OAuth 1.0 is one of the [logins that sign](signing.md). A token server can get a [client certificate](client-certificates.md).
 - Some providers don't give a refresh token without an extra parameter, such as `access_type=offline`. Add it to the query of the auth URL.
 - A server that only allows a redirect URI on the web, or with `https`, can't be used.
 - Digest: only `qop=auth` and servers without `qop`. There is no `auth-int` and no SHA-512-256. Each request is asked again, because the server's question isn't kept.

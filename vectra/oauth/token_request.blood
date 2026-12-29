@@ -24,8 +24,7 @@ pub fn Token.is_good(t: Token, now: i64) -> bool { match t.ends { .Some(end) => 
 priv enum Proof { Client, Password, Code { code: str, verifier: str, redirect_uri: str }, Refresh { token: str } }
 
 /// The settings of the request that needs the token count for getting it too.
-@derive(Copy)
-priv struct How { verify_tls: bool = true, timeout: std.time.Duration = std.time.seconds(30) }
+priv struct How { verify_tls: bool = true, timeout: std.time.Duration = std.time.seconds(30), certificates: vectra.CertificateUse = vectra.CertificateUse {} }
 
 priv fn token_request(s: vectra.OAuthSettings, proof: Proof, how: How) -> vectra.Request {
     let fields: Vec<(str, str)> = match proof {
@@ -51,7 +50,7 @@ priv fn token_request(s: vectra.OAuthSettings, proof: Proof, how: How) -> vectra
         headers.push(vectra.Header { name: "Authorization", value: "Basic ${std.enc.base64_str(std.bytes.of_str(pair), .Standard)}" })
     }
     // A redirect would take the secrets to another address.
-    vectra.Request { method: "POST", url: s.token_url.clone(), headers, body: std.bytes.of_str(form(fields)), follow_redirects: false, cookies: false, verify_tls: how.verify_tls, timeout: how.timeout, max_body: MAX_ANSWER }
+    vectra.Request { method: "POST", url: s.token_url.clone(), headers, body: std.bytes.of_str(form(fields)), follow_redirects: false, cookies: false, verify_tls: how.verify_tls, timeout: how.timeout, max_body: MAX_ANSWER, certificates: how.certificates.clone() }
 }
 
 priv fn form(fields: [(str, str)]) -> str { std.text.join(["${form_text(name)}=${form_text(value)}" for (name, value) in fields], "&") }

@@ -153,7 +153,7 @@ priv fn do_work(job: Job, streamed: std.sync.Channel<(SendId, Streamed)>, backlo
             .Err(e) => (.Err(move e), .None)
         }
         .Scripted { item, files } => {
-            let policy = vectra.SendPolicy { allowed: true, scripts: .Trusted, files: files.clone(), cookies: .Keep, streams: limit }
+            let policy = vectra.SendPolicy { allowed: true, scripts: .Trusted, files: files.clone(), certificates: files.clone(), cookies: .Keep, streams: limit }
             let (result, scripts) = split_result(item.send_watched([], policy, job.cancel, { news => watch.hear(news, streamed, backlog) }))
             (move result, .Some(move scripts))
         }

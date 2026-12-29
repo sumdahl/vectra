@@ -39,6 +39,8 @@ pub struct Variables {
     pub environment: Vec<Variable> = [],
     pub collection: Vec<Variable> = [],
     pub global: Vec<Variable> = [],
+    /// Those of the collection. They are here because their passwords can use variables.
+    pub certificates: Vec<ClientCertificate> = [],
     pub secrets: SecretValues = .Fill,
 }
 

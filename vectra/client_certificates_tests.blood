@@ -1,0 +1,107 @@
+namespace vectra
+
+priv fn used(host: str) -> CertificateUse { CertificateUse { list: [ClientCertificate { host: host.clone(), certificate: "a.pem" }] } }
+
+test "a client certificate is only for its own host and port, and only with TLS" {
+    for url in ["https://a.test", "https://A.test:443/x?y", "wss://a.test/live", "https://user:p@a.test/"] { assert used("a.test").for_url(url).is_some() }
+    for url in ["http://a.test", "ws://a.test", "a.test", "https://a.test:8443", "https://b.a.test", "https://a.test.evil.test", "https://a.test@evil.test", "https://evil.test/https://a.test", "https://a.test\\@evil.test", "https://a.test%2f.evil.test", ""] {
+        assert used("a.test").for_url(url).is_none()
+    }
+    assert used("a.test:8443").for_url("https://a.test:8443/x").is_some() && used("a.test:8443").for_url("https://a.test").is_none()
+    assert used(" https://A.test:443 ").for_url("https://a.test").is_some()
+}
+
+test "a host with a pattern, a path or a variable is for no host" {
+    for host in ["", "*", "*.test", "a.test/x", "a.test/", "http://a.test", "{{host}}", "a.test b.test", "user@a.test"] { assert certificate_site(host).is_none() }
+}
+
+test "the file of a certificate is never allowed as one for a body, and the other way round" {
+    assert marked_site(certificate_mark("https://a.test")) == .Some("https://a.test")
+    assert marked_site("https://a.test:443").is_none() && marked_site("").is_none()
+}
+
+test "a collection's file has its certificates without a typed password, and reading it puts that back" {
+    let list: Vec<ClientCertificate> = [
+        ClientCertificate { host: "a.test", certificate: "certs/a.pem", key: "certs/a.key", password: "hunter22" }
+        ClientCertificate { host: "b.test:8443", certificate: "~/b.p12", password: "{{phrase}}" }
+    ]
+    let folder = Folder { name: "Shop", certificates: list.clone() }
+    let written = write_collection(folder)?
+    assert !written.files[0].text.contains("hunter22") && written.files[0].text.contains("password = \"{{phrase}}\"")
+    assert written.secrets.len() == 1 && written.secrets[0].value == "hunter22"
+    assert read_collection(written)?.certificates == list
+}
+
+test "only the collection has certificates, and a folder's file with some is refused" {
+    let files: Vec<CollectionFile> = [
+        CollectionFile { path: "collection.toml", text: "name = \"A\"" }
+        CollectionFile { path: "f/folder.toml", text: "name = \"F\"\ncertificates = [{ host = \"a.test\", certificate = \"x\" }]" }
+    ]
+    assert (try read_collection(CollectionFiles { files })).is_err()
+}
+
+test "a prepared request has its collection's certificates, and their password isn't a secret that goes to the host" {
+    let inner = Folder { items: [.Request(SavedRequest { url: "https://a.test" })] }
+    let folder = Folder {
+        certificates: [ClientCertificate { host: "a.test", certificate: "a.p12", password: "{{phrase}}" }], items: [.Folder(inner)]
+        variables: [Variable { name: "phrase", value: "s3cret", secret: true }]
+    }
+    let around = folder.context_at([0, 0])
+    let variables = Variables { collection: around.variables, certificates: around.certificates.clone() }
+    let prepared = SavedRequest { url: "https://a.test" }.prepare(variables, .NoAuth)
+    assert prepared.request.certificates.for_url("https://a.test") is .Some(c) && c.password == "s3cret"
+    assert prepared.request.secrets.is_empty() && !prepared.has_secret && prepared.request.certificates.files is .Refused
+    let without = SavedRequest { url: "https://a.test" }.prepare(Variables { certificates: around.certificates.clone() }, .NoAuth)
+    assert without.problems.len() == 1
+    let other = SavedRequest { url: "https://b.test" }.prepare(Variables { certificates: around.certificates.clone() }, .NoAuth)
+    assert other.problems.is_empty()
+    // A script sees neither.
+    assert SavedRequest { url: "https://a.test" }.for_script().certificates.list.is_empty()
+}
+
+test "certificates come from Postman's requests, once for each host, and patterns are named" {
+    let text = r#"{ "info": { "name": "S", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" }, "item": [
+        { "name": "One", "request": { "url": "https://a.test/1", "certificate": { "name": "x", "matches": ["https://a.test:443/*", "https://*.b.test/*"], "key": { "src": "/k" }, "cert": { "src": "/c" }, "passphrase": "s3cret" } } },
+        { "name": "Two", "request": { "url": "https://a.test/2", "certificate": { "matches": ["https://a.test/*"], "key": { "src": "/k" }, "cert": { "src": "/c" }, "passphrase": "s3cret" } } },
+        { "name": "Three", "request": { "url": "https://a.test/2", "certificate": { "matches": ["https://a.test/*"], "cert": { "src": "/other" } } } }
+    ] }"#
+    let import = import_postman_collection(text)?
+    assert import.collection.certificates == [ClientCertificate { host: "a.test", certificate: "/c", key: "/k", password: "s3cret" }]
+    assert left_out(import.notes, import.unlisted) == ["One: client certificate for https://*.b.test/*, which isn't one host", "Three: another client certificate for a.test"]
+}
+
+test "an export has each certificate at the requests for its host, without its password, and imports again" {
+    let folder = Folder {
+        name: "S", variables: [Variable { name: "base", value: "https://a.test:8443" }]
+        certificates: [ClientCertificate { host: "a.test:8443", certificate: "c.pem", key: "k.pem", password: "s3cret" }, ClientCertificate { host: "none.test", certificate: "n.p12" }]
+        items: [.Request(SavedRequest { name: "A", url: "{{base}}/x" }), .Request(SavedRequest { name: "B", url: "https://b.test" })]
+    }
+    let export = export_postman_collection(folder)
+    assert !export.text.contains("s3cret") && export.text.contains("https://a.test:8443/*")
+    assert export.left_out == ["the password of the client certificate for a.test:8443", "the client certificate for none.test, because no request goes there"]
+    assert import_postman_collection(export.text)?.collection.certificates == [ClientCertificate { host: "a.test:8443", certificate: "c.pem", key: "k.pem" }]
+}
+
+/// What the network may use after `policy` sent or ran a request for a host with a certificate.
+priv fn certificate_files_for(policy: SendPolicy, runs: bool) -> FileUse needs { Transport, TransportControl, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+    let folder = Folder { name: "S", certificates: [ClientCertificate { host: "a.test", certificate: "c" }], items: [.Request(SavedRequest { name: "A", url: "https://a.test" })] }
+    let w = Workspace { collections: [SavedCollection { collection: folder }] }
+    TransportControl.respond(Response { status: 200 })
+    let _ = run(if runs { .Run { workspace: w, path: "S", environment: .None, variables: [], options: RunOptions {} } } else { .SendSaved { workspace: w, path: "S/A", environment: .None, variables: [] } }, policy)?
+    let sent = TransportControl.sent()
+    let last = sent[sent.len() - 1].certificates.clone()
+    assert last.list.len() == 1
+    last.files.clone()
+}
+
+test "a saved request uses its certificate only when the user allowed its files, apart from the files for bodies" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let picked = FileUse.Picked { folder: "/w", home: "/h", files: [] }
+        let bodies = SendPolicy { allowed: true, files: picked.clone() }
+        let logins = SendPolicy { allowed: true, certificates: picked.clone() }
+        for runs in [false, true] {
+            assert certificate_files_for(bodies, runs)? is .Refused
+            assert certificate_files_for(logins, runs)? == picked
+        }
+    }
+}

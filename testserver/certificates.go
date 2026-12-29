@@ -17,6 +17,9 @@ import (
 type certificates struct {
 	ca                                   string
 	valid, expired, untrusted, wrongHost tls.Certificate
+	// clientCAs has the only authority that the servers accept clients from.
+	clientCAs *x509.CertPool
+	client    clientPair
 }
 
 type authority struct {
@@ -49,11 +52,18 @@ func newCertificates() (certificates, error) {
 		{&out.untrusted, other, "localhost", tomorrow},
 		{&out.wrongHost, trusted, "wrong.example", tomorrow},
 	} {
-		if *c.into, err = c.by.issue(c.host, c.expires); err != nil {
+		if *c.into, err = c.by.issue(c.host, c.expires, x509.ExtKeyUsageServerAuth); err != nil {
 			return out, err
 		}
 	}
-	return out, nil
+	clients, err := newAuthority("Vectra test client CA")
+	if err != nil {
+		return out, err
+	}
+	out.clientCAs = x509.NewCertPool()
+	out.clientCAs.AddCert(clients.cert)
+	out.client, err = newClientPair(clients, tomorrow)
+	return out, err
 }
 
 func newAuthority(name string) (authority, error) {
@@ -77,7 +87,7 @@ func newAuthority(name string) (authority, error) {
 }
 
 // issue signs a certificate for host. One for localhost is also valid for 127.0.0.1.
-func (a authority) issue(host string, expires time.Time) (tls.Certificate, error) {
+func (a authority) issue(host string, expires time.Time, usage x509.ExtKeyUsage) (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, err
@@ -87,7 +97,7 @@ func (a authority) issue(host string, expires time.Time) (tls.Certificate, error
 		return tls.Certificate{}, err
 	}
 	template.KeyUsage = x509.KeyUsageDigitalSignature
-	template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	template.ExtKeyUsage = []x509.ExtKeyUsage{usage}
 	template.DNSNames = []string{host}
 	if host == "localhost" {
 		template.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1)}

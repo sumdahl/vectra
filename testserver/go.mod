@@ -9,6 +9,7 @@ require (
 	github.com/graph-gophers/graphql-go v1.11.3
 	github.com/mccutchen/go-httpbin/v2 v2.26.0
 	google.golang.org/grpc v1.86.0
+	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
 
 require (
@@ -16,6 +17,7 @@ require (
 	github.com/aws/smithy-go v1.31.2 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
+	golang.org/x/crypto v0.57.0 // indirect
 	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect

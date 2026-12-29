@@ -94,7 +94,9 @@ priv fn write_folder(folder: Folder, path: str, depth: u64, mut out: CollectionF
         }
     }
     out.secrets.append_cloned(secret_values(path, folder.variables))
-    let text = write_folder_text(folder, without_secrets(folder.auth, out.files[own].path, mut out.secrets), order)
+    let auth = without_secrets(folder.auth, out.files[own].path, mut out.secrets)
+    let certificates: Vec<ClientCertificate> = if path.is_empty() { shared_certificates(folder.certificates, out.files[own].path, mut out.secrets) } else { [] }
+    let text = write_folder_text(folder, auth, certificates, order)
     check_size(out.files[own].path, text)?
     out.files[own].text = text
 }
@@ -111,7 +113,7 @@ priv fn check_size(path: str, text: str) fails { CollectionError } {
     }
 }
 
-priv fn write_folder_text(folder: Folder, auth: Auth, order: Vec<str>) -> str {
+priv fn write_folder_text(folder: Folder, auth: Auth, certificates: [ClientCertificate], order: Vec<str>) -> str {
     let out = ""
     write_field(mut out, "name", folder.name)
     write_optional_field(mut out, "description", folder.description)
@@ -121,6 +123,7 @@ priv fn write_folder_text(folder: Folder, auth: Auth, order: Vec<str>) -> str {
         out.push("]\n")
     }
     write_tables(mut out, "variables", [variable_text(v) for v in folder.variables])
+    write_tables(mut out, "certificates", [certificate_text(c) for c in certificates])
     write_auth(mut out, auth)
     write_scripts(mut out, folder.scripts)
     out
@@ -287,6 +290,7 @@ priv fn read_folder_file(
         description: f.take_text("description")? ?? ""
         variables: take_variables(mut f, path, mut secrets)?
         auth: with_secrets(f.take_auth()?, own, mut secrets)
+        certificates: if path.is_empty() { take_certificates(mut f, own, mut secrets)? } else { [] }
         scripts: f.take_scripts()?
     }
     let order = f.take_texts("order")?

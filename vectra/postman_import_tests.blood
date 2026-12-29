@@ -142,7 +142,7 @@ test "whatever isn't imported is listed by name and place, without its value" {
         { "listen": "test", "disabled": true, "script": { "exec": ["s3cret"] } }, { "listen": "other", "script": { "exec": ["s3cret"] } },
         { "listen": "test", "script": { "type": "text/python", "exec": ["s3cret"] } },
         { "listen": "test", "script": { "src": "s3cret", "packages": { "p": {} }, "exec": [5] } }],
-      "request": { "proxy": { "host": "s3cret" }, "certificate": {}, "method": ["s3cret"], "header": [5, { "key": "k", "z": "s3cret" }],
+      "request": { "proxy": { "host": "s3cret" }, "certificate": { "cert": "s3cret" }, "method": ["s3cret"], "header": [5, { "key": "k", "z": "s3cret" }],
         "body": { "mode": "raw", "raw": "", "urlencoded": ["s3cret"], "options": { "raw": { "language": "yaml" } } } } }] },
   5, { "name": "N" }, { "name": "B", "request": { "body": { "mode": "new", "new": "s3cret" }, "url": { "raw": "a", "auth": "s3cret" } } },
   { "name": "D", "request": { "body": { "mode": "graphql", "disabled": true, "graphql": { "query": "s3cret" } } } },
@@ -153,7 +153,7 @@ test "whatever isn't imported is listed by name and place, without its value" {
         "F: settings of a folder", "F/R: request field x", "F/R: variables of a request: 1", "F/R: saved examples: 2"
         "F/R: disabled script test", "F/R: script other", "F/R: script of type text/python", "F/R: script field src"
         "F/R: script packages", "F/R: script line 1, which isn't text", "F/R: setting field maxRedirects"
-        "F/R: HTTP version http3", "F/R: request field proxy", "F/R: request field certificate"
+        "F/R: HTTP version http3", "F/R: request field proxy", "F/R: client certificate without a file or a host"
         "F/R: method, which isn't text", "F/R: header 1, which isn't an object", "F/R: header field z"
         "F/R: body field urlencoded", "F/R: body language yaml"
         ": item 2, which isn't an object", "N: item without a request", "B: url field auth", "B: body new", "D: disabled body", "G: graphql field operationName", "P: body file field content"

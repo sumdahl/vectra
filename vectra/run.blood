@@ -211,15 +211,16 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
     }
 
     let template = item.saved.for_script()
-    if !template.files.is_empty() {
+    if !template.files.is_empty() || !item.around.certificates.is_empty() {
         // Scripts can change things, so a file that can't be sent has to be known before they run.
         use_files(mut template, policy)?
         let early = item.saved.prepare(item.variables_after(r.changes), item.around.auth)
         early.request.file_use = policy.files.clone()
+        early.request.certificates.files = policy.certificates.clone()
         early.request.allowed = item.allowed.clone()
         policy.allow_secrets(mut early.request)
         // With something missing, only a script can say which host gets them. They are checked again when they are sent.
-        if early.problems.is_empty() { Transport.check_files(early.request) catch { error => fail .NoResponse { error } } }
+        if early.problems.is_empty() && !(template.files.is_empty() && early.request.certificates.for_url(early.request.url).is_none()) { Transport.check_files(early.request) catch { error => fail .NoResponse { error } } }
     }
     let changed = false
     for s in scripts {
@@ -291,6 +292,7 @@ priv fn run_script(input: ScriptInput, mut r: ScriptedResult, cancel: std.tasks.
 priv fn ScriptedRequest.variables_after(item: ScriptedRequest, changes: [VariableChange]) -> Variables {
     let v = item.variables.clone()
     v.collection = item.around.variables.clone()
+    v.certificates = item.around.certificates.clone()
     v.apply(changes)
     v.keep_secret()
     v

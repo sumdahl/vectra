@@ -87,6 +87,9 @@ pub fn Toolbox.start_over(mut s: Toolbox, workspace: Option<str>) {
     s.kept = []
 }
 
+/// Which files of client certificates the saved requests may use from now on. The user allowed them before.
+pub fn Toolbox.allow_certificates(mut s: Toolbox, files: vectra.FileUse) { s.policy.certificates = files.clone() }
+
 /// Hides these values too.
 pub fn Toolbox.learn(mut s: Toolbox, secrets: [vectra.SecretValue]) { s.mask.add(secrets) }
 

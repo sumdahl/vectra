@@ -46,6 +46,7 @@ pub fn PreparedRequest.to_code(prepared: PreparedRequest, language: CodeLanguage
     if r.follow_redirects && !(language is .Http) {
         for name in r.credentials { notes.push("This code sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }
     }
+    if r.certificates.for_url(r.url).is_some() { notes.push("Vectra logs in with a client certificate, which this code doesn't have") }
     if hides_name_in_basic(r) { notes.push("The Authorization header holds the name of a secret variable in base64. Replace it by the base64 of the real user:password") }
     RequestCode { text, notes }
 }

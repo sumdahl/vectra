@@ -3,7 +3,7 @@ namespace vectra_app
 
 /// What `Sockets.Scripted` does, and what was sent to it.
 priv shareable service SocketControl {
-    /// The next connection says these, one in each step.
+    /// The next connection opens, and says these, one in each step.
     fn plan(events: Vec<vectra.SocketEvent>);
     fn refuse(error: vectra.SocketError);
     fn dialled() -> Vec<vectra.Request>;
@@ -49,7 +49,7 @@ layer Sockets.Scripted: vectra.Sockets, SocketControl needs { std.tasks.Tasks } 
         let _ = vectra.Socket.closed(move socket)
         std.sync.Shared.with_mutex(state, |mut s: Scripted| { s.open -= 1 })
     }
-    fn plan(events: Vec<vectra.SocketEvent>) { std.sync.Shared.with_mutex(state, |mut s: Scripted| { s.events = events.clone() }) }
+    fn plan(events: Vec<vectra.SocketEvent>) { std.sync.Shared.with_mutex(state, |mut s: Scripted| { s.events = events.clone(); s.refusal = .None }) }
     fn refuse(error: vectra.SocketError) { std.sync.Shared.with_mutex(state, |mut s: Scripted| { s.refusal = .Some(error.clone()) }) }
     fn dialled() -> Vec<vectra.Request> { std.sync.Shared.with_mutex(state, |mut s: Scripted| s.dialled.clone()) }
     fn heard() -> Vec<vectra.SocketMessage> { std.sync.Shared.with_mutex(state, |mut s: Scripted| s.heard.clone()) }

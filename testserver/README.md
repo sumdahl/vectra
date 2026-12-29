@@ -17,6 +17,8 @@ only on this computer, on free ports.
 | `https` | TLS 1.2 or 1.3, HTTP/2 or HTTP/1.1 |
 | `tls12`, `tls13` | Only that TLS version |
 | `expired`, `untrusted`, `wrong_host` | A bad certificate, for the reason in its name |
+| `mutual`, `mutual_grpc` | Like `https` and `grpcs`, but only for a client with a certificate. `client` has one, made at each start: as PEM, with a locked key, and as a P12 file in base64, with their `password` |
+| `asks` | Takes the same certificate, and also clients without one |
 | `grpc`, `grpcs` | gRPC's own `grpc.testing.TestService`, without and with TLS. It answers reflection. The paths below aren't there |
 | `streams` | HTTP/2 without TLS. Answers gRPC calls to `/vectra.test.Streams/`: `Endless`, `Cut` in the middle of the second message, and `Broken`, whose second message says that it is compressed. Every message is `message Item { string text = 1; }`. It has none of the paths below |
 
@@ -29,6 +31,7 @@ Every other address has all [`go-httpbin`](https://github.com/mccutchen/go-httpb
 | `/vectra/close` | Closes without answering. HTTP/1.1 only |
 | `/vectra/cut` | Closes in the middle of the body. HTTP/1.1 only |
 | `/vectra/malformed` | Sends something that isn't HTTP. HTTP/1.1 only |
+| `/vectra/client` | Who the client's certificate is for. Empty without one |
 | `/vectra/duplicate-headers` | Sends `X-Twice` two times |
 | `/vectra/json?size=10485760` | Valid JSON of exactly that many bytes, up to 100 MB. Add `&line=single` for one line |
 | `/vectra/events?count=3` | Server-sent events. `count=0` never ends. `every=100` waits that many ms after each, `size=1000` makes them longer, `end=cr` or `end=crlf` changes the ends of lines, and `bytes=1` sends each byte alone |

@@ -1,0 +1,94 @@
+/// Client certificates in the window: their fields, and the question before their files are read.
+namespace vectra_app
+
+priv fn certificate_edit(l: CertificateList, row: u64, field: CertificateField, text: str) -> CertificateMsg {
+    let r = l.rows[row]
+    let from = match field { .Host => r.host.clone(), .File => r.file.clone(), .Key => r.key.clone(), .Password => r.password.clone() }
+    .Edit { row: r.id, field, change: typed_over(from, text) }
+}
+
+/// Asks for a certificate's files, as the network does.
+priv fn asked_certificate(site: str) -> vectra.SendError {
+    .FilesNotPicked { files: [vectra.AskedFile { path: "me.p12", changed: false, file: vectra.PickedFile { real: "/work/me.p12", size: 5, modified: 7, to: vectra.certificate_mark(site) } }] }
+}
+
+test "the fields for certificates give what was typed, and an empty row is no certificate" {
+    let l = CertificateList {}
+    l.add(vectra.ClientCertificate { host: "a.test", certificate: "a.pem", password: "two\nlines" })
+    assert l.saved() == [vectra.ClientCertificate { host: "a.test", certificate: "a.pem", password: "two\nlines" }] && !l.reveal
+    assert !l.apply(.Add) && l.saved().len() == 1
+    assert l.apply(certificate_edit(l, 1, .Host, " b.test ")) && l.apply(certificate_edit(l, 1, .File, "/work/certs/b.pem")) && !l.reveal
+    assert l.apply(certificate_edit(l, 1, .Key, "~/b.key")) && l.apply(certificate_edit(l, 1, .Password, "pw")) && l.reveal
+    l.shorten_paths("/work", "/home/me")
+    assert l.saved()[1] == vectra.ClientCertificate { host: "b.test", certificate: "certs/b.pem", key: "~/b.key", password: "pw" }
+    let first = l.rows[0].id
+    assert l.apply(.Remove { row: first }) && l.saved().len() == 1
+}
+
+test "a certificate from the settings is saved without its password, and used after the user allowed its file" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        std.sys.Fs.make_dir_all("/work")?
+        let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Shop", items: [.Request(vectra.SavedRequest { name: "Up", url: "https://a.test/up" })] } }
+        vectra.Collections.save_collection("/work", mut saved)?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_folder(mut d, "/work")
+                let root = d.state.library.collections[0].root.id
+                click(mut d, .OpenSettings(.Folder { id: root }))
+                click(mut d, .Settings(.Certificates(.Add)))
+                for (field, text) in [(CertificateField.Host, "a.test"), (CertificateField.File, "/work/me.p12"), (CertificateField.Password, "s3cret")] {
+                    let msg = if d.state.library.settings is .Some(s) { certificate_edit(s.certificates, 0, field, text) } else { CertificateMsg.Add }
+                    click(mut d, .Settings(.Certificates(move msg)))
+                }
+                assert d.state.library.is_unsaved()
+                click(mut d, .SaveSettings)
+                settle(mut d)
+                assert !d.state.library.is_unsaved()
+                let back = vectra.Collections.load("/work")?.collections[0].collection.certificates.clone()
+                assert back == [vectra.ClientCertificate { host: "a.test", certificate: "me.p12", password: "s3cret" }]
+                assert !std.sys.Fs.read_text("/work/collections/Shop/collection.toml")?.contains("s3cret")
+                click(mut d, .CloseSettings)
+
+                show_named(mut d, "Up")
+                vectra.TransportControl.fail_with(asked_certificate("https://a.test"))
+                tell(mut d, .Send)
+                settle_response(mut d)
+                assert vectra.TransportControl.sent()[0].certificates.list == back
+                assert d.state.tabs.current().exchange is .AskingFiles { .. }
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                tell(mut d, .AllowFiles)
+                settle_response(mut d)
+                let sent = vectra.TransportControl.sent()
+                let .Picked { files, .. } = sent[sent.len() - 1].certificates.files else { assert false; return }
+                assert files.len() == 1 && files[0].to == "certificate https://a.test" && files[0].real == "/work/me.p12"
+            }
+        }
+    }
+}
+
+test "a WebSocket asks for the files of its certificate, and connects after the answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sockets.Scripted, Keeper.Idle } {
+        provide { vectra.ScriptEngine.Memory, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SocketWorkers.work() }
+                defer { SocketWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                SocketControl.refuse(.Failed { error: asked_certificate("https://a.test") })
+                send_to(mut d, "wss://a.test/")
+                serve_until(mut d, { s => !s.is_alive() })
+                assert !d.state.tabs.current().socket.is_shown() && d.state.tabs.current().exchange is .AskingFiles { files } && files.len() == 1
+                SocketControl.plan([])
+                tell(mut d, .AllowFiles)
+                serve_until(mut d, { s => s.link is .Open })
+                let dialled = SocketControl.dialled()
+                let .Picked { files, .. } = dialled[dialled.len() - 1].certificates.files else { assert false; return }
+                assert files.len() == 1
+            }
+        }
+    }
+}

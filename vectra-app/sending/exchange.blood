@@ -75,6 +75,7 @@ priv fn problem_of(error: vectra.SendError, written: str) -> Problem {
         .TlsFailed { message } => Problem {
             title: "Couldn't set up a secure connection", help: "The server may not support TLS on this port.", detail: message.clone(),
         }
+        .BadCertificate { host, message } => Problem { title: "There is a problem with the client certificate", help: "For ${shown_path(host)}: ${shown_path(message)}. Certificates are in the collection's settings." }
         .TimedOut { phase } => Problem {
             title: "The request timed out while ${doing(phase)}", help: "Try again, or raise the timeout.",
         }
