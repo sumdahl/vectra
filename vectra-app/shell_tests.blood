@@ -163,7 +163,7 @@ priv fn give(mut d: Driver, input: ui.Input) needs { Sender, vectra_app.viewer.P
 priv fn press(mut d: Driver, key: ui.KeyIn, mods: ui.Mods) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } { give(mut d, .Key { key, mods }) }
 
 test "tab shortcuts open, step and close, and Ctrl+B hides the sidebar" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         let cmd = ui.Mods { cmd: true }
         press(mut d, .Char { ch: 't' }, cmd)
@@ -186,7 +186,7 @@ test "tab shortcuts open, step and close, and Ctrl+B hides the sidebar" {
 }
 
 test "a send is remembered in the history, and opens again in a new tab" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         send_to(mut d, "http://a.test/one")
         assert d.state.history.all().len() == 1
@@ -216,7 +216,7 @@ test "headers that are switched on are sent, in order" {
 }
 
 test "sizes stay within their limits" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         tell(mut d, .SidebarWidth(5.0))
         tell(mut d, .RequestHeight(-3.0))
@@ -228,7 +228,7 @@ test "sizes stay within their limits" {
 }
 
 test "dragging the edges resizes the sidebar and the request area" {
-    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let d = open_driver()
         let .Some(edge) = d.scene.rect_of(ui.key("root").child("sidebar_edge")) else { assert false; return }
         give(mut d, .Down { x: edge.x + 2.0, y: 400.0 })
@@ -257,5 +257,35 @@ test "the request area always leaves room for the response" {
             let .Some(response) = d.scene.rect_of(workspace.child("response")) else { assert false; return }
             assert response.h >= RESPONSE_MIN && response.y + response.h <= HEIGHT + 0.5
         }
+    }
+}
+
+test "Enter sends from the URL field only, and presses a focused button elsewhere" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/")))
+        let area = ui.key("root").child("workspace").index(0).child("request_area")
+        give(mut d, .Focus { id: area.child("editor").child("sections").child("tabs").child("items").index(3).child("tab") })
+        press(mut d, .Enter, ui.Mods {})
+        assert d.state.tabs.current().request.section == .Body && d.state.tabs.current().exchange is .Idle
+        give(mut d, .Focus { id: area.child("request").child("line").child("url_box").child("url") })
+        press(mut d, .Enter, ui.Mods {})
+        assert d.state.tabs.current().exchange is .Sending { .. }
+    }
+}
+
+test "Alt with an arrow key moves the row that has the focus" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/?a=1&b=2&c=3")))
+        d.scene.invalidate()
+        let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+        let table = ui.key("root").child("workspace").index(0).child("request_area").child("editor").child("section").child("params").child("rows")
+        let last = d.state.tabs.current().request.params.rows[2].id
+        give(mut d, .Focus { id: table.index(last).child("fields").child("value").child("field") })
+        press(mut d, .Up, ui.Mods { opt: true })
+        assert d.state.tabs.current().request.url.value == "http://a.test/?a=1&c=3&b=2"
     }
 }

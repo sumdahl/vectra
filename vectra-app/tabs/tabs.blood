@@ -11,8 +11,11 @@ pub struct Tab {
     /// Whether there are changes that haven't been saved.
     pub edited: bool = false,
     pub exchange: Exchange = .Idle,
+    /// The URL of the latest send, to suggest a file name.
+    priv sent_url: str = "",
     /// The body of the latest response.
     pub viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    pub response: ResponseView = ResponseView {},
     /// A cURL command as the URL field shows it, on one line, until `serve_clipboard` reads it with its line breaks.
     priv pasted_curl: Option<str> = .None,
 }
@@ -34,6 +37,8 @@ pub struct Tabs {
     priv next: u64,
     /// The viewers of closed tabs, until `stop_closed`.
     priv closed: Vec<vectra_app.viewer.Viewer> = [],
+    /// The images that the window has.
+    priv textures: Vec<ui.ImageId> = [],
 }
 
 pub fn Tabs.new() -> Tabs { Tabs { list: [Tab { id: TabId { n: 0 } }], active: 0, next: 1 } }
@@ -115,6 +120,7 @@ priv fn send_tab(mut tab: Tab) needs { Sender, std.sys.Clock } {
         return
     }
     let before = std.mem.replace(mut tab.exchange, .Idle)
+    tab.sent_url = prepared.request.url.clone()
     tab.exchange = match Sender.start(prepared.request) {
         .Some(id) => .Sending { id, started: std.sys.Clock.now(), previous: Exchange.into_completed(move before) }
         .None => .Failed { problem: Problem {
@@ -147,29 +153,34 @@ pub fn Tabs.collect(mut t: Tabs) needs { Sender, vectra_app.viewer.Preparer } {
     while move vectra_app.viewer.Preparer.next_part() is .Some(part) {
         for i in 0..t.list.len() {
             if t.list[i].viewer.waits_for(part.id) { t.list[i].viewer.accept(move part); break }
+            if t.list[i].response.waits_for(part.id) { t.list[i].response.accept(move part); break }
         }
     }
+    for tab in mut t.list { tab.search_more() }
 }
 
 priv fn finish(mut tab: Tab, move result: Result<vectra.Response, vectra.SendError>) needs { vectra_app.viewer.Preparer } {
     match move result {
         .Ok(response) => {
-            tab.exchange = .Done { response: completed(response) }
-            let json = is_json(response)
+            let done = completed(response)
+            tab.response.show(done, tab.sent_url)
+            tab.exchange = .Done { response: move done }
+            let kind = body_type(response.headers)
             let vectra.Response { body, .. } = move response
-            tab.viewer.open(move body, json)
+            tab.viewer.open(move body, kind)
         }
         .Err(error) => {
             tab.exchange = .Failed { problem: problem_of(error) }
             tab.viewer.close()
             tab.viewer = vectra_app.viewer.Viewer {}
+            tab.response = ResponseView {}
         }
     }
 }
 
-/// Whether a send is running or a body is being prepared.
+/// Whether a send is running, or a body is being prepared, searched or saved.
 pub fn Tabs.is_waiting(t: Tabs) -> bool {
-    for tab in t.list { if tab.viewer.is_waiting() { return true } }
+    for tab in t.list { if tab.viewer.is_waiting() || tab.response.is_saving() || tab.is_searching() { return true } }
     t.is_sending()
 }
 

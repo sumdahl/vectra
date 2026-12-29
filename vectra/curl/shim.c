@@ -163,6 +163,9 @@ void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len) {
         out[VECTRA_DNS + i] = time;
     }
     out[VECTRA_TOO_LARGE] = x->too_large;
+    curl_off_t received = 0;
+    curl_easy_getinfo(x->easy, CURLINFO_SIZE_DOWNLOAD_T, &received);
+    out[VECTRA_RECEIVED] = received;
 }
 
 static buffer part_of(vectra_curl *x, int32_t part) {

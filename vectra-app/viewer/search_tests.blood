@@ -1,0 +1,48 @@
+namespace vectra_app.viewer
+
+priv fn found(text: str, wanted: str) -> Search {
+    let s = Search { open: true }
+    s.field.set(wanted)
+    while !s.is_done(text) { let _ = s.step(text) }
+    s
+}
+
+test "matches are the same as when every place is tried" {
+    let words = ["a", "A", "b", "ab", "aB", "é", "É", "\n", "aaa", "🏔"]
+    let random = std.rand.seeded(7)
+    for _ in 0..300 {
+        let text = ""
+        for _ in 0..random.below(40) { text.push(words[random.below(words.len())]) }
+        let wanted = "${words[random.below(words.len())]}${words[random.below(words.len())]}".replace("\n", "")
+        if wanted.is_empty() { continue }
+        let slow: Vec<u64> = []
+        let at: u64 = 0
+        while at + wanted.len() <= text.len() {
+            if std.bytes.eq_ignore_ascii_case(text, at, at + wanted.len(), wanted) { slow.push(at); at += wanted.len() } else { at += 1 }
+        }
+        assert found(text, wanted).matches == slow
+    }
+}
+
+test "a match between two steps is found once" {
+    for shift in 0..4u64 {
+        let text = "${std.text.repeat("x", STEP_BYTES - 2 + shift)}needle${std.text.repeat("é", 10)}needle"
+        assert found(text, "NEEDLE").matches == [STEP_BYTES - 2 + shift, STEP_BYTES + 24 + shift]
+    }
+}
+
+test "next and previous go around, starting at the place that is shown" {
+    let text = "one two one two one"
+    let s = Search { open: true, from: 5 }
+    s.field.set("one")
+    assert s.step(text) && s.selected() == .Some((8, 11)) && s.status(text) == "2 of 3"
+    s.go(true)
+    s.go(true)
+    assert s.selected() == .Some((0, 3))
+    s.go(false)
+    assert s.selected() == .Some((16, 19)) && s.status(text) == "3 of 3"
+    assert s.marks(9) == [8, 16]
+    let none = found(text, "three")
+    none.go(true)
+    assert none.selected() == .None && none.status(text) == "No matches"
+}

@@ -167,6 +167,8 @@ test "only the last response's headers are kept" {
     let head = "HTTP/1.1 100 Continue\r\nX-Interim: 1\r\n\r\nHTTP/1.1 200 OK\r\nA: b:c\r\nEmpty:\r\n\r\nTrailer: 1\r\n\r\n"
     let headers = parse_headers(head)
     assert headers == [vectra.Header { name: "A", value: "b:c" }, vectra.Header { name: "Empty", value: "" }]
+    assert last_head_size(head) == "HTTP/1.1 200 OK\r\nA: b:c\r\nEmpty:\r\n\r\n".len()
+    assert last_head_size("HTTP/1.1 200 OK\r\n") == 17 && last_head_size("") == 0
 }
 
 test "a header can't smuggle in another one" {
@@ -192,6 +194,20 @@ test "1,000 sends leave no open files behind" {
             let before = std.sys.Fs.list("/proc/self/fd")?.len()
             for _ in 0..1000 { assert send(vectra.Request { url: url.clone() })?.status == 204 }
             assert std.sys.Fs.list("/proc/self/fd")?.len() == before
+        } }
+    }
+}
+
+@tag("network")
+test "the received size is smaller than the body when the server compressed it" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+            let plain = send(vectra.Request { url: "${at.http}/vectra/json?size=5000" })?
+            assert plain.received == 5000 && plain.body.len() == 5000
+            assert plain.head_size > "HTTP/1.1 200 OK\r\n".len() && plain.head_size < 1000
+            let packed = send(vectra.Request { url: "${at.http}/gzip" })?
+            assert packed.received > 0 && packed.received < packed.body.len()
         } }
     }
 }

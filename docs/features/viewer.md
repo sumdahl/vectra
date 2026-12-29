@@ -1,6 +1,7 @@
 # Response viewer
 
-Shows a response body, read-only: formatted and coloured JSON, or the raw text, with line numbers, selection and copying. A 10 MB
+Shows a response body, read-only: formatted and coloured JSON, or the raw text, with line numbers, selection and copying. Search, images
+and binary data are in [Response](response.md). A 10 MB
 body opens and scrolls as fast as a small one. Issue: #7.
 
 ## Try it
@@ -50,11 +51,13 @@ Not checked: the steps above by hand, the system's clipboard, a screen reader, m
 
 ## Known problems
 
+- With 10 MB of JSON records, a single frame is sometimes over the limit of 16 ms. It happened in 3 of 14 runs on a busy laptop, with
+  18.3, 24.5 and 46.3 ms, in the code from before search too. The middle frame took about 5 to 7 ms. The cause isn't known.
 - On Linux, scripts that the code font and one other font don't have show as empty boxes: Devanagari, Chinese and emoji, for example.
   Blood uses only one fallback font. All of Vectra has this problem. Copying gives the right text.
 - Pretty is a second text beside the raw one, so a formatted body takes more than twice its size in memory. `DESIGN.md` asks for one.
 - Linux doesn't take more than 4 MB on the clipboard. The viewer says so when a copy fails.
-- The raw text isn't coloured, and there is no search or folding yet.
+- The raw text isn't coloured, and there is no folding yet.
 - Lines wrap in the middle of a word.
 - A selection doesn't scroll by itself while the pointer rests outside the text. Moving the pointer scrolls it.
 - Formatted text over 256 MB is refused, with a notice, and the raw text is shown.

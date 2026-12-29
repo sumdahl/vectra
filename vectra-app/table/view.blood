@@ -18,14 +18,17 @@ priv fn draw_row(row: TableRow, name: str, is_last: bool, look: Look, mut v: ui.
             v.row("key", ui.Box {}) { mut v =>
                 text_input(mut v, "field", if is_last { "Add ${name.lower()}" } else { "${name} name" }, row.key, look.theme,
                     |move change| .Edit { row: id, column: .Key, change: move change })
+                if !is_last { move_keys(id, mut v) }
             }
             v.row("value", ui.Box {}) { mut v =>
                 text_input(mut v, "field", "Value", row.value, look.theme,
                     |move change| .Edit { row: id, column: .Value, change: move change })
+                if !is_last { move_keys(id, mut v) }
             }
             v.row("note", ui.Box {}) { mut v =>
                 text_input(mut v, "field", "Description", row.note, look.theme,
                     |move change| .Edit { row: id, column: .Note, change: move change })
+                if !is_last { move_keys(id, mut v) }
             }
         }
         v.row("remove", ui.Box { w: .Fixed(28.0) }) { mut v =>
@@ -33,9 +36,11 @@ priv fn draw_row(row: TableRow, name: str, is_last: bool, look: Look, mut v: ui.
                 ui.kit.button(mut v, "button", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Remove { row: id })
             }
         }
-        if !is_last {
-            v.key(.Up, ui.Mods { opt: true }, .Move { row: id, up: true })
-            v.key(.Down, ui.Mods { opt: true }, .Move { row: id, up: false })
-        }
     }
+}
+
+/// Alt with an arrow key moves the row whose field has the focus.
+priv fn move_keys(id: u64, mut v: ui.View<TableMsg>) {
+    v.on_key(.Up, ui.Mods { opt: true }, .Move { row: id, up: true })
+    v.on_key(.Down, ui.Mods { opt: true }, .Move { row: id, up: false })
 }

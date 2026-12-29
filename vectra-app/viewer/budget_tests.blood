@@ -48,7 +48,7 @@ test "time to show and scroll 10 MB" {
                 b.scene.prefer(.Instant)
                 timed("warm", mut b, .Tick { now_ns: 0 })
                 let started = std.sys.Clock.now()
-                b.viewer.open(move body, true)
+                b.viewer.open(move body, "application/json")
                 let first = false
                 // The window keeps drawing and handling input while the body is prepared.
                 while b.viewer.is_waiting() {
@@ -76,8 +76,46 @@ test "time to show and scroll 10 MB" {
                     for i in 0..50u64 { timed("${name}-scroll", mut b, .Move { x: 1276.0, y: 100.0 + i.to_f32() * 12.0 }) }
                     timed("${name}-jump", mut b, .Up { x: 1276.0, y: 700.0 })
                 }
+                update(mut b.viewer, .Show(.Raw))
+                update(mut b.viewer, .Find)
+                for wanted in ["e", "no such text"] {
+                    let before = ui.doc.Selection { anchor: 0, caret: b.viewer.search.field.value.len() }
+                    let change = ui.FieldChange { operation: .Type, selection: before, text: wanted.clone() }
+                    let grid = b.viewer.grid ?? Grid { cols: 150, cell: 8.0, gutter: 40.0 }
+                    let began = std.sys.Clock.now()
+                    update(mut b.viewer, .Search { change, grid })
+                    timed("${name}-search", mut b, .Move { x: 100.0, y: 400.0 })
+                    while b.viewer.is_searching() {
+                        let step = std.sys.Clock.now()
+                        b.viewer.search_more()
+                        std.sys.Stdio.eprintln("${name}-step-ns ${std.sys.Clock.now() - step}")
+                        timed("${name}-search", mut b, .Move { x: 100.0, y: 400.0 })
+                    }
+                    std.sys.Stdio.eprintln("${name}-found-ns ${std.sys.Clock.now() - began}")
+                }
                 b.shell.close()
             }
         }
+    }
+}
+
+@tag("budget")
+test "time to show the largest image, after 10 MB" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let side = MAX_EDGE.to_u64()
+        let pixels = image.Image { w: MAX_EDGE, h: MAX_EDGE, pixels: Vec.filled<u8>(side * side * 4, 200) }
+        let shell = ui.Window.open(1280.0, 800.0, "Vectra", .Dark, .Headless {})
+        assert shell.is_open()
+        let b = Bench { viewer: Viewer {}, scene: ui.Scene.open<Msg>(256, 1280.0, 800.0), shell: move shell }
+        b.scene.prefer(.Instant)
+        timed("warm", mut b, .Tick { now_ns: 0 })
+        b.viewer.pixels = .Some(move pixels)
+        b.viewer.image_size = .Some((MAX_EDGE, MAX_EDGE))
+        let started = std.sys.Clock.now()
+        let _ = b.viewer.upload_image(mut b.shell)
+        std.sys.Stdio.eprintln("image-upload-ns ${std.sys.Clock.now() - started}")
+        b.scene.invalidate()
+        timed("image-show", mut b, .Tick { now_ns: 1 })
+        b.shell.close()
     }
 }

@@ -1,0 +1,92 @@
+/// Finds text in what a viewer shows. It searches in steps, so that a large body never blocks the window.
+namespace vectra_app.viewer
+
+/// How much one step reads, and how many matches it adds at most.
+priv const STEP_BYTES: u64 = 4_194_304
+priv const STEP_MATCHES: u64 = 50_000
+/// The most matches to count.
+priv const MAX_MATCHES: u64 = 1_000_000
+/// How many matches are marked in one frame. More than a screen has.
+priv const MAX_MARKS: u64 = 20_000
+
+/// Upper and lower case count as the same for ASCII letters.
+struct Search {
+    open: bool = false,
+    field: ui.TextField = ui.TextField {},
+    /// Where each match starts, in order. Matches don't overlap.
+    matches: Vec<u64> = [],
+    /// Where the search goes on.
+    next: u64 = 0,
+    /// The selected match.
+    current: Option<u64> = .None,
+    /// The first match from here on is selected first.
+    from: u64 = 0,
+}
+
+/// Starts again from the beginning of the text. The first match at or after `from` is selected.
+fn Search.restart(mut s: Search, from: u64) {
+    s.matches.clear()
+    s.next = 0
+    s.current = .None
+    s.from = from
+}
+
+fn Search.is_done(s: Search, text: str) -> bool { !s.open || s.field.value.is_empty() || s.next >= text.len() || s.matches.len() >= MAX_MATCHES }
+
+/// Searches a bit more of `text`. Returns whether it selected a match.
+fn Search.step(mut s: Search, text: str) -> bool {
+    if s.is_done(text) { return false }
+    let wanted = s.field.value.clone()
+    // A match may reach into the next step.
+    let end = text.floor_char_boundary(std.num.min(s.next + STEP_BYTES + wanted.len(), text.len()))
+    let part: str = text[..end]
+    let limit = std.num.min(s.matches.len() + STEP_MATCHES, MAX_MATCHES)
+    while s.matches.len() < limit {
+        match try std.text.find_fold_from(part, wanted, s.next) {
+            .Ok(at) => { s.matches.push(at); s.next = at + wanted.len() }
+            .Err(_) => { s.next = if end == text.len() { end } else { std.num.max(s.next, end - wanted.len() + 1) }; break }
+        }
+    }
+    if s.current.is_some() || s.matches.is_empty() { return false }
+    let i = s.first_from(s.from)
+    if i == s.matches.len() && !s.is_done(text) { return false }
+    s.current = .Some(if i == s.matches.len() { 0 } else { i })
+    true
+}
+
+/// Selects the next match, or the one before, going around at the ends.
+fn Search.go(mut s: Search, forward: bool) {
+    let n = s.matches.len()
+    if s.current is .Some(i) { s.current = .Some((i + (if forward { 1 } else { n - 1 })) % n) }
+}
+
+/// The bytes of the selected match.
+fn Search.selected(s: Search) -> Option<(u64, u64)> {
+    let at = s.matches[s.current?]
+    .Some((at, at + s.field.value.len()))
+}
+
+/// The first match that starts at or after `at`, or how many there are.
+priv fn Search.first_from(s: Search, at: u64) -> u64 {
+    let (low, high): (u64, u64) = (0, s.matches.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if s.matches[middle] < at { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The matches to mark on a screen that starts at byte `top`.
+fn Search.marks(s: Search, top: u64) -> Vec<u64> {
+    let first = s.first_from(top.saturating_sub(s.field.value.len()))
+    s.matches[first..std.num.min(first + MAX_MARKS, s.matches.len())].to_vec()
+}
+
+fn Search.status(s: Search, text: str) -> str {
+    if s.field.value.is_empty() { return "" }
+    let more = if s.next < text.len() { "+" } else { "" }
+    match s.current {
+        .Some(i) => "${i + 1} of ${s.matches.len()}${more}"
+        .None => if s.is_done(text) { "No matches" } else { "Searching..." }
+    }
+}

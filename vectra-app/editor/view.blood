@@ -26,10 +26,12 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
     if e.custom_method {
         v.row("custom_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH } }) { mut v =>
             text_input(mut v, "custom", "METHOD", e.method, look.theme, |move change| .Method(move change))
+            v.on_key(.Enter, ui.Mods {}, .Submit)
         }
     }
     v.row("url_box", ui.Box {}) { mut v =>
         text_input(mut v, "url", "Enter a URL or paste a cURL command", e.url, look.theme, |move change| .Url(move change))
+        v.on_key(.Enter, ui.Mods {}, .Submit)
     }
 }
 

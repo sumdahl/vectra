@@ -176,3 +176,49 @@ test "every section of the request editor is drawn" {
         save_screen(move picking, "editor-methods", 1280.0, 800.0)?
     }
 }
+
+/// A window that shows `response`, with its image handed to the window.
+priv fn save_response(response: vectra.Response, name: str, theme: ui.tokens.Theme, w: f32, h: f32, prepare: |mut Tab| -> ()) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let url = "https://api.example.com/items/1"
+    let done = completed(response)
+    let state = with_url(url, .Idle)
+    state.look.theme = theme
+    let shell = open_screen(w, h, mut state.look)
+    defer shell.close()
+    let i = state.tabs.active
+    state.tabs.list[i].response.show(done, url)
+    state.tabs.list[i].viewer = vectra_app.viewer.Viewer.prepared(response.body.clone(), body_type(response.headers))
+    state.tabs.list[i].exchange = .Done { response: move done }
+    prepare(mut state.tabs.list[i])
+    let _ = state.tabs.serve_images(mut shell)
+    let scene = ui.Scene.open<Msg>(512, w, h)
+    scene.prefer(.Instant)
+    let kind = scene.step_host_with(state, mut shell, draw)
+    save_picture(mut shell, mut scene, kind, name)?
+}
+
+@tag("screens")
+test "every part of a response is drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let timings = vectra.Timings { dns: std.time.millis(4), connect: std.time.millis(18), tls: std.time.millis(31), wait: std.time.millis(142), download: std.time.millis(3) }
+        let json = vectra.Response {
+            status: 200, timings, head_size: 312, received: 40, body: b"{\"items\":[{\"name\":\"item one\"},{\"name\":\"item two\"}]}".to_vec()
+            headers: [header("Content-Type", "application/json; charset=utf-8"), header("Set-Cookie", "session=abc123; Path=/; HttpOnly; Secure"), header("Set-Cookie", "theme=dark; Max-Age=3600"), header("Cache-Control", "no-store")]
+        }
+        let pixels: Vec<u8> = []
+        for y in 0..240u64 { for x in 0..400u64 { pixels.push_bytes([(x / 2).to_u8(), y.to_u8(), 160, 255]) } }
+        let photo = vectra.Response { status: 200, timings, headers: [header("Content-Type", "image/png")], body: image.png_encode(image.Image { w: 400, h: 240, pixels }) catch { _ => { assert false; return } } }
+        let binary = vectra.Response { status: 200, timings, headers: [header("Content-Type", "application/zip")], body: [((i * 37) % 256).to_u8() for i in 0..9000u64] }
+        for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 700.0f32)] {
+            save_response(json, "response-search-${end}", theme, w, 800.0, { mut tab => vectra_app.viewer.look_for(mut tab.viewer, "ITEM") })?
+            save_response(json, "response-headers-${end}", theme, w, 800.0, { mut tab => { tab.response.part = .Headers; tab.response.detail = .Time } })?
+            save_response(json, "response-cookies-${end}", theme, w, 800.0, { mut tab => { tab.response.part = .Cookies; tab.response.detail = .Size } })?
+            save_response(photo, "response-image-${end}", theme, w, 800.0, { mut _ => {} })?
+            save_response(binary, "response-binary-${end}", theme, w, 800.0, { mut tab => {
+                tab.response.save = SaveForm { open: true, state: .Saved { path: "/home/sam/Downloads/items.zip" } }
+                tab.response.save.folder.set("/home/sam/Downloads")
+                tab.response.save.name.set("items.zip")
+            } })?
+        }
+    }
+}

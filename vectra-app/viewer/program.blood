@@ -14,8 +14,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, .SwitchTheme)
     v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
         let width = v.width()
+        let room = v.height() - 60.0
         v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v =>
-            vectra_app.viewer.draw(s.viewer, s.look, width, mut v)
+            vectra_app.viewer.draw(s.viewer, s.look, width, mut v, room)
         }
     }
 }
@@ -35,7 +36,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("Couldn't read the file \"${path}\".")
             return 1
         } }
-        let state = State { viewer: vectra_app.viewer.Viewer.prepared(move body, path.ends_with(".json")) }
+        let state = State { viewer: vectra_app.viewer.Viewer.prepared(move body, std.mime.from_path(path) ?? "") }
         let runner = vectra_app.open_window<Msg>(TITLE, mut state.look)
         defer runner.close()
         if !runner.is_open(ui.app.MAIN) {
@@ -48,9 +49,13 @@ pub fn main() -> u8 {
             { _, s, mut v => draw(s, mut v) },
             { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
         ) {
-            let copied = false
-            runner.with_window(ui.app.MAIN) { mut window => copied = vectra_app.write_copied(window, mut state.viewer) }
-            if copied { runner.invalidate(ui.app.MAIN) }
+            let served = false
+            runner.with_window(ui.app.MAIN) { mut window =>
+                served = vectra_app.write_copied(window, mut state.viewer)
+                if state.viewer.has_new_image() { let _ = state.viewer.upload_image(mut window); served = true }
+            }
+            while state.viewer.is_searching() { state.viewer.search_more() }
+            if served { runner.invalidate(ui.app.MAIN) }
         }
         0
     }
