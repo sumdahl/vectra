@@ -1,7 +1,7 @@
 # gRPC
 
 Lists and calls the methods of a gRPC server, in the window and with [`vectra-cli`](cli.md). Messages are written and shown as JSON.
-Issues: #73, #77, #92.
+Issues: #73, #77, #92, #101.
 
 ## Try it in the window
 
@@ -15,8 +15,8 @@ Start the test server and Vectra as in [Sending](sending.md). `GRPC` and `GRPCS`
 | 4. Make the message `{"responseSize": 3}`, and press Ctrl+Enter | `0 OK`, the time, and one message with the body `AAAA`. Metadata has the headers and trailers |
 | 5. Pick `StreamingOutputCall` | It asks before it replaces your message. "Keep mine" keeps it |
 | 6. Send `{"responseParameters": [{"size": 1}, {"size": 2}]}` | Two messages, the newest first. Picking one shows all of it |
-| 7. Send `[{"payload": {"body": "AAAA"}}, {}]` to `StreamingInputCall` | `"aggregatedPayloadSize": 3` |
-| 8. Send `[{"responseParameters": [{"size": 1}]}, {"responseParameters": [{"size": 2}]}]` to `FullDuplexCall` | Two messages |
+| 7. Send `[{"payload": {"body": "AAAA"}}, {}]` to `StreamingInputCall`, and press Finish sending | `"aggregatedPayloadSize": 3` |
+| 8. Send `[{"responseParameters": [{"size": 1}]}, {"responseParameters": [{"size": 2}]}]` to `FullDuplexCall` | Two messages in and two out. The call goes on until you press Finish sending |
 | 9. Send `{"responseStatus": {"code": 5, "message": "gone"}}` to `UnaryCall` | `5 NOT_FOUND`, and "gone" |
 | 10. Send `{"responseSize": "x"}` to `UnaryCall` | It names the field and says what it has to be. Nothing is sent |
 | 11. Send `{"responseParameters": [{"size": 1, "intervalUs": 60000000}]}` to `StreamingOutputCall`, and press Cancel | "Cancelled after ..." at once |
@@ -26,6 +26,11 @@ Start the test server and Vectra as in [Sending](sending.md). `GRPC` and `GRPCS`
 | 15. Save the request in a collection, quit Vectra, and open the request again | Everything is the same. In the collection's folder there is a readable file |
 | 16. Run `vectra-cli send-saved WORK "COLLECTION/REQUEST"` | It says that this is a gRPC request, and sends nothing |
 | 17. Do steps 1 to 6 with only the keyboard: Tab, Enter, and the arrow keys in both lists | Everything can be reached |
+| 18. Send `{"responseParameters": [{"size": 1}, {"size": 2, "intervalUs": 5000000}]}` to `StreamingOutputCall` | The first answer at once, and the second after 5 seconds |
+| 19. Send `{"responseParameters": [{"size": 1}]}` to `FullDuplexCall`, change the size, and press Send message or Ctrl+Enter | One more answer each time |
+| 20. Press Send message with `{"nope": 1}` | It says why it wasn't sent. The call goes on |
+| 21. Press Finish sending | `0 OK`. The messages stay |
+| 22. Do step 18 with a timeout of 1000 ms in Settings, and then without one and press Cancel after the first answer | Both times the first answer stays |
 
 ## Try it on the command line
 
@@ -51,7 +56,11 @@ Start the [test server](../../testserver/README.md). `GRPC` below is its `grpc` 
   folder. Paths of files are taken as they are written.
 - A call needs no list of methods. Without one, Vectra reads the schema of that service first.
 - An example goes into the message only when the message is empty or is still the example before it. Otherwise Vectra asks. Ctrl+Z takes it back.
-- For a method that takes many messages, write an array. All are sent at once.
+- For a method that takes many messages, the call stays open until you press Finish sending. The first message, or an array of them, goes out with Send.
+  After that, Send message sends what is in the editor, with its variables. Each one that goes out is in the list too, with `{{name}}` instead of a secret value.
+- **The timeout** counts for the whole call when you send one message. When you can send more, it counts only for connecting, because you need time to write. The
+  server isn't told a limit then.
+- Answers are shown when they arrive, and stay after Cancel, a timeout or an error. The limits for memory are those of [event streams](events.md).
 - **Files** follow the rules of [files in a body](body-files.md): Vectra asks for each collection, server and version of a file. An import can't
   leave the folder where imports start. An import through a link is shown with its real path in the question.
 - The network, files and conversion are on 8 threads of their own. The schema stays there too, because it can be large.
@@ -110,7 +119,7 @@ refused host and forged `Host` header. The bytes and JSON of 6 messages with eve
 field are the same as with Google's Go library. 5,000 random messages and schemas only give errors.
 
 In the window, on Linux, against the same Go server: the list, an example, all four kinds of method, metadata with a variable, a failure, an untrusted
-certificate, and Cancel of a call that waits for a minute, with the next call answered in less than 200 ms. Files that weren't allowed, imports, an import that leaves the folder, and
+certificate, messages one by one, a server that ends the call first, streams that are endless, cut or broken, and Cancel of a call that waits for a minute, with the next call answered in less than 200 ms. Files that weren't allowed, imports, an import that leaves the folder, and
 files that were allowed for another server. With prepared answers: the search and picking by keyboard, wrong messages and addresses, a secret value in an
 error, saving and a restart. Every command and the runner's code refuse a saved gRPC request and send nothing. The program from before this change was run on a workspace with
 such a file: it listed the rest, named the file, and refused to send it. Its code for saving left the file as it was, also when a new request had the same name. Pictures in both themes and in a narrow window were looked at.
@@ -123,15 +132,15 @@ right and wrong, gave the same value or an error in both, except as listed below
 
 ## Known problems
 
-- In the window, messages can't be sent one by one while a call goes on, and answers don't appear before the server ends the call. For a stream
-  without an end, only Cancel or the timeout ends it, and what came before is lost.
+- On the command line and for an agent, messages can't be sent one by one, and answers are shown at the end. They stop after a number of messages (`--count`, usually
+  1,000, and 100 for an agent) or at the time limit, and give what arrived.
+- 8 calls can run at once in the window. With 8 open streams, the next call waits.
 - Of a long answer, the window keeps the newest 10,000 messages or about 32 MB, and says how many it dropped.
 - One message of 100 MB stops the window once for about 0.1 s when it arrives, and one of 10 MB for 6 ms.
 - The runner can't send gRPC requests, and there are no tests for them.
 - A `.proto` file that imports files that import others makes Vectra ask once for each level.
 - A message that doesn't fit the type that the schema gives is shown as bytes.
 - The schema of a closed tab stays in memory until the next call.
-- All messages of a stream are sent at once, and the answers are shown when the server ends the call. A call that never ends gives only a timeout.
 - `--proto` reads proto3 only, and refuses some valid files. `--descriptors` and reflection also take proto2, but without its groups and extensions, and without
   checking required fields. Editions are read as proto3.
 - Fields that the schema doesn't know are left out without a word. So are fields that were sent as another kind of value.

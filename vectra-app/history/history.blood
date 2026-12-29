@@ -199,7 +199,7 @@ priv fn Tab.result_now(tab: Tab) -> Option<str> {
         .Failed { .. } => .Some("failed")
         .Cancelled { .. } => .Some("cancelled")
         .AskingFiles { .. } | .AskingSecrets { .. } => .Some("not sent")
-        .Idle | .Sending { .. } => .None
+        .Idle | .Sending { .. } | .Streaming { .. } => .None
     }
 }
 

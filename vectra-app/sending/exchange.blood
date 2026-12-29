@@ -5,6 +5,8 @@ pub enum Exchange {
     Idle,
     /// `url` is as the user wrote it, with its variables not filled in.
     Sending { id: SendId, started: u64, url: str, previous: Option<Completed> },
+    /// The response is an event stream that goes on. The events are in `Tab.events`.
+    Streaming { id: SendId, started: u64, url: str, response: Completed },
     Done { response: Completed },
     Failed { problem: Problem },
     /// The user has to allow these files first.
@@ -89,6 +91,14 @@ priv fn problem_of(error: vectra.SendError, written: str) -> Problem {
     }
 }
 
+/// The problem when something of the answer had arrived already, so that connecting wasn't what failed.
+fn broken_off(error: vectra.SendError, written: str) -> Problem {
+    match error {
+        .ConnectionFailed { message } | .Other { message } => Problem { title: "The answer broke off", help: "What arrived before is kept.", detail: message.clone() }
+        _ => problem_of(error, written)
+    }
+}
+
 priv fn doing(phase: vectra.Phase) -> str {
     match phase {
         .Dns => "looking up the host"
@@ -120,6 +130,22 @@ fn size_text(bytes: u64) -> str {
     "${bytes / 1_048_576}.${bytes % 1_048_576 * 10 / 1_048_576} MB"
 }
 
+
+/// The send that is still running.
+fn Exchange.running(e: Exchange) -> Option<SendId> {
+    match e {
+        .Sending { id, .. } | .Streaming { id, .. } => .Some(id)
+        _ => .None
+    }
+}
+
+/// What is known of the response. A stream can still go on.
+fn Exchange.response(e: Exchange) -> Option<Completed> {
+    match e {
+        .Streaming { response, .. } | .Done { response } => .Some(response.clone())
+        _ => .None
+    }
+}
 
 /// The response, when there is one.
 pub fn Exchange.into_completed(move e: Exchange) -> Option<Completed> {

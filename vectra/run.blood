@@ -189,13 +189,18 @@ priv fn is_blank(code: str) -> bool { std.text.trim(code).is_empty() }
 /// `changes` is what earlier scripts set, and the result has it too. It waits for the network and the scripts, so don't call it from the
 /// window's thread.
 pub fn ScriptedRequest.send(item: ScriptedRequest, changes: [VariableChange], policy: SendPolicy, cancel: std.tasks.CancelSource) -> ScriptedResult needs { Transport, ScriptEngine } {
+    item.send_watched(changes, policy, cancel, { _ => Watching.More })
+}
+
+/// The same, and tells `watch` the events of an event stream while they arrive.
+pub fn ScriptedRequest.send_watched(item: ScriptedRequest, changes: [VariableChange], policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) -> ScriptedResult needs { Transport, ScriptEngine } {
     let result = ScriptedResult { step: RunStep { path: item.path.clone(), iteration: item.iteration }, changes: [c.clone() for c in changes] }
     // The result has what happened before the problem, so it is kept.
-    send_item(item, mut result, policy, cancel) catch { e => result.error = .Some(e) }
+    send_item(item, mut result, policy, cancel, watch) catch { e => result.error = .Some(e) }
     result
 }
 
-priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPolicy, cancel: std.tasks.CancelSource) needs { Transport, ScriptEngine } fails { CommandError } {
+priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) needs { Transport, ScriptEngine } fails { CommandError } {
     // Before any script runs, because one could send something of its own.
     if item.saved.body is .Grpc { .. } { fail .Incomplete { problem: .GrpcRequest } }
     let scripts = [s.clone() for s in item.around.scripts]
@@ -243,13 +248,14 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
         if changes_login(plain.request, prepared.request) { fail .NotAllowed { message: LOGIN_CHANGED.clone() } }
     }
     let sent = prepared.request.clone()
-    let .Sent { response, notes } = send_prepared(prepared.request.clone(), r.step.notes.clone(), policy, cancel)? else { return }
+    let .Sent { response, notes } = send_prepared(prepared.request.clone(), r.step.notes.clone(), policy, cancel, watch)? else { return }
     r.step.notes = notes.clone()
     let t = response.timings
     r.step.status = .Some(response.status)
     r.step.tokens = response.tokens.clone()
     r.step.time_ms = (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
     r.step.size = response.body.len()
+    if response.broke_off is .Some(why) { r.step.problems.push("the event stream broke off: ${send_error_text(why)}") }
     r.response = .Some(response.clone())
 
     for s in scripts {

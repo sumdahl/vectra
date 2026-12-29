@@ -174,8 +174,12 @@ test "a server that redirects can't move a secret to another host" {
             request.url = "${at.https}/redirect-to?status_code=307&url=${at.http}/anything"
             request.follow_redirects = true
             assert (try send(request)).err() is .Some(.SecretsNotAllowed { .. })
+            assert follow(request, .None).result.err() is .Some(.SecretsNotAllowed { .. })
             request.allowed = [vectra.AllowedSecret { secret: "key", to: vectra.secret_site(at.https) }]
             assert (try send(request)).err() is .Some(.SecretsNotAllowed { secrets }) && secrets.len() == 1 && secrets[0].to == vectra.secret_site(at.http)
+            // Following an answer while it arrives is another way of sending.
+            let live = follow(request, .None)
+            assert live.result.err() is .Some(.SecretsNotAllowed { .. }) && live.told.is_empty()
             request.body = b"plain".to_vec()
             let echo = std.text.from_utf8_lossy(send(request)?.body)
             assert echo.contains("X-Other") && !echo.contains("k3y-value")

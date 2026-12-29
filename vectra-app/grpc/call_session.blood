@@ -20,20 +20,47 @@ pub enum CallPart { Messages, Metadata }
 /// What the server said, besides its messages.
 pub struct CallSummary { pub status: u64, pub message: str, pub count: u64, pub time: std.time.Duration, pub metadata_count: u64 }
 
-pub enum CallMsg { Log { event: ui.InputEvent }, Show(CallPart) }
+pub enum CallMsg {
+    Log { event: ui.InputEvent },
+    Show(CallPart),
+    /// Sends the message in the request's editor, in a call that is open.
+    Say,
+    /// Tells the server that no message follows.
+    Finish,
+}
+
+/// Whether the user can send more messages in the call.
+@derive(Copy, Eq, Show)
+pub enum Speaking { Closed, Open, Finished }
 
 pub struct CallSession {
     pub link: CallLink = .Never,
     /// The latest answer. It stays while the next call goes on.
     pub answer: Option<CallSummary> = .None,
     pub log: SocketLog = SocketLog {},
+    /// Whether the log is of the call in `link`, and not of the one before it.
+    pub current: bool = false,
+    pub speaking: Speaking = .Closed,
+    /// How many messages the server sent.
+    pub received: u64 = 0,
+    /// Why the last message wasn't sent, while the call goes on.
+    pub problem: Option<Problem> = .None,
+    /// The secrets that the message waits for, while the call goes on.
+    pub asked: Vec<vectra.AskedSecret> = [],
     pub part: CallPart = .Messages,
     pub metadata: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
+    /// The server that the call goes to.
+    priv to: str = "",
     priv order: Option<CallWork> = .None,
     priv id: Option<CallId> = .None,
+    /// What to send in the open call, and whether to finish, until `Tabs.serve_calls`.
+    priv to_say: Vec<str> = [],
+    priv to_finish: bool = false,
 }
 
 pub fn CallSession.is_shown(c: CallSession) -> bool { !(c.link is .Never) }
+
+pub fn CallSession.is_asking(c: CallSession) -> bool { c.speaking is .Open && !c.asked.is_empty() }
 
 pub fn CallSession.is_alive(c: CallSession) -> bool { c.link is .Calling { .. } }
 
@@ -65,6 +92,12 @@ priv fn secrets_of_call(saved: vectra.SavedRequest, variables: vectra.Variables,
 
 /// Starts the call of a tab.
 priv fn call_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, allowed: [vectra.AllowedSecret], mask: vectra.SecretMask, now: u64) {
+    tab.call.current = false
+    tab.call.speaking = .Closed
+    tab.call.problem = .None
+    tab.call.asked = []
+    tab.call.to_say = []
+    tab.call.to_finish = false
     tab.exchange = .Idle
     tab.response = ResponseView {}
     tab.socket.hide()
@@ -89,6 +122,7 @@ priv fn call_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
             }
             let loaded: Option<SchemaId> = if tab.request.body.grpc.loaded is .Some(l) && l.from == from { .Some(l.id) } else { .None }
             let message = (try saved.prepare_call(variables, inherited).request.body.to_str()).ok() ?? ""
+            tab.call.to = target.server.url.clone()
             tab.call.order = .Some(.Call { target: target.clone(), loaded, method, message: message.clone() })
             tab.call.link = .Calling { started: now }
         }
@@ -129,6 +163,7 @@ fn Tabs.cancel_call(mut t: Tabs, now: u64) {
     if t.list[i].call.id is .Some(id) { t.ended_calls.push(id) }
     t.list[i].call.id = .None
     t.list[i].call.order = .None
+    t.list[i].call.speaking = .Closed
     t.list[i].call.link = .Cancelled { after: std.time.Duration { ns: now.saturating_sub(started).to_i64() } }
 }
 
@@ -144,19 +179,54 @@ fn Tabs.serve_calls(mut t: Tabs) -> bool needs { Caller, vectra_app.viewer.Prepa
     let changed = false
     for tab in mut t.list { if start_calls(mut tab) { changed = true } }
     let loaded = false
+    // Messages of one call that follow each other go into its log together, which is much quicker.
+    let moved: Vec<LogEntry> = []
+    let of: Option<CallId> = .None
     let all = Caller.take_news()
     Vec.drain_with(move all) { move one =>
         let (id, news) = move one
         changed = true
+        if of != .Some(id) || !(news is .Moved { .. }) {
+            t.give_moved(of, std.mem.replace(mut moved, []))
+            of = .Some(id)
+        }
+        if news is .Moved { entries } {
+            moved.append_cloned(entries)
+            return
+        }
         if news is .Loaded { .. } { loaded = true }
         if t.list.find_index({ tab => tab.unfinished_calls().contains(id) }) is .Some(i) { take_call_news(mut t.list[i], id, move news) }
     }
+    t.give_moved(of, moved)
     let wanted: Vec<SchemaId> = [l.id for tab in t.list if tab.request.body.grpc.loaded is .Some(l)]
     if loaded || wanted != t.schemas {
         Caller.keep_schemas(wanted)
         t.schemas = wanted
     }
     changed
+}
+
+priv fn Tabs.give_moved(mut t: Tabs, id: Option<CallId>, entries: Vec<LogEntry>) needs { vectra_app.viewer.Preparer } {
+    if entries.is_empty() || id.is_none() { return }
+    let .Some(i) = t.list.find_index({ tab => tab.call.id == id }) else { return }
+    begin_log(mut t.list[i])
+    let first = t.list[i].call.received == 0
+    t.list[i].call.received += entries.count({ e => e.kind is .Received })
+    t.list[i].call.log.add(entries.clone())
+    // The first answer is shown at once.
+    if first && entries.any({ e => e.kind is .Received }) && t.list[i].call.log.pick(0) { open_picked(mut t.list[i]) }
+}
+
+/// Makes place for what the call brings. Until then, the answer before it is shown.
+priv fn begin_log(mut tab: Tab) needs { vectra_app.viewer.Preparer } {
+    if tab.call.current { return }
+    tab.call.current = true
+    tab.call.answer = .None
+    tab.call.log = SocketLog {}
+    tab.call.received = 0
+    tab.call.part = .Messages
+    tab.viewer.close()
+    tab.viewer = vectra_app.viewer.Viewer {}
 }
 
 priv fn too_many_calls() -> Problem { Problem { title: "Too many calls are waiting", help: "Cancel one, or wait for it to finish." } }
@@ -171,6 +241,10 @@ priv fn start_calls(mut tab: Tab) -> bool needs { Caller } {
             failed = true
         }
     }
+    if tab.call.id is .Some(id) {
+        for text in std.mem.replace(mut tab.call.to_say, []) { Caller.say(id, text) }
+        if std.mem.replace(mut tab.call.to_finish, false) { Caller.finish(id) }
+    }
     for work in std.mem.replace(mut tab.request.body.grpc.orders, []) {
         let id = Caller.start(work)
         if id.is_none() {
@@ -184,12 +258,22 @@ priv fn start_calls(mut tab: Tab) -> bool needs { Caller } {
 
 priv fn take_call_news(mut tab: Tab, id: CallId, move news: CallNews) needs { vectra_app.viewer.Preparer } {
     if tab.call.id == .Some(id) {
+        if news is .Open {
+            begin_log(mut tab)
+            tab.call.speaking = .Open
+            return
+        }
+        if news is .NotSaid { problem } {
+            tab.call.problem = .Some(problem.clone())
+            return
+        }
         tab.call.id = .None
+        tab.call.speaking = .Closed
         match move news {
             .Answered { answer } => show_answer(mut tab, move answer)
             .AskingFiles { files } => tab.call.link = .AskingFiles { files, fetching: false }
             .Failed { problem } => tab.call.link = .Failed { problem }
-            .Loaded { .. } | .Example { .. } => ()
+            .Loaded { .. } | .Example { .. } | .Open | .Moved { .. } | .NotSaid { .. } => ()
         }
         return
     }
@@ -206,23 +290,17 @@ priv fn take_call_news(mut tab: Tab, id: CallId, move news: CallNews) needs { ve
             // A call that goes on asks for the same files by itself.
             if !tab.call.is_alive() { tab.call.link = .AskingFiles { files, fetching: true } }
         }
-        .Answered { .. } | .Example { .. } => ()
+        .Answered { .. } | .Example { .. } | .Open | .Moved { .. } | .NotSaid { .. } => ()
     }
 }
 
 priv fn show_answer(mut tab: Tab, move answer: CallAnswer) needs { vectra_app.viewer.Preparer } {
-    let CallAnswer { status, message, messages, left_out, headers, trailers, time } = move answer
-    let count = messages.len() + left_out
+    let CallAnswer { status, message, headers, trailers, time } = move answer
+    begin_log(mut tab)
+    let count = tab.call.received
     tab.call.link = .Answered
     tab.call.answer = .Some(CallSummary { status, message, count, time, metadata_count: headers.len() + trailers.len() })
     tab.call.metadata = vectra_app.viewer.Viewer.of_text("Headers\n${headers_text(headers)}\n\nTrailers\n${headers_text(trailers)}", "gRPC metadata")
-    tab.call.log = SocketLog {}
-    tab.call.log.add(move messages)
-    tab.call.log.dropped += left_out
-    if count > 0 && tab.call.log.pick(0) { open_picked(mut tab) } else {
-        tab.viewer.close()
-        tab.viewer = vectra_app.viewer.Viewer {}
-    }
 }
 
 priv fn open_picked(mut tab: Tab) needs { vectra_app.viewer.Preparer } {
@@ -230,15 +308,37 @@ priv fn open_picked(mut tab: Tab) needs { vectra_app.viewer.Preparer } {
     tab.viewer.open(move body, if json { "application/json" } else { "text/plain" })
 }
 
-fn apply_call(mut tab: Tab, move msg: CallMsg) needs { vectra_app.viewer.Preparer } {
+/// Sends what the message editor has, with its variables filled in, or finishes sending.
+fn Tab.speak(mut tab: Tab, finish: bool, variables: vectra.Variables, allowed: [vectra.AllowedSecret]) {
+    if tab.call.speaking != .Open { return }
+    tab.call.problem = .None
+    tab.call.asked = []
+    if finish {
+        tab.call.speaking = .Finished
+        tab.call.to_finish = true
+        return
+    }
+    let filled = variables.fill(tab.request.body.grpc.message.text())
+    if filled.problems.len() > 0 {
+        tab.call.problem = .Some(variable_problem(filled.problems[0]))
+        return
+    }
+    // The first message was asked about when the call began. This one can have other secrets.
+    tab.call.asked = secrets_to_ask(vectra.Request { url: tab.call.to.clone(), secrets: filled.secrets, allowed: allowed.to_vec() })
+    if tab.call.asked.is_empty() { tab.call.to_say.push(filled.text) }
+}
+
+fn apply_call(mut tab: Tab, move msg: CallMsg, variables: vectra.Variables, allowed: [vectra.AllowedSecret]) needs { vectra_app.viewer.Preparer } {
     match move msg {
         .Log { event } => if tab.call.log.input(event) { open_picked(mut tab) }
         .Show(part) => tab.call.part = part
+        .Say => tab.speak(false, variables, allowed)
+        .Finish => tab.speak(true, variables, allowed)
     }
 }
 
-/// Whether the list of messages is beside the picked one.
-fn CallSession.has_list(c: CallSession) -> bool { c.log.len() > 1 }
+/// Whether the list of messages is beside the picked one. One answer without a stream needs no list.
+fn CallSession.has_list(c: CallSession) -> bool { c.log.len() > 1 || c.received == 0 }
 
 /// Draws the call in the place of the response, `width` points wide.
 fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
@@ -246,18 +346,51 @@ fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
     match c.link {
         .Never => {}
         .Calling { started } => {
-            note(look, mut v, "Calling... ${time_text(std.time.Duration { ns: now.saturating_sub(started).to_i64() })}", "The messages are shown when the server ends the call.")
-            if c.answer.is_some() {
-                v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v => draw_answer(tab, look, width, mut v) }
+            let time = "Calling... ${time_text(std.time.Duration { ns: now.saturating_sub(started).to_i64() })}"
+            if !c.current {
+                note(look, mut v, time, "")
+                if c.answer.is_some() {
+                    v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v => draw_answer(tab, look, width, mut v) }
+                }
+                return
             }
+            v.scope("speaking", |move m| .Call(move m)) { mut v => draw_speaking(c, time, look, mut v) }
+            if c.is_asking() {
+                draw_asked_secrets(c.asked, "Allow and send", look, mut v)
+                return
+            }
+            draw_messages(tab, look, width, mut v)
         }
         .Answered => draw_answer(tab, look, width, mut v)
         .AskingFiles { files, fetching } => draw_asked_files(files, look, mut v, .Some(if fetching { "Allow and read" } else { "Allow and call" }))
         .AskingSecrets { secrets, fetching } => draw_asked_secrets(secrets, if fetching { "Allow and fetch" } else { "Allow and call" }, look, mut v)
-        .Failed { problem } => ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme)
-        .Cancelled { after } => note(look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
+        .Failed { problem } => {
+            ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme)
+            if c.current && c.log.len() > 0 { draw_messages(tab, look, width, mut v) }
+        }
+        .Cancelled { after } => {
+            let kept = c.current && c.log.len() > 0
+            note(look, mut v, "Cancelled after ${time_text(after)}", if kept { "" } else { "Press Send to try again." })
+            if kept { draw_messages(tab, look, width, mut v) }
+        }
     }
 }
+
+/// The state of a call that goes on, and what the user can do in it.
+priv fn draw_speaking(c: CallSession, time: str, look: Look, mut v: ui.View<CallMsg>) {
+    let quiet = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
+    v.row("state", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
+        v.text("time", time, quiet)
+        v.text_box("count", if c.speaking is .Finished { "Finished sending. ${count_text(c.received)}" } else { count_text(c.received) }, .Fill, .Hug, quiet)
+        if c.speaking is .Open {
+            v.row("say", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => ui.kit.button(mut v, "button", "Send message", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, fill: true }, look.theme, .Say) }
+            v.row("finish", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => ui.kit.button(mut v, "button", "Finish sending", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, fill: true }, look.theme, .Finish) }
+        }
+    }
+    if c.problem is .Some(p) { ui.kit.callout(mut v, "problem", .Danger, p.title, problem_text(p), look.theme) }
+}
+
+priv fn count_text(n: u64) -> str { if n == 1 { "1 answer" } else { "${n} answers" } }
 
 priv fn draw_answer(tab: Tab, look: Look, width: f32, mut v: ui.View<Msg>) {
     let c = tab.call
@@ -277,15 +410,23 @@ priv fn draw_answer(tab: Tab, look: Look, width: f32, mut v: ui.View<Msg>) {
     if !answer.message.is_empty() {
         if answer.status == 0 { v.text_box("said", one_line(answer.message), .Fill, .Hug, quiet) } else { ui.kit.callout(mut v, "said", .Danger, "The server says", one_line(answer.message), look.theme) }
     }
-    if c.log.dropped > 0 { v.text_box("dropped", "The first ${c.log.dropped} messages were dropped, because there are too many to keep.", .Fill, .Hug, quiet) }
     if c.part is .Metadata {
         v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(c.metadata, look, width, mut v) }
         return
     }
-    if answer.count == 0 {
+    if c.log.len() == 0 {
         v.text("nothing", "The server sent no messages", v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
         return
     }
+    draw_messages(tab, look, width, mut v)
+}
+
+/// The messages of the call, and the picked one beside them.
+priv fn draw_messages(tab: Tab, look: Look, width: f32, mut v: ui.View<Msg>) {
+    let c = tab.call
+    let quiet = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
+    if c.log.len() == 0 { return }
+    if c.log.dropped > 0 { v.text_box("dropped", "The first ${c.log.dropped} messages were dropped, because there are too many to keep.", .Fill, .Hug, quiet) }
     if !c.has_list() {
         v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(tab.viewer, look, width, mut v) }
         return
@@ -294,7 +435,9 @@ priv fn draw_answer(tab: Tab, look: Look, width: f32, mut v: ui.View<Msg>) {
     v.row("messages", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
         v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_log(c.log, look, mut v, |move event| .Call(.Log { event: move event })) }
         v.col("picked", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v =>
-            v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(tab.viewer, look, half, mut v) }
+            if c.log.picked.is_none() { v.text_box("hint", "Pick a message to see all of it.", .Fill, .Hug, quiet) } else {
+                v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(tab.viewer, look, half, mut v) }
+            }
         }
     }
 }

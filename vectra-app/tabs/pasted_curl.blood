@@ -7,7 +7,7 @@ priv fn take_curl(mut tab: Tab, command: str) {
     if !is_curl(text) { return }
     tab.pasted_curl = .Some(ui.field_single_line(text))
     if curl_problem(text) is .Some(problem) {
-        if !(tab.exchange is .Sending { .. }) { tab.exchange = .Failed { problem } }
+        if tab.exchange.running().is_none() { tab.exchange = .Failed { problem } }
         return
     }
     if (try vectra.parse_curl(text)) is .Ok(import) && (try import.request.body.to_str()).is_ok() {

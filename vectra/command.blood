@@ -81,6 +81,8 @@ pub struct SendPolicy {
     pub files: FileUse = .Refused,
     /// Which hosts may get the user's secrets.
     pub secret_hosts: SecretHosts = .Named { hosts: [] },
+    /// How much to take of a response that is an event stream.
+    pub streams: StreamLimit = StreamLimit {},
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -118,7 +120,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
             if policy.keep_host && prepared.login is .OAuth { .. } {
                 fail .NotAllowed { message: "only a saved request can log in with OAuth 2.0. Ask the user to save one, and use send-saved" }
             }
-            send_prepared(move prepared, move notes, policy, cancel)?
+            send_prepared(move prepared, move notes, policy, cancel, { _ => Watching.More })?
         }
         .List { workspace } => {
             let (text, notes) = list_workspace(workspace)
@@ -127,7 +129,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
         .SendSaved { workspace, path, environment, variables } => {
             check_allowed(policy)?
             let (prepared, notes) = prepare_saved(workspace, path, environment, variables, policy.keep_host)?
-            send_prepared(move prepared, move notes, policy, cancel)?
+            send_prepared(move prepared, move notes, policy, cancel, { _ => Watching.More })?
         }
         .Run { workspace, path, environment, variables, options } => {
             check_allowed(policy)?
@@ -151,14 +153,16 @@ priv fn check_allowed(policy: SendPolicy) fails { CommandError } {
     if !policy.allowed { fail .NotAllowed { message: "sending is off. Start the server with --allow-send to turn it on" } }
 }
 
-priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport } fails { CommandError } {
+priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) -> Outcome needs { Transport } fails { CommandError } {
     policy.check(prepared)?
     if !policy.hosts.is_empty() { prepared.follow_redirects = false }
     use_files(mut prepared, policy)?
     policy.allow_secrets(mut prepared)
     prepared.cookies = prepared.cookies && policy.cookies == .Keep
     if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
-    .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
+    let followed = follow_events(prepared, policy.streams, cancel, watch) catch { error => fail .NoResponse { error } }
+    if followed.note() is .Some(note) { notes.push(note) }
+    .Sent { response: followed.response, notes }
 }
 
 /// Lets the request read what the policy allows. It refuses before the disk is touched, so that an agent can't learn which files exist.

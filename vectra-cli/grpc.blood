@@ -7,7 +7,7 @@ priv const MAX_SCHEMA_FILE: u64 = 67_108_864
 priv enum SchemaSource { Server, Proto { file: str, root: Option<str> }, Descriptors { file: str } }
 
 /// Lists the methods, prints an example, or calls `method`. The exit code tells whether the server's status was OK.
-priv fn grpc(server: vectra.grpc.Server, from: SchemaSource, method: str, data: Option<str>, example: bool, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport } fails { vectra.agent.Refused } {
+priv fn grpc(server: vectra.grpc.Server, from: SchemaSource, method: str, data: Option<str>, example: bool, count: u64, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport } fails { vectra.agent.Refused } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     let schema = match from {
@@ -33,12 +33,13 @@ priv fn grpc(server: vectra.grpc.Server, from: SchemaSource, method: str, data: 
         print("${pretty(text, cancel)}\n")
         return SENT
     }
-    let answer = vectra.agent.call_grpc(server, schema, m, read_data(data)?, cancel)?
+    let answer = vectra.agent.call_grpc(server, schema, m, read_data(data)?, count, cancel)?
     if json { print("${std.json.encode(answer)}\n") } else {
         for text in answer.messages { print("${pretty(text, cancel)}\n") }
-        std.sys.Stdio.eprintln("${answer.status_name}${if answer.message.is_empty() { "" } else { ": ${vectra.agent.one_line(answer.message)}" }}, ${answer.time_ms} ms, ${answer.messages.len()} messages")
+        if !answer.stopped.is_empty() { std.sys.Stdio.eprintln("note: ${vectra.agent.one_line(answer.stopped)}") } else { std.sys.Stdio.eprintln("${answer.status_name}${if answer.message.is_empty() { "" } else { ": ${vectra.agent.one_line(answer.message)}" }}, ${answer.time_ms} ms, ${answer.messages.len()} messages") }
     }
-    if answer.status == 0 { SENT } else { BAD_STATUS }
+    if answer.broken { return FAILED }
+    if answer.status is .None || answer.status == .Some(0) { SENT } else { BAD_STATUS }
 }
 
 priv fn pretty(text: str, cancel: std.tasks.CancelSource) -> str { vectra.format_json(text, cancel) ?? text }

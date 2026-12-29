@@ -14,8 +14,7 @@ pub fn main() -> u8 {
                     let preparing = [fork { vectra_app.viewer.PrepareWorkers.work() } for _ in 0..vectra_app.viewer.WORKERS]
                     let connecting = [fork { SocketWorkers.work() } for _ in 0..SOCKETS]
                     let calling = [fork { CallWorkers.work() } for _ in 0..CALLERS]
-                    let running = fork { run_and_log_in() }
-                    let assisting = fork { AssistantWork.work() }
+                    let others = fork { run_other_threads() }
                     let keeping = fork { KeeperWork.work() }
                     let status = run_window()
                     KeeperWork.finish()
@@ -27,8 +26,7 @@ pub fn main() -> u8 {
                     AssistantWork.stop()
                     vectra_app.viewer.PrepareWorkers.stop()
                     keeping.join_ok()
-                    running.join_ok()
-                    assisting.join_ok()
+                    others.join_ok()
                     Vec.drain_with(move preparing) { move worker => worker.join_ok() }
                     Vec.drain_with(move workers) { move worker => worker.join_ok() }
                     Vec.drain_with(move calling) { move worker => worker.join_ok() }
@@ -43,12 +41,14 @@ pub fn main() -> u8 {
     }
 }
 
-/// The threads of the runner and of logins. They are together because Blood 0.0.26 refuses one more thread in `main` ("reading from an
+/// The threads of the runner, the assistant and logins. They are together because Blood 0.0.26 refuses more threads in `main` ("reading from an
 /// uninitialized or already-moved slot").
-priv fn run_and_log_in() needs { RunWork, LoginWorkers, std.tasks.Tasks } {
+priv fn run_other_threads() needs { RunWork, LoginWorkers, AssistantWork, std.tasks.Tasks } {
     scope {
         let logging_in = [fork { LoginWorkers.work() } for _ in 0..LOGINS]
+        let assisting = fork { AssistantWork.work() }
         RunWork.work()
+        assisting.join_ok()
         Vec.drain_with(move logging_in) { move worker => worker.join_ok() }
     }
 }

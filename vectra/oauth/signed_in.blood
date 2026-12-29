@@ -7,21 +7,46 @@ priv const WAIT_NS: u64 = 10_000_000
 /// Puts a token into the requests that need one, and gets it first when there is none. A login in a browser never starts here.
 pub layer Transport.SignedIn: vectra.Transport needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } {
     fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
-        let vectra.Login.OAuth { settings } = request.login else { return vectra.Transport.send(request, cancel)? }
-        let key = TokenKey.of(settings, request.url) ?? fail .InvalidUrl { url: request.url.clone() }
-        // Without this, a refused file or secret would be found only after the token was asked for.
-        vectra.Transport.check_files(request)?
-        let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout }, false, cancel)?
-        let signed = request.clone()
-        signed.login = .Nothing
-        // The network's layer never sends this header along with a redirect to another site.
-        signed.headers.push(vectra.Header { name: "Authorization", value: "Bearer ${token.access}" })
-        let response = vectra.Transport.send(signed, cancel)?
-        if is_refused(response) { Tokens.refused(key, token.access) }
-        response.tokens.push(token.access.clone())
-        response
+        let (signed, used) = sign(request, cancel)?
+        after_sending(vectra.Transport.send(signed, cancel)?, used)
+    }
+    fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
+        let (signed, used) = sign(request, cancel)?
+        let response = vectra.Transport.converse(signed, cancel) { news =>
+            // Whoever watches has to know the token before anything of the body.
+            if news is .Began { status, headers, tokens } && used is .Some((_, access)) {
+                let all = tokens.clone()
+                all.push(access.clone())
+                return tell(.Began { status, headers: headers.clone(), tokens: all })
+            }
+            tell(news)
+        }?
+        after_sending(move response, used)
     }
     fn check_files(request: vectra.Request) fails { vectra.SendError } { vectra.Transport.check_files(request)? }
+}
+
+/// The request with its token, and which one that is. `.None` when it needs none.
+priv fn sign(request: vectra.Request, cancel: std.tasks.CancelSource) -> (vectra.Request, Option<(TokenKey, str)>) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
+    let vectra.Login.OAuth { settings } = request.login else { return (request.clone(), .None) }
+    let key = TokenKey.of(settings, request.url) ?? fail .InvalidUrl { url: request.url.clone() }
+    // Without this, a refused file or secret would be found only after the token was asked for.
+    vectra.Transport.check_files(request)?
+    let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout }, false, cancel)?
+    let signed = request.clone()
+    signed.login = .Nothing
+    // The network's layer never sends this header along with a redirect to another site.
+    signed.headers.push(vectra.Header { name: "Authorization", value: "Bearer ${token.access}" })
+    (signed, .Some((key, token.access.clone())))
+}
+
+/// Forgets a token that the server refused, and says in the response which one was used.
+priv fn after_sending(move response: vectra.Response, used: Option<(TokenKey, str)>) -> vectra.Response needs { Tokens } {
+    if used is .Some((key, access)) {
+        if is_refused(response) { Tokens.refused(key, access) }
+        response.tokens.push(access.clone())
+    }
+    response
 }
 
 /// Gets a new token now, whether one is kept or not. Not for a login in the browser.

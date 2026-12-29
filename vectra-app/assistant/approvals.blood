@@ -156,14 +156,22 @@ pub layer Approvals.Shared: Approvals needs { std.tasks.Tasks } {
 
 /// Asks the user before each send. A redirect is returned like any other response, because it could go to a place that nobody allowed.
 pub layer Transport.Asking: vectra.Transport needs { vectra.Transport, Approvals } {
-    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
-        if !request.files.is_empty() { fail .Other { message: "this request sends a file of the user's computer, and only the user can do that" } }
-        if !Approvals.ask(request, cancel) {
-            fail (if cancel.is_cancelled() { vectra.SendError.Cancelled } else { vectra.SendError.Other { message: "the user didn't allow this request. Don't try it in another way" } })
-        }
-        let asked = request.clone()
-        asked.follow_redirects = false
-        vectra.Transport.send(asked, cancel)?
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } { vectra.Transport.send(ask_first(request, cancel)?, cancel)? }
+    fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
+        // The user has to see everything that is sent.
+        if request.more_body { fail .Other { message: "messages can't be sent one by one here" } }
+        vectra.Transport.converse(ask_first(request, cancel)?, cancel, tell)?
     }
     fn check_files(request: vectra.Request) fails { vectra.SendError } { vectra.Transport.check_files(request)? }
+}
+
+/// The request as it may be sent, after the user allowed it.
+priv fn ask_first(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Request needs { Approvals } fails { vectra.SendError } {
+    if !request.files.is_empty() { fail .Other { message: "this request sends a file of the user's computer, and only the user can do that" } }
+    if !Approvals.ask(request, cancel) {
+        fail (if cancel.is_cancelled() { vectra.SendError.Cancelled } else { vectra.SendError.Other { message: "the user didn't allow this request. Don't try it in another way" } })
+    }
+    let asked = request.clone()
+    asked.follow_redirects = false
+    asked
 }

@@ -5,6 +5,10 @@ namespace vectra
 pub shareable service TransportControl {
     /// Adds a response. Each send takes the next prepared answer.
     fn respond(response: Response);
+    /// Adds a response whose body arrives in `pieces`. It ends as `end` says.
+    fn respond_in_pieces(head: Response, pieces: Vec<Vec<u8>>, end: PreparedEnd);
+    /// Every part of a body that was said while a request ran, oldest first, and whether it was the last.
+    fn said() -> Vec<(Vec<u8>, bool)>;
     /// Adds a failure.
     fn fail_with(error: SendError);
     /// Makes every later send take this long, unless it is cancelled first.
@@ -15,8 +19,25 @@ pub shareable service TransportControl {
     fn sent() -> Vec<Request>;
 }
 
+/// What follows the pieces of a prepared response.
+@derive(std.Eq)
+pub enum PreparedEnd {
+    Done,
+    Fails { error: SendError },
+    /// Nothing, until it is stopped.
+    Open,
+    /// It ends when the caller has said its last part.
+    AfterLast,
+}
+
+priv struct PreparedAnswer { result: Result<Response, SendError>, pieces: Vec<Vec<u8>> = [], end: PreparedEnd = .Done }
+
+/// How often a prepared response that goes on tells `.Quiet`.
+priv const QUIET_NS: u64 = 1_000_000
+
 priv struct MemoryState {
-    answers: Vec<Result<Response, SendError>> = [],
+    answers: Vec<PreparedAnswer> = [],
+    said: Vec<(Vec<u8>, bool)> = [],
     sent: Vec<Request> = [],
     refused: Option<SendError> = .None,
     delay: std.time.Duration = std.time.millis(0),
@@ -26,20 +47,9 @@ priv struct MemoryState {
 pub layer Transport.Memory: Transport, TransportControl needs { std.tasks.Tasks } {
     let state: std.sync.Shared<std.sync.Mutex<MemoryState>> = std.sync.Shared.new_mutex<MemoryState>(MemoryState {})
 
-    fn send(request: Request, cancel: std.tasks.CancelSource) -> Response fails { SendError } {
-        check_secrets(request)?
-        let delay = std.sync.Shared.with_mutex(state, |mut s: MemoryState| {
-            s.sent.push(request.clone())
-            s.delay
-        })
-        if cancel.token().wait_timeout(delay.ns.to_u64()) { fail .Cancelled }
-        let answer = std.sync.Shared.with_mutex(state, |mut s: MemoryState| {
-            s.answers.remove(0) ?? .Err(.Other { message: "no answer was prepared for this send" })
-        })
-        match move answer {
-            .Ok(response) => response
-            .Err(error) => fail error
-        }
+    fn send(request: Request, cancel: std.tasks.CancelSource) -> Response fails { SendError } { answer_from(state, request, cancel, { _ => ExchangeReply.Go })? }
+    fn converse(request: Request, cancel: std.tasks.CancelSource, tell: |ExchangeNews| -> ExchangeReply) -> Response fails { SendError } {
+        answer_from(state, request, cancel, tell)?
     }
     fn check_files(request: Request) fails { SendError } {
         check_secrets(request)?
@@ -48,13 +58,69 @@ pub layer Transport.Memory: Transport, TransportControl needs { std.tasks.Tasks 
     }
     fn refuse_files(error: SendError) { std.sync.Shared.with_mutex(state, |mut s: MemoryState| { s.refused = .Some(error.clone()) }) }
     fn respond(response: Response) {
-        std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.answers.push(.Ok(response.clone())))
+        std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.answers.push(PreparedAnswer { result: .Ok(response.clone()) }))
     }
+    fn respond_in_pieces(head: Response, pieces: Vec<Vec<u8>>, end: PreparedEnd) {
+        std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.answers.push(PreparedAnswer { result: .Ok(head.clone()), pieces: pieces.clone(), end: end.clone() }))
+    }
+    fn said() -> Vec<(Vec<u8>, bool)> { std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.said.clone()) }
     fn fail_with(error: SendError) {
-        std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.answers.push(.Err(error.clone())))
+        std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.answers.push(PreparedAnswer { result: .Err(error.clone()) }))
     }
     fn delay(time: std.time.Duration) {
         std.sync.Shared.with_mutex(state, |mut s: MemoryState| { s.delay = time })
     }
     fn sent() -> Vec<Request> { std.sync.Shared.with_mutex(state, |mut s: MemoryState| s.sent.clone()) }
+}
+
+priv fn answer_from(state: std.sync.Shared<std.sync.Mutex<MemoryState>>, request: Request, cancel: std.tasks.CancelSource, tell: |ExchangeNews| -> ExchangeReply) -> Response needs { std.tasks.Tasks } fails { SendError } {
+    check_secrets(request)?
+    let delay = std.sync.Shared.with_mutex(state, |mut s: MemoryState| {
+        s.sent.push(request.clone())
+        s.delay
+    })
+    if cancel.token().wait_timeout(delay.ns.to_u64()) { fail .Cancelled }
+    let answer = std.sync.Shared.with_mutex(state, |mut s: MemoryState| {
+        s.answers.remove(0) ?? PreparedAnswer { result: .Err(.Other { message: "no answer was prepared for this send" }) }
+    })
+    let response = match answer.result {
+        .Ok(response) => response.clone()
+        .Err(error) => fail error.clone()
+    }
+    let pieces: Vec<Vec<u8>> = answer.pieces.clone()
+    if pieces.is_empty() && !response.body.is_empty() { pieces.push(response.body.clone()) }
+    let last = false
+    if !(tell(.Began { status: response.status, headers: response.headers.clone(), tokens: response.tokens.clone() }) is .InPieces { .. }) {
+        // Like the network, it has the whole body or none.
+        if answer.end is .Fails { error } { fail error.clone() }
+        response.body = []
+        for p in pieces { response.body.append_cloned(p) }
+        return response
+    }
+    response.body = []
+    let next: u64 = 0
+    let waiting = false
+    loop {
+        if cancel.is_cancelled() { fail .Cancelled }
+        let quiet = waiting || next == pieces.len()
+        if next == pieces.len() && !waiting {
+            match answer.end {
+                .Done => return response
+                .Fails { error } => fail error.clone()
+                .AfterLast => if last { return response }
+                .Open => ()
+            }
+        }
+        let reply = tell(if quiet { .Quiet } else { .Piece { bytes: pieces[next].clone() } })
+        if !quiet { next += 1 }
+        waiting = reply is .Wait
+        match reply {
+            .Stop => return response
+            .Say { bytes, last: ends } => {
+                last = ends
+                let _ = std.sync.Shared.with_mutex(state, |mut s: MemoryState| { s.said.push((bytes.clone(), ends)) })
+            }
+            .Go | .Wait | .InPieces { .. } => if quiet && cancel.token().wait_timeout(QUIET_NS) { fail .Cancelled }
+        }
+    }
 }

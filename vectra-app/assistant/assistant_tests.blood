@@ -362,3 +362,12 @@ test "Cancel ends the wait for the provider and for the user at once, and the ch
         } } }
     }
 }
+
+test "the assistant can't send messages one by one, because nobody would be asked about them" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Approvals.Shared } { provide { Transport.Asking } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        assert (try vectra.Transport.converse(vectra.Request { url: "https://a.test/", more_body: true }, cancel, { _ => vectra.ExchangeReply.Go })) is .Err(.Other { .. })
+        assert vectra.TransportControl.sent().is_empty()
+    } }
+}

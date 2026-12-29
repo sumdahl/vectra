@@ -680,3 +680,59 @@ test "the end of an export is drawn" {
         }
     }
 }
+
+priv fn with_events(end: Option<EventEnd>, count: u64) -> State {
+    let state = State {}
+    state.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/orders/events" })
+    let i = state.tabs.active
+    let response = Completed { size: 48_200, ..completed(vectra.Response { status: 200, headers: [vectra.Header { name: "Content-Type", value: "text/event-stream" }] }) }
+    state.tabs.list[i].response.show(response, "https://api.example.com/orders/events")
+    state.tabs.list[i].events = EventSession { shown: true, end: end.clone() }
+    state.tabs.list[i].exchange = if end.is_none() { .Streaming { id: SendId { n: 1 }, started: 0, url: "https://api.example.com/orders/events", response } } else { .Done { response } }
+    let entries: Vec<LogEntry> = []
+    for n in 1..count + 1 {
+        let e = screen_entry(.Received, "{\"order\": \"o-${n}\", \"state\": \"PAID\", \"total\": ${n * 100}}")
+        e.event = .Some(EventName { kind: if n % 3 == 0 { "order.a-very-long-type-of-an-event-that-does-not-fit" } else { "paid" }, id: "${n}" })
+        entries.push(e)
+    }
+    state.tabs.list[i].events.log.add(move entries)
+    if count > 0 {
+        state.tabs.list[i].events.log.dropped = 1200
+        let _ = state.tabs.list[i].events.log.pick(1)
+        let (body, json) = state.tabs.list[i].events.log.picked_body()
+        state.tabs.list[i].viewer = vectra_app.viewer.Viewer.prepared(body, if json { "application/json" } else { "text/plain" })
+    }
+    state
+}
+
+@tag("screens")
+test "an event stream, and a gRPC call that goes on, are drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let lost: EventEnd = .Failed { problem: broken_off(.ConnectionFailed { message: "the connection was closed" }, "https://api.example.com/orders/events") }
+        for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 1280.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32)] {
+            for name in ["open", "ended", "lost", "empty", "call", "call-finished", "call-problem", "call-cancelled"] {
+                let state = match name {
+                    "open" => with_events(.None, 30)
+                    "ended" => with_events(.Some(.ByUser), 30)
+                    "lost" => with_events(.Some(lost.clone()), 3)
+                    "empty" => with_events(.None, 0)
+                    _ => with_grpc("shop.v1.Orders/Talk")
+                }
+                let i = state.tabs.active
+                if name.starts_with("call") {
+                    state.tabs.list[i].call.link = if name == "call-cancelled" { .Cancelled { after: std.time.millis(8200) } } else { .Calling { started: 0 } }
+                    state.tabs.list[i].call.current = true
+                    state.tabs.list[i].call.received = 5
+                    state.tabs.list[i].call.speaking = if name == "call-finished" { .Finished } else if name == "call-cancelled" { .Closed } else { .Open }
+                    state.tabs.list[i].call.log.add([screen_entry(if n % 2 == 0 { .Sent } else { .Received }, "{\"n\": ${n}, \"text\": \"${"a long line ".repeat(n)}\"}") for n in 0..10u64])
+                    let _ = state.tabs.list[i].call.log.pick(0)
+                    let (body, _) = state.tabs.list[i].call.log.picked_body()
+                    state.tabs.list[i].viewer = vectra_app.viewer.Viewer.prepared(body, "application/json")
+                    if name == "call-problem" { state.tabs.list[i].call.problem = .Some(Problem { title: "The message doesn't fit shop.v1.TalkRequest", help: "Nothing was sent.", detail: "there is no field nope" }) }
+                }
+                state.look.theme = theme
+                save_screen(move state, "stream-${name}-${end}", w, 800.0)?
+            }
+        }
+    }
+}

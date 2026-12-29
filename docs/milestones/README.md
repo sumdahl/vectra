@@ -9,6 +9,6 @@ What each milestone delivers and how to test it. The plan is in [`SPEC.md`](../.
 | [M2 Organise](m2.md) | Yes | Not yet |
 | [M3 Connect](m3-m5.md) | OpenAPI import, request as code, OAuth 2.0 and digest | Not yet |
 | [M4 Automate](m3-m5.md) | Scripts, collection runs and the assistant | Not yet |
-| [M5 Protocols](m3-m5.md) | WebSocket, GraphQL and gRPC. Not yet: server-sent events, and gRPC messages one by one | Not yet |
+| [M5 Protocols](m3-m5.md) | WebSocket, server-sent events, GraphQL and gRPC. Not yet: testing MCP servers | Not yet |
 
 A milestone is finished when every phase on its page passes and its pull requests are merged.

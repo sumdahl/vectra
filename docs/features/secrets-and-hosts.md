@@ -78,6 +78,7 @@ empty workspace folder `WORK`. Make an environment `E` with the secret variable 
 | 10. Copy `WORK` to another folder, open that, and send the first request | It asks |
 | 11. Run its collection from the runner | The request isn't sent, and the line says why |
 | 12. Send a WebSocket message with `{{token}}` from a pasted or pulled request | It asks below the message |
+| 13. During a gRPC call to a method with many messages, press Send message with a secret that the first message didn't have | It asks. The call goes on, and nothing is sent until you allow it |
 | 13. Run `vectra-cli send-saved WORK "COLLECTION/REQUEST" --env E --allow-secret-host other.test` | It names the secret, the host and the flag |
 
 It passes when every step matches.

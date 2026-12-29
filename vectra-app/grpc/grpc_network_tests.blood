@@ -2,7 +2,7 @@
 namespace vectra_app
 
 @derive(std.Json)
-priv struct GrpcServers { grpc: str, grpcs: str }
+priv struct GrpcServers { grpc: str, grpcs: str, streams: str }
 
 priv const TEST_SERVICE: str = "grpc.testing.TestService"
 
@@ -10,7 +10,36 @@ priv fn call_method(mut d: Driver, method: str, message: str) needs { Sender, Ca
     d.state.tabs.list[d.state.tabs.active].request.body.grpc.method.set("${TEST_SERVICE}/${method}")
     d.state.tabs.list[d.state.tabs.active].request.body.grpc.message.set_text(message)
     tell(mut d, .Send)
+    finish_sending(mut d)
     settle_calls(mut d)
+}
+
+/// A message that asks for one answer.
+priv fn one_answer(size: u64) -> str { "{\"responseParameters\": [{\"size\": ${size}}]}" }
+
+/// Waits until `ready` says so, and fails after 10 seconds.
+fn wait_for(mut d: Driver, ready: |Tab| -> bool) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    for _ in 0..2_000 {
+        let _ = d.state.tabs.serve_calls()
+        tell(mut d, .Look)
+        if ready(d.state.tabs.current()) { return }
+        pause_for(5)
+    }
+    assert false
+}
+
+/// Presses "Finish sending" when the call can take more messages.
+fn finish_sending(mut d: Driver) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    wait_for(mut d, { tab => tab.call.speaking is .Open || !tab.call.is_alive() || tab.call.current })
+    if d.state.tabs.current().call.speaking is .Open { tell(mut d, .Call(.Finish)) }
+}
+
+/// What the server sent in the call, oldest first.
+fn call_answers(d: Driver) -> Vec<str> {
+    let log = d.state.tabs.current().call.log
+    let out: Vec<str> = []
+    for i in 0..log.len() { if log.row(log.len() - 1 - i) is .Some(e) && e.kind is .Received { out.push(preview(e.message)) } }
+    out
 }
 
 priv fn grpc_status(d: Driver) -> u64 { if d.state.tabs.current().call.link is .Answered && d.state.tabs.current().call.answer is .Some(a) { a.status } else { 999 } }
@@ -29,7 +58,7 @@ test "all four kinds of method work against a real server, with metadata, a fail
                 d.state.tabs.open_request(grpc_request(servers.grpc, "${TEST_SERVICE}/UnaryCall", "{\"responseSize\": 3}"))
                 tell(mut d, .Send)
                 settle_calls(mut d)
-                assert grpc_status(d) == 0 && call_log(d).len() == 1 && call_log(d)[0].contains("\"AAAA\"")
+                assert grpc_status(d) == 0 && call_answers(d).len() == 1 && call_answers(d)[0].contains("\"AAAA\"")
 
                 tell(mut d, .Editor(.Grpc(.Fetch)))
                 settle_calls(mut d)
@@ -41,13 +70,13 @@ test "all four kinds of method work against a real server, with metadata, a fail
                 assert grpc_editor(d).message.text().contains("responseParameters")
 
                 call_method(mut d, "StreamingOutputCall", "{\"responseParameters\": [{\"size\": 1}, {\"size\": 2}]}")
-                assert grpc_status(d) == 0 && call_log(d).len() == 2
+                assert grpc_status(d) == 0 && call_answers(d).len() == 2
                 call_method(mut d, "StreamingInputCall", "[{\"payload\": {\"body\": \"AAAA\"}}, {}]")
-                assert grpc_status(d) == 0 && call_log(d) == ["{\"aggregatedPayloadSize\":3}"]
+                assert grpc_status(d) == 0 && call_answers(d) == ["{\"aggregatedPayloadSize\":3}"]
                 call_method(mut d, "FullDuplexCall", "[{\"responseParameters\": [{\"size\": 1}]}, {\"responseParameters\": [{\"size\": 2}]}]")
-                assert grpc_status(d) == 0 && call_log(d).len() == 2
+                assert grpc_status(d) == 0 && call_answers(d).len() == 2
                 call_method(mut d, "UnaryCall", "{\"responseStatus\": {\"code\": 5, \"message\": \"gone\"}}")
-                assert grpc_status(d) == 5 && call_log(d).is_empty() && d.state.tabs.current().call.answer is .Some(a) && a.message == "gone"
+                assert grpc_status(d) == 5 && call_answers(d).is_empty() && d.state.tabs.current().call.answer is .Some(a) && a.message == "gone"
 
                 // The test service sends this metadata back.
                 d.state.tabs.list[d.state.tabs.active].request.headers.add("x-grpc-test-echo-initial", "hi {{who}}")
@@ -122,6 +151,127 @@ test "files are read only after the user allowed exactly them, also imports" {
                 tell(mut d, .AllowFiles)
                 settle_calls(mut d)
                 assert d.state.tabs.current().call.link is .Failed { problem } && problem.title == "An import leaves the folder"
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "answers come while a call goes on, messages are sent one by one, and what arrived stays" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let servers = std.json.decode<GrpcServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { CallWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                // The time limit is for connecting only, because the user needs time to write.
+                let saved = grpc_request(servers.grpc, "${TEST_SERVICE}/FullDuplexCall", one_answer(1))
+                saved.settings.timeout = vectra.TimeoutMs.check(1000)
+                d.state.tabs.open_request(saved)
+                tell(mut d, .Send)
+                wait_for(mut d, { tab => tab.call.received == 1 })
+                pause_for(1500)
+                for size in 2..4u64 {
+                    d.state.tabs.list[d.state.tabs.active].request.body.grpc.message.set_text(one_answer(size))
+                    draw_now(mut d)
+                    press(mut d, .Enter, ui.Mods { cmd: true })
+                    wait_for(mut d, { tab => tab.call.received == size })
+                    assert d.state.tabs.current().call.is_alive()
+                }
+                d.state.tabs.list[d.state.tabs.active].request.body.grpc.message.set_text("{\"no\": 1}")
+                tell(mut d, .Call(.Say))
+                wait_for(mut d, { tab => tab.call.problem.is_some() })
+                assert d.state.tabs.current().call.is_alive()
+
+                // A later message can have a secret that the user wasn't asked about when the call began.
+                d.state.library.globals.environment.variables = [vectra.Variable { name: "size", value: "4", secret: true }]
+                d.state.library.globals.on_disk.secrets = [vectra.SecretGroup { owner: "g", values: [vectra.SecretValue { name: "size", value: "4" }] }]
+                d.state.tabs.list[d.state.tabs.active].by_user = false
+                d.state.tabs.list[d.state.tabs.active].request.body.grpc.message.set_text("{\"responseParameters\": [{\"size\": {{size}}}]}")
+                tell(mut d, .Call(.Say))
+                pause_for(300)
+                draw_now(mut d)
+                assert d.state.tabs.current().call.is_asking() && d.state.tabs.current().call.received == 3
+                assert d.state.tabs.current().call.asked[0].secret.contains("size")
+                tell(mut d, .AllowSecrets)
+                wait_for(mut d, { tab => tab.call.received == 4 })
+                assert !d.state.tabs.current().call.is_asking()
+
+                tell(mut d, .Call(.Finish))
+                settle_calls(mut d)
+                assert grpc_status(d) == 0 && call_answers(d).len() == 4 && call_log(d).len() == 8
+
+                // The server ends the call while the user could still send.
+                d.state.tabs.list[d.state.tabs.active].request.body.grpc.message.set_text("{\"responseStatus\": {\"code\": 5, \"message\": \"gone\"}}")
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert grpc_status(d) == 5 && d.state.tabs.current().call.speaking is .Closed
+                tell(mut d, .Call(.Say))
+                assert d.state.tabs.current().call.link is .Answered
+
+                // One answer, and then nothing for a minute.
+                let slow = "{\"responseParameters\": [{\"size\": 1}, {\"size\": 1, \"intervalUs\": 60000000}]}"
+                let limited = grpc_request(servers.grpc, "${TEST_SERVICE}/StreamingOutputCall", slow)
+                limited.settings.timeout = vectra.TimeoutMs.check(1000)
+                d.state.tabs.open_request(limited)
+                tell(mut d, .Send)
+                wait_for(mut d, { tab => tab.call.received == 1 })
+                assert d.state.tabs.current().call.is_alive()
+                settle_calls(mut d)
+                assert !(d.state.tabs.current().call.link is .Cancelled { .. }) && call_answers(d).len() == 1
+                tell(mut d, .Send)
+                wait_for(mut d, { tab => tab.call.current && tab.call.received == 1 })
+                tell(mut d, .Cancel)
+                assert d.state.tabs.current().call.link is .Cancelled { .. } && call_answers(d).len() == 1
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a gRPC stream without end doesn't stop the window or fill the memory, and a cut or broken one keeps what arrived" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let servers = std.json.decode<GrpcServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        let folder = std.r#test.TempDir.new()?
+        defer { folder.close() ?? () }
+        let file = "${folder.path()}/s.proto"
+        let calls = std.text.join(["rpc ${n}(Item) returns (stream Item);" for n in ["Endless", "Cut", "Broken"]], " ")
+        std.sys.Fs.write(file, std.bytes.of_str("syntax = \"proto3\"; package vectra.test; message Item { string text = 1; } service Streams { ${calls} }"))?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { CallWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                for name in ["Cut", "Broken", "Endless"] {
+                    d.state.tabs.open_request(grpc_request(servers.streams, "vectra.test.Streams/${name}", "{}", .Proto { file: file.clone(), root: "" }))
+                    d.state.tabs.list[d.state.tabs.active].picked = [vectra.curl.pick_file(file, "", "")?]
+                    tell(mut d, .Send)
+                    if name == "Endless" { break }
+                    settle_calls(mut d)
+                    assert d.state.tabs.current().call.link is .Failed { .. } && call_answers(d) == ["{\"text\":\"one\"}"]
+                }
+                // More than the log keeps. Each turn of the window with a frame has to be short.
+                let slowest: u64 = 0
+                while d.state.tabs.current().call.log.dropped < 5_000 {
+                    let since = std.sys.Clock.now()
+                    let _ = d.state.tabs.serve_calls()
+                    tell(mut d, .Look)
+                    d.scene.invalidate()
+                    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+                    slowest = std.num.max(slowest, std.sys.Clock.now() - since)
+                    assert d.state.tabs.current().call.link is .Calling { .. }
+                }
+                assert slowest < 100_000_000 && d.state.tabs.current().call.log.len() == MAX_LOG_COUNT
+                let since = std.sys.Clock.now()
+                tell(mut d, .Cancel)
+                // The only worker is free for the next call.
+                d.state.tabs.open_request(grpc_request(servers.grpc, "${TEST_SERVICE}/EmptyCall", ""))
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert grpc_status(d) == 0 && std.sys.Clock.now() - since < 200_000_000
             }
         } }
     }

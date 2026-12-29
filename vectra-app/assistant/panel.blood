@@ -104,6 +104,7 @@ priv fn address_field() -> ui.Id { ui.key("window").child("root").child("assista
 /// What the open tab has to attach, in words.
 fn State.attachable(s: State) -> Option<str> {
     let tab = s.tabs.current()
+    if tab.events.shown && tab.exchange.response() is .Some(response) { return .Some("${tab.request.method.value} ${one_line(tab.request.url.value)}, status ${response.status}, the newest events") }
     if tab.exchange is .Done { response } && tab.viewer.is_ready() { .Some("${tab.request.method.value} ${one_line(tab.request.url.value)}, status ${response.status}, ${size_text(response.size)}") } else { .None }
 }
 
@@ -111,7 +112,7 @@ fn State.attachable(s: State) -> Option<str> {
 fn State.learn_secrets(mut s: State) {
     for v in s.library.secrets() { if !v.value.is_empty() { s.assistant.secrets.insert(v.value.clone(), v.name.clone()) } }
     // A server can repeat the token that it got.
-    if s.tabs.current().exchange is .Done { response } { for t in response.tokens { s.assistant.secrets.insert(t.clone(), "token") } }
+    if s.tabs.current().exchange.response() is .Some(response) { for t in response.tokens { s.assistant.secrets.insert(t.clone(), "token") } }
     let (around, v) = s.library.around(s.tabs.current().node)
     for rows in [around.variables, v.environment, v.global] {
         for r in rows { if r.secret && !r.value.is_empty() { s.assistant.secrets.insert(r.value.clone(), r.name.clone()) } }
@@ -120,16 +121,18 @@ fn State.learn_secrets(mut s: State) {
 
 fn AssistantPanel.known_secrets(a: AssistantPanel) -> Vec<vectra.SecretValue> { [vectra.SecretValue { name: name.clone(), value: value.clone() } for (value, name) in a.secrets.entries_cloned()] }
 
-/// The response as text for a model, before the thread hides the secrets. Cookies that it sets stay here.
-fn State.attachment(s: State) -> str {
+/// The response as text for a model, before the thread hides the secrets, and then the events, if it is a stream. Cookies that it sets stay
+/// here.
+fn State.attachment(s: State) -> Attachment {
     let tab = s.tabs.current()
-    if !(tab.exchange is .Done { .. }) || !tab.viewer.is_ready() { return "" }
-    let (body, _) = tab.viewer.body_start(MAX_GIVEN)
-    if tab.exchange is .Done { response } {
-        let headers = ["${h.name}: ${h.value}" for h in response.headers if !std.text.eq_ignore_ascii_case(h.name, "Set-Cookie")]
-        return "Status: ${response.status} ${response.reason}\n${std.text.join(headers, "\n")}\n\n${body}"
+    let .Some(response) = tab.exchange.response() else { return Attachment {} }
+    if !tab.events.shown && !tab.viewer.is_ready() { return Attachment {} }
+    let (body, _) = if tab.events.shown { ("", true) } else { tab.viewer.body_start(MAX_GIVEN) }
+    let headers = ["${h.name}: ${h.value}" for h in response.headers if !std.text.eq_ignore_ascii_case(h.name, "Set-Cookie")]
+    Attachment {
+        text: "Status: ${response.status} ${response.reason}\n${std.text.join(headers, "\n")}\n\n${body}"
+        events: if tab.events.shown { tab.events.newest(MAX_GIVEN) } else { "" }
     }
-    ""
 }
 
 fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
@@ -138,7 +141,7 @@ fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { 
             let question = std.text.trim(s.assistant.question.value)
             if question.is_empty() || s.assistant.is_asking() || s.assistant.provider.is_none() { return }
             let label = if s.assistant.attach { s.attachable() ?? "" } else { "" }
-            let attached = if label.is_empty() { "" } else { s.attachment() }
+            let attached = if label.is_empty() { Attachment {} } else { s.attachment() }
             let workspace: Option<str> = if s.library.is_open() { .Some(s.library.path.clone()) } else { .None }
             // A script can have set a secret since the last send.
             s.learn_secrets()
@@ -171,7 +174,7 @@ fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { 
     }
 }
 
-priv fn AssistantPanel.ask(mut a: AssistantPanel, question: str, label: str, attached: str, workspace: Option<str>) {
+priv fn AssistantPanel.ask(mut a: AssistantPanel, question: str, label: str, attached: Attachment, workspace: Option<str>) {
     if a.turns.len() >= MAX_TURNS { let _ = a.turns.try_remove(0) }
     a.unfolded = .None
     a.turns.push(ChatTurn { question: question.clone(), attached: label.clone() })
