@@ -49,12 +49,13 @@ test "a command copied from Postman gives the same request, and follows redirect
     assert import.notes.is_empty()
 }
 
-test "a form copied from Postman becomes a multipart body, and its files are reported" {
-    let import = parse_curl(r#"curl 'https://a.test/up' --form 'name="a \"b\"; c"' --form 'note=hi;type=text/x;filename="n;1.txt"' --form 'file=@"/etc/passwd"'"#)?
+test "a form copied from Postman becomes a multipart body, and its files are kept" {
+    let import = parse_curl(r#"curl 'https://a.test/up' --form 'name="a \"b\"; c"' --form 'note=hi;type=text/x;filename="n;1.txt"' "#)?
     assert import.request.method == "POST"
     assert import.request.headers == [header("Content-Type", "multipart/form-data; boundary=vectra-form-0")]
     assert import.request.body.to_str()? == "--vectra-form-0\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\na \"b\"; c\r\n--vectra-form-0\r\nContent-Disposition: form-data; name=\"note\"; filename=\"n;1.txt\"\r\nContent-Type: text/x\r\n\r\nhi\r\n--vectra-form-0--\r\n"
-    assert import.notes == [.FileNotRead { option: "--form" }]
+    assert import.notes.is_empty()
+    assert parse_curl(r#"curl a.test --form 'file=@"/etc/passwd"'"#)?.saved().body == .Form { fields: [FormField { name: "file", value: .File { path: "/etc/passwd" } }] }
 }
 
 test "a multipart body never contains its own boundary" {
@@ -98,13 +99,9 @@ test "headers can be empty or removed as cURL allows" {
     }
 }
 
-test "files are reported and never read" {
+test "files are reported when they can't all be the body, and never read" {
     let import = parse_curl("curl a.test -d @/etc/passwd --data-binary @b --json @c --data-urlencode n@d -F e=@f -F 'g=<h' -b jar.txt -H @headers -T up")?
-    assert import.notes == [
-        .FileNotRead { option: "-d" }, .FileNotRead { option: "--data-binary" }, .FileNotRead { option: "--json" }
-        .FileNotRead { option: "--data-urlencode" }, .FileNotRead { option: "-F" }, .FileNotRead { option: "-b" }
-        .FileNotRead { option: "-H" }, .FileNotRead { option: "-T" }
-    ]
+    for option in ["-d", "--data-binary", "--json", "--data-urlencode", "-F", "-b", "-H", "-T"] { assert import.notes.contains(.FileNotRead { option: option.clone() }) }
     assert parse_curl("curl a.test --data-raw @name")?.request.body == b"@name"
 }
 

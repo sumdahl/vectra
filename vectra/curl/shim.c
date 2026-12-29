@@ -2,6 +2,7 @@
 #include "shim.h"
 
 #include <curl/curl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +18,9 @@ struct vectra_curl {
     buffer head, body;
     uint64_t max_body;
     int too_large;
+    buffer piece;                       /* The part of the body that starts at `piece_at`. */
+    uint64_t piece_at, asked_to, total; /* libcurl has asked for everything before `asked_to`. */
+    int starved;
     char *url;    /* As it was given. libcurl's own copy has no password. */
     char *target; /* The part of the URL that was asked for last. */
     char error[CURL_ERROR_SIZE];
@@ -52,6 +56,28 @@ static size_t on_body(char *data, size_t size, size_t count, void *user) {
         return CURL_WRITEFUNC_ERROR;
     }
     return append(&x->body, data, len) ? len : CURL_WRITEFUNC_ERROR;
+}
+
+static size_t on_piece(char *out, size_t size, size_t count, void *user) {
+    vectra_curl *x = user;
+    if (x->asked_to >= x->total) return 0;
+    if (x->asked_to < x->piece_at || x->asked_to - x->piece_at >= x->piece.len) {
+        x->starved = 1;
+        return CURL_READFUNC_PAUSE;
+    }
+    size_t from = (size_t)(x->asked_to - x->piece_at), len = x->piece.len - from, room = size * count;
+    if (len > room) len = room;
+    if (len > x->total - x->asked_to) len = (size_t)(x->total - x->asked_to);
+    memcpy(out, x->piece.data + from, len);
+    x->asked_to += len;
+    return len;
+}
+
+static int on_seek(void *user, curl_off_t to, int origin) {
+    vectra_curl *x = user;
+    if (origin != SEEK_SET || to < 0 || (uint64_t)to > x->total) return CURL_SEEKFUNC_FAIL;
+    x->asked_to = (uint64_t)to;
+    return CURL_SEEKFUNC_OK;
 }
 
 static char *text(const uint8_t *data, size_t len) {
@@ -134,6 +160,7 @@ void vectra_curl_close(vectra_curl *x) {
     curl_slist_free_all(x->headers);
     free(x->head.data);
     free(x->body.data);
+    free(x->piece.data);
     free(x->url);
     free(x->target);
     free(x);
@@ -154,9 +181,32 @@ int32_t vectra_curl_start(vectra_curl *x) {
     return curl_multi_add_handle(x->multi, x->easy) == CURLM_OK ? CURLE_OK : CURLE_FAILED_INIT;
 }
 
+int32_t vectra_curl_in_pieces(vectra_curl *x, uint64_t total) {
+    if (total > INT64_MAX) return CURLE_FILESIZE_EXCEEDED;
+    x->total = total;
+    CURLcode code = curl_easy_setopt(x->easy, CURLOPT_POST, 1L);
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)total);
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_READFUNCTION, on_piece);
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_READDATA, x);
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_SEEKFUNCTION, on_seek);
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_SEEKDATA, x);
+    return (int32_t)code;
+}
+
+int64_t vectra_curl_wants(vectra_curl *x) { return x->starved ? (int64_t)x->asked_to : -1; }
+
+int32_t vectra_curl_give(vectra_curl *x, uint64_t at, const uint8_t *data, size_t len) {
+    x->piece.len = 0;
+    if (!append(&x->piece, (const char *)data, len)) return CURLE_OUT_OF_MEMORY;
+    x->piece_at = at;
+    x->starved = 0;
+    return (int32_t)curl_easy_pause(x->easy, CURLPAUSE_CONT);
+}
+
 int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
     int running = 0, left = 0;
     if (curl_multi_perform(x->multi, &running) != CURLM_OK) return CURLE_FAILED_INIT;
+    if (running && x->starved) return -1;
     if (running) return curl_multi_poll(x->multi, NULL, 0, wait_ms, NULL) == CURLM_OK ? -1 : CURLE_FAILED_INIT;
     CURLMsg *message = curl_multi_info_read(x->multi, &left);
     return message && message->msg == CURLMSG_DONE ? (int32_t)message->data.result : CURLE_FAILED_INIT;
@@ -181,6 +231,7 @@ void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len) {
     curl_off_t received = 0;
     curl_easy_getinfo(x->easy, CURLINFO_SIZE_DOWNLOAD_T, &received);
     out[VECTRA_RECEIVED] = received;
+    out[VECTRA_UNSENT] = (int64_t)(x->total - x->asked_to);
 }
 
 int32_t vectra_curl_connect_only(vectra_curl *x) {

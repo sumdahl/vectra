@@ -23,7 +23,8 @@ pub shareable service Sender {
     /// Queues `request`. `.None` means that too many sends are already waiting.
     fn start(request: vectra.Request) -> Option<SendId>;
     /// Like `start`, with the scripts of the request and of what is around it. The caller has checked that the user trusts them.
-    fn start_scripted(item: vectra.ScriptedRequest) -> Option<SendId>;
+    /// `files` is what the request may read.
+    fn start_scripted(item: vectra.ScriptedRequest, files: vectra.FileUse) -> Option<SendId>;
     /// Stops a send and its scripts soon. It still finishes, with `.Cancelled`. A send that has finished is left alone.
     fn cancel(id: SendId);
     /// The sends that no worker has started yet.
@@ -40,7 +41,7 @@ pub shareable service SendWorkers {
     fn stop();
 }
 
-priv enum Work { Plain(vectra.Request), Scripted(vectra.ScriptedRequest) }
+priv enum Work { Plain(vectra.Request), Scripted { item: vectra.ScriptedRequest, files: vectra.FileUse } }
 
 priv struct Job { id: SendId, work: Work, cancel: std.tasks.CancelSource }
 
@@ -59,7 +60,7 @@ pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport, vectra.S
     defer drop_running(move running)
 
     fn start(request: vectra.Request) -> Option<SendId> { queue_work(jobs, running, .Plain(request.clone())) }
-    fn start_scripted(item: vectra.ScriptedRequest) -> Option<SendId> { queue_work(jobs, running, .Scripted(item.clone())) }
+    fn start_scripted(item: vectra.ScriptedRequest, files: vectra.FileUse) -> Option<SendId> { queue_work(jobs, running, .Scripted { item: item.clone(), files: files.clone() }) }
     fn cancel(id: SendId) {
         running.with { mut r => for send in r.sends { if send.n == id.n { send.cancel.cancel() } } }
     }
@@ -108,8 +109,8 @@ priv fn queue_work(jobs: std.sync.Channel<Job>, running: std.sync.Mutex<Running>
 priv fn do_work(job: Job) -> (Result<vectra.Response, vectra.SendError>, Option<ScriptsDone>) needs { vectra.Transport, vectra.ScriptEngine } {
     match job.work {
         .Plain(request) => (try vectra.Transport.send(request, job.cancel), .None)
-        .Scripted(item) => {
-            let (result, scripts) = split_result(item.send([], vectra.SendPolicy { allowed: true, scripts: .Trusted }, job.cancel))
+        .Scripted { item, files } => {
+            let (result, scripts) = split_result(item.send([], vectra.SendPolicy { allowed: true, scripts: .Trusted, files: files.clone() }, job.cancel))
             (move result, .Some(move scripts))
         }
     }

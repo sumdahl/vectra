@@ -8,9 +8,9 @@
 typedef struct vectra_curl vectra_curl;
 
 /* What vectra_curl_result writes, in this order. Times are microseconds since the start. VECTRA_RECEIVED is the
-   size of the body before it is decompressed. */
+   size of the body before it is decompressed. VECTRA_UNSENT is how much of a body in pieces libcurl hasn't asked for. */
 enum { VECTRA_STATUS, VECTRA_VERSION, VECTRA_DNS, VECTRA_CONNECT, VECTRA_TLS, VECTRA_FIRST_BYTE, VECTRA_TOTAL,
-       VECTRA_TOO_LARGE, VECTRA_RECEIVED, VECTRA_RESULT_COUNT };
+       VECTRA_TOO_LARGE, VECTRA_RECEIVED, VECTRA_UNSENT, VECTRA_RESULT_COUNT };
 
 int32_t vectra_curl_init(void);
 void vectra_curl_cleanup(void);
@@ -27,6 +27,12 @@ void vectra_curl_close(vectra_curl *x);
 /* `line` is a header as libcurl takes it. These return a CURLcode. */
 int32_t vectra_curl_add_header(vectra_curl *x, const uint8_t *line, size_t len);
 int32_t vectra_curl_start(vectra_curl *x);
+
+/* Sends a body of `total` bytes that comes in pieces. Call it before `start`. When `wants` isn't -1, `step` can't go on until `give` has
+ * brought a piece that starts at that place. A piece can be asked for again, because a request may have to be sent twice. */
+int32_t vectra_curl_in_pieces(vectra_curl *x, uint64_t total);
+int64_t vectra_curl_wants(vectra_curl *x);
+int32_t vectra_curl_give(vectra_curl *x, uint64_t at, const uint8_t *data, size_t len);
 
 /* Works for up to `wait_ms`. Returns -1 while it is running, then a CURLcode. */
 int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms);

@@ -14,8 +14,8 @@ pub struct PreparedRequest {
 @derive(std.Eq, std.Show)
 pub enum PrepareProblem {
     Variable { problem: VariableProblem },
-    /// This package can't read files, so the file's content is missing.
-    FileNotRead { path: str },
+    /// No file was picked for this field of a form, or for the whole body when it is empty.
+    NoFile { field: str },
     /// The variables of a GraphQL request aren't a JSON object.
     InvalidGraphQlVariables,
     /// `Request` can't carry this setting yet.
@@ -37,13 +37,13 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
         let name = preparing.fill(row.name)
         headers.push(Header { name, value: preparing.fill(row.value) })
     }
-    let (content_type, body) = prepare_body(saved.body, mut preparing)
+    let (content_type, body, files, form_boundary) = prepare_body(saved.body, mut preparing)
     if !content_type.is_empty() { add_missing_header(mut headers, "Content-Type", content_type) }
 
     // GraphQL has its query in the body, which a GET doesn't have.
     let method = if saved.body is .GraphQl { .. } { "POST" } else { preparing.fill(saved.method) }
     let request = Request {
-        method, url, headers, body
+        method, url, headers, body, files, form_boundary
         follow_redirects: saved.settings.follow_redirects ?? true, verify_tls: saved.settings.verify_tls ?? true, cookies: saved.settings.cookies ?? true,
     }
     if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
@@ -66,6 +66,17 @@ pub fn SavedRequest.prepare_changed(saved: SavedRequest, changed: Request, varia
     request.url = encode_after_host(preparing.fill(changed.url).trim())
     request.headers = []
     for h in changed.headers { request.headers.push(Header { name: preparing.fill(h.name), value: preparing.fill(h.value) }) }
+    if !changed.files.is_empty() && changed.body == saved.for_script().body {
+        // The places of the files depend on the values around them.
+        let (_, body, files, form_boundary) = prepare_body(saved.body, mut preparing)
+        request.body = body
+        request.files = files
+        request.form_boundary = form_boundary
+        return finish_preparing(saved, move request, inherited, move preparing)
+    }
+    // The script replaced the body, and the files with it.
+    request.files = []
+    request.form_boundary = ""
     if (try changed.body.to_str()) is .Ok(text) { request.body = std.bytes.of_str(preparing.fill(text)) }
     finish_preparing(saved, move request, inherited, move preparing)
 }
@@ -163,10 +174,31 @@ priv fn encode_param(row: Row, mut p: Preparing) -> str {
     "$name=${encode_around_names(p.fill(row.value), { b => is_param_byte(b) })}"
 }
 
-/// The `Content-Type` that goes with a body, or an empty text, and its bytes.
-priv fn prepare_body(body: Body, mut p: Preparing) -> (str, Vec<u8>) {
+/// The `Content-Type` that goes with a body, or an empty text, then its bytes, its files, and the boundary of a form with files.
+priv fn prepare_body(body: Body, mut p: Preparing) -> (str, Vec<u8>, Vec<BodyFile>, str) {
     match body {
-        .Empty => ("", [])
+        .Form { fields } => {
+            let form = write_multipart(form_parts(fields, mut p))
+            let boundary = if form.files.is_empty() { "" } else { form.boundary }
+            (form.content_type, form.body, form.files, boundary)
+        }
+        .File { path } => {
+            if path.trim().is_empty() {
+                p.problems.push(.NoFile { field: "" })
+                return ("", [], [], "")
+            }
+            (type_of_file(path), [], [BodyFile { path: path.clone(), at: 0 }], "")
+        }
+        _ => {
+            let (kind, bytes) = prepare_text_body(body, mut p)
+            (kind, bytes, [], "")
+        }
+    }
+}
+
+priv fn prepare_text_body(body: Body, mut p: Preparing) -> (str, Vec<u8>) {
+    match body {
+        .Empty | .Form { .. } | .File { .. } => ("", [])
         .Raw { format, text } => {
             if text.is_empty() { return ("", []) }
             (raw_content_type(format), std.bytes.of_str(p.fill(text)))
@@ -179,14 +211,6 @@ priv fn prepare_body(body: Body, mut p: Preparing) -> (str, Vec<u8>) {
                 pairs.push("$name=${encode_form_text(p.fill(row.value))}")
             }
             ("application/x-www-form-urlencoded", std.bytes.of_str(std.text.join(pairs, "&")))
-        }
-        .Form { fields } => {
-            let form = write_multipart(form_parts(fields, mut p))
-            (form.content_type, form.body)
-        }
-        .File { path } => {
-            p.problems.push(.FileNotRead { path: path.clone() });
-            ("", [])
         }
         .GraphQl { query, variables } => {
             let out = "{\"query\":${std.json.encode(p.fill(query))}"
@@ -217,7 +241,17 @@ priv fn form_parts(fields: Vec<FormField>, mut p: Preparing) -> Vec<MultipartPar
                 let kind = p.fill(field.content_type)
                 parts.push(MultipartPart { name, content, content_type: if kind.is_empty() { .None } else { .Some(kind) } })
             }
-            .File { path } => p.problems.push(.FileNotRead { path: path.clone() })
+            .File { path } => {
+                let name = p.fill(field.name)
+                if path.trim().is_empty() {
+                    if !name.is_empty() { p.problems.push(.NoFile { field: name }) }
+                    continue
+                }
+                let kind = p.fill(field.content_type)
+                parts.push(MultipartPart {
+                    name, file_name: .Some(name_of_file(path)), content_type: .Some(if kind.is_empty() { type_of_file(path) } else { kind }), file: .Some(path.clone())
+                })
+            }
         }
     }
     parts

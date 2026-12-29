@@ -91,6 +91,7 @@ func serverTLS(cert tls.Certificate, lowest, highest uint16) *tls.Config {
 func newHandler() http.Handler {
 	mux := http.NewServeMux()
 	addFaults(mux)
+	addUploads(mux)
 	addSockets(mux)
 	addGraphQL(mux)
 	mux.Handle("/", httpbin.New(

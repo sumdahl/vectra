@@ -394,3 +394,29 @@ test "scripts, the question about them, and their results are drawn" {
         }
     }
 }
+
+@tag("screens")
+test "bodies with files and the question about them are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let form: vectra.Body = .Form { fields: [
+            vectra.FormField { name: "title", value: .Text { text: "Boats at dusk" }, description: "Shown under the picture" }
+            vectra.FormField { name: "photo", value: .File { path: "fixtures/boats.jpg" } }, vectra.FormField { name: "notes", value: .File { path: "~/notes.txt" }, enabled: false }
+        ] }
+        let files: Vec<vectra.AskedFile> = [vectra.AskedFile { path: "", file: vectra.PickedFile { real: path.clone(), size, modified: 0, to: "https://api.example.com:443" }, changed }
+            for (path, size, changed) in [("/home/asha/work/fixtures/boats.jpg", 2_517_402u64, true), ("/home/asha/.ssh/id_ed25519", 411u64, false)]]
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let end = if theme is .Dark { "dark" } else { "light" }
+            for (name, w, h) in [("files-form", 1280.0f32, 800.0f32), ("files-binary", 1280.0f32, 800.0f32), ("files-narrow", 640.0f32, 480.0f32)] {
+                let state = State {}
+                state.look.theme = theme
+                let body = if name == "files-binary" { vectra.Body.File { path: "fixtures/boats.jpg" } } else { form.clone() }
+                state.tabs.open_request(vectra.SavedRequest { method: "POST", url: "https://api.example.com/photos", body })
+                state.tabs.edit(.Show(.Body))
+                state.tabs.list[state.tabs.active].exchange = if name == "files-binary" {
+                    .Failed { problem: problem_of(.BadFile { path: "fixtures/boats.jpg", problem: .NotFound }, "") }
+                } else { .AskingFiles { files: files.clone() } }
+                save_screen(move state, "${name}-${end}", w, h)?
+            }
+        }
+    }
+}

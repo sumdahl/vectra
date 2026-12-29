@@ -19,6 +19,8 @@ pub struct OpenCollection {
     priv waits_for: Option<NodeId> = .None,
     /// Whether its scripts may run.
     choice: ScriptChoice = .NotAsked,
+    /// The files that its requests may send.
+    picked: Vec<vectra.PickedFile> = [],
 }
 
 pub enum DialogKind {
@@ -331,7 +333,7 @@ fn Library.save(mut l: Library, i: u64) needs { Keeper } {
     l.collections[i].saving = true
     l.collections[i].changed = false
     let saved = vectra.SavedCollection { collection: l.collections[i].root.to_folder(), on_disk: l.collections[i].on_disk.clone() }
-    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, saved, trusted: l.collections[i].choice is .Trusted })
+    l.give(.SaveCollection { workspace: l.path.clone(), id: l.collections[i].root.id, saved, trusted: l.collections[i].choice is .Trusted, picked: l.collections[i].picked.clone() })
 }
 
 /// Takes finished disk jobs. Returns whether a collection was written, so that tabs can drop their unsaved dot.
@@ -412,13 +414,13 @@ priv fn Library.tell_left_out(mut l: Library, lines: [str]) {
     if !lines.is_empty() { l.dialog = .Some(Dialog { kind: .LeftOut { lines: [x.clone() for x in lines] } }) }
 }
 
-priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, trusted: [bool]) {
+priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, trusted: [Trusted]) {
     l.path = path.clone()
     l.collections = []
     l.kept = []
     for i in 0..workspace.collections.len() {
         let saved = workspace.collections[i].clone()
-        l.collections.push(OpenCollection { root: Node.of_folder(saved.collection, mut l.ids), on_disk: saved.on_disk, choice: if trusted[i] { .Trusted } else { .NotAsked } })
+        l.collections.push(OpenCollection { root: Node.of_folder(saved.collection, mut l.ids), on_disk: saved.on_disk, choice: if trusted[i].scripts { .Trusted } else { .NotAsked }, picked: trusted[i].files.clone() })
     }
     l.environments = workspace.environments.clone()
     l.active = .None

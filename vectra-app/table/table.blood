@@ -8,6 +8,8 @@ pub struct TableRow {
     pub enabled: bool = true,
     /// Only in a table made with `with_secrets`.
     pub secret: bool = false,
+    /// Whether the value is the path of a file. Only in a table made with `with_files`.
+    pub file: bool = false,
     pub key: ui.TextField = ui.TextField {},
     pub value: ui.TextField = ui.TextField {},
     pub note: ui.TextField = ui.TextField {},
@@ -22,6 +24,7 @@ pub enum TableMsg {
     Edit { row: u64, column: TableColumn, change: ui.FieldChange },
     Toggle { row: u64 },
     ToggleSecret { row: u64 },
+    ToggleFile { row: u64 },
     /// Shows or hides every secret value.
     Reveal,
     Remove { row: u64 },
@@ -34,6 +37,8 @@ pub struct Table {
     priv next: u64,
     /// Whether a row can be secret.
     pub secrets: bool = false,
+    /// Whether a row can be a file.
+    pub files: bool = false,
     pub reveal: bool = false,
 }
 
@@ -41,6 +46,17 @@ pub fn Table.new() -> Table { Table { rows: [TableRow { id: 0 }], next: 1 } }
 
 /// Adds the choice to make a value secret.
 pub fn Table.with_secrets(mut t: Table) { t.secrets = true }
+
+/// Adds the choice to send a file as the value.
+fn Table.with_files(move t: Table) -> Table {
+    t.files = true
+    move t
+}
+
+fn Table.shorten_paths(mut t: Table, workspace: str, home: str) { for r in mut t.rows { if r.file { shorten_path(mut r.value, workspace, home) } } }
+
+/// Makes the last filled row a file.
+fn Table.mark_file(mut t: Table) { if t.rows.len() > 1 { t.rows[t.rows.len() - 2].file = true } }
 
 /// Makes the last filled row secret.
 pub fn Table.mark_secret(mut t: Table) { if t.rows.len() > 1 { t.rows[t.rows.len() - 2].secret = true } }
@@ -89,6 +105,11 @@ pub fn Table.apply(mut t: Table, move msg: TableMsg) -> bool {
         .ToggleSecret { row } => {
             let .Some(i) = filled_index(t, row) else { return false }
             t.rows[i].secret = !t.rows[i].secret
+            true
+        }
+        .ToggleFile { row } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            t.rows[i].file = !t.rows[i].file
             true
         }
         .Reveal => {

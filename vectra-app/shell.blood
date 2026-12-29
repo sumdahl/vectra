@@ -21,6 +21,8 @@ pub enum Msg {
     Tabs(TabsMsg),
     Editor(EditorMsg),
     Send,
+    /// Allows the files that the active tab asks about, and sends it.
+    AllowFiles,
     Cancel,
     /// Something in the sidebar, the environment menu or a dialog.
     Library(LibraryMsg),
@@ -230,6 +232,7 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
                     }
                 }
             }
+            .AskingFiles { files } => draw_asked_files(files, s.look, mut v)
             .Cancelled { after } => note(s.look, mut v, "Cancelled after ${time_text(after)}", "Press Send to try again.")
         }
     }
@@ -322,6 +325,10 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             other => s.tabs.edit(move other)
         }
         .Send => if s.library.settings.is_none() { send(mut s, mut cmds) }
+        .AllowFiles => if s.library.settings.is_none() {
+            allow_files(mut s)
+            send(mut s, mut cmds)
+        }
         .Socket(m) => if s.library.settings.is_none() { on_socket(mut s, move m) }
         .Cancel => s.tabs.cancel()
         .Look => {
@@ -373,7 +380,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock
             }
         }
     }
-    s.tabs.send(variables, around.auth, scripts)
+    s.tabs.send(variables, around.auth, scripts, s.files_of(s.tabs.current()))
     if !already && (s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
         s.history.add(s.tabs.current().request.method.value, std.text.trim(s.tabs.current().request.url.value))
     }
