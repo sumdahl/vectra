@@ -188,7 +188,15 @@ test "1,000 requests to a real server run while the window draws, and Cancel is 
                 let slow = d.state.library.collections[0].root.id
                 open_runner(mut d.state, slow)
                 run_msg(mut d, .Start)
-                std.sys.Clock.sleep(std.time.millis(200))
+                let never = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move never)
+                for _ in 0..2000 {
+                    let _ = serve_run(mut d.state)
+                    if screen(d).total == 1 { break }
+                    let _ = never.token().wait_timeout(1_000_000)
+                }
+                // Long enough to be on the network, which the test server answers after ten seconds.
+                let _ = never.token().wait_timeout(100_000_000)
                 let before = std.sys.Clock.now()
                 run_msg(mut d, .Cancel)
                 wait_for_run(mut d)
