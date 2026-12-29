@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Runs `vectra-cli ask` against a fake AI provider that speaks both formats. scripts/test-network.sh runs this."""
-import json, os, subprocess, sys, tempfile, threading
+import base64, json, os, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
 cli, http = sys.argv[1], json.loads(os.environ["VECTRA_TESTSERVER"])["http"]
 script, seen = [], []  # What the provider answers next, and what it was asked.
@@ -63,6 +64,25 @@ with tempfile.TemporaryDirectory() as top:
         code, out, err = ask(format, "--url", url, "--workspace", top, answers=work)
         assert code == 0 and "--allow-send" in json.dumps(seen[2][2]["messages"]) and "204" not in json.dumps(seen[2][2]["messages"][3:]), err
         assert not any(k.lower() in ("x-api-key", "authorization") for k in seen[0][1])
+
+    # A server and a script repeat a secret in every way they can. The model sees its name, and a person sees its value.
+    secret = 'p"ss w/rd+1'
+    env = Path(top) / "env.json"
+    env.write_text(json.dumps({"name": "Local", "values": [{"key": "token", "value": secret, "type": "secret", "enabled": True}]}))
+    subprocess.run([cli, "import", top, str(env)], check=True, capture_output=True)
+    script_text = "console.log(pm.request.headers.get('X-Token')); pm.test('is ' + pm.request.headers.get('X-Token'), () => pm.expect(pm.request.headers.get('X-Token')).to.eql(''))"
+    (shop / "Echo.toml").write_text(f'name = "Echo"\nmethod = "GET"\nurl = "{http}/anything?q={{{{token}}}}"\nheaders = [{{ name = "X-Token", value = "{{{{token}}}}" }}]\n'
+                                    f'[auth]\ntype = "basic"\nusername = "me"\npassword = "{{{{token}}}}"\n[scripts]\npost_response = {json.dumps(script_text)}\n')
+    saved = {"path": "Shop/Echo", "environment": "Local"}
+    code, _, err = ask("openai", "--url", url, "--workspace", top, "--allow-send", "--allow-scripts", answers=[("", [("send-saved", saved), ("run", saved)]), ("Done", [])])
+    given = [json.loads(m["content"]) for m in seen[1][2]["messages"] if m["role"] == "tool"]
+    assert code == 0 and given[0]["response"]["status"] == 200 and given[1]["tests"] == 1, (given, err)
+    basic = base64.b64encode(f"me:{secret}".encode()).decode()
+    for form in (secret, json.dumps(secret)[1:-1], quote(secret, safe=""), quote(secret), basic, basic[4:-4]):
+        assert form not in str(given) and form not in given[0]["response"]["text"] and form not in err, form
+    assert given[0]["response"]["text"].count("{{token}}") >= 3 and given[1]["steps"][0]["logs"][0]["text"] == "{{token}}", given
+    shown = subprocess.run([cli, "send-saved", top, "Shop/Echo", "--env", "Local"], capture_output=True, text=True).stdout
+    assert json.loads(shown)["headers"]["X-Token"] == [secret], shown
 
     code, _, err = ask("openai", "--url", url, answers=[("", [("list", {})])])
     assert code == 1 and "without finishing" in err and len(seen) == 40, err

@@ -39,6 +39,27 @@ pub fn ResponseJson.of(r: vectra.Response, notes: [str]) -> ResponseJson {
     }
 }
 
+/// For an agent, which must not see secrets.
+pub fn ResponseJson.hide(move r: ResponseJson, mask: vectra.SecretMask) -> ResponseJson {
+    let out = move r
+    out.headers = [HeaderJson { name: mask.hide(h.name), value: mask.hide(h.value) } for h in out.headers]
+    out.text = mask.hide(out.text)
+    out.notes = [mask.hide(n) for n in out.notes]
+    out
+}
+
+/// The same for a run.
+pub fn RunJson.hide(move r: RunJson, mask: vectra.SecretMask) -> RunJson {
+    let out = move r
+    for i in 0..out.steps.len() {
+        out.steps[i].problems = [mask.hide(p) for p in out.steps[i].problems]
+        out.steps[i].notes = [mask.hide(n) for n in out.steps[i].notes]
+        out.steps[i].logs = [vectra.ScriptLog { level: l.level.clone(), text: mask.hide(l.text) } for l in out.steps[i].logs]
+        out.steps[i].tests = [vectra.ScriptTest { name: mask.hide(t.name), passed: t.passed, skipped: t.skipped, message: mask.hide(t.message) } for t in out.steps[i].tests]
+    }
+    out
+}
+
 priv fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
 
 priv fn refuse(message: str, json: bool) -> u8 needs { std.sys.Stdio } {
