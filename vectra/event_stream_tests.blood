@@ -143,3 +143,13 @@ test "any other response is the same as without watching" {
         assert watch_all(StreamLimit {}).result == .Err(.BodyTooLarge { limit: 5 })
     }
 }
+
+test "a stream of only comments doesn't fill the memory" {
+    let f = Following { limit: StreamLimit { keep: 1_000 } }
+    let comments = std.bytes.of_str(": nothing\n".repeat(100))
+    for _ in 0..50 {
+        f.take(comments)
+        assert !f.tell_kept(false, { _ => .More })
+    }
+    assert f.body.len() <= 1_000 + comments.len() && f.count == 0
+}

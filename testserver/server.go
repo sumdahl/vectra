@@ -25,6 +25,11 @@ type addresses struct {
 	GRPCS     string `json:"grpcs"`
 	// Streams answers gRPC calls in broken and endless ways, with HTTP/2 and without TLS.
 	Streams string `json:"streams"`
+	// Mutual and MutualGRPC refuse a client without a certificate. Asks takes one, and also a client without one.
+	Mutual     string     `json:"mutual"`
+	MutualGRPC string     `json:"mutual_grpc"`
+	Asks       string     `json:"asks"`
+	Client     clientPair `json:"client"`
 	// CA is the PEM certificate to trust. Every address except Untrusted chains to it.
 	CA string `json:"ca"`
 }
@@ -41,8 +46,9 @@ func start() (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &server{addresses: addresses{CA: certs.ca}}
+	s := &server{addresses: addresses{CA: certs.ca, Client: certs.client}}
 	handler := newHandler()
+	mutual := withClients(serverTLS(certs.valid, tls.VersionTLS12, tls.VersionTLS13), certs.clientCAs, tls.RequireAndVerifyClientCert)
 	for _, l := range []struct {
 		address *string
 		tls     *tls.Config
@@ -53,6 +59,8 @@ func start() (*server, error) {
 		{&s.addresses.TLS13, serverTLS(certs.valid, tls.VersionTLS13, tls.VersionTLS13)},
 		{&s.addresses.Expired, serverTLS(certs.expired, tls.VersionTLS12, tls.VersionTLS13)},
 		{&s.addresses.Untrusted, serverTLS(certs.untrusted, tls.VersionTLS12, tls.VersionTLS13)},
+		{&s.addresses.Mutual, mutual},
+		{&s.addresses.Asks, withClients(serverTLS(certs.valid, tls.VersionTLS12, tls.VersionTLS13), certs.clientCAs, tls.VerifyClientCertIfGiven)},
 		{&s.addresses.WrongHost, serverTLS(certs.wrongHost, tls.VersionTLS12, tls.VersionTLS13)},
 	} {
 		if *l.address, err = s.listen(handler, l.tls, nil); err != nil {
@@ -62,6 +70,9 @@ func start() (*server, error) {
 	}
 	if s.addresses.GRPC, err = s.listenGRPC(nil); err == nil {
 		s.addresses.GRPCS, err = s.listenGRPC(serverTLS(certs.valid, tls.VersionTLS12, tls.VersionTLS13))
+	}
+	if err == nil {
+		s.addresses.MutualGRPC, err = s.listenGRPC(mutual.Clone())
 	}
 	if err == nil {
 		// The other servers without TLS only speak HTTP/1.1.
@@ -122,6 +133,7 @@ func newHandler() http.Handler {
 	addEvents(mux)
 	addSigning(mux)
 	addMCP(mux)
+	addClients(mux)
 	mux.Handle("/", httpbin.New(
 		httpbin.WithMaxBodySize(maxJSONSize),
 		httpbin.WithMaxDuration(time.Minute),

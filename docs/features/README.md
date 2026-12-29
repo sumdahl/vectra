@@ -31,6 +31,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [WebSocket](websocket.md) | #43 | Not yet |
 | [OAuth 2.0 and digest](oauth.md) | #96 | Not yet |
 | [AWS, JWT and OAuth 1.0](signing.md) | #109 | Not yet |
+| [Client certificates](client-certificates.md) | #109 | Not yet |
 | [Event streams](events.md) | #101 | Not yet |
 | [Install on Linux](install.md) | #110 | Not yet |
 | [Secrets and hosts](secrets-and-hosts.md) | #102 | Not yet |

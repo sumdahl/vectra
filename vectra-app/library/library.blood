@@ -161,8 +161,8 @@ priv fn Library.back_to_disk(l: Library, id: NodeId) -> Option<NodeChange> {
         }
         if written.folder(id) is .Some(old) {
             let now = l.folder(id)?
-            if old.variables == now.variables && old.auth == now.auth { return .None }
-            return .Some(.Settings { variables: old.variables.clone(), auth: old.auth.clone() })
+            if old.variables == now.variables && old.auth == now.auth && old.certificates == now.certificates { return .None }
+            return .Some(.Settings { variables: old.variables.clone(), auth: old.auth.clone(), certificates: old.certificates.clone() })
         }
     }
     .None
@@ -273,6 +273,7 @@ fn Library.around(l: Library, node: Option<NodeId>) -> (vectra.FolderContext, ve
     if node is .Some(id) && l.home_of(id) is .Some(i) && l.collections[i].root.path_to(id) is .Some(path) {
         let zeros: Vec<u64> = [0 for _ in path]
         around = l.collections[i].root.only(path).context_at(zeros)
+        variables.certificates = around.certificates.clone()
     }
     variables.collection = around.variables.clone()
     variables.apply(l.kept_for(l.sent_with(node)))

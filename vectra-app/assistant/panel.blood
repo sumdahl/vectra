@@ -135,6 +135,13 @@ fn State.attachment(s: State) -> Attachment {
     }
 }
 
+/// The files of client certificates that the user allowed in this workspace, each for its host. The model can't send them.
+priv fn State.allowed_certificates(s: State) -> vectra.FileUse {
+    let files: Vec<vectra.PickedFile> = []
+    for c in s.library.collections { for f in c.picked { if vectra.marked_site(f.to).is_some() { files.push(f.clone()) } } }
+    .Picked { folder: s.library.path.clone(), home: s.home.clone(), files }
+}
+
 fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     match move msg {
         .Ask => {
@@ -145,7 +152,7 @@ fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { 
             let workspace: Option<str> = if s.library.is_open() { .Some(s.library.path.clone()) } else { .None }
             // A script can have set a secret since the last send.
             s.learn_secrets()
-            s.assistant.ask(question, label, attached, workspace)
+            s.assistant.ask(question, label, attached, workspace, s.allowed_certificates())
         }
         .Open { turn, part } => {
             if turn >= s.assistant.turns.len() || part >= s.assistant.turns[turn].parts.len() { return }
@@ -174,13 +181,13 @@ fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { 
     }
 }
 
-priv fn AssistantPanel.ask(mut a: AssistantPanel, question: str, label: str, attached: Attachment, workspace: Option<str>) {
+priv fn AssistantPanel.ask(mut a: AssistantPanel, question: str, label: str, attached: Attachment, workspace: Option<str>, certificates: vectra.FileUse) {
     if a.turns.len() >= MAX_TURNS { let _ = a.turns.try_remove(0) }
     a.unfolded = .None
     a.turns.push(ChatTurn { question: question.clone(), attached: label.clone() })
     a.to_give.push(.Ask {
         question: question.clone(), attached: attached.clone(), workspace: workspace.clone()
-        secrets: a.known_secrets()
+        secrets: a.known_secrets(), certificates: certificates.clone()
     })
     a.question.set("")
     a.attach = false
@@ -410,6 +417,7 @@ priv fn draw_asked_send(n: u64, send: AskedSend, look: Look, mut v: ui.View<Assi
         // It stays in sight, whatever is above the body.
         v.text_box("size", "With ${send.size}", .Fill, .Hug, quiet)
         if !send.secrets.is_empty() { v.text_box("secrets", "It has your ${if send.secrets.len() == 1 { "secret" } else { "secrets" }} ${one_line(std.text.join(send.secrets, ", "))}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() })) }
+        if !send.certificates.is_empty() { v.text_box("certificates", "Your client certificate is shown to ${one_line(std.text.join(send.certificates, " and to "))}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() })) }
         v.scroll("request", ui.Box { h: .Fixed { pt: 120.0 }, gap: SPACING_1 }) { mut v =>
             v.text_box("line", "${one_line(send.method)} ${safe_lines(send.url)}", .Fill, .Hug, code)
             if !send.headers.is_empty() { v.text_box("headers", safe_lines(send.headers), .Fill, .Hug, quiet) }

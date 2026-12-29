@@ -27,7 +27,7 @@ priv fn mcp_target(saved: vectra.SavedRequest, variables: vectra.Variables, inhe
 }
 
 /// Starts what the user asked of a tab with an MCP request: to connect and list, or a call.
-fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: vectra.Auth, allowed: [vectra.AllowedSecret], mask: vectra.SecretMask, now: u64) {
+fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, allowed: [vectra.AllowedSecret], mask: vectra.SecretMask, now: u64) {
     let sure = std.mem.replace(mut tab.call.sure, false)
     tab.call.forget_wishes()
     tab.exchange = .Idle
@@ -49,6 +49,8 @@ fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: 
     match try mcp_target(saved, variables, inherited, mask) {
         .Err(problem) => tab.call.link = .Failed { problem }
         .Ok((target, arguments)) => {
+            target.request.certificates.files = files.clone()
+            tab.call.listing = listing
             let asked = secrets_of_call(saved, variables, inherited, allowed, name)
             if !asked.is_empty() {
                 tab.call.link = .AskingSecrets { secrets: asked, fetching: listing }
@@ -71,8 +73,8 @@ fn ask_mcp(mut tab: Tab, listing: bool, variables: vectra.Variables, inherited: 
 }
 
 /// Connects the active tab to its server, and asks what there is.
-fn Tabs.connect_mcp(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, mask: vectra.SecretMask, allowed: Vec<vectra.AllowedSecret>, now: u64) {
-    if t.current().request.is_mcp() && t.current().can_send() { ask_mcp(mut t.list[t.active], true, variables, inherited, allowed, mask, now) }
+fn Tabs.connect_mcp(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, files: vectra.FileUse, mask: vectra.SecretMask, allowed: Vec<vectra.AllowedSecret>, now: u64) {
+    if t.current().request.is_mcp() && t.current().can_send() { ask_mcp(mut t.list[t.active], true, variables, inherited, files, allowed, mask, now) }
 }
 
 /// Takes what a worker told. The work is over, except after `Linked`.

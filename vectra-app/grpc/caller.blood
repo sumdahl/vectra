@@ -101,7 +101,7 @@ priv struct Wishes { n: u64, messages: Vec<str> = [], finish: bool = false }
 priv struct Talk { n: u64, zone: i64, open: bool = false, received: u64 = 0, waiting: Vec<Vec<u8>> = [] }
 
 /// Why a piece of work didn't get to its end.
-priv enum CallTrouble { Files { files: Vec<vectra.AskedFile> }, Problem { problem: Problem } }
+enum CallTrouble { Files { files: Vec<vectra.AskedFile> }, Problem { problem: Problem } }
 
 pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.Fs, std.sys.Clock } {
     let jobs: std.sync.Channel<CallJob> = std.sync.Channel.new<CallJob>(CALL_QUEUE)
@@ -178,7 +178,7 @@ priv fn do_call_work(job: CallJob, schemas: std.sync.Mutex<KeptSchemas>, news: s
     let cancel = job.cancel
     if cancel.is_cancelled() { fail trouble("Cancelled", "") }
     match job.work {
-        .Mcp(work) => do_mcp_work(job.n, work, cancel, news, backlog) catch { problem => fail .Problem { problem } }
+        .Mcp(work) => do_mcp_work(job.n, work, cancel, news, backlog)?
         .Load { target } => {
             let schema = load_schema(target, "", cancel)?
             let methods = schema.methods.clone()
@@ -247,6 +247,7 @@ priv fn call_with(
         .Ok(.Some(a)) => a.clone()
         .Ok(.None) => fail trouble("Cancelled", "")
         .Err(.Send { error }) if talk.received > 0 => fail .Problem { problem: broken_off(error, target.written) }
+        .Err(.Send { error: .FilesNotPicked { files } }) => fail .Files { files: files.clone() }
         .Err(e) => fail .Problem { problem: call_problem(e, target.written) }
     }
     let t = answer.timings
@@ -301,7 +302,10 @@ priv fn unfit(m: vectra.grpc.Method, e: vectra.grpc.InputError, mask: vectra.Sec
 /// The schema of the service `only`, or of everything when it is empty. A file always has everything.
 priv fn load_schema(t: CallTarget, only: str, cancel: std.tasks.CancelSource) -> vectra.grpc.Schema needs { vectra.Transport, std.sys.Fs } fails { CallTrouble } {
     match t.schema {
-        .Server => t.server.schema(only, cancel) catch { e => fail .Problem { problem: reflection_problem(e, t.written) } }
+        .Server => t.server.schema(only, cancel) catch {
+            vectra.grpc.ReflectionError.Call { error: .Send { error: .FilesNotPicked { files } } } => fail .Files { files: files.clone() }
+            e => fail .Problem { problem: reflection_problem(e, t.written) }
+        }
         .Descriptors { file } => {
             let found = vectra.grpc.Schema.new()
             for bytes in read_allowed(t, [file.clone()])? { found.add_set(bytes) catch { _ => fail trouble("The file isn't a descriptor set", "Make one with protoc --include_imports --descriptor_set_out=FILE.") } }

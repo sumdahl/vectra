@@ -306,6 +306,36 @@ test "the screens for variables are drawn" {
     }
 }
 
+@tag("screens")
+test "client certificates in the settings, and the question before they are used, are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let list: Vec<vectra.ClientCertificate> = [
+            vectra.ClientCertificate { host: "api.example.com", certificate: "certs/shop-client.pem", key: "~/keys/shop-client.key", password: "hunter2" }
+            vectra.ClientCertificate { host: "*.example.com", certificate: "certs/all.p12" }
+        ]
+        let files: Vec<vectra.AskedFile> = [vectra.AskedFile { path: "", changed: false, file: vectra.PickedFile { real: name.clone(), size: 1704, modified: 0, to: vectra.certificate_mark("https://api.example.com") } } for name in ["/home/sam/vectra/certs/shop-client.pem", "/home/sam/keys/shop-client.key"]]
+        for (theme, end) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            for (name, w, h) in [("certificates", 1280.0f32, 1000.0f32), ("certificates-narrow", 640.0f32, 900.0f32)] {
+                let state = with_library()
+                state.look.theme = theme
+                let id = state.library.collections[0].root.id
+                state.library.settings = .Some(Settings.of_folder(vectra.Folder { name: "Shop API", certificates: list.clone() }, id))
+                save_screen(move state, "${name}-${end}", w, h)?
+            }
+            let asking = State {}
+            asking.look.theme = theme
+            asking.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/orders" })
+            asking.tabs.list[asking.tabs.active].exchange = .AskingFiles { files: files.clone() }
+            save_screen(move asking, "certificates-asked-${end}", 1280.0, 800.0)?
+            let failed = State {}
+            failed.look.theme = theme
+            failed.tabs.open_request(vectra.SavedRequest { url: "https://api.example.com/orders" })
+            failed.tabs.list[failed.tabs.active].exchange = .Failed { problem: problem_of(.BadCertificate { host: "https://api.example.com", message: "libcurl uses GnuTLS/3.8.9 here. Client certificates need a libcurl with OpenSSL or LibreSSL" }, "") }
+            save_screen(move failed, "certificates-failed-${end}", 1280.0, 800.0)?
+        }
+    }
+}
+
 priv fn screen_entry(kind: EntryKind, text: str) -> LogEntry {
     LogEntry { n: 0, kind, at: "14:03:07", size: text.len(), message: text_message(text) }
 }
@@ -579,6 +609,7 @@ priv fn with_assistant(name: str) -> State {
                 a.asked = .Some((3, AskedSend.of(vectra.Request {
                     method: "POST", url: "https://api.example.com/items", body: std.bytes.of_str("{\"name\":\"Kettle\",\"color\":\"red\"}")
                     headers: [vectra.Header { name: "Content-Type", value: "application/json" }, vectra.Header { name: "Authorization", value: "Bearer x" }]
+                    certificates: vectra.CertificateUse { list: [vectra.ClientCertificate { host: "api.example.com", certificate: "certs/me.pem" }] }
                 })))
             }
         }

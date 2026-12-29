@@ -33,7 +33,8 @@ pub enum Done {
 
 /// Keeps tokens, and lets only one request at a time get the same one. Times are seconds since 1970.
 pub shareable service Tokens {
-    fn turn(key: TokenKey, now: i64) -> Turn;
+    /// With `fresh`, a kept token isn't good enough.
+    fn turn(key: TokenKey, now: i64, fresh: bool) -> Turn;
     fn done(key: TokenKey, what: Done);
     /// Keeps the token of a login in the browser.
     fn put(key: TokenKey, token: Token);
@@ -41,19 +42,23 @@ pub shareable service Tokens {
     fn refused(key: TokenKey, access: str);
     fn status(key: TokenKey, now: i64) -> Option<TokenStatus>;
     fn forget(key: TokenKey);
+    /// Every kept access token, to hide them.
+    fn all_access() -> Vec<str>;
 }
 
-priv struct Kept { key: TokenKey, token: Option<Token> = .None, busy: bool = false }
+/// `newer` is whether a login in the browser brought a token while another request was getting one.
+priv struct Kept { key: TokenKey, token: Option<Token> = .None, busy: bool = false, newer: bool = false }
 
 pub layer Tokens.InMemory: Tokens {
     let kept: std.sync.Shared<std.sync.Mutex<Vec<Kept>>> = std.sync.Shared.new_mutex<Vec<Kept>>([])
 
-    fn turn(key: TokenKey, now: i64) -> Turn {
+    fn turn(key: TokenKey, now: i64, fresh: bool) -> Turn {
         std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| {
             let i = place_of(mut all, key)
-            if all[i].token is .Some(t) && t.is_good(now) { return Turn.Ready { token: t.clone() } }
+            if !fresh && all[i].token is .Some(t) && t.is_good(now) { return Turn.Ready { token: t.clone() } }
             if all[i].busy { return Turn.Wait }
             all[i].busy = true
+            all[i].newer = false
             Turn.Yours { refresh: if all[i].token is .Some(t) { t.refresh.clone() } else { "" } }
         })
     }
@@ -62,14 +67,20 @@ pub layer Tokens.InMemory: Tokens {
             let i = place_of(mut all, key)
             all[i].busy = false
             match what {
-                .Got { token } => all[i].token = .Some(token.clone())
-                .Gone => all[i].token = .None
+                .Got { token } => if !all[i].newer { all[i].token = .Some(token.clone()) }
+                .Gone => if !all[i].newer { all[i].token = .None }
                 .Same => ()
             }
             if all[i].token.is_none() { let _ = all.try_remove(i) }
         })
     }
-    fn put(key: TokenKey, token: Token) { std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| { all[place_of(mut all, key)].token = .Some(token.clone()) }) }
+    fn put(key: TokenKey, token: Token) {
+        std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| {
+            let i = place_of(mut all, key)
+            all[i].token = .Some(token.clone())
+            all[i].newer = true
+        })
+    }
     fn refused(key: TokenKey, access: str) {
         std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| {
             for k in mut all { if k.key == key && k.token is .Some(t) && t.access == access { k.token = .Some(Token { ends: .Some(0), ..t.clone() }) } }
@@ -83,6 +94,13 @@ pub layer Tokens.InMemory: Tokens {
         })
     }
     fn forget(key: TokenKey) { std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| { for k in mut all { if k.key == key { k.token = .None } } }) }
+    fn all_access() -> Vec<str> {
+        std.sync.Shared.with_mutex(kept, |mut all: Vec<Kept>| {
+            let found: Vec<str> = []
+            for k in all { if k.token is .Some(t) { found.push(t.access.clone()) } }
+            found
+        })
+    }
 }
 
 priv fn place_of(mut all: Vec<Kept>, key: TokenKey) -> u64 {

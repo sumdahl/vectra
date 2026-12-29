@@ -316,7 +316,7 @@ priv fn draw_settings(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
     }
 }
 
-fn labelled(label: str, look: Look, mut v: ui.View<EditorMsg>, body: |mut ui.View<EditorMsg>| -> ()) {
+fn labelled<Msg>(label: str, look: Look, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
     let p = Palette.of(look.theme)
     v.row(label, ui.Box { gap: SPACING_2, align: .Center, max_w: 640.0 }) { mut v =>
         v.text_box("label", label, .Fixed { pt: LABEL_WIDTH }, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))

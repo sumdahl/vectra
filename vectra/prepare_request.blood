@@ -137,6 +137,8 @@ priv fn finish_preparing(saved: SavedRequest, move request: Request, inherited: 
         }
     }
     request.secrets = preparing.filling.secrets.clone()
+    // Their passwords open files on this computer and go nowhere, so they aren't among the secrets.
+    request.certificates.list = preparing.variables.filled_certificates()
     // What somebody typed into the login in full isn't in the request's file, so its next version could take it somewhere else.
     let typed: Vec<(str, str)> = match request.login {
         .Nothing => []
@@ -152,6 +154,9 @@ priv fn finish_preparing(saved: SavedRequest, move request: Request, inherited: 
     let problems = preparing.problems
     for setting in unused_settings(saved.settings) { problems.push(.SettingNotUsed { setting }) }
     for problem in preparing.filling.problems { problems.push(.Variable { problem: problem.clone() }) }
+    if (CertificateUse { list: preparing.variables.certificates.clone() }).for_url(request.url) is .Some(c) {
+        for problem in preparing.variables.fill(c.password).problems { problems.push(.Variable { problem: problem.clone() }) }
+    }
     PreparedRequest { request, has_secret: !preparing.filling.secrets.is_empty(), problems }
 }
 

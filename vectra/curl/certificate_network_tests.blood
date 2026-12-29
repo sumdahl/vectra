@@ -1,0 +1,156 @@
+/// The Go test server makes the certificates of these tests when it starts. They are written to a folder that goes away with the test.
+namespace vectra.curl
+
+@derive(std.Json)
+priv struct ClientFiles { certificate: str, key: str, locked_key: str, p12: str, password: str }
+
+@derive(std.Json)
+priv struct MutualAddresses { mutual: str, asks: str, https: str, mutual_grpc: str, ca: str, client: ClientFiles }
+
+priv fn mutual_addresses() -> MutualAddresses needs { std.sys.Env } fails { std.json.Bad } { std.json.decode<MutualAddresses>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")? }
+
+priv fn write_client_files(at: MutualAddresses, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$dir/client.pem", std.bytes.of_str(at.client.certificate))?
+    std.sys.Fs.write("$dir/client.key", std.bytes.of_str(at.client.key))?
+    std.sys.Fs.write("$dir/locked.key", std.bytes.of_str(at.client.locked_key))?
+    std.sys.Fs.write("$dir/both.pem", std.bytes.of_str("${at.client.key}${at.client.certificate}"))?
+    std.sys.Fs.write("$dir/client.p12", (try std.enc.base64_decode_vec(std.bytes.of_str(at.client.p12), .Standard)).ok() ?? [])?
+}
+
+/// Uses `certificate` and `key` in `dir` for the host of `url`, after the user picked them for that host.
+priv fn with_client(url: str, dir: str, certificate: str, key: str, password: str) -> vectra.Request needs { std.sys.Fs } fails { vectra.SendError } {
+    let site = vectra.secret_site(url)
+    let files: Vec<vectra.PickedFile> = []
+    for name in [certificate.clone(), key.clone()] { if !name.is_empty() { files.push(vectra.PickedFile { to: vectra.certificate_mark(site), ..pick_file(name, dir, "")? }) } }
+    let one = vectra.ClientCertificate { host: site, certificate: certificate.clone(), key: key.clone(), password: password.clone() }
+    vectra.Request { url: url.clone(), certificates: vectra.CertificateUse { list: [one], files: .Picked { folder: dir.clone(), home: "", files } } }
+}
+
+@tag("network")
+test "a server that needs a client certificate gets it from each kind of file" {
+    provide { std.sys.Host } {
+        let at = mutual_addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_client_files(at, dir.path())?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let url = "${at.mutual}/vectra/client"
+            for (certificate, key, password) in [("client.pem", "client.key", ""), ("both.pem", "", ""), ("client.pem", "locked.key", at.client.password.clone()), ("client.p12", "", at.client.password.clone())] {
+                let response = send(with_client(url, dir.path(), certificate, key, password)?)?
+                assert std.text.from_utf8_lossy(response.body).contains("vectra client")
+            }
+            // Without one, the server says no, and with one for another port too.
+            // Each TLS library says it in its own words, so a failure shows them.
+            let said = "${(try send(vectra.Request { url: url.clone() })).err()}"
+            assert (if said.contains("needs one") { "" } else { said.clone() }) == ""
+            let other = with_client(url, dir.path(), "client.pem", "client.key", "")?
+            other.certificates.list[0].host = "127.0.0.1:1"
+            assert (try send(other)).is_err()
+        } }
+    }
+}
+
+@tag("network")
+test "a wrong password or a broken file stops the request, and nothing asks on the terminal" {
+    provide { std.sys.Host } {
+        let at = mutual_addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_client_files(at, dir.path())?
+        std.sys.Fs.write("${dir.path()}/broken.pem", b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n".to_vec())?
+        std.sys.Fs.write("${dir.path()}/empty.pem", Vec<u8>.new())?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            // This server also takes a client without a certificate, so only Vectra can stop here.
+            let url = "${at.asks}/vectra/client"
+            for (certificate, key, password) in [
+                ("client.pem", "locked.key", ""), ("client.pem", "locked.key", "wrong"), ("client.p12", "", ""), ("client.p12", "", "wrong"), ("client.pem", "", ""), ("broken.pem", "client.key", "")
+                ("empty.pem", "", ""), ("client.p12", "client.key", at.client.password.clone())
+            ] {
+                assert (try send(with_client(url, dir.path(), certificate, key, password)?)).err() is .Some(.BadCertificate { host, .. }) && host.len() == at.asks.len() && at.asks.contains(host)
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a certificate is only used after the user picked its files for this host, and only while they are the same" {
+    provide { std.sys.Host } {
+        let at = mutual_addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_client_files(at, dir.path())?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let good = with_client("${at.asks}/vectra/client", dir.path(), "client.pem", "client.key", "")?
+            let .Picked { files: picked, .. } = good.certificates.files else { assert false }
+            let as_body: Vec<vectra.PickedFile> = [vectra.PickedFile { to: "", ..f.clone() } for f in picked]
+            let elsewhere: Vec<vectra.PickedFile> = [vectra.PickedFile { to: vectra.certificate_mark("https://evil.test"), ..f.clone() } for f in picked]
+            for files in [Vec<vectra.PickedFile>.new(), as_body, elsewhere] {
+                let request = good.clone()
+                request.certificates.files = .Picked { folder: dir.path().clone(), home: "", files: files.clone() }
+                assert (try send(request)).err() is .Some(.FilesNotPicked { files: asked }) && asked.len() == 2 && vectra.marked_site(asked[0].file.to) == .Some(at.asks.clone())
+            }
+            // Nobody says whether a file exists when files can't be used.
+            let refused = good.clone()
+            refused.certificates.files = .Refused
+            refused.certificates.list[0].certificate = "missing.pem"
+            assert (try send(refused)).err() is .Some(.BadCertificate { message, .. }) && !message.contains("missing")
+            // One that may log in still can't be sent.
+            let body = good.clone()
+            body.method = "POST"
+            body.files = [vectra.BodyFile { path: "client.key", at: 0 }]
+            body.file_use = good.certificates.files.clone()
+            assert (try send(body)).err() is .Some(.FilesNotPicked { files: asked }) && vectra.marked_site(asked[0].file.to).is_none()
+
+            std.sys.Fs.write("${dir.path()}/client.key", std.bytes.of_str("${at.client.key}\n"))?
+            assert (try send(good)).err() is .Some(.FilesNotPicked { files: asked }) && asked.len() == 1 && asked[0].changed
+        } }
+    }
+}
+
+@tag("network")
+test "a redirect to another port never takes the certificate along, not even one that is set up there" {
+    provide { std.sys.Host } {
+        let at = mutual_addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_client_files(at, dir.path())?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let request = with_client("${at.mutual}/redirect-to?url=${at.asks}/vectra/client", dir.path(), "both.pem", "", "")?
+            request.follow_redirects = true
+            let there = with_client(at.asks, dir.path(), "both.pem", "", "")?
+            request.certificates.list.append_cloned(there.certificates.list)
+            let response = send(request)?
+            assert response.status == 200 && std.text.from_utf8_lossy(response.body).contains("\"client\":\"\"")
+            // The same address keeps it.
+            request.url = "${at.mutual}/redirect-to?url=/vectra/client"
+            assert std.text.from_utf8_lossy(send(request)?.body).contains("vectra client")
+        } }
+    }
+}
+
+@tag("network")
+test "a WebSocket and a request in pieces log in with the certificate too" {
+    provide { std.sys.Host } {
+        let at = mutual_addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        write_client_files(at, dir.path())?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()), Sockets.Curl(at.ca.clone()) } {
+            let url = "${at.mutual}/vectra/ws/headers".replace("https://", "wss://")
+            assert refusal(with_client(url, dir.path(), "both.pem", "", "")?).is_none()
+            assert refusal(vectra.Request { url: url.clone() }).is_some()
+            assert refusal(with_client(url, dir.path(), "client.pem", "locked.key", "wrong")?) is .Some(.Failed { error: .BadCertificate { .. } })
+
+            let cancel = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move cancel)
+            let response = vectra.Transport.converse(with_client("${at.mutual}/vectra/client", dir.path(), "both.pem", "", "")?, cancel) { _ => vectra.ExchangeReply.Go }?
+            assert std.text.from_utf8_lossy(response.body).contains("vectra client")
+        } }
+    }
+}
+
+test "only TLS libraries that really send the certificate are used" {
+    for known in ["OpenSSL/3.6.0", "LibreSSL/4.4.1", "(SecureTransport) LibreSSL/3.3.6", "OpenSSL/3.6.0 (Schannel)"] { assert tls_trouble(known, true).is_none() && tls_trouble(known, false).is_none() }
+    assert tls_trouble("Schannel", false).is_none() && tls_trouble("Schannel", true) is .Some(why) && why.contains(".p12")
+    for unknown in ["GnuTLS/3.8.9", "SecureTransport (LibreSSL/3.3.6)", "mbedTLS/3.6.2", ""] { assert tls_trouble(unknown, true).is_some() }
+}

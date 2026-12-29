@@ -367,6 +367,19 @@ static char *joined(char *first, const char *between, char *second) {
     return out;
 }
 
+int32_t vectra_curl_use_certificate(vectra_curl *x, const uint8_t *cert, size_t cert_len, const uint8_t *key, size_t key_len,
+                                    const uint8_t *password, size_t password_len, int32_t is_pem) {
+    const char *kind = is_pem ? "PEM" : "P12";
+    struct curl_blob c = {(void *)cert, cert_len, CURL_BLOB_COPY}, k = {(void *)key, key_len, CURL_BLOB_COPY};
+    CURLcode code = curl_easy_setopt(x->easy, CURLOPT_SSLCERT_BLOB, &c);
+    if (code == CURLE_OK) code = curl_easy_setopt(x->easy, CURLOPT_SSLCERTTYPE, kind);
+    if (code == CURLE_OK && key_len) code = curl_easy_setopt(x->easy, CURLOPT_SSLKEY_BLOB, &k);
+    if (code == CURLE_OK && key_len) code = curl_easy_setopt(x->easy, CURLOPT_SSLKEYTYPE, kind);
+    /* Without a password, the TLS library could ask for it on the terminal. */
+    if (code == CURLE_OK) code = set_text(x->easy, CURLOPT_KEYPASSWD, password, password_len);
+    return (int32_t)code;
+}
+
 static char *target_of(vectra_curl *x, int32_t part) {
     char *first = NULL, *second = NULL;
     CURLU *parsed = curl_url();
@@ -393,6 +406,11 @@ static char *target_of(vectra_curl *x, int32_t part) {
 static buffer part_of(vectra_curl *x, int32_t part) {
     if (part == 0) return x->head;
     if (part == 1) return x->body;
+    if (part == 7) {
+        const char *tls = curl_version_info(CURLVERSION_NOW)->ssl_version;
+        size_t size = tls ? strlen(tls) : 0;
+        return (buffer){(char *)tls, size, size};
+    }
     if (part >= 4) {
         free(x->target);
         x->target = target_of(x, part);

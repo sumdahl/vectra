@@ -262,6 +262,41 @@ test "the permission box shows the name of a secret, not its value" {
     }
 }
 
+test "the assistant can use a client certificate that the user allowed, and the box says so" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let assisting = fork { AssistantWork.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
+                let d = open_driver()
+                tell(mut d, .ToggleAssistant)
+                wait_for_model(mut d)
+                std.sys.Fs.make_dir_all("/work")?
+                let shop = vectra.Folder { name: "Shop", certificates: [vectra.ClientCertificate { host: "a.test", certificate: "me.pem", password: "pa55word" }], items: [.Request { request: vectra.SavedRequest { name: "Get", url: "https://a.test/get" } }] }
+                let saved = vectra.SavedCollection { collection: shop }
+                vectra.Collections.save_collection("/work", mut saved)?
+                open_folder(mut d, "/work")
+                d.state.library.collections[0].picked = [vectra.PickedFile { real: "/work/me.pem", size: 5, modified: 7, to: vectra.certificate_mark("https://a.test") }]
+                add_provider(mut d, "https://ai.test/v1", "k3y")
+                calls_tool("send-saved", "{\"path\":\"Shop/Get\"}")
+                ask_model(mut d, "Send it")
+                assert d.state.assistant.asked is .Some((_, send)) && send.certificates == ["https://a.test"]
+                assert d.scene.rect_of(ui.key("window").child("root").child("assistant").child("panel").index(1).child("certificates")).is_some()
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                says("Sent")
+                decide_now(mut d, .Once)
+                let sent = vectra.TransportControl.sent()
+                assert sent[1].url == "https://a.test/get" && sent[1].certificates.list.len() == 1 && sent[1].certificates.files is .Picked { files, .. } && files.len() == 1 && files[0].real == "/work/me.pem"
+                // The provider gets nothing of it.
+                assert sent[0].certificates.list.is_empty() && sent[2].certificates.list.is_empty() && !sent_text(2).contains("pa55word") && !sent_text(2).contains("me.pem")
+            }
+        } } }
+    }
+}
+
 test "the key is private, and never goes to an address that it was not given for" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
         provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {

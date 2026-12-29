@@ -192,7 +192,7 @@ pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {},
         return
     }
     if t.current().request.is_mcp() {
-        if t.current().can_send() { ask_mcp(mut t.list[t.active], false, variables, inherited, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
+        if t.current().can_send() { ask_mcp(mut t.list[t.active], false, variables, inherited, files, allowed, mask ?? vectra.SecretMask.of(vectra.Workspace {}), std.sys.Clock.now()) }
         return
     }
     send_tab(mut t.list[t.active], variables, inherited, scripts, files, allowed)
@@ -218,6 +218,7 @@ priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
     let saved = tab.request.saved()
     let prepared = saved.prepare(variables, inherited)
     prepared.request.file_use = files.clone()
+    prepared.request.certificates.files = files.clone()
     prepared.request.allowed = allowed.to_vec()
     // A script can still set what is missing.
     if !(scripts is .Run { .. }) && problem_before_sending(prepared) is .Some(problem) {
@@ -263,11 +264,11 @@ priv fn Tab.fail_before_sending(mut tab: Tab, problem: Problem) {
 
 /// Asks the server of the active tab for its GraphQL schema, with everything that its requests have. While it is already being
 /// asked, it stops.
-pub fn Tabs.fetch_schema(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, allowed: Vec<vectra.AllowedSecret> = []) needs { Sender } {
-    fetch_schema(mut t.list[t.active], variables, inherited, allowed)
+pub fn Tabs.fetch_schema(mut t: Tabs, variables: vectra.Variables, inherited: vectra.Auth, allowed: Vec<vectra.AllowedSecret> = [], files: vectra.FileUse = .Refused) needs { Sender } {
+    fetch_schema(mut t.list[t.active], variables, inherited, allowed, files)
 }
 
-priv fn fetch_schema(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, allowed: [vectra.AllowedSecret]) needs { Sender } {
+priv fn fetch_schema(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth, allowed: [vectra.AllowedSecret], files: vectra.FileUse) needs { Sender } {
     if tab.request.body.graphql.state is .Sending { id } {
         Sender.cancel(id)
         tab.request.body.graphql.state = .Nothing
@@ -277,6 +278,7 @@ priv fn fetch_schema(mut tab: Tab, variables: vectra.Variables, inherited: vectr
     let saved = vectra.SavedRequest { body: .GraphQl { query: vectra.GRAPHQL_SCHEMA_QUERY, variables: "" }, ..tab.request.saved() }
     let prepared = saved.prepare(variables, inherited)
     prepared.request.allowed = allowed.to_vec()
+    prepared.request.certificates.files = files.clone()
     let problem: Option<Problem> = if std.text.trim(saved.url).is_empty() { .Some(Problem { title: "The request has no URL", help: "Type the address of a GraphQL API first." }) }
         else if curl_problem(tab.request.url.value) is .Some(found) { .Some(found) }
         else { problem_before_sending(prepared) }

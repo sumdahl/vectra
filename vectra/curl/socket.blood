@@ -26,7 +26,7 @@ pub layer Sockets.Curl(ca_pem: str): vectra.Sockets needs { Sys, std.sys.Clock, 
         vectra.check_secrets(request) catch { error => fail failed(error) }
         let url = vectra.http_url_of(request.url) ?? fail failed(.InvalidUrl { url: request.url.clone() })
         if !(request.login is .Nothing | .Jwt { .. }) && !request.login.signs() { fail failed(.LoginFailed { message: "a WebSocket connection can't use this kind of login" }) }
-        let plain = vectra.Request { url, headers: vectra.socket_headers(request), timeout: request.timeout, verify_tls: request.verify_tls, login: request.login.clone() }
+        let plain = vectra.Request { url, headers: vectra.socket_headers(request), timeout: request.timeout, verify_tls: request.verify_tls, login: request.login.clone(), certificates: request.certificates.clone() }
         let _ = plain.add_jwt() catch { error => fail failed(error) }
         let x = connect(plain, ca_pem, cancel) catch {
             vectra.SendError.InvalidUrl { .. } => fail failed(.InvalidUrl { url: request.url.clone() })
@@ -67,12 +67,13 @@ pub layer Sockets.Curl(ca_pem: str): vectra.Sockets needs { Sys, std.sys.Clock, 
 priv fn failed(error: vectra.SendError) -> vectra.SocketError { .Failed { error: error.clone() } }
 
 /// Opens the connection, with TLS for `https`, and sends nothing on it yet.
-priv fn connect(request: vectra.Request, ca_pem: str, cancel: std.tasks.CancelSource) -> Handle needs { Sys } fails { vectra.SendError } {
+priv fn connect(request: vectra.Request, ca_pem: str, cancel: std.tasks.CancelSource) -> Handle needs { Sys, std.sys.Fs } fails { vectra.SendError } {
     check(request)?
     let .Some(x) = Sys.open(request.method, request.url, [], ca_pem, milliseconds(request.timeout), 0, flag(request.verify_tls)) else {
         fail .Other { message: "libcurl couldn't prepare the connection" }
     }
     errdefer Sys.close(x)
+    add_certificate(x, request)?
     if Sys.connect_only(x) != 0 || Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the connection" } }
     run(x, request, cancel)?
     x

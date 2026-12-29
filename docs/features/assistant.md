@@ -38,7 +38,8 @@ It passes when every step matches. For the keyboard, do steps 1 to 6 with Tab, E
 - Send anything that you didn't see, unless you allowed its site. This holds for saved requests, runs and gRPC too, because all tools share one connection to the network. Redirects aren't followed.
 - Reach another site with a permission: `http` and `https`, and each port, are different sites. A `Host` header, an unusual address, or a request that doesn't check the certificate asks each time.
 - Delete with a permission. This holds for the method DELETE, and for the usual ways to put it into a POST: the header `X-HTTP-Method-Override` and its relatives, and a field `_method`.
-- Hide what it sends. The box says how many headers there are and how large the body is, above the part that scrolls. Characters that nobody can see are shown as `�`, and secrets by their names.
+- Hide what it sends. The box says how many headers there are and how large the body is, above the part that scrolls. Characters that nobody can see are shown as `�`, and secrets by their names. It also says which hosts see your [client certificate](client-certificates.md), and a permission for a site
+  counts only for a certificate that was in the box.
   `Authorization`, `Proxy-Authorization` and `Cookie` have only their size.
 - Run scripts, send files, use your cookies, or change your collections.
 - Give itself permission with text from a server or a file.

@@ -58,6 +58,8 @@ pub struct CallSession {
     /// Where the MCP work goes, and whether to send what doesn't fit.
     mcp_to: Option<McpTarget> = .None,
     sure: bool = false,
+    /// Whether that work only connects and lists.
+    listing: bool = false,
     /// The server that the call goes to.
     priv to: str = "",
     order: Option<CallWork> = .None,
@@ -87,7 +89,7 @@ priv fn call_target(saved: vectra.SavedRequest, variables: vectra.Variables, inh
     if !url.starts_with("http://") && !url.starts_with("https://") { fail Problem { title: "The server needs http:// or https://", help: "http:// has no TLS, and https:// has. An example is http://localhost:50051." } }
     if request.login is .Jwt { settings } && settings.place is .Query { fail Problem { title: "A gRPC call can't have the token in its URL", help: "It goes into the metadata: pick Header in the Authorization tab." } }
     if url.contains("?") || url.contains("#") { fail Problem { title: "A gRPC server's address can't have a query", help: "Remove what is after the ?. An API key goes into the metadata: pick Header in the Authorization tab." } }
-    let server = vectra.grpc.Server { url: request.url.clone(), metadata: request.headers.clone(), timeout: request.timeout, verify_tls: request.verify_tls, login: request.login.clone() }
+    let server = vectra.grpc.Server { url: request.url.clone(), metadata: request.headers.clone(), timeout: request.timeout, verify_tls: request.verify_tls, login: request.login.clone(), certificates: vectra.CertificateUse { list: request.certificates.list.clone(), files: files.clone() } }
     let source = match schema { .Server => "server", .Proto { file, root } => "proto\n${file}\n${root}", .Descriptors { file } => "descriptors\n${file}" }
     (CallTarget { server, schema: schema.clone(), files: files.clone(), written: std.text.trim(saved.url), mask: mask.clone() }, "${request.url}\n${source}")
 }
@@ -299,7 +301,7 @@ priv fn take_call_news(mut tab: Tab, id: CallId, move news: CallNews) needs { ve
         tab.call.speaking = .Closed
         match move news {
             .Answered { answer } => show_answer(mut tab, move answer)
-            .AskingFiles { files } => tab.call.link = .AskingFiles { files, fetching: false }
+            .AskingFiles { files } => tab.call.link = .AskingFiles { files, fetching: tab.request.is_mcp() && tab.call.listing }
             .Failed { problem } => tab.call.link = .Failed { problem }
             .Loaded { .. } | .Example { .. } | .Mcp(_) | .Open | .Moved { .. } | .NotSaid { .. } => ()
         }

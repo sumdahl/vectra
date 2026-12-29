@@ -50,6 +50,11 @@ fn draw_variables(l: Library, s: Settings, look: Look, mut v: ui.View<LibraryMsg
                     v.text_box("auth_help", "What you type here goes into a file that Git sees. For a password or token, add a secret variable below and write {{its name}} here. Only the passwords of digest and OAuth 2.0, client secrets, and the secrets of AWS, JWT and OAuth 1.0 go to a private file.", .Fill, .Hug, words)
                     v.scope("auth", |move m| .Settings(.Auth(move m))) { mut v => draw_auth(s.auth.auth, look, mut v) }
                 }
+                if s.target is .Folder { id } && l.collections.any({ c => c.root.id == id }) {
+                    ui.kit.section_heading(mut v, "certificates_heading", "Client certificates", look.theme)
+                    v.text_box("certificates_help", "Some servers let you in only with a certificate. It is used for https, wss and gRPC with TLS, and only for exactly this host and port. ${PATH_HELP} The server sees the certificate, but never its key or password. A password that you type here goes to a private file.", .Fill, .Hug, words)
+                    v.scope("certificates", |move m| .Settings(.Certificates(move m))) { mut v => draw_certificates(s.certificates, look, mut v) }
+                }
                 ui.kit.section_heading(mut v, "variables_heading", "Variables", look.theme)
                 v.text_box("help", "${if s.target is .Globals { "Every request in this workspace has these. A variable of the same name in the environment, a collection or a folder counts instead. " } else { "" }}Use one as {{name}}. A secret value stays in a private file that Git ignores.", .Fill, .Hug, words)
                 v.scope("variables", |move m| .Settings(.Variables(move m))) { mut v => draw_table(s.variables, "Variable", look, mut v) }

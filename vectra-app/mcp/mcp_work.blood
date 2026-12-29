@@ -41,7 +41,7 @@ pub enum McpNews {
 }
 
 /// Does the work `n`. The messages go to `news` while it runs.
-fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> CallNews needs { vectra.Transport, std.sys.Clock } fails { Problem } {
+fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.sync.Channel<(CallId, CallNews)>, backlog: std.sync.Mutex<Backlog>) -> CallNews needs { vectra.Transport, std.sys.Clock } fails { CallTrouble } {
     let first_id = (n * IDS_PER_WORK).to_i64()
     let since = std.sys.Clock.now()
     match work {
@@ -55,19 +55,19 @@ fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.
         }
         .List { target } => {
             let teller = Teller { n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, mask: target.mask.clone() }
-            let client = vectra.mcp.Client.connect(target.request, first_id, cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_problem(e, target) }
-            let offers = client.list(cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_problem(e, target) };
+            let client = vectra.mcp.Client.connect(target.request, first_id, cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_trouble(e, target) }
+            let offers = client.list(cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_trouble(e, target) };
             .Mcp(.Listed { link: client.link.clone(), offers, time: elapsed(since) })
         }
         .Call { target, link, call, sure } => {
-            vectra.mcp.check_headers(target.request) catch { e => fail mcp_problem(e, target) }
+            vectra.mcp.check_headers(target.request) catch { e => fail mcp_trouble(e, target) }
             let teller = Teller { n, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, mask: target.mask.clone() }
             let known = link.clone()
             // An old session can be over, and the second try has a new one. The server did nothing for the first.
             for attempt in 0..2 {
                 let start = first_id + attempt.to_i64() * (IDS_PER_WORK / 2).to_i64()
                 let client = if known is .Some(l) { vectra.mcp.Client.resume(target.request, l, start) } else {
-                    let new = vectra.mcp.Client.connect(target.request, start, cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_problem(e, target) }
+                    let new = vectra.mcp.Client.connect(target.request, start, cancel, { heard => teller.tell(heard, news, backlog) }) catch { e => fail mcp_trouble(e, target) }
                     let _ = news.send((CallId { n }, .Mcp(.Linked { link: new.link.clone() })))
                     new
                 }
@@ -75,10 +75,10 @@ fn do_mcp_work(n: u64, work: McpWork, cancel: std.tasks.CancelSource, news: std.
                     .Ok(.Unfit { reasons }) => return .Mcp(.Unfit { reasons: reasons.clone() })
                     .Ok(.Answer { answer }) => return .Mcp(.Answered { answer: answer.clone(), time: elapsed(since) })
                     .Err(.SessionOver) if known.is_some() => known = .None
-                    .Err(e) => fail mcp_problem(e, target)
+                    .Err(e) => fail mcp_trouble(e, target)
                 }
             }
-            fail mcp_problem(.SessionOver, target)
+            fail mcp_trouble(.SessionOver, target)
         }
     }
 }
@@ -126,6 +126,11 @@ priv fn Teller.tell(t: Teller, heard: vectra.mcp.News, news: std.sync.Channel<(C
     let size = entry.message.len()
     let _ = news.send((CallId { n: t.n }, .Moved { entries: [entry] }))
     if add_to_backlog(backlog, size) { .More } else { .Wait }
+}
+
+/// A client certificate is a file, which the user allows first.
+priv fn mcp_trouble(error: vectra.mcp.CallError, target: McpTarget) -> CallTrouble {
+    if error is .Send { error: .FilesNotPicked { files } } { .Files { files: files.clone() } } else { .Problem { problem: mcp_problem(error, target) } }
 }
 
 /// What to tell the user about `error`.

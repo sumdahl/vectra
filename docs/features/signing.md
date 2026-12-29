@@ -1,6 +1,6 @@
 # AWS signatures, JWT and OAuth 1.0
 
-Signs each request with a key, right before it is sent. The key itself never leaves. Issue: #109. Client certificates, which are in the same issue, aren't built yet.
+Signs each request with a key, right before it is sent. The key itself never leaves. Issue: #109. [Client certificates](client-certificates.md) are in the same issue. RS256 and ES256 are still open.
 
 ## Try it
 
@@ -92,7 +92,6 @@ On Linux, with automatic tests:
 
 ## Known problems
 
-- No client certificates yet.
 - AWS signs the whole body, so a gRPC call where you send messages one by one is refused with it.
 - No RS256, ES256 or other JWT algorithm with a key pair, and no RSA-SHA1 for OAuth 1.0: Blood has no RSA and no ECDSA. An import with one becomes No Auth and is listed.
 - AWS: no signature in the URL, no signing of single chunks, and no Signature Version 4A. Keys aren't read from `~/.aws`.

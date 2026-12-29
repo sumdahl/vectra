@@ -22,11 +22,12 @@ pub struct Settings {
     pub variables: Table = Table.new(),
     /// Only its auth is used.
     pub auth: RequestEditor = RequestEditor.new(),
+    pub certificates: CertificateList = CertificateList {},
     pub edited: bool = false,
     priv opened: Vec<Opened> = [],
 }
 
-pub enum SettingsMsg { Name(ui.FieldChange), Variables(TableMsg), Auth(EditorMsg) }
+pub enum SettingsMsg { Name(ui.FieldChange), Variables(TableMsg), Auth(EditorMsg), Certificates(CertificateMsg) }
 
 pub fn Settings.of_environment(e: vectra.Environment, index: Option<u64>) -> Settings {
     let s = Settings { target: .Environment { index } }
@@ -38,6 +39,7 @@ pub fn Settings.of_environment(e: vectra.Environment, index: Option<u64>) -> Set
 pub fn Settings.of_folder(f: vectra.Folder, id: NodeId) -> Settings {
     let s = Settings { target: .Folder { id }, auth: RequestEditor.open(vectra.SavedRequest { auth: f.auth.clone() }) }
     s.name.set(f.name)
+    for c in f.certificates { s.certificates.add(c) }
     s.fill(f.variables)
     s
 }
@@ -80,6 +82,7 @@ pub fn Settings.apply(mut s: Settings, move msg: SettingsMsg) {
         .Name(change) => edit_field(mut s.name, change)
         .Variables(m) => s.variables.apply(move m)
         .Auth(m) => s.auth.apply(move m)
+        .Certificates(m) => s.certificates.apply(move m)
     }
     if changed { s.edited = true }
 }
@@ -119,12 +122,16 @@ fn leave_settings(mut s: State) -> bool {
 /// Closes the screen without its changes, also when a save of them failed.
 fn discard_settings(mut s: State) {
     if s.library.settings is .Some(settings) && settings.target is .Folder { id } && s.library.folder(id) is .Some(f) {
-        s.library.discard(id, f.variables == settings.saved_variables() && f.auth == settings.saved_auth())
+        s.library.discard(id, is_shown_in(f, settings))
     }
     s.library.settings = .None
 }
 
+/// Whether the screen has nothing else than the folder.
+priv fn is_shown_in(f: vectra.Folder, s: Settings) -> bool { f.variables == s.saved_variables() && f.auth == s.saved_auth() && f.certificates == s.certificates.saved() }
+
 fn save_settings(mut s: State) needs { Keeper } {
+    shorten_certificates(mut s.library.settings, s.library.path, s.home)
     let .Some(settings) = s.library.settings else { return }
     match settings.target {
         .Folder { id } => {
@@ -132,7 +139,7 @@ fn save_settings(mut s: State) needs { Keeper } {
                 s.library.learn_typed(f.variables, settings.saved_variables())
                 s.library.learn_typed(login_rows(f.auth), login_rows(settings.saved_auth()))
             }
-            let change = NodeChange.Settings { variables: settings.saved_variables(), auth: settings.saved_auth() }
+            let change = NodeChange.Settings { variables: settings.saved_variables(), auth: settings.saved_auth(), certificates: settings.certificates.saved() }
             s.library.change(id, change)
             if s.library.collection_of(.Some(id)) is .Some(collection) { s.library.forget_changes(.Collection { id: collection }) }
         }
@@ -158,7 +165,7 @@ fn settle_settings(mut l: Library) {
     let .Some(settings) = l.settings else { return }
     let saved = match settings.target {
         .Folder { id } => match l.folder(id) {
-            .Some(f) => l.is_written(id) && f.variables == settings.saved_variables() && f.auth == settings.saved_auth()
+            .Some(f) => l.is_written(id) && is_shown_in(f, settings)
             .None => {
                 l.settings = .None
                 return
@@ -176,6 +183,13 @@ fn settle_settings(mut l: Library) {
 priv fn mark_settings_saved(mut settings: Option<Settings>) {
     if move std.mem.replace(mut settings, .None) is .Some(s) {
         s.edited = false
+        settings = .Some(move s)
+    }
+}
+
+priv fn shorten_certificates(mut settings: Option<Settings>, workspace: str, home: str) {
+    if move std.mem.replace(mut settings, .None) is .Some(s) {
+        s.certificates.shorten_paths(workspace, home)
         settings = .Some(move s)
     }
 }

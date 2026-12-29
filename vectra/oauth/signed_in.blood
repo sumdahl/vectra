@@ -14,11 +14,7 @@ pub layer Transport.SignedIn: vectra.Transport needs { vectra.Transport, Tokens,
         let (signed, used) = sign(request, cancel)?
         let response = vectra.Transport.converse(signed, cancel) { news =>
             // Whoever watches has to know the token before anything of the body.
-            if news is .Began { status, headers, tokens } && used is .Some((_, access)) {
-                let all = tokens.clone()
-                all.push(access.clone())
-                return tell(.Began { status, headers: headers.clone(), tokens: all })
-            }
+            if news is .Began { status, headers, tokens } { return tell(.Began { status, headers: headers.clone(), tokens: with_kept(tokens, used) }) }
             tell(news)
         }?
         after_sending(move response, used)
@@ -32,7 +28,9 @@ priv fn sign(request: vectra.Request, cancel: std.tasks.CancelSource) -> (vectra
     let key = TokenKey.of(settings, request.url) ?? fail .InvalidUrl { url: request.url.clone() }
     // Without this, a refused file or secret would be found only after the token was asked for.
     vectra.Transport.check_files(request)?
-    let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout }, false, cancel)?
+    // The files of the token server's certificate are asked for here too, because a login in the browser can't ask.
+    vectra.Transport.check_files(certificate_only(settings.token_url, request.certificates))?
+    let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout, certificates: request.certificates.clone() }, false, cancel)?
     let signed = request.clone()
     signed.login = .Nothing
     // The network's layer never sends this header along with a redirect to another site.
@@ -40,27 +38,36 @@ priv fn sign(request: vectra.Request, cancel: std.tasks.CancelSource) -> (vectra
     (signed, .Some((key, token.access.clone())))
 }
 
-/// Forgets a token that the server refused, and says in the response which one was used.
+/// Only for checking whether the certificate for `url` may be used.
+priv fn certificate_only(url: str, certificates: vectra.CertificateUse) -> vectra.Request { vectra.Request { url: url.clone(), certificates: certificates.clone() } }
+
+/// `tokens`, the one that was used, and every kept one. A server can also repeat a token that it got with an earlier request, which may have
+/// failed, so no response said it.
+priv fn with_kept(tokens: Vec<str>, used: Option<(TokenKey, str)>) -> Vec<str> needs { Tokens } {
+    let all = tokens.clone()
+    let kept = Tokens.all_access()
+    if used is .Some((_, access)) { kept.push(access.clone()) }
+    for access in kept { if !all.contains(access) { all.push(access.clone()) } }
+    all
+}
+
+/// Forgets a token that the server refused, and says in the response which tokens to hide.
 priv fn after_sending(move response: vectra.Response, used: Option<(TokenKey, str)>) -> vectra.Response needs { Tokens } {
-    if used is .Some((key, access)) {
-        if is_refused(response) { Tokens.refused(key, access) }
-        response.tokens.push(access.clone())
-    }
+    if used is .Some((key, access)) && is_refused(response) { Tokens.refused(key, access) }
+    response.tokens = with_kept(response.tokens, used)
     response
 }
 
 /// Gets a new token now, whether one is kept or not. Not for a login in the browser.
-pub fn renew(key: TokenKey, verify_tls: bool, timeout: std.time.Duration, cancel: std.tasks.CancelSource) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
-    let _ = token_for(key, How { verify_tls, timeout }, true, cancel)?
+pub fn renew(key: TokenKey, verify_tls: bool, timeout: std.time.Duration, certificates: vectra.CertificateUse, cancel: std.tasks.CancelSource) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
+    let _ = token_for(key, How { verify_tls, timeout, certificates: certificates.clone() }, true, cancel)?
 }
 
 /// The kept token, or a new one. `fresh` is for a user who wants a new one.
 priv fn token_for(key: TokenKey, how: How, fresh: bool, cancel: std.tasks.CancelSource) -> Token needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
-    // A time in the far future makes every kept token old.
-    let when = if fresh { 0x7FFF_FFFF_FFFF } else { unix_seconds() }
     loop {
         if cancel.is_cancelled() { fail .Cancelled }
-        match Tokens.turn(key, when) {
+        match Tokens.turn(key, unix_seconds(), fresh) {
             .Ready { token } => return token.clone()
             // ponytail: it looks 100 times a second. A condition variable can't wait for Cancel too.
             .Wait => { let _ = cancel.token().wait_timeout(WAIT_NS) }
@@ -105,12 +112,12 @@ priv fn ask_server(s: vectra.OAuthSettings, proof: Proof, how: How, cancel: std.
     let sent: Vec<str> = match proof { .Code { code, verifier, .. } => [code.clone(), verifier.clone()], .Refresh { token } => [token.clone()], _ => [] }
     let response = vectra.Transport.send(token_request(s, proof, how), cancel) catch {
         vectra.SendError.Cancelled => fail .Cancelled
+        // The user is asked, or told which certificate it is.
+        vectra.SendError.FilesNotPicked { files } => fail .FilesNotPicked { files: files.clone() }
+        vectra.SendError.BadCertificate { host, message } => fail .BadCertificate { host: host.clone(), message: message.clone() }
         e => fail .LoginFailed { message: "The authorization server: ${vectra.send_error_text(e)}" }
     }
-    match try read_token(response, unix_seconds()) {
-        .Ok(token) => Result<Token, NoToken>.Ok(token.clone())
-        .Err(no) => Result<Token, NoToken>.Err(NoToken { code: no.code.clone(), message: hide_sent(no.message, s, sent) })
-    }
+    try read_token(response, unix_seconds(), mask_of(s, sent))
 }
 
 /// Whether the server says that the token isn't good any more. gRPC says it in a trailer.
@@ -126,7 +133,8 @@ pub layer Sockets.SignedIn: vectra.Sockets needs { vectra.Sockets, vectra.Transp
         let vectra.Login.OAuth { settings } = request.login else { return vectra.Sockets.open(request, cancel)? }
         let key = TokenKey.of(settings, vectra.http_url_of(request.url) ?? "") ?? fail .Failed { error: .InvalidUrl { url: request.url.clone() } }
         vectra.check_secrets(request) catch { error => fail .Failed { error } }
-        let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout }, false, cancel) catch { error => fail .Failed { error } }
+        vectra.Transport.check_files(certificate_only(settings.token_url, request.certificates)) catch { error => fail .Failed { error } }
+        let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout, certificates: request.certificates.clone() }, false, cancel) catch { error => fail .Failed { error } }
         let signed = request.clone()
         signed.login = .Nothing
         signed.headers.push(vectra.Header { name: "Authorization", value: "Bearer ${token.access}" })

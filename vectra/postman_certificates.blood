@@ -1,0 +1,55 @@
+/// Client certificates in Postman's collections. There each request has its own, with patterns for URLs. In Vectra a collection has them, each for
+/// one host.
+namespace vectra
+
+priv fn import_certificate(request: std.json.Value, mut im: Importing) {
+    let .Some(from) = request.get_view("certificate") else { return }
+    if from.is_null() || (from.is_object() && from.len() == 0) { return }
+    if !from.is_object() {
+        im.note("certificate, which isn't an object")
+        return
+    }
+    im.note_others(from, "certificate", ["name", "matches", "key", "cert", "passphrase"])
+    let one = ClientCertificate { certificate: source_of(from, "cert", mut im), key: source_of(from, "key", mut im), password: im.text(from, "passphrase") }
+    let patterns = im.list_len(from, "matches")
+    if one.certificate.is_empty() || patterns == 0 {
+        im.note("client certificate without a file or a host")
+        return
+    }
+    for i in 0..patterns {
+        let pattern = if element(from, "matches", i) is .Some(p) { p.as_str() ?? "" } else { "" }
+        let host = std.text.strip_suffix(pattern, "/*") ?? pattern
+        let .Some(site) = certificate_site(host) else {
+            im.note("client certificate for ${short_name(pattern)}, which isn't one host")
+            continue
+        }
+        let new = ClientCertificate { host: site["https://".len()..site.len()].clone(), ..one.clone() }
+        // Every request with it brings it again.
+        if im.certificates.contains(new) { continue }
+        if im.certificates.any({ c => c.host == new.host }) { im.note("another client certificate for ${short_name(new.host)}") } else { im.certificates.push(new) }
+    }
+}
+
+/// The path of a file.
+priv fn source_of(from: std.json.Value, key: str, mut im: Importing) -> str {
+    let .Some(file) = from.get_view(key) else { return "" }
+    im.text(file, "src")
+}
+
+/// The certificate for a request with this URL, or an empty text.
+priv fn export_certificate(url: str, mut ex: Exporting) -> str {
+    let whole = Variables { collection: ex.variables.clone(), secrets: .KeepName }.fill(url).text
+    let .Some(c) = (CertificateUse { list: ex.certificates.clone() }).for_url(whole) else { return "" }
+    if !ex.placed.contains(c.host) { ex.placed.push(c.host.clone()) }
+    let site = certificate_site(c.host) ?? ""
+    let key = if c.key.is_empty() { "" } else { object([text_field("src", c.key)]) }
+    object([text_field("name", c.host), ("matches", list([std.json.encode("${site}/*")])), ("key", key), ("cert", object([text_field("src", c.certificate)]))])
+}
+
+/// Names what no request had a place for, and the passwords.
+priv fn note_certificates(mut ex: Exporting) {
+    for c in ex.certificates.clone() {
+        if !ex.placed.contains(c.host) { ex.note("the client certificate for ${c.host}, because no request goes there") }
+        if !c.password.is_empty() { ex.note("the password of the client certificate for ${c.host}") }
+    }
+}

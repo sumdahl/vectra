@@ -26,6 +26,9 @@ void vectra_curl_close(vectra_curl *x);
 
 /* `line` is a header as libcurl takes it. These return a CURLcode. */
 int32_t vectra_curl_add_header(vectra_curl *x, const uint8_t *line, size_t len);
+/* Logs in with a client certificate. Without a key, the certificate has it. libcurl copies all of it. */
+int32_t vectra_curl_use_certificate(vectra_curl *x, const uint8_t *cert, size_t cert_len, const uint8_t *key, size_t key_len,
+                                    const uint8_t *password, size_t password_len, int32_t is_pem);
 /* Speaks HTTP/2 without asking the server first. */
 int32_t vectra_curl_plain_http2(vectra_curl *x);
 int32_t vectra_curl_start(vectra_curl *x);
@@ -64,7 +67,8 @@ int64_t vectra_curl_write(vectra_curl *x, const uint8_t *data, size_t len);
 int32_t vectra_curl_wait(vectra_curl *x, int32_t to_read, int32_t to_write, int32_t wait_ms);
 
 /* `part` is 0 for the headers, 1 for the body, 2 for the error message and 3 for the full URL that a redirect points to. Of the
- * URL that was opened, 4 is the host and port, 5 the path and query, and 6 the `user:password`. */
+ * URL that was opened, 4 is the host and port, 5 the path and query, and 6 the `user:password`. 7 is
+ * what libcurl says about its TLS library. */
 uint64_t vectra_curl_len(vectra_curl *x, int32_t part);
 void vectra_curl_copy(vectra_curl *x, int32_t part, uint8_t *out, size_t out_len);
 

@@ -12,6 +12,8 @@ pub struct Folder {
     pub variables: Vec<Variable> = [],
     pub auth: Auth = .Inherit,
     pub scripts: Scripts = Scripts {},
+    /// Only a collection has some.
+    pub certificates: Vec<ClientCertificate> = [],
     pub items: Vec<Item> = [],
 }
 
@@ -28,13 +30,14 @@ pub struct FolderContext {
     /// Outermost folder first, so that in `Variables.collection` the closest one counts.
     pub variables: Vec<Variable> = [],
     pub auth: Auth = .NoAuth,
+    pub certificates: Vec<ClientCertificate> = [],
     /// Outermost folder first, which is the order they run in.
     pub scripts: Vec<Scripts> = [],
 }
 
 /// The variables, auth and scripts that apply inside a folder. `path` holds the position of each folder in the one around it.
 pub fn Folder.context_at(collection: Folder, path: [u64]) -> FolderContext {
-    let context = FolderContext {}
+    let context = FolderContext { certificates: collection.certificates.clone() }
     add_context(collection, path, mut context)
     context
 }

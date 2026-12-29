@@ -80,6 +80,8 @@ pub struct SendPolicy {
     pub cookies: CookieUse = .Off,
     /// Which files of this computer a request may send. An agent may send none, not even with a request that the user saved.
     pub files: FileUse = .Refused,
+    /// Which files of client certificates a request may use. Whoever may use one can't send it.
+    pub certificates: FileUse = .Refused,
     /// Which hosts may get the user's secrets.
     pub secret_hosts: SecretHosts = .Named { hosts: [] },
     /// How much to take of a response that is an event stream.
@@ -168,6 +170,7 @@ priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: Send
 
 /// Lets the request read what the policy allows. It refuses before the disk is touched, so that an agent can't learn which files exist.
 priv fn use_files(mut request: Request, policy: SendPolicy) fails { CommandError } {
+    request.certificates.files = policy.certificates.clone()
     if request.files.is_empty() { return }
     if policy.files is .Refused { fail .NotAllowed { message: "this request sends a file of the user's computer, and only the user can do that" } }
     request.file_use = policy.files.clone()
@@ -261,10 +264,15 @@ pub fn send_error_text(error: SendError) -> str {
         .ConnectionFailed { message } => "couldn't connect: ${message}"
         .CertificateRejected { message } => "the server's certificate isn't trusted: ${message}"
         .TlsFailed { message } => "the secure connection failed: ${message}"
+        .BadCertificate { host, message } => "the client certificate for ${host}: ${message}"
         .TimedOut { phase } => "it took too long, while in the phase ${phase}"
         .BodyTooLarge { limit } => "the response is larger than ${limit} bytes"
         .Cancelled => "it was cancelled"
-        .FilesNotPicked { files } => "it would send ${std.text.join([f.file.real.clone() for f in files], " and ")}. Add --allow-file with the path if you want that"
+        .FilesNotPicked { files } => {
+            let names = std.text.join([f.file.real.clone() for f in files], " and ")
+            if files.any({ f => marked_site(f.file.to).is_some() }) { "it would log in with the client certificate in ${names}. Add --allow-certificate HOST=FILE for each file if you want that" }
+                else { "it would send ${names}. Add --allow-file with the path if you want that" }
+        }
         .SecretsNotAllowed { secrets } => "it would send ${std.text.join(["the secret ${s.secret} to ${s.shown}" for s in secrets], " and ")}. Add --allow-secret-host with the host if you want that"
         .BadFile { path, problem } => "the file ${path} can't be sent: ${problem.message()}"
         .LoginNeeded => "this request needs a login in a browser. Get its token in the Authorization tab of Vectra's window. Another program can't use that token"

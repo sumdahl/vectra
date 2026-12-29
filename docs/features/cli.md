@@ -83,6 +83,9 @@ front of your server acts on them, don't rely on the list alone.
 `--allow-secret-host`. Otherwise an agent that can write to the workspace could send your token anywhere. A refusal names the secret, the host and the
 flag. The commands `send-saved` and `run` have `--allow-secret-host` too. See [Secrets and new hosts](secrets-and-hosts.md).
 
+**Client certificates.** `send-saved`, `run`, `mcp` and `ask` use a [client certificate](client-certificates.md) of the workspace only with `--allow-certificate HOST=FILE`, once for
+its file and once for its key. The files count as they are when the command starts, and only for this host.
+
 **An agent can't send a file of this computer.** That covers every [body with files](body-files.md): in a cURL command or request file that the agent
 writes, in a saved request, and in a `run`. No option turns it on, and what you allowed in the window or with `--allow-file` doesn't count for an agent. It is
 refused before the disk is touched and before a script runs, with the same words whether the file exists or not. A saved request isn't an

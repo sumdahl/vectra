@@ -32,7 +32,7 @@ Start the test server and Vectra as in [Sending](sending.md). `HTTP` is the `htt
 ## How it works
 
 - **Versions:** Vectra speaks 2026-07-28, 2025-11-25 and 2025-06-18. It tries the newest first, and falls back to `initialize`.
-- Every message goes the same way as an HTTP request, so logins, cookies, certificates, redirects, the proxy and the timeout count. Before a secret goes to
+- Every message goes the same way as an HTTP request, so logins, cookies, [client certificates](client-certificates.md), redirects, the proxy and the timeout count. Before a secret goes to
   a new server, Vectra asks as in [Secrets and hosts](secrets-and-hosts.md).
 - `{{variables}}` count in the URL, the headers, the login, the name and the arguments.
 - A call needs no Connect before it. Without one, Vectra connects and looks for the tool first, to know which arguments it takes. The connection is used
@@ -66,7 +66,7 @@ arguments = '''
 
 - Tests with prepared answers cover the versions, pages, limits, wrong answers, lost sessions, the secrets question, what doesn't fit, and the history.
 - Tests over the network call every tool, a prompt and a resource of servers made with the official Go SDK 1.9.1, from the window's code, for all
-  three paths of the test server. They cancel an endless tool and check that the server stopped it.
+  three paths of the test server. Another one connects to a server that wants a client certificate, after the question. They cancel an endless tool and check that the server stopped it.
 - The pictures were looked at in the dark and light theme and at 640 points wide.
 - Not checked: a server that somebody else runs, macOS, Windows, a screen reader, and using it by hand.
 

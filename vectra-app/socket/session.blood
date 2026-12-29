@@ -44,6 +44,8 @@ pub struct Session {
     pub problem: Option<Problem> = .None,
     /// The secrets in the message that the user has to allow first.
     pub asked: Vec<vectra.AskedSecret> = [],
+    /// The files of a client certificate that the user has to allow first. The tab takes them.
+    priv asked_files: Vec<vectra.AskedFile> = [],
     /// Where the connection goes.
     priv to: str = "",
     /// The URL as the user wrote it, with its variables not filled in.
@@ -162,7 +164,10 @@ fn Tabs.serve_sockets(mut t: Tabs) -> bool needs { Connector } {
     for id in t.closed_sockets { Connector.abandon(id) }
     t.closed_sockets.clear()
     let changed = false
-    for tab in mut t.list { if tab.socket.serve() { changed = true } }
+    for tab in mut t.list {
+        if tab.socket.serve() { changed = true }
+        if !tab.socket.asked_files.is_empty() { tab.exchange = .AskingFiles { files: std.mem.take(mut tab.socket.asked_files) } }
+    }
     changed
 }
 
@@ -194,7 +199,10 @@ priv fn Session.serve(mut s: Session) -> bool needs { Connector } {
                 entries.push(note_entry("Connected", at))
             }
             .NotOpened { error } => {
-                s.link = .NotOpened { problem: problem_opening(error, s.written_url) }
+                s.link = if error is .Failed { error: .FilesNotPicked { files } } {
+                    s.asked_files = files.clone();
+                    .Never
+                } else { .NotOpened { problem: problem_opening(error, s.written_url) } }
                 over = true
             }
             .Received { message, at } => entries.push(LogEntry { n: 0, kind: .Received, at: at.clone(), size: message.len(), message: message.clone() })

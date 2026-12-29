@@ -20,6 +20,7 @@ It passes when every step matches. Step 5 matters most: nobody has tried it with
 
 - **Secret values are never in it:** secret variables, passwords and client secrets of digest and OAuth 2.0, and the secrets of AWS, JWT and OAuth 1.0.
 - A password, token or API key of the older kinds of authorization **is** in it when it was typed in full, as it is in the collection's own file. The list says so.
+- A [client certificate](client-certificates.md) is written at each request that goes to its host, without its password. One without such a request is listed.
 - gRPC and WebSocket requests are left out, because the format can't hold them. So are time limits and HTTP versions other than 1.1 and 2.
 - Params that were typed in the URL join the list of params. One without a `=`, such as `?flag`, stays like that in Postman, but Vectra sends `?flag=` after importing it again.
 - Paths of files are written as they are.

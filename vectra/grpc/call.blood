@@ -19,6 +19,7 @@ pub struct Server {
     /// The most bytes that all messages of an answer may have.
     pub max_answer: u64 = 104_857_600,
     pub login: vectra.Login = .Nothing,
+    pub certificates: vectra.CertificateUse = vectra.CertificateUse {},
 }
 
 /// What the server answered. A `status` other than 0 is a failure that the server explains in `message`.
@@ -158,7 +159,7 @@ priv fn Call.request(c: Call) -> vectra.Request fails { CallError } {
     for m in c.messages { body.append_copy(framed(m)) }
     vectra.Request {
         method: "POST", url: "${if c.server.url.ends_with("/") { c.server.url[0..c.server.url.len() - 1] } else { c.server.url[0..c.server.url.len()] }}/${c.path}", headers, body, timeout: c.server.timeout
-        max_body: c.server.max_answer, verify_tls: c.server.verify_tls, cookies: false, plain_http2: true, login: c.server.login.clone()
+        max_body: c.server.max_answer, verify_tls: c.server.verify_tls, cookies: false, plain_http2: true, login: c.server.login.clone(), certificates: c.server.certificates.clone()
     }
 }
 

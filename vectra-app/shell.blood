@@ -386,7 +386,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             .Submit => send(mut s, mut cmds)
             .GraphQl(.Fetch) => {
                 let (variables, inherited) = s.library.context(s.tabs.current().node)
-                s.tabs.fetch_schema(variables, inherited, s.allowed_of(s.tabs.current()))
+                s.tabs.fetch_schema(variables, inherited, s.allowed_of(s.tabs.current()), s.files_of(s.tabs.current()))
                 look_again(mut s, mut cmds)
             }
             .Grpc(.Fetch) => {
@@ -421,6 +421,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
         .AllowFiles => if s.shows_tabs() {
             allow_files(mut s)
             if s.tabs.current().call.link is .AskingFiles { fetching: true, .. } {
+                if s.tabs.current().request.is_mcp() {
+                    connect_mcp(mut s, mut cmds)
+                    return
+                }
                 s.tabs.list[s.tabs.active].call.link = if s.tabs.current().call.answer.is_some() { .Answered } else { .Never }
                 fetch_methods(mut s)
                 look_again(mut s, mut cmds)
@@ -535,7 +539,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
 priv fn connect_mcp(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     s.learn_secrets()
     let (variables, inherited) = s.library.context(s.tabs.current().node)
-    s.tabs.connect_mcp(variables, inherited, s.library.mask(), s.allowed_of(s.tabs.current()), std.sys.Clock.now())
+    s.tabs.connect_mcp(variables, inherited, s.files_of(s.tabs.current()), s.library.mask(), s.allowed_of(s.tabs.current()), std.sys.Clock.now())
     look_again(mut s, mut cmds)
 }
 

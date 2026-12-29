@@ -7,13 +7,14 @@ pub struct PostmanExport { pub text: str, pub left_out: Vec<str> = [] }
 
 /// A file for "Import" in Postman. The values of secret variables and of private logins stay here.
 pub fn export_postman_collection(collection: Folder) -> PostmanExport {
-    let ex = Exporting {}
+    let ex = Exporting { certificates: collection.certificates.clone(), variables: collection.variables.clone() }
     let info = object([
         text_field("name", collection.name), filled("description", collection.description)
         text_field("schema", "https://schema.getpostman.com/json/collection/v2.1.0/collection.json")
     ])
     let fields: Vec<(str, str)> = [("info", info)]
     fields.append_cloned(export_folder(collection, mut ex))
+    note_certificates(mut ex)
     PostmanExport { text: object(fields), left_out: ex.left_out }
 }
 
@@ -34,9 +35,9 @@ pub fn export_postman_environment(environment: Environment, globals: bool) -> Po
     PostmanExport { text, left_out: ex.left_out }
 }
 
-priv struct Exporting { place: Vec<str> = [], left_out: Vec<str> = [] }
+struct Exporting { place: Vec<str> = [], left_out: Vec<str> = [], certificates: Vec<ClientCertificate> = [], variables: Vec<Variable> = [], placed: Vec<str> = [] }
 
-priv fn Exporting.note(mut ex: Exporting, item: str) {
+fn Exporting.note(mut ex: Exporting, item: str) {
     ex.left_out.push(if ex.place.is_empty() { item.clone() } else { "${std.text.join(ex.place, " / ")}: ${item}" })
 }
 
@@ -105,7 +106,7 @@ priv fn export_request(r: SavedRequest, mut ex: Exporting) -> str {
     ])
     let request = object([
         text_field("method", r.method), filled("description", r.description), ("url", export_url(r)), ("header", list([row_json(h) for h in r.headers]))
-        ("body", export_body(r.body)), ("auth", export_auth(r.auth, mut ex))
+        ("body", export_body(r.body)), ("auth", export_auth(r.auth, mut ex)), ("certificate", export_certificate(r.url, mut ex))
     ])
     object([text_field("name", r.name), ("request", request), ("event", export_scripts(r.scripts)), ("protocolProfileBehavior", if settings == "{}" { "" } else { settings })])
 }

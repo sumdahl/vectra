@@ -98,6 +98,8 @@ pub enum Args {
         allow_file: Vec<str>,
         @cli.Command(value_name: "HOST", help: "Send secrets only to this host. Can be repeated")
         allow_secret_host: Vec<str>,
+        @cli.Command(value_name: "HOST=FILE", help: "Log in to this host with a client certificate of the workspace that is in this file. Its key can be in another file, which needs the flag too")
+        allow_certificate: Vec<str>,
         @cli.Command(value_name: "N", help: "If the answer is an event stream, stop after this many events. Usually 1000")
         count: Option<u32>,
         @cli.Command(value_name: "S", help: "If the answer is an event stream, stop after this time and print what arrived. Usually 30")
@@ -123,6 +125,8 @@ pub enum Args {
         allow_file: Vec<str>,
         @cli.Command(value_name: "HOST", help: "Send secrets only to this host. Can be repeated")
         allow_secret_host: Vec<str>,
+        @cli.Command(value_name: "HOST=FILE", help: "Log in to this host with a client certificate of the workspace that is in this file. Its key can be in another file, which needs the flag too")
+        allow_certificate: Vec<str>,
         @cli.Command(help: "Keep cookies during the run, so that a login works for the requests after it")
         cookies: bool,
         @cli.Command(value_name: "FILE", help: "Run once for each row of this CSV or JSON file, with its values as variables")
@@ -185,6 +189,8 @@ pub enum Args {
         allow_host: Vec<str>,
         @cli.Command(value_name: "HOST", help: "Let your secrets go to this host, and to those of --allow-host. Without one, they stay here")
         allow_secret_host: Vec<str>,
+        @cli.Command(value_name: "HOST=FILE", help: "Log in to this host with a client certificate of the workspace that is in this file. Its key can be in another file, which needs the flag too")
+        allow_certificate: Vec<str>,
         @cli.Command(help: "Run the scripts of your saved requests when the model uses run")
         allow_scripts: bool,
     },
@@ -196,6 +202,8 @@ pub enum Args {
         allow_host: Vec<str>,
         @cli.Command(value_name: "HOST", help: "Let your secrets go to this host, and to those of --allow-host. Without one, they stay here")
         allow_secret_host: Vec<str>,
+        @cli.Command(value_name: "HOST=FILE", help: "Log in to this host with a client certificate of the workspace that is in this file. Its key can be in another file, which needs the flag too")
+        allow_certificate: Vec<str>,
         @cli.Command(value_name: "FOLDER", help: "Let the agent list and use the saved requests in this workspace")
         workspace: Option<str>,
         @cli.Command(help: "Run the scripts of your saved requests when the agent uses run")
@@ -223,37 +231,42 @@ pub fn main() -> u8 {
                 }
                 .Export { workspace, name, environment, output } => export_file(workspace, name, environment, output)
                 .Import { workspace, files, json } => import_files(workspace, files, json)
-                .SendSaved { workspace, path, env, var, allow_file, allow_secret_host, count, seconds, json, fail } => {
+                .SendSaved { workspace, path, env, var, allow_file, allow_secret_host, allow_certificate, count, seconds, json, fail } => {
                     let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     let files = allowed_files(allow_file, workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
-                    show(vectra.Command.SendSaved { workspace: loaded, path: path.clone(), environment: env.clone(), variables }, vectra.SendPolicy { allowed: true, files, secret_hosts: hosts_for_secrets(allow_secret_host), streams: stream_limit(count, seconds) }, json, fail)
+                    let certificates = allowed_certificates(allow_certificate, workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.SendSaved { workspace: loaded, path: path.clone(), environment: env.clone(), variables }, vectra.SendPolicy { allowed: true, files, certificates, secret_hosts: hosts_for_secrets(allow_secret_host), streams: stream_limit(count, seconds) }, json, fail)
                 }
-                .Run { workspace, path, env, var, allow_scripts, allow_file, allow_secret_host, cookies, data, repeat, bail, delay, junit, json } => {
+                .Run { workspace, path, env, var, allow_scripts, allow_file, allow_secret_host, allow_certificate, cookies, data, repeat, bail, delay, junit, json } => {
                     let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     let files = allowed_files(allow_file, workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
+                    let certificates = allowed_certificates(allow_certificate, workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     let rows = read_rows(data) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     // A run of nothing would look like a success.
                     if repeat == .Some(0) { return refuse("--repeat needs a number above zero", json) }
                     let options = vectra.RunOptions { iterations: repeat, data: rows, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
                     let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
-                    run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off }, files, secret_hosts: hosts_for_secrets(allow_secret_host) }, junit, json)
+                    run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off }, files, certificates, secret_hosts: hosts_for_secrets(allow_secret_host) }, junit, json)
                 }
                 .Grpc { url, method, data, example, metadata, proto, proto_root, descriptors, timeout, count, insecure, json } => {
                     let server = vectra.agent.grpc_server(url, metadata, timeout ?? 30_000, insecure) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     let from: SchemaSource = if descriptors is .Some(file) { .Descriptors { file: file.clone() } } else if proto is .Some(file) { .Proto { file: file.clone(), root: proto_root.clone() } } else { .Server }
                     grpc(server, from, method ?? "", data, example, std.num.max(count ?? 1_000, 1).to_u64(), json) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                 }
-                .Ask { question, provider, model, url, key_env, workspace, allow_send, allow_host, allow_secret_host, allow_scripts } => {
-                    let policy = vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, secret_hosts: .Named { hosts: allow_secret_host.clone() }, scripts: trust_from(allow_scripts) }
+                .Ask { question, provider, model, url, key_env, workspace, allow_send, allow_host, allow_secret_host, allow_certificate, allow_scripts } => {
+                    let certificates = allowed_certificates(allow_certificate, workspace ?? "") catch { vectra.agent.Refused { message } => return refuse(message, false) }
+                    let policy = vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, secret_hosts: .Named { hosts: allow_secret_host.clone() }, certificates, scripts: trust_from(allow_scripts) }
                     let from = provider_from(provider, model, url, key_env) catch { vectra.agent.Refused { message } => return refuse(message, false) }
                     // A question isn't a file name, so only `-` is special.
                     let asked = if question == "-" { read_source(question) catch { vectra.agent.Refused { message } => return refuse(message, false) } } else { question.clone() }
                     ask(from, asked, vectra.agent.Toolbox.new(policy, workspace))
                 }
-                .Mcp { allow_send, allow_host, allow_secret_host, workspace, allow_scripts } =>
-                    serve(vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, secret_hosts: .Named { hosts: allow_secret_host.clone() }, scripts: trust_from(allow_scripts) }, workspace)
+                .Mcp { allow_send, allow_host, allow_secret_host, allow_certificate, workspace, allow_scripts } => {
+                    let certificates = allowed_certificates(allow_certificate, workspace ?? "") catch { vectra.agent.Refused { message } => return refuse(message, false) }
+                    serve(vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, secret_hosts: .Named { hosts: allow_secret_host.clone() }, certificates, scripts: trust_from(allow_scripts) }, workspace)
+                }
                 .Send { request, var, allow_file, count, seconds, json, fail } => {
                     let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     let text = read_source(request) catch { vectra.agent.Refused { message } => return refuse(message, json) }

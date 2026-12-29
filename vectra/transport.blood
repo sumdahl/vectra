@@ -32,6 +32,8 @@ pub struct Request {
     pub credentials: Vec<str> = [],
     /// What has to happen before the server accepts it. It never goes along with a redirect to another scheme, host or port.
     pub login: Login = .Nothing,
+    /// The certificates that it may show to servers. A redirect to another scheme, host or port takes all of them away.
+    pub certificates: CertificateUse = CertificateUse {},
     /// Whether the server must prove who it is.
     pub verify_tls: bool = true,
     /// Whether to send and keep cookies, if the program keeps any. A `Cookie` header in `headers` is sent instead of the kept ones.
@@ -104,6 +106,8 @@ pub enum SendError {
     /// The server's certificate isn't trusted, has expired, or is for another host.
     CertificateRejected { message: str },
     TlsFailed { message: str },
+    /// The client certificate for `host` can't be used, or the server needs one and there is none. The request wasn't sent there.
+    BadCertificate { host: str, message: str },
     TimedOut { phase: Phase },
     BodyTooLarge { limit: u64 },
     Cancelled,
