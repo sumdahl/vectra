@@ -10,6 +10,8 @@ Package {
         common: Link {
             c_sources: ["shim.c"]
             c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"]
+            // `scripts/install_quickjs.sh` puts the library there, where the linker on Linux doesn't look by itself.
+            ld_flags: ["-L/usr/local/lib"]
             libs: ["qjs"]
         }
     }
