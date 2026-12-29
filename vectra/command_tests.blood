@@ -45,6 +45,18 @@ test "a list of hosts can't be left by a redirect or by a trick in the URL" {
     }
 }
 
+test "with a list of hosts, a header or method can't reach another site behind an allowed address" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let policy = SendPolicy { allowed: true, hosts: ["a.test"] }
+        for extra in ["-H 'Host: b.test'", "-H 'hOST: b.test'", "-H 'Content-Length: 0' -d x", "-H 'Transfer-Encoding: chunked' -d x", "-H 'Connection: upgrade'", "-X CONNECT"] {
+            assert (try run(send("curl http://a.test/ ${extra}"), policy)).err() is .Some(.NotAllowed { .. })
+        }
+        assert TransportControl.sent().is_empty()
+        TransportControl.respond(Response { status: 200 })
+        assert run(send("curl http://a.test/ -H 'Host: b.test'"), SendPolicy { allowed: true })? is .Sent { .. }
+    }
+}
+
 test "cURL becomes a request file and comes back" {
     provide { std.tasks.PoolTasks, Transport.Memory } {
         let .Text { text, .. } = run(.FromCurl { command: "curl -X PUT http://a.test/x -H 'X-A: 1' -d hi" }, SendPolicy {})? else { assert false; return }

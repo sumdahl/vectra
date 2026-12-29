@@ -70,6 +70,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
             let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
             if !policy.hosts.is_empty() {
                 if !allows(policy.hosts, prepared.url) { fail .NotAllowed { message: "this host isn't in the list given with --allow-host" } }
+                if escape_in(prepared) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
                 prepared.follow_redirects = false
             }
             .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
@@ -120,6 +121,18 @@ fn allows(hosts: [str], url: str) -> bool {
     let name = authority[0..name_end].clone()
     for host in hosts { if host.lower() == authority || host.lower() == name { return true } }
     false
+}
+
+/// What in the request could reach another site behind an allowed address: another host name, a second request hidden in the
+/// body, or a tunnel.
+priv fn escape_in(request: Request) -> Option<str> {
+    if request.method.trim().lower() == "connect" { return .Some("the method CONNECT") }
+    for h in request.headers {
+        for name in ["Host", "Content-Length", "Transfer-Encoding", "Connection", "Upgrade", "TE", "Trailer"] {
+            if std.text.eq_ignore_ascii_case(std.text.trim(h.name), name) { return .Some("the header ${name}") }
+        }
+    }
+    .None
 }
 
 fn send_error_text(error: SendError) -> str {
