@@ -36,6 +36,7 @@ If the spec turns out wrong, stop and update the issue before the code.
   and quickjs-ng shims, and Go only in `testserver/`.
 - Build the interface with Blood's native `ui` and `ui.kit`, for Linux, macOS and Windows.
 - The UI thread never waits for the network, disk or a script.
+- Add each user action as a `Command`, so the window, the CLI and the MCP server all get it. See Decision 5 in `SPEC.md`.
 - The `vectra` package has no window, network or disk access.
 - Never weaken a budget or security rule in `SPEC.md` to make a check pass.
 - Commits are authored by the maintainer alone. Never credit an AI tool in commits, pull requests or issues.

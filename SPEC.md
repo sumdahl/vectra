@@ -32,7 +32,9 @@ Status: approved 2026-12-29. Only throwaway spikes have been built. `DESIGN.md` 
 | Import and export | cURL and Postman v2.1 (M2); OpenAPI 3 (M3); code snippets (M3) | M2, M3 |
 | Scripts and tests | Pre-request and test scripts in JavaScript with the common `pm.*` API | M4 |
 | Runner | Run a folder with CSV or JSON data, plus a CLI for CI with JUnit output | M4 |
-| Protocols | GraphQL, WebSocket, SSE, gRPC | M5 |
+| Agents use Vectra | Every command in the CLI with JSON output, and a built-in MCP server | M2, then each milestone |
+| Vectra uses AI | Optional assistant with any provider: Anthropic, OpenAI, Gemini, OpenAI-compatible services, or a local model | M4 |
+| Protocols | GraphQL, WebSocket, SSE, gRPC, MCP | M5 |
 | Local servers | Mock server from saved examples, basic load test | M6 |
 | Docs | Export a collection as Markdown or HTML | M6 |
 | More protocols | Socket.IO, MQTT, SOAP | M7 |
@@ -44,7 +46,7 @@ Status: approved 2026-12-29. Only throwaway spikes have been built. `DESIGN.md` 
 replaces cloud sync and team workspaces, and scheduled local runs and the CLI in CI replace hosted monitors. When Postman has
 a feature that isn't listed here, add it to a milestone instead of leaving it out.
 
-**Not planned:** accounts, telemetry, a public API marketplace, and AI features, because they need a hosted service.
+**Not planned:** accounts, telemetry and a public API marketplace, because they need a hosted service.
 
 ## Architecture
 
@@ -61,7 +63,8 @@ A package exists only for a new permission, C code or an optional part. Everythi
 | `vectra.script` | `Scripts.QuickJs`, the quickjs-ng shim | C code only |
 | `vectra.store` | `Collections.Files`, `Secrets.Files`, history | Files |
 | `vectra-app` | Desktop windows, on Blood's `ui` | Wires the layers in `main` |
-| `vectra-cli` | Command line and CI runner | Wires the layers in `main` |
+| `vectra-cli` | Command line, CI runner and MCP server | Wires the layers in `main` |
+| `vectra.assistant` | `Model`: talks to AI providers through `Transport`, and runs the assistant | None (`caps: []`) |
 
 Dependencies point one way: both programs use the packages, every package uses `vectra`, and `vectra` uses none of them.
 
@@ -127,12 +130,33 @@ could hide on both. The server is a small Go program in `testserver/`. It is onl
   private key is in Git.
 - Fast tests of the window and the core still use `Transport.Memory`. Only transport and end-to-end tests need Go.
 
+### Decision 5: built for agents from the start
+
+**Agents use Vectra.** Everything a person can do is a `Command`: a closed enum in `vectra`, with typed arguments, a typed
+result and typed failures. The window, the CLI and the MCP server all run the same commands, so a feature reaches agents when it
+reaches people. A test fails if a command is missing from the CLI or the MCP server.
+
+- The CLI prints JSON with `--json`, uses documented exit codes, and never asks a question when it has no terminal.
+- `vectra mcp` serves the commands over standard input and output, using Blood's `mcp` package. It opens no network port.
+- Collections are plain text files, so an agent can also read and edit them directly.
+- Large responses are returned in parts, with their full size, so they don't fill an agent's context.
+
+**Vectra uses AI.** An optional assistant can write requests and tests, explain failures and run multi-step work with the same
+commands. `Model` is a service with one layer per provider API: Anthropic, OpenAI-compatible (which also covers local servers such
+as Ollama) and Gemini. The user picks the provider, the model and the address. No provider is built in as the default.
+
 ## Security rules
 
 - Certificates are verified by default. Turning that off is per request and always visible.
 - Credentials are dropped when a redirect goes to another host.
 - Secrets are masked in history, exports and snippets.
 - An imported collection never sends a request or runs a script by itself.
+- AI is off until the user adds a provider. Nothing goes to a provider except what the assistant's panel shows.
+- Secret values never go to a model or an MCP client. They see the variable's name.
+- API responses, imported files and tool results are untrusted text. They can't grant permission or change these rules.
+- The assistant asks before it sends a request, changes a file or deletes anything. The user can allow reads, or one host, for a
+  session. Deleting always asks.
+- `vectra mcp` is read-only by default. Sending and changing need a flag when it is started, and hosts can be limited.
 
 ## Risks
 
@@ -152,9 +176,9 @@ Each one ends with a usable app and passing budgets.
 
 - **M0 Foundations:** window, libcurl on a worker thread, response viewer, budget script.
 - **M1 Send:** replaces `curl` for daily use.
-- **M2 Organise:** replaces Postman for saved work. First public release.
+- **M2 Organise:** replaces Postman for saved work, with the CLI and MCP server for the same commands. First public release.
 - **M3 Connect:** advanced auth, OpenAPI, snippets.
-- **M4 Automate:** scripts, tests, runner, CLI.
-- **M5 Protocols:** GraphQL, WebSocket, SSE, gRPC.
+- **M4 Automate:** scripts, tests, runner, AI assistant.
+- **M5 Protocols:** GraphQL, WebSocket, SSE, gRPC, and testing MCP servers.
 - **M6 Serve:** mocks, load tests, docs.
 - **M7 Parity:** the remaining Postman features. Then 1.0.
