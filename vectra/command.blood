@@ -43,6 +43,8 @@ pub enum Outcome {
 pub enum CommandError {
     /// The command can't be understood or prepared.
     BadInput { message: str },
+    /// The request can't be sent, because something in it is missing or wrong.
+    Incomplete { problem: PrepareProblem },
     /// The program's settings don't allow it.
     NotAllowed { message: str },
     /// It was sent, or tried, and there is no response.
@@ -52,6 +54,7 @@ pub enum CommandError {
 pub fn CommandError.message(e: CommandError) -> str {
     match e {
         .BadInput { message } | .NotAllowed { message } => message.clone()
+        .Incomplete { problem } => "the request isn't complete: ${problem}"
         .NoResponse { error } => send_error_text(error)
     }
 }
@@ -151,7 +154,7 @@ priv fn prepare_text(text: str, variables: Variables) -> (Request, Vec<str>) fai
 fn problem_notes(problems: [PrepareProblem]) -> Vec<str> fails { CommandError } {
     let notes: Vec<str> = []
     for problem in problems {
-        if problem is .SettingNotUsed { .. } { notes.push("${problem}") } else { fail .BadInput { message: "the request isn't complete: ${problem}" } }
+        if problem is .SettingNotUsed { .. } { notes.push("${problem}") } else { fail .Incomplete { problem: problem.clone() } }
     }
     notes
 }

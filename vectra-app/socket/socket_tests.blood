@@ -88,7 +88,7 @@ fn texts(l: SocketLog) -> Vec<str> { [preview(e.message) for e in l.entries] }
 
 test "a ws URL connects, and messages go both ways into the log" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sockets.Scripted, Keeper.Idle } {
-        provide { Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.ScriptEngine.Memory, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SocketWorkers.work() }
                 defer { SocketWorkers.stop(); worker.join_ok() }
@@ -119,7 +119,7 @@ test "a ws URL connects, and messages go both ways into the log" {
 
 test "a close by the server, a lost connection and a refusal look different" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sockets.Scripted, Keeper.Idle } {
-        provide { Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.ScriptEngine.Memory, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SocketWorkers.work() }
                 defer { SocketWorkers.stop(); worker.join_ok() }
@@ -148,7 +148,7 @@ test "a close by the server, a lost connection and a refusal look different" {
 
 test "closing the tab or stopping closes the connection" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sockets.Scripted, Keeper.Idle } {
-        provide { Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.ScriptEngine.Memory, Sender.Threads, Connector.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let workers = [fork { SocketWorkers.work() } for _ in 0..2]
                 let d = open_driver()

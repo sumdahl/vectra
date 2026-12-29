@@ -1,0 +1,37 @@
+/// Draws the two scripts of a request, and whether they may run.
+namespace vectra_app
+
+priv const PHASES: [vectra.ScriptPhase; 2] = [.PreRequest, .PostResponse]
+
+/// The code editor scrolls by itself, so this can't be inside something that scrolls.
+fn draw_scripts(s: ScriptsEditor, choice: ScriptChoice, look: Look, width: f32, mut v: ui.View<EditorMsg>) {
+    let shown = if s.phase is .PreRequest { s.pre_request } else { s.post_response }
+    v.col("scripts", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        v.row("tools", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            let labels = [marked("Pre-request", s.pre_request), marked("Post-response", s.post_response)]
+            let open = PHASES.find_index({ p => p == s.phase }) ?? 0
+            v.row("phases", ui.Box { w: .Hug }) { mut v => ui.kit.tabs(mut v, "phase", labels, open, .Pill, look.theme, |i| .ShowScript(PHASES[i])) }
+            let help = if s.phase is .PreRequest { "Runs before sending. It can use pm.request and pm.environment." } else { "Runs after the response. It can use pm.test, pm.expect and pm.response." }
+            quiet(look, mut v, "help", help)
+        }
+        v.row("trust", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+            if choice is .Trusted {
+                quiet(look, mut v, "state", "Trusted: the scripts run when you send.")
+                ui.kit.button(mut v, "stop", "Stop trusting", small, look.theme, .StopTrusting)
+            } else {
+                quiet(look, mut v, "state", "Not trusted: the scripts of this collection don't run until you allow them.")
+                ui.kit.button(mut v, "review", "Review scripts", small, look.theme, .ReviewScripts)
+            }
+        }
+        // Each has its own place, so that the focus and the caret don't move from one to the other.
+        let key = if s.phase is .PreRequest { "pre_request" } else { "post_response" }
+        v.scope(key, |move m: vectra_app.code_editor.Msg| -> EditorMsg { .ScriptText(move m) }) { mut v =>
+            vectra_app.code_editor.draw(shown, look, width, mut v, if s.phase is .PreRequest { "Pre-request script" } else { "Post-response script" })
+        }
+    }
+}
+
+priv fn marked(name: str, e: vectra_app.code_editor.CodeEditor) -> str { if is_unwritten(e) { name.clone() } else { "${name} •" } }
+
+fn is_unwritten(e: vectra_app.code_editor.CodeEditor) -> bool { std.text.trim(e.doc.text).is_empty() }

@@ -101,7 +101,7 @@ test "why there is no schema is explained" {
 }
 
 test "the schema is fetched with the request's own auth and headers, and errors with status 200 are counted" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { SendWorkers.work() }
             let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -138,7 +138,7 @@ test "the schema is fetched with the request's own auth and headers, and errors 
 }
 
 test "a fetch without a URL or with a missing variable says why, and pressing the button again stops one" {
-    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         defer SendWorkers.stop()
         let d = open_driver()
         for (url, title) in [("", "The request has no URL"), ("http://{{host}}/", "The variable host has no value")] {
@@ -161,7 +161,7 @@ priv fn schema_rows(tab: Tab, width: f32) -> ui.Id {
 }
 
 test "a field is put in the query with the keyboard, in a wide and a narrow window" {
-    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         defer SendWorkers.stop()
         for width in [1280.0f32, 640.0] {
             // The kind can be chosen, which needs it to be in the window.
