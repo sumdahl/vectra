@@ -112,7 +112,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
-            .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .Quit { .. } | .Move { .. } => ()
+            .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .Move { .. } => ()
             .LeftOut { lines } => v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
                 v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             }
@@ -130,7 +130,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             }
         }
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
-            let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .Quit { .. } { .Danger } else { .Primary }
+            let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .AbandonFailed || d.kind is .Quit { .. } { .Danger } else { .Primary }
             ui.kit.button(mut v, "confirm", action, ui.kit.ButtonStyle { kind, disabled: !d.is_ready() }, look.theme, .Confirm)
             if !(d.kind is .LeftOut { .. }) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }
         }
@@ -155,8 +155,9 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
         }
         .SaveAs { .. } => ("Save request", if l.collections.is_empty() { "Its name. It goes in a new collection, My collection." } else { "Its name, and where to keep it." }, "Save")
         .CloseTab { .. } => ("Close without saving?", "The changes in this tab will be lost.", "Close without saving")
-        .DeleteEnvironment { index } => ("Delete ${l.environments[index].environment.name}?", "Its variables and secret values are deleted.", "Delete")
+        .DeleteEnvironment { index } => ("Delete ${if index < l.environments.len() { l.environments[index].environment.name.clone() } else { "this" }}?", "Its variables and secret values are deleted.", "Delete")
         .LeaveSettings => ("Close without saving?", "The changes to these variables will be lost.", "Close without saving")
+        .AbandonFailed => ("Leave without saving?", "This workspace has changes that couldn't be saved. Opening another one loses them.", "Leave without saving")
         .Quit { unsaved } => ("Quit without saving?", if unsaved == 1 { "One tab or screen has changes that aren't saved." } else { "${unsaved} tabs or screens have changes that aren't saved." }, "Quit without saving")
         .LeftOut { .. } => ("Imported, except for these", "Vectra doesn't support them yet, so they were left out.", "OK")
     }

@@ -630,3 +630,502 @@ test "a request that moved to another collection is in one place" {
         }
     }
 }
+
+test "an import doesn't take over a new environment that is being typed" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .OpenSettings(.Environment { index: .None }))
+                click(mut d, .Settings(.Name(typed_over(d.state.library.settings_name(), "Mine"))))
+                std.sys.Fs.write("/env.json", std.bytes.of_str("{\"name\":\"Imported\",\"values\":[{\"key\":\"k\",\"value\":\"v\",\"enabled\":true}]}"))?
+                click(mut d, .Ask(.Import))
+                answer(mut d, "/env.json")
+                settle(mut d)
+                assert vectra.Collections.load("/work")?.environments.len() == 2
+                click(mut d, .SaveSettings)
+                settle(mut d)
+                let names = [e.environment.name.clone() for e in vectra.Collections.load("/work")?.environments]
+                assert names.len() == 3
+            }
+        }
+    }
+}
+
+test "nothing can change while another workspace opens" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let shop = named(d.state.library, "Shop")
+                click(mut d, .Ask(.Workspace))
+                answer(mut d, "/other")
+                click(mut d, .Ask(.NewFolder { parent: shop }))
+                answer(mut d, "First")
+                click(mut d, .Ask(.NewFolder { parent: shop }))
+                answer(mut d, "Second")
+                settle(mut d)
+                let items = vectra.Collections.load("/work")?.collections[0].collection.items.len()
+                assert items == 2 && d.state.library.path == "/other"
+            }
+        }
+    }
+}
+
+test "quitting waits for every save" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let shop = named(d.state.library, "Shop")
+                click(mut d, .Ask(.NewFolder { parent: shop }))
+                answer(mut d, "First")
+                click(mut d, .Ask(.NewFolder { parent: shop }))
+                answer(mut d, "Second")
+                tell(mut d, .Quit)
+                assert !d.state.quitting
+                settle(mut d)
+                assert d.state.quitting && d.state.library.dialog.is_none()
+                assert vectra.Collections.load("/work")?.collections[0].collection.items.len() == 4
+            }
+        }
+    }
+}
+
+test "quitting asks after a failed save" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let files = vectra.Collections.load("/work")?.collections[0].on_disk.files
+                for file in files { std.sys.Fs.write("/work/${file.path}", b"# changed outside".to_vec())? }
+
+                click(mut d, .Ask(.NewFolder { parent: named(d.state.library, "Shop") }))
+                answer(mut d, "First")
+                settle(mut d)
+                assert d.state.library.trouble.is_some()
+                tell(mut d, .Quit)
+                assert d.state.library.dialog.is_some()
+            }
+        }
+    }
+}
+
+test "opening another workspace asks after a failed save" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let files = vectra.Collections.load("/work")?.collections[0].on_disk.files
+                for file in files { std.sys.Fs.write("/work/${file.path}", b"# changed outside".to_vec())? }
+
+                click(mut d, .Ask(.NewFolder { parent: named(d.state.library, "Shop") }))
+                answer(mut d, "First")
+                settle(mut d)
+                click(mut d, .Ask(.Workspace))
+                assert d.state.library.dialog is .Some(x) && !(x.kind is .Workspace)
+            }
+        }
+    }
+}
+
+test "a change is refused with a reason while a workspace opens" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let files = vectra.Collections.load("/work")?.collections[0].on_disk.files
+                for file in files { std.sys.Fs.write("/work/${file.path}", b"# changed outside".to_vec())? }
+
+                let shop = named(d.state.library, "Shop")
+                click(mut d, .Ask(.Workspace))
+                answer(mut d, "/other")
+                click(mut d, .Ask(.NewFolder { parent: shop }))
+                answer(mut d, "First")
+                assert d.state.library.trouble is .Some(t) && t.title.contains("still opening")
+                settle(mut d)
+            }
+        }
+    }
+}
+
+test "a failed environment doesn't look saved after an import" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let path = d.state.library.environments[0].on_disk.path.clone()
+                std.sys.Fs.write("/work/${path}", b"# changed outside".to_vec())?
+                click(mut d, .OpenSettings(.Environment { index: .Some(0) }))
+                click(mut d, table_edit(settings_of(d), 0, .Value, "x.test"))
+                click(mut d, .SaveSettings)
+                settle(mut d)
+                assert d.state.library.is_unsaved()
+                std.sys.Fs.write("/env.json", std.bytes.of_str("{\"name\":\"Imported\",\"values\":[{\"key\":\"k\",\"value\":\"v\",\"enabled\":true}]}"))?
+                click(mut d, .Ask(.Import))
+                answer(mut d, "/env.json")
+                settle(mut d)
+                assert d.state.library.is_unsaved()
+            }
+        }
+    }
+}
+
+test "variables can't be opened while a workspace opens" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .Ask(.Workspace))
+                answer(mut d, "/other")
+                click(mut d, .OpenSettings(.Environment { index: .Some(0) }))
+                assert d.state.library.settings.is_none() && d.state.library.trouble.is_some()
+                settle(mut d)
+            }
+        }
+    }
+}
+
+test "deleting can't reach the next workspace" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let prod = vectra.SavedEnvironment { environment: vectra.Environment { name: "Production" } }
+                vectra.Collections.save_environment("/other", mut prod)?
+                click(mut d, .Ask(.Workspace))
+                answer(mut d, "/other")
+                click(mut d, .OpenSettings(.Environment { index: .Some(0) }))
+                click(mut d, .Ask(.DeleteEnvironment { index: 0 }))
+                settle(mut d)
+                click(mut d, .Confirm)
+                settle(mut d)
+                assert vectra.Collections.load("/other")?.environments.len() == 1
+            }
+        }
+    }
+}
+
+test "an empty workspace can open after a delete was asked" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .Ask(.Workspace))
+                answer(mut d, "/other")
+                click(mut d, .OpenSettings(.Environment { index: .Some(0) }))
+                click(mut d, .Ask(.DeleteEnvironment { index: 0 }))
+                settle(mut d)
+                d.scene.invalidate()
+                let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+                assert true
+            }
+        }
+    }
+}
+
+test "another workspace waits for an import" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                std.sys.Fs.write("/env.json", std.bytes.of_str("{\"name\":\"Imported\",\"values\":[{\"key\":\"k\",\"value\":\"v\",\"enabled\":true}]}"))?
+                click(mut d, .Ask(.Import))
+                answer(mut d, "/env.json")
+                click(mut d, .Ask(.Workspace))
+                answer(mut d, "/other")
+                settle(mut d)
+                let work = vectra.Collections.load("/work")?.environments.len()
+                let other = vectra.Collections.load("/other")?.environments.len()
+                let shown = d.state.library.environments.len()
+                assert work == 2 && shown == 2 && other == 0 && d.state.library.path == "/work" && d.state.library.trouble.is_some()
+            }
+        }
+    }
+}
+
+test "a tab with a body and no address asks" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                tell(mut d, .Editor(.PickBody(.Raw)))
+                tell(mut d, .Editor(.BodyText(typed_over(d.state.tabs.current().request.body.text, "a long body"))))
+                tell(mut d, .Tabs(.CloseActive))
+                assert d.state.library.dialog.is_some()
+            }
+        }
+    }
+}
+
+test "a saved request whose address was cleared asks" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .Pick { id: named(d.state.library, "Get"), folder: false })
+                tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, " "))))
+                assert d.state.tabs.current().edited
+                tell(mut d, .Quit)
+                assert d.state.library.dialog.is_some()
+            }
+        }
+    }
+}
+
+test "a path can start with the home folder" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .Ask(.Workspace))
+                answer(mut d, "~/vectra")
+                settle(mut d)
+                assert !d.state.library.path.starts_with("~")
+            }
+        }
+    }
+}
+
+test "closed without saving isn't written later" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let real = vectra.Collections.load("/work")?.collections[0].on_disk.files
+                let before: Vec<Vec<u8>> = []
+                for f in real { before.push(std.sys.Fs.read("/work/${f.path}")?) }
+                for f in real { std.sys.Fs.write("/work/${f.path}", b"# changed outside".to_vec())? }
+                click(mut d, .Pick { id: named(d.state.library, "Get"), folder: false })
+                tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/unwanted"))))
+                tell(mut d, .Save)
+                settle(mut d)
+                for i in 0..real.len() { std.sys.Fs.write("/work/${real[i].path}", before[i].clone())? }
+                tell(mut d, .Tabs(.CloseActive))
+                click(mut d, .Confirm)
+                click(mut d, .Ask(.NewFolder { parent: named(d.state.library, "Shop") }))
+                answer(mut d, "X")
+                settle(mut d)
+                let c = vectra.Collections.load("/work")?.collections[0].collection
+                assert c.items.find_index({ i => i is .Request { request } && request.url == "http://a.test/unwanted" }).is_none()
+            }
+        }
+    }
+}
+
+test "quitting waits for an import" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                std.sys.Fs.write("/env.json", std.bytes.of_str("{\"name\":\"Imported\",\"values\":[]}"))?
+                click(mut d, .Ask(.Import))
+                answer(mut d, "/env.json")
+                tell(mut d, .Quit)
+                settle(mut d)
+                assert d.state.quitting && vectra.Collections.load("/work")?.environments.len() == 2
+            }
+        }
+    }
+}
+
+test "two new environments, one after the other, are both saved" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .OpenSettings(.Environment { index: .None }))
+                click(mut d, .Settings(.Name(typed_over(d.state.library.settings_name(), "One"))))
+                click(mut d, .SaveSettings)
+                click(mut d, .CloseSettings)
+                click(mut d, .Confirm)
+                click(mut d, .OpenSettings(.Environment { index: .None }))
+                click(mut d, .Settings(.Name(typed_over(d.state.library.settings_name(), "Two"))))
+                settle(mut d)
+                click(mut d, .SaveSettings)
+                settle(mut d)
+                let names = [e.environment.name.clone() for e in vectra.Collections.load("/work")?.environments]
+                assert names.len() == 3
+            }
+        }
+    }
+}
+
+test "two quick changes are both saved" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let shop = named(d.state.library, "Shop")
+                click(mut d, .Ask(.NewFolder { parent: shop }))
+                answer(mut d, "First")
+                click(mut d, .Ask(.NewFolder { parent: shop }))
+                answer(mut d, "Second")
+                settle(mut d)
+                assert vectra.Collections.load("/work")?.collections[0].collection.items.len() == 4
+            }
+        }
+    }
+}
+
+test "two secrets with one name" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let e = vectra.SavedEnvironment { environment: vectra.Environment { name: "Two", variables: [
+                    vectra.Variable { name: "token", value: "one", secret: true, enabled: false }, vectra.Variable { name: "token", value: "two", secret: true }] } }
+                vectra.Collections.save_environment("/other", mut e)?
+                let back = vectra.Collections.load("/other")?.environments[0].environment
+                assert back.variables[0].value == "one"
+                assert back.variables[1].value == "two"
+            }
+        }
+    }
+}
+
+test "a remembered folder that is gone is reported" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                std.sys.Fs.write(REMEMBERED, b"/gone".to_vec())?
+                let next = open_driver()
+                next.state.library.give(.Resume)
+                settle(mut next)
+                assert next.state.library.trouble.is_some()
+            }
+        }
+    }
+}
+
+test "a description with line breaks isn't changed unless it is edited" {
+    let e = vectra.Environment { name: "E", variables: [vectra.Variable { name: "key", value: "v", description: "one\ntwo" }] }
+    assert Settings.of_environment(e, .None).environment() == e
+}
+
+test "a relative path is refused" {
+    assert full_path("vectra", "/home/sam").is_none() && full_path("./x", "/home/sam").is_none()
+    assert full_path("~/x", "/home/sam") == .Some("/home/sam/x") && full_path("/x", "") == .Some("/x")
+    assert full_path("C:\\x", "").is_some() && full_path("", "/home/sam").is_none()
+}

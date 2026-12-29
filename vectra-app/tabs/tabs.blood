@@ -10,12 +10,17 @@ pub struct Tab {
     pub request: RequestEditor = RequestEditor.new(),
     /// The saved request that this tab shows. `.None` for one that was never saved.
     pub node: Option<NodeId> = .None,
+    /// The saved request before a save that hasn't succeeded yet.
+    pub before: Option<vectra.SavedRequest> = .None,
     /// Whether there are changes that haven't been saved.
     pub edited: bool = false,
     pub exchange: Exchange = .Idle,
     /// The body of the latest response.
     pub viewer: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
 }
+
+/// Whether closing the tab would lose something.
+pub fn Tab.would_lose(t: Tab) -> bool { t.edited && (t.node.is_some() || t.request.saved() != RequestEditor.new().saved()) }
 
 /// What the tab bar calls the tab: the saved name, the path, or the host when there is no path.
 pub fn Tab.name(t: Tab) -> str {
