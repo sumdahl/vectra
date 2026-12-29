@@ -164,10 +164,17 @@ priv fn read_messages(schema: vectra.grpc.Schema, m: vectra.grpc.Method, text: s
     out
 }
 
+/// The path of `file` inside `folder`, as an import writes it. Anything else stays as it is.
+priv fn below(file: str, folder: str) -> str {
+    let start = if folder.ends_with("/") || folder.ends_with("\\") { folder.len() } else { folder.len() + 1 }
+    if start >= file.len() || !file.starts_with(folder) || (file.byte(start - 1) != '/' && file.byte(start - 1) != '\\') { return file.clone() }
+    file[start..file.len()].replace("\\", "/")
+}
+
 /// The schema in `file` and everything that it imports from `root`.
 priv fn proto_schema(file: str, root: Option<str>) -> vectra.grpc.Schema needs { std.sys.Fs } fails { Refused } {
     let folder = root ?? std.path.parent(file) ?? "."
-    let first = if root is .Some(r) && file.starts_with("${r}/") { file[r.len() + 1..file.len()].clone() } else if root.is_some() { file.clone() } else { std.path.file_name(file) ?? file.clone() }
+    let first = match root { .Some(r) => below(file, r), .None => std.path.file_name(file) ?? file.clone() }
     let files: Vec<vectra.grpc.ProtoFile> = []
     let names: Vec<str> = [first]
     let next: u64 = 0
