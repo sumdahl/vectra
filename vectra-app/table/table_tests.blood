@@ -1,0 +1,44 @@
+namespace vectra_app
+
+priv fn typed(text: str) -> ui.FieldChange { ui.FieldChange { operation: .Type, selection: ui.doc.Selection {}, text: text.clone() } }
+
+priv fn keys(t: Table) -> Vec<str> { [row.key.value.clone() for row in t.filled()] }
+
+test "typing in the empty row adds the next empty one" {
+    let t = Table.new()
+    assert t.filled().len() == 0
+    assert t.apply(.Edit { row: 0, column: .Key, change: typed("page") })
+    assert keys(t) == ["page"]
+    assert t.rows.len() == 2 && t.rows[1].key.value.is_empty()
+}
+
+test "duplicate keys and their order are kept" {
+    let t = Table.new()
+    t.add("a", "1")
+    t.add("b", "2")
+    t.add("a", "3")
+    assert keys(t) == ["a", "b", "a"]
+}
+
+test "rows move, switch off and go, and the empty row stays last" {
+    let t = Table.new()
+    t.add("a", "1")
+    t.add("b", "2")
+    let (a, b) = (t.rows[0].id, t.rows[1].id)
+    assert !t.apply(.Move { row: a, up: true })
+    assert !t.apply(.Move { row: b, up: false })
+    assert t.apply(.Move { row: b, up: true })
+    assert keys(t) == ["b", "a"]
+    assert t.apply(.Toggle { row: a }) && !t.rows[1].enabled
+    assert t.apply(.Remove { row: b })
+    assert keys(t) == ["a"]
+    let last = t.rows[t.rows.len() - 1].id
+    assert !t.apply(.Remove { row: last }) && !t.apply(.Toggle { row: last })
+}
+
+test "moving the caret isn't a change" {
+    let t = Table.new()
+    t.add("a", "1")
+    let caret = ui.FieldChange { operation: .Select, selection: ui.doc.Selection {} }
+    assert !t.apply(.Edit { row: t.rows[0].id, column: .Key, change: caret })
+}
