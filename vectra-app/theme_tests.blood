@@ -1,0 +1,75 @@
+namespace vectra_app
+
+priv fn rgb_of(c: ui.Color) -> u32 {
+    (ui.linear_to_srgb_u8(c.r).to_u32() << 16u32) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8u32) | ui.linear_to_srgb_u8(c.b).to_u32()
+}
+
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 { ui.tokens.contrast_ratio(rgb_of(a), rgb_of(b)) }
+
+priv fn both() -> [ui.tokens.Theme; 2] { [.Dark, .Light] }
+
+test "the added tokens have the values the design document lists" {
+    let dark = Palette.of(.Dark)
+    let light = Palette.of(.Light)
+    assert rgb_of(dark.hover) == 0x28282b && rgb_of(light.hover) == 0xe3e3e4
+    assert rgb_of(dark.pressed) == 0x38383b && rgb_of(light.pressed) == 0xd2d2d3
+    assert rgb_of(dark.selection) == 0x2b333f && rgb_of(light.selection) == 0xe4ecf4
+    assert rgb_of(dark.violet) == 0xc0ace8 && rgb_of(light.violet) == 0x5f4696
+}
+
+test "text, muted, violet and the status colours are readable on every surface" {
+    for theme in both() {
+        let p = Palette.of(theme)
+        for ink in [p.base.text, p.base.muted, p.violet, p.success, p.warning, p.danger, p.info] {
+            for ground in [p.base.bg, p.base.surface, p.hover, p.selection] {
+                assert contrast(ink, ground) >= 4.5
+            }
+            assert contrast(ink, p.pressed) >= 4.3
+        }
+    }
+}
+
+test "white is readable on the accent, and the accent stands out as a mark" {
+    for theme in both() {
+        let p = Palette.of(theme)
+        assert contrast(opaque_white(), p.base.accent) >= 4.5
+        assert contrast(p.base.accent, p.base.surface) >= 3.0 && contrast(p.base.accent, p.hover) >= 3.0
+    }
+}
+
+priv fn opaque_white() -> ui.Color { ui.Theme.light().bg }
+
+priv fn draw_badges(theme: ui.tokens.Theme, mut v: ui.View<u8>) {
+    v.col("root", ui.Box {}) { mut v =>
+        ui.kit.badge(mut v, "ok", "ok", .Ok, theme)
+        ui.kit.badge(mut v, "warn", "warn", .Warn, theme)
+        ui.kit.badge(mut v, "danger", "danger", .Danger, theme)
+        ui.kit.badge(mut v, "info", "info", .Link, theme)
+        ui.kit.button(mut v, "button", "Button", ui.kit.ButtonStyle {}, theme, 0u8)
+    }
+}
+
+
+test "the status, hover and pressed colours are the ones ui.kit draws" {
+    for theme in both() {
+        let p = Palette.of(theme)
+        let scene = ui.Scene.open<u8>(64, 400.0, 400.0)
+        let shell = ui.Window.headless(theme)
+        let _ = scene.step_with(theme, mut shell, ui.OutlineText {}, draw_badges)
+        let root = ui.key("root")
+        assert style_at(scene, root.child("ok").child("label")).color == .Some(p.success)
+        assert style_at(scene, root.child("warn").child("label")).color == .Some(p.warning)
+        assert style_at(scene, root.child("danger").child("label")).color == .Some(p.danger)
+        assert style_at(scene, root.child("info").child("label")).color == .Some(p.info)
+        let button = style_at(scene, root.child("button"))
+        assert button.hover_bg == .Some(p.hover) && button.pressed_bg == .Some(p.pressed)
+    }
+}
+
+test "code is coloured as the design document lists" {
+    for theme in both() {
+        let p = Palette.of(theme)
+        assert p.code(.Key) == p.info && p.code(.Text) == p.success && p.code(.Number) == p.warning
+        assert p.code(.Literal) == p.violet && p.code(.Punctuation) == p.base.muted && p.code(.Comment) == p.base.muted
+    }
+}

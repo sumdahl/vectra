@@ -3,14 +3,14 @@ namespace vectra_app
 
 @derive(Copy, Eq) enum Msg { Quit }
 
-@derive(Copy) struct State {}
+@derive(Copy) struct State { look: Look = Look {} }
 
-fn draw(_s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = Palette.of(s.look.theme)
+    let root = v.style(ui.Style { bg: .Some(p.base.bg), pad: ui.Insets.all(SPACING_6) })
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        ui.kit.empty_state(mut v, "welcome", "", "Vectra ${vectra.VERSION}", "You can't send requests yet.", "", .Dark, .None)
+        ui.kit.empty_state(mut v, "welcome", "", "Vectra ${vectra.VERSION}", "You can't send requests yet.", "", s.look.theme, .None)
     }
 }
 

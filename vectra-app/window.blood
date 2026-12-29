@@ -1,0 +1,36 @@
+/// Opens a native window with Vectra's code font.
+namespace vectra_app
+
+const WIDTH: f32 = 1280.0
+const HEIGHT: f32 = 800.0
+
+/// What a program returns when it can't open a window.
+const NO_WINDOW: u8 = 2
+
+const NO_WINDOW_HELP: str = "Vectra couldn't open a window.
+Linux: install wgpu-native v29 and a Vulkan driver, then build Vectra again. Check that a desktop session is running.
+macOS and Windows: update the graphics driver and the system.
+"
+
+/// How a window draws: its theme, and the face for code.
+@derive(Copy)
+struct Look { theme: ui.tokens.Theme = .Dark, code_face: u8 = ui.FACE_MONO }
+
+/// Declares the program's one window. Changing `theme` between two calls recolours it where it is.
+fn declare_window<Msg>(mut shell: ui.app.Shell<ui.app.Main, Msg>, title: str, theme: ui.tokens.Theme) {
+    shell.window_with(ui.app.MAIN, title, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size.new(WIDTH, HEIGHT), min: .Some(ui.Size.new(640.0, 480.0)) }
+        theme
+    })
+}
+
+/// Opens the window with the code font loaded, and sets `look.code_face`. The caller closes the runner, and checks
+/// with `is_open` that there is a window.
+fn open_window<Msg>(title: str, mut look: Look) -> ui.app.Runner<ui.app.Main, Msg> needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    declare_window(mut runner.sh, title, look.theme)
+    runner.reconcile_windows()
+    let paths = code_font_paths()
+    runner.with_window(ui.app.MAIN) { mut window => look.code_face = load_code_face(mut window, paths) }
+    runner
+}
