@@ -17,7 +17,7 @@ fn draw_socket(tab: Tab, look: Look, now: u64, width: f32, height: f32, mut v: u
     if s.log.len() == 0 { return }
     v.row("messages", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
         v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill, gap: SPACING_1 }) { mut v =>
-            v.scope("log", |move m| .Socket(move m)) { mut v => draw_log(s.log, look, mut v) }
+            draw_log(s.log, look, mut v, |move event| .Socket(.Log { event: move event }))
         }
         v.col("picked", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v =>
             if s.log.picked.is_none() {
@@ -75,7 +75,7 @@ priv fn draw_composer(s: Session, look: Look, width: f32, height: f32, mut v: ui
 }
 
 /// Only the rows that can be on the screen are drawn. The area clips the rest.
-priv fn draw_log(l: SocketLog, look: Look, mut v: ui.View<SocketMsg>) {
+fn draw_log(l: SocketLog, look: Look, mut v: ui.View<Msg>, send: |move ui.InputEvent| -> Msg) {
     let p = Palette.of(look.theme)
     let id = v.scope_id().child("rows")
     let shown = std.f32.ceil(v.height() / ROW_HEIGHT).to_u64()
@@ -83,10 +83,10 @@ priv fn draw_log(l: SocketLog, look: Look, mut v: ui.View<SocketMsg>) {
         for i in l.top..l.top + shown { if l.row(i) is .Some(e) { draw_entry(e, l.picked == .Some(e.n), look, mut v) } }
     }
     v.describe_label("Messages, newest first. Use the arrow keys to pick one.")
-    v.on_input { move event => if list_wants(event) { .Send(.Log { event: move event }) } else { .Pass } }
+    v.on_input { move event => if list_wants(event) { .Send(send(move event)) } else { .Pass } }
 }
 
-priv fn draw_entry(e: LogEntry, picked: bool, look: Look, mut v: ui.View<SocketMsg>) {
+priv fn draw_entry(e: LogEntry, picked: bool, look: Look, mut v: ui.View<Msg>) {
     let p = Palette.of(look.theme)
     let line = v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true, bg: if picked { .Some(p.hover) } else { .None } })
     v.row_ix(e.n, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style: line }) { mut v =>

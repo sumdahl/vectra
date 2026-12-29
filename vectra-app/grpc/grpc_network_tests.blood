@@ -1,0 +1,128 @@
+/// The whole path, from the window to gRPC's own Go server and its test service.
+namespace vectra_app
+
+@derive(std.Json)
+priv struct GrpcServers { grpc: str, grpcs: str }
+
+priv const TEST_SERVICE: str = "grpc.testing.TestService"
+
+priv fn call_method(mut d: Driver, method: str, message: str) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    d.state.tabs.list[d.state.tabs.active].request.body.grpc.method.set("${TEST_SERVICE}/${method}")
+    d.state.tabs.list[d.state.tabs.active].request.body.grpc.message.set_text(message)
+    tell(mut d, .Send)
+    settle_calls(mut d)
+}
+
+priv fn grpc_status(d: Driver) -> u64 { if d.state.tabs.current().call.link is .Answered && d.state.tabs.current().call.answer is .Some(a) { a.status } else { 999 } }
+
+@tag("network")
+test "all four kinds of method work against a real server, with metadata, a failure and TLS" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let servers = std.json.decode<GrpcServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { CallWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                // Without the list of methods, a call reads the schema by itself.
+                d.state.tabs.open_request(grpc_request(servers.grpc, "${TEST_SERVICE}/UnaryCall", "{\"responseSize\": 3}"))
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert grpc_status(d) == 0 && call_log(d).len() == 1 && call_log(d)[0].contains("\"AAAA\"")
+
+                tell(mut d, .Editor(.Grpc(.Fetch)))
+                settle_calls(mut d)
+                assert grpc_editor(d).loaded is .Some(l) && l.methods.len() > 5
+                // The user wrote the message, so the example waits.
+                pick_method(mut d, "${TEST_SERVICE}/StreamingOutputCall")
+                assert grpc_editor(d).offer.is_some() && grpc_editor(d).message.text() == "{\"responseSize\": 3}"
+                tell(mut d, .Editor(.Grpc(.TakeExample)))
+                assert grpc_editor(d).message.text().contains("responseParameters")
+
+                call_method(mut d, "StreamingOutputCall", "{\"responseParameters\": [{\"size\": 1}, {\"size\": 2}]}")
+                assert grpc_status(d) == 0 && call_log(d).len() == 2
+                call_method(mut d, "StreamingInputCall", "[{\"payload\": {\"body\": \"AAAA\"}}, {}]")
+                assert grpc_status(d) == 0 && call_log(d) == ["{\"aggregatedPayloadSize\":3}"]
+                call_method(mut d, "FullDuplexCall", "[{\"responseParameters\": [{\"size\": 1}]}, {\"responseParameters\": [{\"size\": 2}]}]")
+                assert grpc_status(d) == 0 && call_log(d).len() == 2
+                call_method(mut d, "UnaryCall", "{\"responseStatus\": {\"code\": 5, \"message\": \"gone\"}}")
+                assert grpc_status(d) == 5 && call_log(d).is_empty() && d.state.tabs.current().call.answer is .Some(a) && a.message == "gone"
+
+                // The test service sends this metadata back.
+                d.state.tabs.list[d.state.tabs.active].request.headers.add("x-grpc-test-echo-initial", "hi {{who}}")
+                d.state.library.globals.environment.variables = [vectra.Variable { name: "who", value: "ann" }]
+                call_method(mut d, "UnaryCall", "{}")
+                assert grpc_status(d) == 0 && d.state.tabs.current().call.metadata.raw.text.contains("x-grpc-test-echo-initial: hi ann")
+
+                // A call that goes on for a minute ends at once.
+                let slow = "{\"responseParameters\": [{\"size\": 1, \"intervalUs\": 60000000}]}"
+                d.state.tabs.list[d.state.tabs.active].request.body.grpc.method.set("${TEST_SERVICE}/StreamingOutputCall")
+                d.state.tabs.list[d.state.tabs.active].request.body.grpc.message.set_text(slow)
+                tell(mut d, .Send)
+                let _ = d.state.tabs.serve_calls()
+                pause_for(300)
+                let started = std.sys.Clock.now()
+                tell(mut d, .Cancel)
+                assert d.state.tabs.current().call.link is .Cancelled { .. }
+                call_method(mut d, "EmptyCall", "")
+                assert grpc_status(d) == 0 && std.sys.Clock.now() - started < 200_000_000
+
+                d.state.tabs.open_request(grpc_request(servers.grpcs, "${TEST_SERVICE}/EmptyCall", ""))
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert d.state.tabs.current().call.link is .Failed { problem } && problem.title == "The server's certificate isn't trusted"
+                tell(mut d, .Editor(.ToggleVerify))
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert grpc_status(d) == 0
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "files are read only after the user allowed exactly them, also imports" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let servers = std.json.decode<GrpcServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        let folder = std.r#test.TempDir.new()?
+        defer { folder.close() ?? () }
+        let top = "${folder.path()}"
+        std.sys.Fs.make_dir_all("${top}/parts")?
+        std.sys.Fs.write("${top}/t.proto", std.bytes.of_str("syntax = \"proto3\"; package grpc.testing; import \"parts/e.proto\"; service TestService { rpc EmptyCall(parts.E) returns (parts.E); }"))?
+        std.sys.Fs.write("${top}/parts/e.proto", std.bytes.of_str("syntax = \"proto3\"; package parts; message E {}"))?
+        std.sys.Fs.write("${top}/out.proto", std.bytes.of_str("syntax = \"proto3\"; import \"../secret.proto\";"))?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                defer { CallWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                d.state.tabs.open_request(grpc_request(servers.grpc, "${TEST_SERVICE}/EmptyCall", "", .Proto { file: "${top}/t.proto", root: "" }))
+                for name in ["t.proto", "e.proto"] {
+                    tell(mut d, if name == "t.proto" { .Editor(.Grpc(.Fetch)) } else { .AllowFiles })
+                    settle_calls(mut d)
+                    assert d.state.tabs.current().call.link is .AskingFiles { files, fetching: true } && files.len() == 1 && files[0].file.real.ends_with(name) && files[0].file.to == servers.grpc
+                    assert grpc_editor(d).loaded.is_none()
+                }
+                tell(mut d, .AllowFiles)
+                settle_calls(mut d)
+                assert grpc_editor(d).loaded is .Some(l) && l.methods.len() == 1 && d.state.tabs.current().call.link is .Never
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert grpc_status(d) == 0
+                // Another server gets nothing from files that were allowed for this one.
+                d.state.tabs.list[d.state.tabs.active].request.url.set("http://127.0.0.1:1")
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert d.state.tabs.current().call.link is .AskingFiles { fetching: false, .. }
+
+                d.state.tabs.open_request(grpc_request(servers.grpc, "a.B/C", "", .Proto { file: "${top}/out.proto", root: "" }))
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                tell(mut d, .AllowFiles)
+                settle_calls(mut d)
+                assert d.state.tabs.current().call.link is .Failed { problem } && problem.title == "An import leaves the folder"
+            }
+        } }
+    }
+}

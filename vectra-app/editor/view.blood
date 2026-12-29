@@ -6,7 +6,7 @@ priv const METHOD_WIDTH: f32 = 120.0
 /// The method and the URL. The caller puts Send beside it.
 fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
     let p = Palette.of(look.theme)
-    let label = if e.custom_method { "Custom" } else { e.method.value.clone() }
+    let label = if e.is_grpc() { "gRPC" } else if e.custom_method { "Custom" } else { e.method.value.clone() }
     // A fixed height, so that the open menu lies over the page instead of pushing it down.
     v.col("method_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH }, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1 }) { mut v =>
         let button = v.style(ui.Style {
@@ -20,6 +20,7 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
             v.key(.Escape, ui.Mods {}, .OpenMethods)
             let options: Vec<str> = [m.clone() for m in METHODS]
             options.push("Custom...")
+            options.push("gRPC")
             ui.kit.menu(mut v, "menu", options, look.theme, |i| .PickMethod { index: i })
         }
     }
@@ -30,16 +31,17 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
         }
     }
     v.row("url_box", ui.Box {}) { mut v =>
-        text_input(mut v, "url", "Enter a URL or paste a cURL command", e.url, look.theme, |move change| .Url(move change))
+        text_input(mut v, "url", if e.is_grpc() { "https:// and the server, or http:// without TLS" } else { "Enter a URL or paste a cURL command" }, e.url, look.theme, |move change| .Url(move change))
         v.on_key(.Enter, ui.Mods {}, .Submit)
     }
 }
 
 /// The tabs of the request, and the one that is open, `width` points wide. `choice` is whether its scripts may run.
 fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMsg>, choice: ScriptChoice = .Trusted) {
-    let open = SECTIONS.find_index({ s => s == e.section }) ?? 0
+    let sections = e.sections()
+    let open = sections.find_index({ s => s == e.section }) ?? 0
     v.row("sections", ui.Box { pad: ui.Insets.xy(SPACING_3, 0.0) }) { mut v =>
-        ui.kit.tabs(mut v, "tabs", [section_label(e, s) for s in SECTIONS], open, .Underline, look.theme, |i| .Show(SECTIONS[i]))
+        ui.kit.tabs(mut v, "tabs", [section_label(e, s) for s in sections], open, .Underline, look.theme, |i| .Show(sections[i]))
     }
     if e.section is .Body && e.body.kind is .Raw {
         draw_raw(e.body, look, width - 2.0 * SPACING_3, mut v)
@@ -49,6 +51,12 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
         v.col("graphql", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
             pick_kind(e.body, look, mut v)
             v.scope("graphql", |move m| .GraphQl(move m)) { mut v => draw_graphql(e.body.graphql, look, width - 2.0 * SPACING_3, mut v) }
+        }
+        return
+    }
+    if e.section is .Body && e.is_grpc() {
+        v.col("grpc", ui.Box { h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+            v.scope("grpc", |move m| .Grpc(move m)) { mut v => draw_grpc(e.body.grpc, look, width - 2.0 * SPACING_3, mut v) }
         }
         return
     }
@@ -68,7 +76,7 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
                 v.scope("params", |move m| .Params(move m)) { mut v => draw_table(e.params, "Param", look, mut v) }
             }
             .Headers => {
-                v.scope("headers", |move m| .Headers(move m)) { mut v => draw_table(e.headers, "Header", look, mut v) }
+                v.scope("headers", |move m| .Headers(move m)) { mut v => draw_table(e.headers, if e.is_grpc() { "Metadata" } else { "Header" }, look, mut v) }
                 generated_headers(e, look, mut v)
             }
             .Authorization => draw_auth(e.auth, look, mut v)
@@ -83,9 +91,9 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
 fn section_label(e: RequestEditor, section: Section) -> str {
     match section {
         .Params => with_count("Params", e.path.filled().len() + [r.id for r in e.params.filled() if r.enabled].len())
-        .Headers => counted("Headers", e.headers)
+        .Headers => counted(if e.is_grpc() { "Metadata" } else { "Headers" }, e.headers)
         .Authorization => if e.auth.kind is .Inherit || e.auth.kind is .NoAuth { "Authorization" } else { "Authorization •" }
-        .Body => if e.body.kind is .Empty { "Body" } else { "Body •" }
+        .Body => if e.is_grpc() { "Message" } else if e.body.kind is .Empty { "Body" } else { "Body •" }
         .Scripts => if is_unwritten(e.scripts.pre_request) && is_unwritten(e.scripts.post_response) { "Scripts" } else { "Scripts •" }
         .Settings => if e.verify_tls && e.follow_redirects && e.cookies && e.timeout.value.is_empty() { "Settings" } else { "Settings •" }
     }
@@ -98,6 +106,10 @@ priv fn counted(name: str, t: Table) -> str {
 
 /// The headers that sending adds, by name, with where each comes from. Values stay out, because one may be a secret.
 priv fn generated_headers(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    if e.is_grpc() {
+        quiet(look, mut v, "generated", "Sent with the question for the methods too. The value of a name that ends in -bin has to be base64. The authorization is added when it is sent.")
+        return
+    }
     let lines: Vec<str> = []
     if !has_row(e.headers, "Host") { lines.push("Host, from the URL") }
     if !has_row(e.headers, "Accept-Encoding") { lines.push("Accept-Encoding, so that the response can be compressed") }
@@ -206,7 +218,7 @@ priv fn draw_body(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
             quiet(look, mut v, "paths", PATH_HELP)
         }
         .UrlEncoded => v.scope("fields", |move m| .BodyFields(move m)) { mut v => draw_table(b.fields, "Field", look, mut v) }
-        .Raw | .GraphQl => {}
+        .Raw | .GraphQl | .Grpc => {}
     }
 }
 
@@ -218,10 +230,14 @@ priv fn draw_settings(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
         ui.kit.callout(mut v, "bad_timeout", .Warn, "Type a whole number above 0", "Until then, the request may take 30 seconds.", look.theme)
     }
     v.col("switches", ui.Box { max_w: 640.0, gap: SPACING_1 }) { mut v =>
-        ui.kit.switch(mut v, "redirects", "Follow redirects", e.follow_redirects, .ToggleRedirects, look.theme)
-        quiet(look, mut v, "redirects_help", "Up to 10. Credentials aren't sent on to another host.")
+        if !e.is_grpc() {
+            ui.kit.switch(mut v, "redirects", "Follow redirects", e.follow_redirects, .ToggleRedirects, look.theme)
+            quiet(look, mut v, "redirects_help", "Up to 10. Credentials aren't sent on to another host.")
+        }
         ui.kit.switch(mut v, "verify", "Verify the server's certificate", e.verify_tls, .ToggleVerify, look.theme)
         quiet(look, mut v, "verify_help", "Turn it off only for a server that you trust, such as one on your own computer.")
+        // gRPC has no redirects and no cookies.
+        if e.is_grpc() { return }
         ui.kit.switch(mut v, "cookies", "Send and keep cookies", e.cookies, .ToggleCookies, look.theme)
         quiet(look, mut v, "cookies_help", "A Cookie header that you write yourself is sent instead of the kept ones.")
     }

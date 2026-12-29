@@ -189,6 +189,8 @@ pub fn ScriptedRequest.send(item: ScriptedRequest, changes: [VariableChange], po
 }
 
 priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPolicy, cancel: std.tasks.CancelSource) needs { Transport, ScriptEngine } fails { CommandError } {
+    // Before any script runs, because one could send something of its own.
+    if item.saved.body is .Grpc { .. } { fail .Incomplete { problem: .GrpcRequest } }
     let scripts = [s.clone() for s in item.around.scripts]
     scripts.push(item.saved.scripts.clone())
     if policy.scripts != .Trusted && scripts.any({ s => !s.is_empty() }) {

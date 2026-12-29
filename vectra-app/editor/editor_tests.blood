@@ -229,6 +229,8 @@ test "opening and saving never changes a request" {
         .GraphQl { query: "{\n\ta\n}", variables: "{\n}" }, .Form { fields: [
             vectra.FormField { name: odd.clone(), value: .Text { text: odd.clone() }, description: odd.clone() }, vectra.FormField { enabled: false }] }
         .Form { fields: [vectra.FormField { name: "f", value: .File { path: "/f" } }] }
+        .Grpc { method: odd.clone(), message: odd.clone(), schema: .Server }, .Grpc { method: "", message: "", schema: .Proto { file: odd.clone(), root: odd.clone() } }
+        .Grpc { method: "a.B/C", message: "{}", schema: .Descriptors { file: odd.clone() } }
     ]
     for body in bodies {
         let saved = vectra.SavedRequest { body: body.clone(), ..base.clone() }
