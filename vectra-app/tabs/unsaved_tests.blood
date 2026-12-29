@@ -1,0 +1,237 @@
+/// Unsaved tabs that come back after a crash.
+namespace vectra_app
+
+priv const UNSAVED: str = "/config/vectra/unsaved"
+
+/// Looks as `main` does when the window opens.
+priv fn start_again(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    d.state.library.give(.Resume)
+    d.state.library.give_quietly(.Recover)
+    settle_cookies(mut d)
+}
+
+/// Lets the second pass after which changes are kept.
+priv fn keep_now(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    tell(mut d, .KeepUnsaved)
+    settle_cookies(mut d)
+}
+
+priv fn tab_urls(d: Driver) -> Vec<str> { [t.request.url.value.clone() for t in d.state.tabs.all()] }
+
+priv fn edit_scripts(mut d: Driver, code: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } { write_script(mut d, .PreRequest, code) }
+
+test "after a crash, unsaved tabs are back in their places, and closing Vectra properly leaves no file" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        for start in 0..4 {
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let d = open_driver()
+                    let file = "${UNSAVED}/1.json"
+                    if start == 0 {
+                        open_demo(mut d)?
+                        tell(mut d, .Editor(.Url(typed_over(ui.TextField {}, "http://new.test/{{x}}"))))
+                        tell(mut d, .Editor(.Headers(.Edit { row: 0, column: .Key, change: typed_over(ui.TextField {}, "Authorization") })))
+                        show_named(mut d, "Add")
+                        tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, "http://changed.test/"))))
+                        // This one has nothing to lose.
+                        tell(mut d, .Tabs(.Open))
+                        assert !std.sys.Fs.exists(file)?
+                        keep_now(mut d)
+                        assert std.sys.Fs.exists(file)?
+                    } else if start == 1 {
+                        start_again(mut d)
+                        assert tab_urls(d) == ["http://new.test/{{x}}", "http://changed.test/"]
+                        assert d.state.tabs.all()[0].node.is_none() && d.state.tabs.all()[0].request.saved().headers[0].name == "Authorization"
+                        assert d.state.tabs.all()[1].node == .Some(named(d.state.library, "Add")) && d.state.tabs.all()[1].edited
+                        assert d.state.library.trouble is .Some(t) && t.title.contains("2 unsaved tabs")
+                        // Vectra crashes again before anything else is kept.
+                    } else if start == 2 {
+                        start_again(mut d)
+                        // Saving one of them leaves the other.
+                        d.state.tabs.show(1)
+                        tell(mut d, .Save)
+                        settle(mut d)
+                        assert vectra.Collections.load("/work")?.collections[0].collection.items.len() > 0 && !d.state.tabs.all()[1].edited
+                        keep_now(mut d)
+                        assert !std.sys.Fs.read_text(file)?.contains("changed.test") && std.sys.Fs.read_text(file)?.contains("new.test")
+                        // Quitting without saving is the user's choice.
+                        tell(mut d, .Quit)
+                        click(mut d, .Confirm)
+                        assert d.state.quitting
+                    } else {
+                        assert !std.sys.Fs.exists(file)?
+                        start_again(mut d)
+                        assert tab_urls(d) == [""]
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a tab comes back as a new request when its saved one was changed meanwhile" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        for start in 0..2 {
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let d = open_driver()
+                    if start == 0 {
+                        open_demo(mut d)?
+                        show_named(mut d, "Add")
+                        tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, "http://changed.test/"))))
+                        keep_now(mut d)
+                        let path = "/work/collections/Shop/Users/Add.toml"
+                        std.sys.Fs.write(path, std.bytes.of_str(std.sys.Fs.read_text(path)?.replace("POST", "PUT")))?
+                    } else {
+                        start_again(mut d)
+                        assert tab_urls(d) == ["http://changed.test/"] && d.state.tabs.current().node.is_none() && d.state.tabs.current().would_lose()
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "scripts of a recovered tab ask again, unless the user trusted exactly those" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        for start in 0..2 {
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let d = open_driver()
+                    if start == 0 {
+                        open_scripted(mut d)?
+                        edit_scripts(mut d, "alone")
+                        trust(mut d, "Me")
+                        edit_scripts(mut d, "changed")
+                        show_named(mut d, "Plain")
+                        tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, "http://changed.test/"))))
+                        assert is_trusted(d)
+                        keep_now(mut d)
+                    } else {
+                        start_again(mut d)
+                        assert d.state.tabs.all().len() == 3
+                        // Outside of a collection, nothing says that they were trusted.
+                        d.state.tabs.show(0)
+                        assert !is_trusted(d)
+                        // Only the URL differs from what the trust list has.
+                        d.state.tabs.show(2)
+                        assert is_trusted(d)
+                        // These scripts differ. Sending asks, and nothing is sent.
+                        d.state.tabs.show(1)
+                        assert !is_trusted(d)
+                        tell(mut d, .Send)
+                        assert asks(d) && vectra.TransportControl.sent().is_empty() && vectra.ScriptEngineControl.ran().is_empty()
+                        click(mut d, .Dismiss)
+                        // Saving them doesn't trust them either, and then the whole collection has to ask.
+                        tell(mut d, .Save)
+                        settle(mut d)
+                        assert !is_trusted(d) && !trusted_later("/work", "Me")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a recovered tab in a trusted collection runs once the user trusts it" {
+    let s = State {}
+    let root = Node.of_folder(vectra.Folder { name: "Shop", items: [.Request { request: vectra.SavedRequest { name: "A" } }] }, mut s.library.ids)
+    let id = root.children[0].id
+    s.library.collections = [OpenCollection { root, choice: .Trusted }]
+    s.tabs.open_saved(vectra.SavedRequest { name: "A", scripts: vectra.Scripts { pre_request: "x" } }, id)
+    let at = s.tabs.active_index()
+    s.tabs.list[at].ask_scripts = true
+    assert s.choice_of(s.tabs.current()) is .NotAsked
+    let tab = s.tabs.current().id
+    provide { Keeper.Idle } { s.choose(tab, .Trusted) }
+    assert s.choice_of(s.tabs.current()) is .Trusted
+}
+
+priv fn kept_tab(url: str) -> OpenTab { OpenTab { request: vectra.SavedRequest { url: url.clone() } } }
+
+priv fn recovered(found: DiskResult) -> (Vec<str>, bool) {
+    let .Recovered { tabs, trouble } = found else { return (["not an answer"], false) }
+    ([t.request.url.clone() for t in tabs], trouble.is_some())
+}
+
+test "damaged, huge, new and old files never stop a start, and one bad tab doesn't lose the others" {
+    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all(UNSAVED)?
+        let file = unsaved_file(UNSAVED, 1)
+        for text in ["", "{", "[]", "{\"version\":2,\"saved\":0,\"tabs\":[]}", " ".repeat(MAX_UNSAVED_FILE + 1)] {
+            std.sys.Fs.write(file, std.bytes.of_str(text))?
+            assert recovered(recover_tabs(UNSAVED, .Some(1))) == ([], true)
+            // It is kept beside it, because it can be the only copy of something. It isn't read again.
+            assert !std.sys.Fs.exists(file)? && std.sys.Fs.exists("${file}.damaged")?
+        }
+        assert recovered(recover_tabs(UNSAVED, .Some(1))) == ([], false)
+        assert keep_tabs(file, [kept_tab("a"), kept_tab("b")]).is_none()
+        let text = std.sys.Fs.read_text(file)?
+        std.sys.Fs.write(file, std.bytes.of_str(text.replace("method = \\\"GET\\\"\\nurl = \\\"a\\\"", "nope")))?
+        assert recovered(recover_tabs(UNSAVED, .Some(1))) == (["b"], true) && std.sys.Fs.read_text("${file}.damaged")?.contains("nope")
+        // Older than 90 days.
+        assert keep_tabs(file, [kept_tab("a")]).is_none()
+        let old = std.json.decode<UnsavedFile>(std.sys.Fs.read_text(file)?)?
+        old.saved -= 91 * 86_400
+        std.sys.Fs.write(file, std.bytes.of_str(std.json.encode(old)))?
+        assert recovered(recover_tabs(UNSAVED, .Some(1))) == ([], false) && !std.sys.Fs.exists(file)?
+        assert keep_tabs(file, []).is_none()
+    }
+}
+
+test "two windows have their own files, and neither takes those of the other while it is open" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = "${dir.path()}/unsaved"
+        let .Some((first, one)) = move claim_unsaved(folder) else { assert false; return }
+        let .Some((second, two)) = move claim_unsaved(folder) else { first.release(); assert false; return }
+        let failed = keep_tabs(unsaved_file(folder, one), [kept_tab("a")]).is_some() || keep_tabs(unsaved_file(folder, two), [kept_tab("b")]).is_some()
+        let mode = if (try std.sys.Fs.stat(unsaved_file(folder, two))).ok() is .Some(stat) { stat.mode & 0o777 } else { 0 }
+        let while_open = recovered(recover_tabs(folder, .Some(one)))
+        // The second window crashes.
+        second.release()
+        let after = recovered(recover_tabs(folder, .Some(one)))
+        let gone = !(std.sys.Fs.exists(unsaved_file(folder, two)) ?? true)
+        // They are safe in the file of the first one.
+        let again = recovered(recover_tabs(folder, .Some(one)))
+        first.release()
+        assert one == 1 && two == 2 && !failed && mode == 0o600 && while_open == (["a"], false)
+        assert after == (["a", "b"], false) && gone && again == after
+    }
+}
+
+test "changes are kept at most once a second, and a tab that is too large is left out and named" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                for i in 0..50 { tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/${i}")))) }
+                assert d.state.unsaved.due && d.state.library.quiet_jobs == 0
+                keep_now(mut d)
+                assert !d.state.unsaved.due && std.sys.Fs.read_text("${UNSAVED}/1.json")?.contains("a.test/49")
+                // Nothing changed, so nothing is planned.
+                tell(mut d, .ShowArea(.History))
+                assert !d.state.unsaved.due
+                tell(mut d, .Tabs(.Open))
+                d.state.tabs.list[1].request.body.text = vectra_app.code_editor.CodeEditor.new("x".repeat(MAX_UNSAVED_TEXT + 1), false)
+                tell(mut d, .Editor(.PickBody(.Raw)))
+                keep_now(mut d)
+                assert d.state.library.trouble is .Some(t) && t.title.contains("too large")
+                assert std.sys.Fs.read_text("${UNSAVED}/1.json")?.contains("a.test/49")
+            }
+        }
+    }
+}

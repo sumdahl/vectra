@@ -504,7 +504,7 @@ test "a failed save of an environment keeps the changes" {
     }
 }
 
-priv fn Library.is_unsaved(l: Library) -> bool { l.settings is .Some(s) && s.edited }
+fn Library.is_unsaved(l: Library) -> bool { l.settings is .Some(s) && s.edited }
 
 priv fn Library.settings_name(l: Library) -> ui.TextField { if l.settings is .Some(s) { s.name.clone() } else { ui.TextField {} } }
 

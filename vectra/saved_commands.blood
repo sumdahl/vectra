@@ -5,11 +5,13 @@ namespace vectra
 priv fn list_workspace(w: Workspace) -> (str, Vec<str>) {
     let out = ""
     for c in w.collections { for (path, r) in saved_requests(c.collection) { out.push("request ${r.method} ${path}\n") } }
-    for e in w.environments {
-        let names = [if v.secret { "${v.name} (secret)" } else { v.name.clone() } for v in e.environment.variables if v.enabled]
-        out.push("environment ${e.environment.name}: ${std.text.join(names, ", ")}\n")
-    }
+    for e in w.environments { out.push("environment ${e.environment.name}: ${variable_names(e.environment)}\n") }
+    if !w.globals.environment.variables.is_empty() { out.push("globals: ${variable_names(w.globals.environment)}\n") }
     (out, ["${p.path} couldn't be loaded" for p in w.problems])
+}
+
+priv fn variable_names(e: Environment) -> str {
+    std.text.join([if v.secret { "${v.name} (secret)" } else { v.name.clone() } for v in e.variables if v.enabled], ", ")
 }
 
 /// Every request in `collection` with its path: the names of the collection, the folders and the request, with `/` between them.
@@ -68,7 +70,7 @@ priv fn find_saved(w: Workspace, path: str) -> (SavedRequest, Variables, Auth) f
         for (name, at) in saved_places(c.collection) {
             if name != wanted { continue }
             let around = c.collection.context_at(at)
-            if request_at(c.collection, at) is .Some(r) { found.push((r, Variables { collection: around.variables.clone() }, around.auth.clone())) }
+            if request_at(c.collection, at) is .Some(r) { found.push((r, Variables { collection: around.variables.clone(), global: w.globals.environment.variables.clone() }, around.auth.clone())) }
         }
     }
     if found.len() > 1 { fail .BadInput { message: "${found.len()} saved requests have the path ${wanted}. Rename one" } }

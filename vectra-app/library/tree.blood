@@ -83,6 +83,14 @@ pub fn Node.path_to(n: Node, id: NodeId) -> Option<Vec<u64>> {
 
 pub fn Node.has(n: Node, id: NodeId) -> bool { n.path_to(id).is_some() }
 
+/// The ids of every request in it.
+fn Node.all_requests(n: Node) -> Vec<NodeId> {
+    if !n.is_folder() { return [n.id] }
+    let all: Vec<NodeId> = []
+    for child in n.children { for id in child.all_requests() { all.push(id) } }
+    all
+}
+
 /// The request with this id.
 pub fn Node.request(n: Node, id: NodeId) -> Option<vectra.SavedRequest> {
     if n.id == id { return if n.kind is .Request { request } { .Some(request.clone()) } else { .None } }

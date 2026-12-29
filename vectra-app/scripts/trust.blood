@@ -120,13 +120,17 @@ fn Library.distrust(mut l: Library, i: u64) { if l.collections[i].choice is .Tru
 
 /// Whether the scripts of a tab may run. The collection decides, and for a request outside of one the tab does.
 fn State.choice_of(s: State, tab: Tab) -> ScriptChoice {
-    if tab.node is .Some(id) && s.library.home_of(id) is .Some(i) { s.library.collections[i].choice } else { tab.choice }
+    if tab.node is .Some(id) && s.library.home_of(id) is .Some(i) {
+        let choice = s.library.collections[i].choice
+        if tab.ask_scripts && choice is .Trusted { .NotAsked } else { choice }
+    } else { tab.choice }
 }
 
 /// Keeps the user's choice. A collection is saved with it, so that the list has the scripts that are on the disk.
 fn State.choose(mut s: State, tab: TabId, choice: ScriptChoice) needs { Keeper } {
     let .Some(at) = s.tabs.all().find_index({ t => t.id == tab }) else { return }
     if s.tabs.list[at].node is .Some(id) && s.library.home_of(id) is .Some(i) {
+        if choice is .Trusted { s.tabs.list[at].ask_scripts = false }
         let old = s.library.collections[i].choice
         s.library.collections[i].choice = choice
         if (old is .Trusted) != (choice is .Trusted) { s.library.save(i) }

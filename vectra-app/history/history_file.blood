@@ -1,0 +1,73 @@
+/// The file of the history, in Vectra's own settings folder. Every window reads and writes the same one, one after another.
+namespace vectra_app
+
+/// The largest file to read. It holds a full history of the longest URLs with room to spare.
+priv const MAX_HISTORY_FILE: u64 = 33_554_432
+/// A longer URL isn't kept.
+priv const MAX_KEPT_URL: u64 = 8_192
+
+pub enum HistoryJob { Read, Add { entry: Sent }, Clear, Turn { on: bool } }
+
+/// What the file has after a job.
+pub struct HistoryRead { sent: Vec<Sent> = [], on: bool, trouble: Option<Trouble> }
+
+@derive(std.Json)
+priv struct HistoryFile { sent: Vec<Sent> }
+
+fn run_history_job(job: HistoryJob, remembered: str) -> HistoryRead needs { std.sys.Fs, std.sys.Clock } {
+    let folder = std.path.parent(remembered) ?? ""
+    let file = std.path.join(folder, "history.json")
+    // While this file is there, history is off. It is on its own, so that a damaged history can't turn itself on again.
+    let off = std.path.join(folder, "history-off")
+    let read = HistoryRead { on: !(std.sys.Fs.exists(off) ?? false), trouble: .None }
+    let failed: Option<std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(folder)?
+        // Another window must not write between reading and writing.
+        let lock = std.sys.Fs.lock_path(file)?
+        defer lock.release()
+        change_history(job, file, off, mut read)?
+        .None
+    } catch { e => .Some(e) }
+    if failed is .Some(e) { read.trouble = .Some(Trouble { title: "The history couldn't be saved", reason: "${file}: ${e.kind.message()}." }) }
+    read
+}
+
+priv fn change_history(job: HistoryJob, file: str, off: str, mut read: HistoryRead) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    match job {
+        .Turn { on } => {
+            if on { remove_if_there(off)? } else { write_private(off, "")? }
+            read.on = on
+        }
+        .Clear => remove_if_there(file)?
+        _ => ()
+    }
+    let old = read_history(file, mut read.trouble)
+    read.sent = still_kept(old, seconds_now())
+    let changed = read.sent.len() != old.len()
+    if job is .Add { entry } && read.on && entry.url.len() <= MAX_KEPT_URL {
+        add_sent(mut read.sent, entry)
+        changed = true
+    }
+    if changed && read.on { write_private(file, std.json.encode(HistoryFile { sent: [Sent { method: s.method.clone(), url: s.url.clone(), at: s.at } for s in read.sent] }))? }
+}
+
+fn remove_if_there(file: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+}
+
+/// Nothing when it can't be read. The next send replaces the file.
+priv fn read_history(file: str, mut trouble: Option<Trouble>) -> Vec<Sent> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, MAX_HISTORY_FILE) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return []
+        e => {
+            trouble = .Some(Trouble { title: "The history couldn't be read", reason: "${file}: ${e.kind.message()}. It starts empty." })
+            return []
+        }
+    }
+    let text = (try bytes.into_str()).ok() ?? ""
+    let .Some(read) = (try std.json.decode<HistoryFile>(text)).ok() else {
+        trouble = .Some(Trouble { title: "The history couldn't be read", reason: "${file} is damaged, so it starts empty." })
+        return []
+    }
+    read.sent.clone()
+}

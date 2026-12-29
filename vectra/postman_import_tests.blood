@@ -234,3 +234,15 @@ test "any JSON is imported without a crash" {
         (try import_items("[$json]")).is_ok()
     }
 }
+
+test "Postman's globals are told from an environment, and join the ones that are there" {
+    let import = import_postman_environment(r#"{ "name": "My Globals", "_postman_variable_scope": "globals", "values": [
+  { "key": "host", "value": "new.test" }, { "key": "id", "value": "1" }, { "key": "token", "value": "s3cret", "type": "secret" }] }"#)?
+    assert import.is_globals && import.notes.is_empty()
+    assert !import_postman_environment("{\"values\":[]}")?.is_globals
+    let globals = new_globals().environment
+    globals.variables = [Variable { name: "host", value: "old.test" }, Variable { name: "id", value: "1" }]
+    assert globals.add_missing(import.environment.variables) == ["host, because the globals have it with another value"]
+    assert ["${v.name}=${v.value}" for v in globals.variables] == ["host=old.test", "id=1", "token=s3cret"] && globals.variables[2].secret
+    assert globals.name == "Globals"
+}

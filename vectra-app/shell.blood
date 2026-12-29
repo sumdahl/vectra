@@ -32,6 +32,11 @@ pub enum Msg {
     Look,
     /// Opens a request from the history in a new tab.
     Reopen { index: u64 },
+    /// Turns the history on or off.
+    KeepHistory { on: bool },
+    OlderHistory,
+    /// Time to keep unsaved tabs for after a crash.
+    KeepUnsaved,
     /// For the open part of the response.
     Viewer(vectra_app.viewer.Msg),
     Response(ResponseMsg),
@@ -51,6 +56,7 @@ pub struct State {
     pub tabs: Tabs = Tabs.new(),
     pub history: History = History {},
     pub library: Library = Library {},
+    unsaved: Unsaved = Unsaved {},
     pub area: Area = .Collections,
     /// Whether the user chose to quit without saving.
     pub quitting: bool = false,
@@ -152,11 +158,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
             }
             .History => {
                 ui.kit.section_heading(mut v, "heading", "History", s.look.theme)
-                let sent = s.history.all()
-                if sent.is_empty() { note(s.look, mut v, "Nothing sent yet", "Requests you send appear here.") }
-                v.scroll("list", ui.Box { h: .Fill }) { mut v =>
-                    for i in 0..sent.len() { row(mut v, "sent${i}", "${sent[i].method}  ${sent[i].url}", .Normal, s.look.theme, .Reopen { index: i }) }
-                }
+                draw_history(s.history, s.look, mut v)
             }
         }
     }
@@ -253,7 +255,7 @@ priv fn problem_text(problem: Problem) -> str {
     "${problem.help}\n${problem.detail}"
 }
 
-priv fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
+fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
     let p = Palette.of(look.theme)
     v.col("note", ui.Box { gap: SPACING_1 }) { mut v =>
         v.text("title", title, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
@@ -264,6 +266,11 @@ priv fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
 }
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    apply(mut s, move msg, mut cmds)
+    keep_unsaved(mut s, mut cmds)
+}
+
+priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     match move msg {
         .Tabs(m) => {
             match move m {
@@ -334,7 +341,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
             s.library.keep(changes)
             if s.tabs.finished {
                 s.tabs.finished = false
-                s.library.give_cookies(.SaveCookies)
+                s.library.give_quietly(.SaveCookies)
             }
             collect_library(mut s)
             if s.closing && !s.library.is_waiting() {
@@ -347,6 +354,16 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
         .Reopen { index } => if index < s.history.all().len() && leave_settings(mut s) {
             let sent = s.history.all()[index]
             s.tabs.open_request(vectra.SavedRequest { method: sent.method.clone(), url: sent.url.clone() })
+        }
+        .KeepHistory { on } => {
+            s.history.on = on
+            s.library.give_quietly(.History(.Turn { on }))
+            look_again(mut s, mut cmds)
+        }
+        .OlderHistory => s.history.show_older()
+        .KeepUnsaved => {
+            s.write_unsaved_tabs()
+            look_again(mut s, mut cmds)
         }
         .ToggleSidebar => s.sidebar = !s.sidebar
         .ShowArea(area) => {
@@ -363,7 +380,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keepe
     }
 }
 
-priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
+priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.sys.Clock } {
     let already = !s.tabs.current().can_send()
     let (around, variables) = s.library.around(s.tabs.current().node)
     variables.collection = around.variables.clone()
@@ -382,13 +399,13 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock
     }
     s.tabs.send(variables, around.auth, scripts)
     if !already && (s.tabs.current().exchange is .Sending { .. } || s.tabs.current().socket.link is .Connecting { .. }) {
-        s.history.add(s.tabs.current().request.method.value, std.text.trim(s.tabs.current().request.url.value))
+        s.remember_sent()
     }
     look_again(mut s, mut cmds)
 }
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
-    let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.cookie_jobs > 0
+    let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.quiet_jobs > 0
     if s.looking || !(soon || s.tabs.is_connected()) { return }
     s.now = std.sys.Clock.now()
     s.looking = true

@@ -71,3 +71,27 @@ test "wrong names are explained, and the rules for sending still count" {
         assert TransportControl.sent().is_empty()
     }
 }
+
+test "globals count last, are listed, and an agent can't use its own variables to move a host that they set" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let w = shop_workspace()
+        w.environments = []
+        w.globals.environment.variables = [
+            Variable { name: "host", value: "global.test" }, Variable { name: "who", value: "global" }, Variable { name: "id", value: "9" }
+            Variable { name: "token", value: "gl0bal", secret: true }
+        ]
+        let .Text { text, .. } = run(.List { workspace: w.clone() }, SendPolicy {})? else { assert false; return }
+        assert text.contains("globals: host, who, id, token (secret)\n") && !text.contains("gl0bal")
+        let agent = SendPolicy { allowed: true, keep_host: true, scripts: .Trusted }
+        for _ in 0..2 { TransportControl.respond(Response { status: 200 }) }
+        let _ = run(.SendSaved { workspace: w.clone(), path: "Shop/Users/Add", environment: .None, variables: [] }, agent)?
+        let _ = run(.Run { workspace: w.clone(), path: "Shop/Users/Add", environment: .None, variables: [], options: RunOptions {} }, agent)?
+        // `who` is the folder's.
+        assert [r.url.clone() for r in TransportControl.sent()] == ["http://global.test/sam/9", "http://global.test/sam/9"]
+        assert TransportControl.sent()[0].headers.any({ h => h.value == "Bearer gl0bal" })
+        let moved: Vec<Variable> = [Variable { name: "host", value: "evil.test" }]
+        assert (try run(.SendSaved { workspace: w.clone(), path: "Shop/Users/Add", environment: .None, variables: moved.clone() }, agent)).err() is .Some(.NotAllowed { .. })
+        let .Ran { report } = run(.Run { workspace: w, path: "Shop/Users/Add", environment: .None, variables: moved, options: RunOptions {} }, agent)? else { assert false; return }
+        assert !report.passed() && TransportControl.sent().len() == 2
+    }
+}

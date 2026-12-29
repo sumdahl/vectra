@@ -1,0 +1,77 @@
+/// Global variables in the window.
+namespace vectra_app
+
+test "globals are edited, saved, and count after every other scope" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .OpenSettings(.Globals))
+                for (row, (name, value)) in [(0u64, ("who", "global")), (1u64, ("host", "global.test")), (2u64, ("key", "s3cret"))] {
+                    click(mut d, table_edit(settings_of(d), row, .Key, name))
+                    click(mut d, table_edit(settings_of(d), row, .Value, value))
+                }
+                click(mut d, .Settings(.Variables(.ToggleSecret { row: settings_of(d).rows[2].id })))
+                assert d.state.library.is_unsaved()
+                // A script's value counts until the user saves.
+                d.state.library.keep([KeptChange { place: .Global, change: vectra.VariableChange { scope: .Global, name: "host", value: .Some("script.test") } }])
+                press(mut d, .Char { ch: 's' }, ui.Mods { cmd: true })
+                settle(mut d)
+                assert !d.state.library.is_unsaved() && d.state.library.environments.len() == 1 && d.state.library.active.is_none()
+                let add = named(d.state.library, "Add")
+                let (variables, _) = d.state.library.context(.Some(add))
+                assert variables.fill("{{who}} {{host}} {{key}}").text == "inner global.test s3cret"
+                click(mut d, .PickEnvironment { index: 1 })
+                assert d.state.library.context(.Some(add)).0.fill("{{host}}").text == "a.test"
+                // A tab outside of every collection has them too.
+                assert d.state.library.context(.None).0.fill("{{who}}").text == "global"
+                assert !std.sys.Fs.read_text("/work/globals.toml")?.contains("s3cret")
+                assert vectra.Collections.load("/work")?.globals.environment.variables.len() == 3
+                // Another change can be given up, and saved after another program changed the file.
+                click(mut d, table_edit(settings_of(d), 0, .Value, "changed"))
+                click(mut d, .CloseSettings)
+                click(mut d, .Confirm)
+                assert d.state.library.settings.is_none()
+                std.sys.Fs.write("/work/globals.toml", std.bytes.of_str("name = \"x\"\n"))?
+                click(mut d, .OpenSettings(.Globals))
+                click(mut d, table_edit(settings_of(d), 0, .Value, "changed"))
+                click(mut d, .SaveSettings)
+                settle(mut d)
+                assert d.state.library.is_unsaved() && d.state.library.trouble is .Some(t) && t.reason.contains("another program")
+            }
+        }
+    }
+}
+
+test "Postman's globals join those of the window, and an open screen with changes isn't overwritten" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.write("/globals.json", std.bytes.of_str("{\"name\":\"My Globals\",\"_postman_variable_scope\":\"globals\",\"values\":[{\"key\":\"k\",\"value\":\"v\"}]}"))?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .OpenSettings(.Globals))
+                click(mut d, table_edit(settings_of(d), 0, .Key, "mine"))
+                click(mut d, .Ask(.Import))
+                answer(mut d, "/globals.json")
+                settle(mut d)
+                assert d.state.library.is_unsaved() && d.state.library.globals.environment.variables.is_empty() && d.state.library.trouble.is_some()
+                click(mut d, .SaveSettings)
+                settle(mut d)
+                click(mut d, .Ask(.Import))
+                answer(mut d, "/globals.json")
+                settle(mut d)
+                assert [v.name.clone() for v in d.state.library.globals.environment.variables] == ["mine", "k"]
+                // The screen had the old ones.
+                assert d.state.library.settings.is_none() && d.state.library.environments.len() == 1 && d.state.library.active.is_none()
+            }
+        }
+    }
+}

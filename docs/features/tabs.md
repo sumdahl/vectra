@@ -1,6 +1,7 @@
 # Tabs, history and headers
 
 Requests open in tabs, as in Postman. Each tab has its own URL, headers, send and response. A sidebar lists what was sent. Issue: #21.
+[Globals, history and unsaved tabs](keep-work.md) says what is written to the disk.
 
 ## Try it
 
@@ -34,8 +35,6 @@ Not checked: the steps above by hand, the middle mouse button and Alt with the a
 
 ## Known problems
 
-- Nothing can be saved yet, so closing a tab loses its request without asking. History is lost when Vectra closes.
-- History keeps the URL, including any key in its query. It is only in memory. It keeps no headers or bodies.
 - Tabs can't be dragged into another order.
 - Below 900 wide the sidebar is hidden and can't be opened.
 

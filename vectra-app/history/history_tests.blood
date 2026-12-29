@@ -1,5 +1,7 @@
 namespace vectra_app
 
+priv const DAY: i64 = 86_400
+
 test "history lists the newest first, skips repeats and forgets the oldest" {
     let h = History {}
     h.add("GET", "http://a.test")
@@ -8,5 +10,31 @@ test "history lists the newest first, skips repeats and forgets the oldest" {
     assert [s.method.clone() for s in h.all()] == ["POST", "GET"]
     for i in 0..KEPT * 2 { h.add("GET", "http://a.test/${i}") }
     assert h.all().len() == KEPT
-    assert h.all()[0].url == "http://a.test/399"
+    assert h.all()[0].url == "http://a.test/${KEPT * 2 - 1}"
+    h.on = false
+    h.add("GET", "http://off.test")
+    assert h.all()[0].url != "http://off.test"
+}
+
+test "a URL is kept without passwords, tokens and secret values" {
+    let secrets: Vec<vectra.SecretGroup> = [vectra.SecretGroup { owner: "x", values: [vectra.SecretValue { name: "key", value: "hunter2" }] }]
+    let l = Library {}
+    l.globals.on_disk.secrets = secrets
+    let mask = l.mask()
+    for (typed, kept) in [
+        ("http://a.test/users/:id?page=2", "http://a.test/users/:id?page=2")
+        ("{{base}}/x?token={{token}}&q={{q}}1", "{{base}}/x?token={{token}}&q={{q}}1")
+        ("https://sam:pw@a.test/x", "https://a.test/x"), ("https://ghp_abc@a.test", "https://a.test"), ("sam:pw@a.test/x", "a.test/x")
+        ("https://{{user}}:{{pw}}@a.test/x", "https://{{user}}:{{pw}}@a.test/x"), ("https://a:p@w@a.test/", "https://a.test/")
+        ("http://a.test/x@y?mail=a@b.test", "http://a.test/x@y?mail=a@b.test")
+        ("http://a.test?API_KEY=1&page=2&access-token=3&X-Amz-Signature=4&clientSecret=5&author=6", "http://a.test?API_KEY=&page=2&access-token=&X-Amz-Signature=&clientSecret=&author=6")
+        ("http://a.test?key=a{{b}}", "http://a.test?key="), ("http://a.test/#access_token=1", "http://a.test/"), ("http://a.test?api%5Fkey=1", "http://a.test?api%5Fkey=")
+        ("http://a.test/hunter2/x?q=hunter2", "http://a.test/{{key}}/x?q={{key}}"), ("", ""), ("http://a.test?token", "http://a.test?token")
+    ] { assert kept_url(typed, mask) == kept }
+}
+
+test "entries leave the history after 30 days" {
+    let now = 100 * DAY
+    let sent = [Sent { method: "GET", url: "new", at: now - 29 * DAY }, Sent { method: "GET", url: "old", at: now - 31 * DAY }, Sent { method: "GET", url: "future", at: now + DAY }]
+    assert ["${s.url} ${s.at == now}" for s in still_kept(sent, now)] == ["new false", "future true"]
 }
