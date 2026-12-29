@@ -34,3 +34,11 @@ fn open_window<Msg>(title: str, mut look: Look) -> ui.app.Runner<ui.app.Main, Ms
     runner.with_window(ui.app.MAIN) { mut window => look.code_face = load_code_face(mut window, paths) }
     runner
 }
+
+/// Puts text that was copied in `viewer` on the system's clipboard. Call it after each turn of the runner, and draw the window
+/// again when it returns true.
+fn write_copied(window: ui.Window, mut viewer: vectra_app.viewer.Viewer) -> bool needs { ui.WindowHost } {
+    let .Some(text) = move viewer.take_copied() else { return false }
+    viewer.copy_finished(window.clipboard_write(text))
+    true
+}
