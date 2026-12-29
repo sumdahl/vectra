@@ -91,7 +91,7 @@ priv fn check(request: vectra.Request) fails { vectra.SendError } {
         fail .Other { message: "the method isn't valid" }
     }
     for h in request.headers {
-        if h.name.is_empty() || h.name.contains(":") || has_control(h.name) || has_control(h.value) {
+        if h.name.is_empty() || h.name.contains(":") || h.name.contains(" ") || h.name.contains("\t") || has_control(h.name) || has_control(h.value) {
             fail .Other { message: "the header \"${h.name}\" isn't valid" }
         }
     }
