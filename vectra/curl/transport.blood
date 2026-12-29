@@ -87,13 +87,10 @@ priv fn stop_libcurl(ready: i32) needs { Sys } { if ready == 0 { Sys.cleanup() }
 /// Refuses what could change the meaning of the request on the wire.
 priv fn check(request: vectra.Request) fails { vectra.SendError } {
     if request.url.is_empty() || has_control(request.url) { fail .InvalidUrl { url: request.url.clone() } }
-    if request.method.is_empty() || has_control(request.method) || request.method.contains(" ") {
-        fail .Other { message: "the method isn't valid" }
-    }
+    if !vectra.is_token(request.method) { fail .Other { message: "the method isn't valid" } }
     for h in request.headers {
-        if h.name.is_empty() || h.name.contains(":") || h.name.contains(" ") || h.name.contains("\t") || has_control(h.name) || has_control(h.value) {
-            fail .Other { message: "the header \"${h.name}\" isn't valid" }
-        }
+        // libcurl reads some other characters, such as `;` at the end of a name, as instructions to itself.
+        if !vectra.is_token(h.name) || has_control(h.value) { fail .Other { message: "the header \"${h.name}\" isn't valid" } }
     }
 }
 
