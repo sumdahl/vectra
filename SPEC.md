@@ -3,7 +3,7 @@
 A full-featured, native desktop API client written in Blood. It should do what Postman does without the weight:
 no Electron, no account, no cloud.
 
-Status: draft spec, 2026-12-29. Only throwaway spikes have been built.
+Status: approved 2026-12-29. Only throwaway spikes have been built. `DESIGN.md` says how it looks and behaves.
 
 ## Goals
 
@@ -28,7 +28,7 @@ Status: draft spec, 2026-12-29. Only throwaway spikes have been built.
 | Response | Status, timing breakdown, size, headers, pretty and raw views, search, save | M1 |
 | Workspace | Tabs, collections, folders, history, unsaved-change recovery | M2 |
 | Variables | Global, collection, environment and local scopes; secrets kept out of Git | M2 |
-| Auth | Basic, bearer, API key (M2); OAuth 2.0 with PKCE, digest, AWS SigV4, client certificates (M3) | M2, M3 |
+| Auth | Basic, bearer, API key (M2); OAuth 1.0, OAuth 2.0 with PKCE, JWT, digest, AWS SigV4, client certificates (M3) | M2, M3 |
 | Import and export | cURL and Postman v2.1 (M2); OpenAPI 3 (M3); code snippets (M3) | M2, M3 |
 | Scripts and tests | Pre-request and test scripts in JavaScript with the common `pm.*` API | M4 |
 | Runner | Run a folder with CSV or JSON data, plus a CLI for CI with JUnit output | M4 |
@@ -115,10 +115,9 @@ readable only by the user. An OS keyring can come later: `ui.desktop` has no Lin
 | Risk | Evidence | Plan |
 |---|---|---|
 | libcurl from Blood | **Passed.** HTTP/2 and TLS 1.2 worked, an expired certificate was refused, timings returned | Use it |
-| Native window on Linux | **Works, but starts slowly.** Blood's 1-window sample opened natively on Wayland, using 67 MB and almost no idle CPU. Five launches took 376 to 833 ms to show a window; the budget is 300 ms | Profile startup first in M0, before adding features |
-| Installing `wgpu-native` | Blood refuses its headers from a private folder when `ui` is a normal dependency. The sample only built inside a copy of Blood's repository | Install v29 system-wide, then prove that Vectra itself builds with `ui`. First ticket in M0 |
+| Native window on Linux | **Passed.** A two-button test app opened natively on Wayland in 115 to 152 ms over 5 launches, using 68 MB. Blood's sample checklist took 376 to 833 ms with another build of the graphics library; the cause of the difference isn't known | Measure startup in M0 and on every change after that |
+| Installing `wgpu-native` | **Passed.** With v29 installed system-wide, a separate project using `ui` builds in about 8 seconds | Document it as a build requirement |
 | Large text in `ui`'s editor | Measured without a GPU: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB. The budget is 16 ms | Use `ui`'s editor for request bodies. Build a read-only response viewer that lays out only the visible lines, in M0 |
-| No right or middle click in `ui` | Its README | Menu buttons and shortcuts. Middle-click to close a tab needs a change in Blood |
 | No input method on Wayland, no screen reader on Linux | Its README | Document it. Needs work in Blood |
 | `ui.desktop` has no file dialogs on Linux | Its README | Use the XDG desktop portal |
 | Blood is pre-alpha and breaks compatibility | Its README | Pin the version. Upgrade in separate pull requests |

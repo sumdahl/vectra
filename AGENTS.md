@@ -5,7 +5,8 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 # Vectra
 
 A fast, native, full-featured API client written in Blood. Read `SPEC.md` before you plan or build anything. Its
-architecture and code rules apply to every change. Look in Blood's own packages before you write something new.
+architecture and code rules apply to every change. For UI work, `DESIGN.md` is the source of
+truth. Look in Blood's own packages before you write something new.
 
 ## Workflow: spec first
 
