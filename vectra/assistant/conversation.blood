@@ -1,0 +1,263 @@
+/// A conversation with a model that can use tools. The caller runs the tools, so it decides what a model may do.
+namespace vectra.assistant
+
+/// The most that a model may write in one answer, in tokens. Anthropic's API needs a number.
+priv const MAX_TOKENS: u64 = 16_000
+/// How often a busy provider is asked again.
+priv const TRIES: u64 = 3
+/// The longest wait that a provider can ask for.
+priv const MAX_WAIT_S: u64 = 60
+priv const ANTHROPIC_VERSION: str = "2026-10-21"
+
+/// How a provider writes its requests and answers.
+@derive(Copy, std.Eq, std.Show)
+pub enum Format {
+    /// Anthropic's Messages API.
+    Anthropic,
+    /// OpenAI's Chat Completions, which Gemini, Ollama and many other services understand too.
+    OpenAi,
+}
+
+/// Which model to ask, and how to reach it.
+@derive(std.Eq)
+pub struct Provider {
+    pub format: Format,
+    /// The address without the last part of the path, such as `https://api.openai.com/v1`.
+    pub url: str,
+    pub model: str,
+    /// Empty for a server that needs none.
+    pub key: str = "",
+}
+
+/// Something that a model can ask the caller to do. `schema` is the JSON Schema of its arguments.
+pub struct Tool { pub name: str, pub description: str, pub schema: str }
+
+/// A model's request to use a tool. `arguments` is JSON that nobody has checked.
+@derive(std.Eq, std.Show)
+pub struct ToolCall { pub id: str, pub name: str, pub arguments: str }
+
+/// What a tool did.
+@derive(std.Eq)
+pub struct ToolAnswer { pub id: str, pub text: str, pub failed: bool = false }
+
+/// One answer of the model. Without `calls`, it is finished.
+@derive(std.Eq, std.Show)
+pub struct Turn { pub text: str = "", pub calls: Vec<ToolCall> = [] }
+
+@derive(std.Eq, std.Show)
+pub enum AssistantError {
+    /// The address can't be used safely.
+    BadAddress { message: str },
+    /// The provider refused the request. `message` is its own explanation.
+    Rejected { status: u16, message: str },
+    /// There is no answer from the provider.
+    NoResponse { error: vectra.SendError },
+    /// The answer isn't in the format that was chosen.
+    NotUnderstood,
+    /// The model declined to go on.
+    Declined { reason: str },
+    /// The answer reached the longest length, so its calls can't be trusted.
+    CutOff,
+}
+
+pub fn AssistantError.message(e: AssistantError) -> str {
+    match e {
+        .BadAddress { message } => message.clone()
+        .Rejected { status, message } => {
+            let hint = if status == 401 || status == 403 { " Check the key." } else if status == 404 { " Check the address and the model's name." } else { "" }
+            "the provider answered ${status}: ${message}${hint}"
+        }
+        .NoResponse { error } => "the provider can't be reached: ${vectra.CommandError.message(.NoResponse { error: error.clone() })}"
+        .NotUnderstood => "the provider's answer isn't in the expected format. Check --provider and the address"
+        .Declined { reason } => if reason.is_empty() { "the model declined to answer" } else { "the model declined to answer: ${reason}" }
+        .CutOff => "the model's answer was cut off because it was too long"
+    }
+}
+
+pub struct Conversation {
+    priv provider: Provider,
+    /// The tools and the instructions as JSON fields, which are the same in every request.
+    priv fixed: str,
+    /// Every message as JSON. A provider's own messages go back exactly as they came, because some hold signatures.
+    priv messages: Vec<str>,
+}
+
+pub fn Conversation.new(provider: Provider, instructions: str, tools: [Tool], question: str) -> Conversation fails { AssistantError } {
+    check_address(provider)?
+    let listed: Vec<str> = []
+    for t in tools {
+        listed.push(match provider.format {
+            .Anthropic => "{\"name\":${json(t.name)},\"description\":${json(t.description)},\"input_schema\":${t.schema}}"
+            .OpenAi => "{\"type\":\"function\",\"function\":{\"name\":${json(t.name)},\"description\":${json(t.description)},\"parameters\":${t.schema}}}"
+        })
+    }
+    let asked = "{\"role\":\"user\",\"content\":${json(question)}}"
+    let model = "\"model\":${json(provider.model)},\"tools\":[${std.text.join(listed, ",")}]"
+    match provider.format {
+        .Anthropic => Conversation {
+            provider: provider.clone()
+            fixed: "${model},\"max_tokens\":${MAX_TOKENS},\"cache_control\":{\"type\":\"ephemeral\"},\"system\":${json(instructions)}"
+            messages: [asked]
+        }
+        .OpenAi => Conversation {
+            provider: provider.clone(), fixed: model
+            messages: ["{\"role\":\"system\",\"content\":${json(instructions)}}", asked]
+        }
+    }
+}
+
+/// Asks the model to go on, and waits for its whole answer.
+pub fn Conversation.next(mut c: Conversation, cancel: std.tasks.CancelSource) -> Turn needs { vectra.Transport, std.tasks.Tasks } fails { AssistantError } {
+    let response = send(c.request(), cancel)?
+    if response.status != 200 { fail .Rejected { status: response.status, message: explain(response.body) } }
+    let (raw, turn) = read_turn(c.provider.format, response.body)?
+    c.messages.push(raw)
+    turn
+}
+
+/// Adds what the tools did. Every call of the last turn needs an answer.
+pub fn Conversation.answer(mut c: Conversation, answers: [ToolAnswer]) {
+    match c.provider.format {
+        .Anthropic => {
+            let blocks = ["{\"type\":\"tool_result\",\"tool_use_id\":${json(a.id)},\"content\":${json(a.text)},\"is_error\":${a.failed}}" for a in answers]
+            c.messages.push("{\"role\":\"user\",\"content\":[${std.text.join(blocks, ",")}]}")
+        }
+        .OpenAi => {
+            for a in answers {
+                let text = if a.failed { "Error: ${a.text}" } else { a.text.clone() }
+                c.messages.push("{\"role\":\"tool\",\"tool_call_id\":${json(a.id)},\"content\":${json(text)}}")
+            }
+        }
+    }
+}
+
+priv fn json(text: str) -> str { std.json.encode(text) }
+
+/// Refuses an address that would show the key or the conversation to others on the network.
+priv fn check_address(p: Provider) fails { AssistantError } {
+    let url = p.url.lower()
+    if p.model.is_empty() { fail .BadAddress { message: "the model has no name" } }
+    if url.contains("@") || url.contains("?") || url.contains("#") { fail .BadAddress { message: "the provider's address can't have a user, a query or a fragment" } }
+    if url.starts_with("https://") { return }
+    for host in ["localhost", "127.0.0.1", "[::1]"] {
+        if url == "http://${host}" || url.starts_with("http://${host}:") || url.starts_with("http://${host}/") { return }
+    }
+    fail .BadAddress { message: "the provider's address has to start with https://, unless it is on this computer" }
+}
+
+priv fn Conversation.request(c: Conversation) -> vectra.Request {
+    let p = c.provider
+    let base = if p.url.ends_with("/") { p.url[0..p.url.len() - 1].clone() } else { p.url.clone() }
+    let headers: Vec<vectra.Header> = [vectra.Header { name: "Content-Type", value: "application/json" }]
+    let path = match p.format {
+        .Anthropic => {
+            headers.push(vectra.Header { name: "anthropic-version", value: ANTHROPIC_VERSION.clone() })
+            if !p.key.is_empty() { headers.push(vectra.Header { name: "x-api-key", value: p.key.clone() }) }
+            "messages"
+        }
+        .OpenAi => {
+            if !p.key.is_empty() { headers.push(vectra.Header { name: "Authorization", value: "Bearer ${p.key}" }) }
+            "chat/completions"
+        }
+    }
+    vectra.Request {
+        method: "POST", url: "${base}/${path}", headers, timeout: std.time.seconds(600), max_body: 16_777_216
+        body: std.bytes.of_str("{${c.fixed},\"messages\":[${std.text.join(c.messages, ",")}]}")
+    }
+}
+
+/// Sends, and tries again when the provider is busy.
+priv fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response needs { vectra.Transport, std.tasks.Tasks } fails { AssistantError } {
+    let tries: u64 = 1
+    loop {
+        let response = vectra.Transport.send(request, cancel) catch { error => fail .NoResponse { error } }
+        let busy = response.status == 429 || response.status >= 500
+        if !busy || tries == TRIES { return response }
+        let wait = std.num.min(retry_after(response) ?? tries * 2, MAX_WAIT_S)
+        if cancel.token().wait_timeout(wait * 1_000_000_000) { fail .NoResponse { error: .Cancelled } }
+        tries += 1
+    }
+}
+
+/// The wait in seconds that the provider asks for. It can also be a date, which isn't read.
+priv fn retry_after(response: vectra.Response) -> Option<u64> {
+    for h in response.headers {
+        if std.text.eq_ignore_ascii_case(h.name, "Retry-After") { return (try std.text.parse_u64(std.text.trim(h.value))).ok() }
+    }
+    .None
+}
+
+/// The explanation in an error. Both formats have `error.message`.
+priv fn explain(body: [u8]) -> str {
+    let found = try {
+        let error = std.json.Cursor.new(body).field("error")?
+        error.str_or("message", "")?
+    }
+    let text = match found { .Ok(message) => message.clone(), .Err(_) => "" }
+    if text.is_empty() { "it gave no reason." } else { text }
+}
+
+/// The model's message as JSON to send back, and what it says.
+priv fn read_turn(format: Format, body: [u8]) -> (str, Turn) fails { AssistantError } {
+    let read = try { match format { .Anthropic => read_anthropic(body)?, .OpenAi => read_openai(body)? } }
+    match read {
+        .Ok((raw, turn, end)) => {
+            match end {
+                .Finished => (raw.clone(), turn.clone())
+                .CutOff => fail .CutOff
+                .Declined { reason } => fail .Declined { reason: reason.clone() }
+            }
+        }
+        .Err(_) => fail .NotUnderstood
+    }
+}
+
+/// Why the model stopped writing.
+priv enum End { Finished, CutOff, Declined { reason: str } }
+
+priv fn read_anthropic(body: [u8]) -> (str, Turn, End) fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(body)
+    let content = doc.field("content")?
+    let raw = std.text.from_utf8_lossy(content.raw()?)
+    let turn = Turn {}
+    let blocks = content
+    while blocks.next_elem()? is .Some(block) {
+        match block.str_or("type", "")? {
+            "text" => turn.text.push(block.str_or("text", "")?)
+            "tool_use" => turn.calls.push(ToolCall {
+                id: block.field("id")?.as_str()?, name: block.field("name")?.as_str()?, arguments: std.text.from_utf8_lossy(block.field("input")?.raw()?)
+            })
+            _ => ()
+        }
+    }
+    let end = match doc.str_or("stop_reason", "")? {
+        "end_turn" | "stop_sequence" | "tool_use" => End.Finished
+        "refusal" => {
+            let reason = match doc.opt_field("stop_details")? { .Some(d) => d.opt_str("explanation")? ?? "", .None => "" }
+            End.Declined { reason }
+        }
+        _ => End.CutOff
+    }
+    ("{\"role\":\"assistant\",\"content\":${raw}}", turn, end)
+}
+
+priv fn read_openai(body: [u8]) -> (str, Turn, End) fails { std.json.Bad } {
+    let choice = std.json.Cursor.new(body).field("choices")?.index(0)?
+    let message = choice.field("message")?
+    let turn = Turn { text: message.opt_str("content")? ?? "" }
+    if message.opt_field("tool_calls")? is .Some(found) {
+        let calls = found
+        while calls.next_elem()? is .Some(call) {
+            let function = call.field("function")?
+            turn.calls.push(ToolCall { id: call.field("id")?.as_str()?, name: function.field("name")?.as_str()?, arguments: function.str_or("arguments", "{}")? })
+        }
+    }
+    let refusal = message.opt_str("refusal")? ?? ""
+    let end = match choice.opt_str("finish_reason")? ?? "" {
+        "length" => End.CutOff
+        "content_filter" => End.Declined { reason: refusal }
+        // Some servers write "stop" also when they ask for a tool.
+        _ => if refusal.is_empty() { End.Finished } else { End.Declined { reason: refusal } }
+    }
+    (std.text.from_utf8_lossy(message.raw()?), turn, end)
+}

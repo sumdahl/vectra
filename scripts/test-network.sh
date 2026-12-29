@@ -23,5 +23,5 @@ else
     echo "The tests with a slow DNS lookup only run on Linux. Here they pass without checking anything."
     blood test --tag network || failed=1
 fi
-blood build vectra_cli.main -o "$dir/vectra-cli" && python3 scripts/test_cli.py "$dir/vectra-cli" && python3 scripts/test_run.py "$dir/vectra-cli" || failed=1
+blood build vectra_cli.main -o "$dir/vectra-cli" && python3 scripts/test_cli.py "$dir/vectra-cli" && python3 scripts/test_run.py "$dir/vectra-cli" && python3 scripts/test_ask.py "$dir/vectra-cli" || failed=1
 exit "$failed"
