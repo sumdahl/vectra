@@ -46,6 +46,13 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: ./scripts/check.sh
       - run: blood build vectra_app.main --release -o "$RUNNER_TEMP/vectra"
+      - name: It installs into a folder, and leaves nothing there when it is removed
+        run: |
+          export PREFIX="$RUNNER_TEMP/a folder"
+          ./scripts/install.sh
+          "$PREFIX/bin/vectra-cli" --help > /dev/null
+          ./scripts/install.sh --remove
+          [ -z "$(find "$PREFIX" ! -type d)" ]
       - name: The program explains what to do when it can't open a window
         run: |
           status=0
