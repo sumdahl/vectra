@@ -51,7 +51,7 @@ These files go to Git, so an example is shown as it will be written before anyth
 - the values of secret variables, and other secrets of the workspace, wherever they are: `{{name}}` takes their place
 - tokens that Vectra got to send the request, what the request logged in with, and what scripts set in secret variables
 - the values of `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie`, and of headers, params and form fields with names such as `api_key`. What they had is looked for in the body too
-- the login and the part after `#` in the URL
+- the login and the part after `#` in the URL, and the same and tokens in the headers `Location`, `Content-Location` and `Referer`
 - in JSON, texts whose field has such a name, and signed tokens (JWT). For what remains, the screen says "Still in it, and may be secret".
   When you add such a field and press Save, it is named first, and the next Save writes it
 
