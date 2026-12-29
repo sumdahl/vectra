@@ -677,7 +677,7 @@ test "a gRPC request, its methods and its answers are drawn in both themes" {
     provide { std.sys.Host, ui.WindowHost } {
         let orders = ["{\"id\":\"o-${n}\",\"state\":\"PAID\",\"total\":\"${n * 100}\"}" for n in 1..9u64]
         for (theme, end, w) in [(ui.tokens.Theme.Dark, "dark", 1280.0f32), (ui.tokens.Theme.Light, "light", 1280.0f32), (ui.tokens.Theme.Dark, "narrow", 640.0f32)] {
-            for name in ["stream", "unary", "failed", "files", "question", "hidden", "new", "calling", "problem"] {
+            for name in ["stream", "unary", "failed", "files", "question", "hidden", "new", "calling", "waiting", "problem"] {
                 let state = match name {
                     "stream" => with_call_answer(0, "", orders)
                     "unary" => with_call_answer(0, "", [orders[0].clone()])
@@ -698,6 +698,10 @@ test "a gRPC request, its methods and its answers are drawn in both themes" {
                         state.tabs.edit(.OpenMethods)
                     }
                     "calling" => state.tabs.list[i].call.link = .Calling { started: 0 }
+                    "waiting" => {
+                        state.tabs.list[i].call.link = .Calling { started: 0 }
+                        state.tabs.list[i].call.waits = true
+                    }
                     "problem" => {
                         state.tabs.list[i].request.body.grpc = GrpcEditor.open("", "", .Server)
                         state.tabs.list[i].request.body.grpc.problem = .Some(reflection_problem(.NotOffered, ""))

@@ -135,7 +135,7 @@ priv fn page(status: str, text: str) -> str {
 priv struct Visitor { fd: std.os.Fd, head: std.bytes.Bytes, since: u64 }
 
 /// Listens on this computer, gives `ready` the address that the user has to open, waits for the browser's answer, and keeps the token for `key`.
-pub fn log_in(key: TokenKey, verify_tls: bool, timeout: std.time.Duration, certificates: vectra.CertificateUse, cancel: std.tasks.CancelSource, ready: |str| -> ()) needs { vectra.Transport, Tokens, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { vectra.SendError } {
+pub fn log_in(key: TokenKey, timeout: std.time.Duration, certificates: vectra.CertificateUse, cancel: std.tasks.CancelSource, ready: |str| -> ()) needs { vectra.Transport, Tokens, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { vectra.SendError } {
     let s = key.settings
     let wanted = read_callback(s.redirect_uri)?
     // Only this computer can reach it. It closes as soon as the answer is there.
@@ -151,7 +151,7 @@ pub fn log_in(key: TokenKey, verify_tls: bool, timeout: std.time.Duration, certi
         (wait_for_code(listener, login, cancel)?, login)
     }
     let proof: Proof = .Code { code: code.clone(), verifier: login.verifier.clone(), redirect_uri: login.redirect_uri.clone() }
-    match ask_server(s, proof, How { verify_tls, timeout, certificates: certificates.clone() }, cancel)? {
+    match ask_server(key, proof, How { timeout, certificates: certificates.clone() }, cancel)? {
         .Ok(token) => Tokens.put(key, token)
         .Err(no) => fail .LoginFailed { message: no.message.clone() }
     }

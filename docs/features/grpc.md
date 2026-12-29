@@ -134,7 +134,7 @@ right and wrong, gave the same value or an error in both, except as listed below
 
 - On the command line and for an agent, messages can't be sent one by one, and answers are shown at the end. They stop after a number of messages (`--count`, usually
   1,000, and 100 for an agent) or at the time limit, and give what arrived.
-- 8 calls can run at once in the window. With 8 open streams, the next call waits.
+- 8 calls can run at once in the window. With 8 open streams, the next call waits, and says so.
 - Of a long answer, the window keeps the newest 10,000 messages or about 32 MB, and says how many it dropped.
 - One message of 100 MB stops the window once for about 0.1 s when it arrives, and one of 10 MB for 6 ms.
 - The runner can't send gRPC requests, and there are no tests for them.

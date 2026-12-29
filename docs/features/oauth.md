@@ -36,23 +36,26 @@ Start the [test server](../../testserver/README.md) and Vectra. `HTTP` is the `h
 | Where is a token? | Only in memory, until Vectra or `vectra-cli` ends. After that you log in again. This is on purpose |
 | Which requests get it? | Those with the same settings, all of them, to the same scheme, host and port as the request that asked. It is a header, and no redirect to another site gets it |
 | When does Vectra get one? | Client credentials and password: at Send, or with Get token. Authorization code: only with Get token |
-| Two requests at once? | One gets the token, and the others wait for it |
+| Two requests at once? | One gets the token, and the others wait for it. If that fails, they fail with the same reason, so a wrong password is tried once |
 | When is it too old? | 10 seconds before the time that the server gave. After a 401, the next send gets a new one. The request itself isn't sent twice |
 | And then? | The refresh token is used if there is one. If the server refuses that, the password is used again, or you log in again |
 | Where do secrets go? | A client secret, and a password for OAuth 2.0 or digest, go to the private file of [secret values](storage.md). A `{{variable}}` stays in the collection |
 
 **The login in the browser** (RFC 6749, 7636 and 8252). Vectra listens on 127.0.0.1 only, on a free port or on the one in the redirect URI. It shows the
 address first. It takes one answer, with the right path and a random `state`. Everything else gets an error page and doesn't end the login. PKCE with S256
-is always used. It stops listening after the answer, at Cancel, when the tab closes, or after 10 minutes.
+is always used. No other program can listen on the same port, also on Windows, where Blood sets `SO_EXCLUSIVEADDRUSE` for every listener. It stops listening after the answer, at Cancel, when the tab closes, or after 10 minutes.
 
 **The token server** gets the secrets without cookies, and Vectra follows no redirect from it. Its error text is shortened, and secrets in it are hidden.
+
+**Without the certificate check.** A request with "Verify the server's certificate" off gets its token in the same way, and somebody between could have given that token. So
+requests that check the certificate have a token of their own.
 
 **Digest** (RFC 7616) is written in Blood, not left to libcurl. So every platform has the same algorithms, SHA-256 is always preferred to MD5, and a test can see
 that the password never leaves. The server asks, and Vectra answers once, or twice if the server says that its question was too old. After a redirect to
 another site it doesn't answer. The body is sent again with the answer, and also the first time.
 
 **Agents and models** can use the login of a saved request. They can't send their own, change it with variables, or see the token: `{{token}}` is shown instead,
-also when the API repeats it, or repeats one that went out with a request that failed. With `--allow-host`, the token server has to be in the list too.
+also when the API repeats it, or repeats one that went out with a request that failed. The last 50 tokens that were replaced or forgotten stay hidden too. With `--allow-host`, the token server has to be in the list too.
 
 **GraphQL, gRPC, WebSocket** and the runner use the same tokens. WebSocket connections can't use digest.
 

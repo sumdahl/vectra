@@ -41,6 +41,8 @@ pub struct GrpcEditor {
     pub offer: Option<str> = .None,
     priv orders: Vec<CallWork> = [],
     priv fetching: Option<CallId> = .None,
+    /// Whether no worker is free for it yet.
+    priv waits: bool = false,
     priv asking_example: Option<CallId> = .None,
     /// What the methods that are being fetched will be from.
     priv fetching_from: str = "",
@@ -248,7 +250,7 @@ fn draw_grpc(g: GrpcEditor, look: Look, width: f32, mut v: ui.View<GrpcMsg>) {
 
 /// What to say about the method and where it comes from, and whether it is a problem.
 priv fn about_grpc(g: GrpcEditor) -> (str, bool) {
-    if g.is_fetching() { return ("Reading the methods...", false) }
+    if g.is_fetching() { return (if g.waits { "Waiting: ${CALLERS} calls are going on. The methods are read when one of them ends." } else { "Reading the methods..." }, false) }
     if g.problem is .Some(p) { return (std.text.trim("${p.title}. ${p.help} ${p.detail}"), true) }
     if g.picked() is .Some(m) {
         let how = match (m.sends_stream, m.gets_stream) {
