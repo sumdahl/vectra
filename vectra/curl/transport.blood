@@ -30,7 +30,7 @@ priv struct Measured {
 
 /// Sends with libcurl. `ca_pem` replaces the system's trusted certificates when it isn't empty.
 // ponytail: a new connection for every send. Keep one multi handle per worker when repeated sends to one host matter.
-pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } {
     let ready: i32 = start_libcurl()
     defer stop_libcurl(ready)
 
@@ -53,7 +53,7 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cook
 /// Sends a request and what follows from it: redirects, and the answer to a question for a digest login. With `live`, `tell` hears about
 /// the last response while it arrives.
 priv fn send_all(request: vectra.Request, ca_pem: str, live: bool, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response
-    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { vectra.SendError } {
+    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } fails { vectra.SendError } {
     check(request)?
     // Sending it without its login would look as if the server refused the user.
     if request.login is .OAuth { .. } { fail .LoginFailed { message: "this program can't log in with OAuth 2.0" } }
@@ -119,7 +119,7 @@ priv fn unix_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns 
 /// One request and its response, with the URL that the response redirects to, or an empty text, and the path and query that were asked for.
 /// `begun` is when a live exchange began, and `token` what is secret in the request already.
 priv fn exchange(request: vectra.Request, token: str, files: [CheckedFile], ca_pem: str, ms: i64, begun: Option<u64>, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> (vectra.Response, str, str)
-    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { vectra.SendError } {
+    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } fails { vectra.SendError } {
     check(request)?
     // A redirect can take the body away. libcurl sends none with HEAD.
     let has_files = !request.files.is_empty() && request.method != "HEAD"
@@ -177,23 +177,23 @@ priv fn sign(x: Handle, request: vectra.Request, upload: Upload, cancel: std.tas
 }
 
 /// Works on a started exchange until it is done.
-priv fn run(x: Handle, request: vectra.Request, cancel: std.tasks.CancelSource) -> Measured needs { Sys } fails { vectra.SendError } {
+priv fn run(x: Handle, request: vectra.Request, cancel: std.tasks.CancelSource) -> Measured needs { Sys, std.sys.Poll } fails { vectra.SendError } {
     let code = RUNNING
     while code == RUNNING {
         if cancel.is_cancelled() { fail .Cancelled }
-        code = Sys.step(x, STEP_MS)
+        code = step(x)
     }
     finish(x, code, request)?
 }
 
 /// Like `run`, and gives libcurl the body when it asks for it.
-priv fn run_upload(x: Handle, request: vectra.Request, upload: Upload, cancel: std.tasks.CancelSource) -> Measured needs { Sys, std.sys.Fs } fails { vectra.SendError } {
+priv fn run_upload(x: Handle, request: vectra.Request, upload: Upload, cancel: std.tasks.CancelSource) -> Measured needs { Sys, std.sys.Fs, std.sys.Poll } fails { vectra.SendError } {
     if Sys.in_pieces(x, upload_size(upload)) != 0 { fail .Other { message: "libcurl couldn't prepare the files" } }
     if Sys.start(x) != 0 { fail .Other { message: "libcurl couldn't start the request" } }
     let code = RUNNING
     while code == RUNNING {
         if cancel.is_cancelled() { fail .Cancelled }
-        code = Sys.step(x, STEP_MS)
+        code = step(x)
         if code == RUNNING { give_piece(x, upload)? }
     }
     finish(x, code, request)?
@@ -222,7 +222,7 @@ priv struct Live {
 /// Works on an exchange until it is done, and tells what happens. `begun` is when the whole request started, and this part of it has `ms` left.
 /// `tokens` are the secrets that only this layer knows, which `tell` has to hear before anything of the body.
 priv fn run_live(x: Handle, request: vectra.Request, upload: Option<Upload>, begun: u64, ms: i64, tokens: [str], cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> Measured
-    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs } fails { vectra.SendError } {
+    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Poll } fails { vectra.SendError } {
     let failed = Sys.live(x)
     if failed == 0 && upload is .Some(u) { failed = Sys.in_pieces(x, upload_size(u)) }
     if failed == 0 && request.more_body {
@@ -235,7 +235,7 @@ priv fn run_live(x: Handle, request: vectra.Request, upload: Option<Upload>, beg
     loop {
         if cancel.is_cancelled() { fail .Cancelled }
         // After the end, only what `tell` had no room for is left.
-        if code != RUNNING { Sys.idle(x, STEP_MS) } else { code = Sys.step(x, STEP_MS) }
+        if code != RUNNING { wait_for_news(x, STEP_MS) } else { code = step(x) }
         if code == RUNNING && upload is .Some(u) { give_piece(x, u)? }
         if !live.decided && Sys.began(x) == 1 {
             live.decided = true

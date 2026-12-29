@@ -32,6 +32,8 @@ Automated tests on Linux, most against the Go test server:
 - During a DNS lookup that takes 6 seconds, the time limit, cancelling, and closing the window with stalled sends each work within a
   second. This test only runs on Linux, and fails without the fix. By hand, a memory checker found no error in the C code when
   lookups ended after their sends, with libcurl 8.23 and 8.5.
+- With 2 processors, 8 slow requests, 2 event streams and 2 gRPC calls that wait hold up no other request, no save and no Cancel. This and
+  waiting for more requests than there are processors aren't checked on Windows.
 - A `Host` header isn't sent on to another host after a redirect. A header value of only spaces is sent as an empty one.
 - A send that waits for a free worker says "Waiting".
 - 1,000 sends leave no open files behind. A header value with a line break is refused.
@@ -48,6 +50,8 @@ Not checked: the steps above by hand, proxies, HTTP/3, IPv6 servers, very slow n
 - A URL without `http://` or `https://` is sent as `http://`, which is libcurl's choice.
 - 16 requests run at once, of which 8 can be [event streams](events.md). Others wait their turn, and their time limit starts when they are sent.
 - A DNS lookup can't be stopped. After a cancelled send, its thread stays in the background until the system gives up.
+- On Windows, requests, streams and calls that wait each take one of the places that Vectra has for work, about one for each processor. With few processors, many slow ones hold up
+  other requests and saves.
 - `Transport.Memory` ignores `timeout` and `max_body`. Prepare `.TimedOut` or `.BodyTooLarge` with `fail_with` instead.
 
 ## Where it lives

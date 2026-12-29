@@ -29,6 +29,7 @@ struct vectra_curl {
     buffer piece;                       /* The part of the body that starts at `piece_at`. */
     uint64_t piece_at, asked_to, total; /* libcurl has asked for everything before `asked_to`. */
     int starved;
+    int quiet;                    /* Until the caller does something, nothing that arrives matters. */
     int reading, began, held;     /* `held`: libcurl was told to stop reading. */
     int more_body, said_last;     /* With `more_body`, `piece` has what wasn't sent, from `piece_at` on. */
     long status;                  /* Of the head that arrives now. */
@@ -308,9 +309,40 @@ static CURLMcode wait_for_news(vectra_curl *x, int32_t ms) {
     return curl_multi_poll(x->multi, NULL, 0, ms, NULL);
 }
 
-void vectra_curl_idle(vectra_curl *x, int32_t ms) { wait_for_news(x, ms); }
+void vectra_curl_idle(vectra_curl *x, int32_t ms) {
+    if (x->quiet || wait_for_news(x, ms) != CURLM_OK) nap(ms);
+}
 
-int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
+int32_t vectra_curl_waits_for(vectra_curl *x, int32_t ms, int64_t *out, size_t out_len) {
+    long left = -1;
+    if (x->quiet) return ms;
+    if (x->starved && !x->more_body) return 0;
+    if (curl_multi_timeout(x->multi, &left) != CURLM_OK) return -1;
+    if (left >= 0 && left < ms) ms = (int32_t)left;
+#ifdef _WIN32
+    /* Blood's `Poll` takes no sockets of libcurl there. */
+    (void)out, (void)out_len;
+    return -1;
+#else
+    fd_set to_read, to_write, broken;
+    int last = -1;
+    size_t count = 0;
+    FD_ZERO(&to_read);
+    FD_ZERO(&to_write);
+    FD_ZERO(&broken);
+    /* libcurl leaves out a socket whose number is too large for an `fd_set`. */
+    if (curl_multi_fdset(x->multi, &to_read, &to_write, &broken, &last) != CURLM_OK || last < 0) return -1;
+    for (int fd = 0; fd <= last && fd < FD_SETSIZE; fd++) {
+        int what = (FD_ISSET(fd, &to_read) ? VECTRA_TO_READ : 0) | (FD_ISSET(fd, &to_write) ? VECTRA_TO_WRITE : 0);
+        if (!what) continue;
+        if (count == out_len) return -1;
+        out[count++] = (int64_t)fd * 4 + what;
+    }
+    return ms;
+#endif
+}
+
+int32_t vectra_curl_step(vectra_curl *x) {
     int running = 0, left = 0, was_held = x->held;
     /* While sending is paused, libcurl 8.5 doesn't send what it still has of the last part over TLS. Asking again for more makes it do that. */
     if (x->more_body && x->starved) {
@@ -318,14 +350,10 @@ int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms) {
         if (curl_easy_pause(x->easy, CURLPAUSE_CONT) != CURLE_OK) return CURLE_FAILED_INIT;
     }
     if (curl_multi_perform(x->multi, &running) != CURLM_OK) return CURLE_FAILED_INIT;
-    if (running && x->starved && !x->more_body) return -1;
     /* While receiving is paused, libcurl 8.5 still wakes up for what the server sends, again and again. A caller that made
      * no room since the last step has none. */
-    if (running && was_held && x->held) {
-        nap(wait_ms);
-        return -1;
-    }
-    if (running) return wait_for_news(x, wait_ms) == CURLM_OK ? -1 : CURLE_FAILED_INIT;
+    x->quiet = !running || (was_held && x->held);
+    if (running) return -1;
     CURLMsg *message = curl_multi_info_read(x->multi, &left);
     return message && message->msg == CURLMSG_DONE ? (int32_t)message->data.result : CURLE_FAILED_INIT;
 }
@@ -373,6 +401,16 @@ int64_t vectra_curl_write(vectra_curl *x, const uint8_t *data, size_t len) {
     size_t sent = 0;
     CURLcode code = curl_easy_send(x->easy, data, len, &sent);
     return code == CURLE_OK || code == CURLE_AGAIN ? (int64_t)sent : -2;
+}
+
+int32_t vectra_curl_socket(vectra_curl *x) {
+#ifndef _WIN32
+    curl_socket_t socket = CURL_SOCKET_BAD;
+    if (curl_easy_getinfo(x->easy, CURLINFO_ACTIVESOCKET, &socket) == CURLE_OK && socket != CURL_SOCKET_BAD) return (int32_t)socket;
+#else
+    (void)x;
+#endif
+    return -1;
 }
 
 int32_t vectra_curl_wait(vectra_curl *x, int32_t to_read, int32_t to_write, int32_t wait_ms) {

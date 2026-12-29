@@ -46,15 +46,18 @@ int32_t vectra_curl_live(vectra_curl *x);
 int32_t vectra_curl_began(vectra_curl *x);
 int32_t vectra_curl_read_as(vectra_curl *x, int32_t in_pieces);
 int32_t vectra_curl_taken(vectra_curl *x);
-/* Waits, after the end. */
-void vectra_curl_idle(vectra_curl *x, int32_t ms);
 
 /* Sends a body whose size isn't known: what `say` brings, until its `last`. Call it before `start`. */
 int32_t vectra_curl_more_body(vectra_curl *x);
 int32_t vectra_curl_say(vectra_curl *x, const uint8_t *data, size_t len, int32_t last);
 
-/* Works for up to `wait_ms`. Returns -1 while it is running, then a CURLcode. */
-int32_t vectra_curl_step(vectra_curl *x, int32_t wait_ms);
+/* Does what can be done without waiting. Returns -1 while it is running, then a CURLcode. */
+int32_t vectra_curl_step(vectra_curl *x);
+/* What to wait for before the next `step`, and for how long, at most `ms`. Fills `out` from its start with a socket * 4 + VECTRA_TO_READ
+ * and VECTRA_TO_WRITE, and leaves the rest. Returns -1 when only `idle` can wait for it, which is libcurl's own way. */
+enum { VECTRA_TO_READ = 1, VECTRA_TO_WRITE = 2 };
+int32_t vectra_curl_waits_for(vectra_curl *x, int32_t ms, int64_t *out, size_t out_len);
+void vectra_curl_idle(vectra_curl *x, int32_t ms);
 
 void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len);
 
@@ -64,6 +67,8 @@ void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len);
 int32_t vectra_curl_connect_only(vectra_curl *x);
 int64_t vectra_curl_read(vectra_curl *x, uint8_t *out, size_t out_len);
 int64_t vectra_curl_write(vectra_curl *x, const uint8_t *data, size_t len);
+/* The socket of the connection, or -1 when only `wait` can wait for it. */
+int32_t vectra_curl_socket(vectra_curl *x);
 int32_t vectra_curl_wait(vectra_curl *x, int32_t to_read, int32_t to_write, int32_t wait_ms);
 
 /* `part` is 0 for the headers, 1 for the body, 2 for the error message and 3 for the full URL that a redirect points to. Of the
