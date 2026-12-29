@@ -32,8 +32,9 @@ from one codebase. Blood's theme is Vectra's theme.
 4. **Precision.** Spacing, type, alignment and behaviour are deliberate.
 5. **Restraint.** Nothing is added without a reason.
 
-Learn from Apple's refinement, Google's consistency and accessibility, and Postman's workflow. Copy none of their visual
-identities.
+**Match Postman's interface:** its layout, panel positions, tab names, control order and workflow. Someone who knows Postman
+should find everything where they expect it. When this document leaves something open, do what Postman does. Never copy its
+name, logo, icons, illustrations or text. Learn refinement from Apple, and consistency and accessibility from Google.
 
 ### Look
 

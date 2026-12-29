@@ -1,0 +1,22 @@
+namespace vectra_app
+
+test "the window draws the welcome text inside its bounds" {
+    let scene = ui.Scene.open<Msg>(64, WIDTH, HEIGHT)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(State {}, mut shell, ui.OutlineText {}, draw)
+    let .Some(root) = scene.rect_of(ui.key("root")) else { assert false; return }
+    assert root.w == WIDTH && root.h == HEIGHT
+    let .Some(welcome) = scene.rect_of(ui.key("root").child("welcome")) else { assert false; return }
+    assert welcome.w > 0.0 && welcome.h > 0.0
+}
+
+test "Ctrl+Q or Cmd+Q quits, and Q alone doesn't" {
+    let state = State {}
+    let scene = ui.Scene.open<Msg>(64, WIDTH, HEIGHT)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    scene.input_with(mut state, .Key { key: .Char { ch: 'q' } }, draw, on)
+    assert !scene.quit
+    scene.input_with(mut state, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } }, draw, on)
+    assert scene.quit
+}

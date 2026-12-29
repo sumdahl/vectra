@@ -6,7 +6,7 @@
 *.exp
 *.o
 *.obj
-/vectra
+/build/
 .claude/worktrees/
 .claude/settings.local.json
 .env

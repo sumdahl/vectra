@@ -1,0 +1,32 @@
+# Vectra
+
+A fast, native desktop API client, written in [Blood](https://github.com/anomalyco/blood). It aims to do everything Postman
+does, without the cloud, the account or the weight.
+
+**It isn't usable yet.** It opens a window, and that's all. [`SPEC.md`](SPEC.md) has the plan, [`DESIGN.md`](DESIGN.md) the
+interface, and [`docs/features`](docs/features/README.md) what works today.
+
+## Build it
+
+You need [Blood](https://github.com/anomalyco/blood) 0.0.26, and:
+
+| Platform | Also install |
+|---|---|
+| Linux | Clang 19 or newer, a Vulkan driver, `wgpu-native` v29, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig |
+| macOS (Apple silicon) | Xcode Command Line Tools 16.3 or newer |
+| Windows | Nothing more is known to be needed. Blood calls its Windows support experimental, and Vectra hasn't been tried there by hand |
+
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed clang lld wayland libxcb libxkbcommon libxkbcommon-x11 freetype2 harfbuzz fontconfig
+yay -S wgpu-native
+```
+
+Then:
+
+```sh
+blood run vectra_app.main  # run it
+mkdir -p build && blood build vectra_app.main --release -o build/vectra
+./scripts/check.sh  # check types, run the tests, and lint
+```

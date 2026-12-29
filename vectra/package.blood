@@ -1,0 +1,6 @@
+/// `vectra`: requests, variables, auth, import and export. It can't reach the network, files or a window.
+Package {
+    name: "vectra"
+    version: "0.1.0"
+    caps: []
+}
