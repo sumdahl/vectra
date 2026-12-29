@@ -6,6 +6,10 @@ priv const MAX_LINES: u64 = 10_000
 priv const MAX_LINES_TEXT: u64 = 33_554_432
 
 pub enum RunMsg {
+    PickKind(RunKind),
+    Users(ui.FieldChange),
+    Seconds(ui.FieldChange),
+    RampUp(ui.FieldChange),
     Iterations(ui.FieldChange),
     Delay(ui.FieldChange),
     Data(ui.FieldChange),
@@ -20,6 +24,10 @@ pub enum RunMsg {
     Hide,
 }
 
+/// `Performance` is a load test.
+@derive(Copy, Eq)
+pub enum RunKind { Functional, Performance }
+
 @derive(Copy, Eq)
 pub enum RunPhase { Ready, Running, Ended { cancelled: bool, left: u64 } }
 
@@ -27,6 +35,14 @@ pub struct RunScreen {
     /// The folder or collection to run.
     pub folder: NodeId,
     pub name: str,
+    pub kind: RunKind = .Functional,
+    pub users: ui.TextField = ui.TextField {},
+    pub seconds: ui.TextField = ui.TextField {},
+    pub ramp_up: ui.TextField = ui.TextField {},
+    /// What the last load test measured.
+    pub load: Option<vectra.load.LoadReport> = .None,
+    /// The load test that the open question is about. Nothing that changes after the question can change it.
+    priv asked: Option<RunPlan> = .None,
     pub iterations: ui.TextField = ui.TextField {},
     /// In milliseconds.
     pub delay: ui.TextField = ui.TextField {},
@@ -86,6 +102,14 @@ fn RunScreen.add(mut r: RunScreen, move line: RunLine) {
 /// Applies what changes only the screen.
 priv fn RunScreen.apply(mut r: RunScreen, msg: RunMsg) {
     match msg {
+        .PickKind(kind) => if !r.is_running() && kind != r.kind {
+            r.kind = kind
+            r.phase = .Ready
+            r.problem = ""
+        }
+        .Users(change) => { let _ = edit_field(mut r.users, change) }
+        .Seconds(change) => { let _ = edit_field(mut r.seconds, change) }
+        .RampUp(change) => { let _ = edit_field(mut r.ramp_up, change) }
         .Iterations(change) => { let _ = edit_field(mut r.iterations, change) }
         .Delay(change) => { let _ = edit_field(mut r.delay, change) }
         .Data(change) => { let _ = edit_field(mut r.data, change) }
@@ -114,6 +138,9 @@ fn open_runner(mut s: State, folder: NodeId) {
         let r = RunScreen { folder, name }
         r.iterations.set("1")
         r.delay.set("0")
+        r.users.set("10")
+        r.seconds.set("30")
+        r.ramp_up.set("0")
         s.runner = .Some(move r)
     }
     s.runner_shown = true
@@ -157,9 +184,44 @@ fn start_run(mut s: State, decided: bool) {
         ask(mut s, .TrustRun { folder, name, code: review_text(all) })
         return
     }
+    if plan.load is .Some(shape) {
+        ask_about_load(mut s, plan, shape)
+        return
+    }
+    begin_run(mut s, plan)
+}
+
+/// Asks before each load test, also when the last one was the same.
+priv fn ask_about_load(mut s: State, plan: RunPlan, shape: LoadShape) {
+    let sites = match try vectra.sites_of(plan.items(), plan.changes) {
+        .Ok(sites) => sites.clone()
+        .Err(e) => {
+            let message = "It can't start: ${e.message()}."
+            with_runner(mut s.runner) { mut r => r.problem = message.clone() }
+            return
+        }
+    }
+    let confirmed = plan.clone()
+    confirmed.policy.sites = .Some([site.to.clone() for site in sites])
+    with_runner(mut s.runner) { mut r =>
+        r.problem = ""
+        r.asked = .Some(confirmed.clone())
+    }
+    ask(mut s, .StartLoad { shape, sites: [one_line(site.shown) for site in sites] })
+}
+
+/// The user said yes.
+fn start_asked_load(mut s: State) {
+    let asked: Option<RunPlan> = .None
+    with_runner(mut s.runner) { mut r => if !r.is_running() { asked = std.mem.replace(mut r.asked, .None) } }
+    if asked is .Some(plan) { begin_run(mut s, plan) }
+}
+
+priv fn begin_run(mut s: State, plan: RunPlan) {
+    let .Some(r) = s.runner else { return }
     s.runner = .Some(RunScreen {
-        folder, name: r.name.clone(), iterations: r.iterations.clone(), delay: r.delay.clone(), data: r.data.clone(), stop_at_failure: r.stop_at_failure
-        cookies: r.cookies, only_failures: r.only_failures, phase: .Running, to_start: .Some(plan)
+        folder: r.folder, kind: r.kind, users: r.users.clone(), seconds: r.seconds.clone(), ramp_up: r.ramp_up.clone(), name: r.name.clone(), iterations: r.iterations.clone(), delay: r.delay.clone(), data: r.data.clone(), stop_at_failure: r.stop_at_failure
+        cookies: r.cookies, only_failures: r.only_failures, phase: .Running, to_start: .Some(plan.clone())
     })
     s.runner_shown = true
 }
@@ -173,7 +235,7 @@ priv fn plan_run(s: State) -> RunPlan fails { BadRun } {
     let at = home.root.path_to(r.folder) ?? fail BadRun { message: gone.clone() }
     let options = vectra.RunOptions { stop_at_failure: r.stop_at_failure }
     let iterations = std.text.trim(r.iterations.value)
-    if !iterations.is_empty() {
+    if r.kind == .Functional && !iterations.is_empty() {
         let n = (try std.num.parse_u32(iterations)).ok() ?? 0
         if n == 0 { fail BadRun { message: "Iterations has to be a whole number above zero." } }
         options.iterations = .Some(n)
@@ -184,6 +246,7 @@ priv fn plan_run(s: State) -> RunPlan fails { BadRun } {
         options.delay = std.time.millis(ms.to_i64())
     }
     let data = std.text.trim(r.data.value)
+    if r.kind == .Performance { data = "" }
     if !data.is_empty() { data = full_path(data, s.home) ?? fail BadRun { message: "Type the whole path of the data file. It starts with / or ~, or with a drive such as C:\\" } }
     let (_, variables) = s.library.around(.Some(r.folder))
     let trust: vectra.ScriptTrust = if home.choice is .Trusted { .Trusted } else { .NotTrusted }
@@ -192,7 +255,18 @@ priv fn plan_run(s: State) -> RunPlan fails { BadRun } {
         files: .Picked { folder: s.library.path.clone(), home: s.home.clone(), files: home.picked.clone() }
         certificates: .Picked { folder: s.library.path.clone(), home: s.home.clone(), files: home.picked.clone() }
     }
-    RunPlan { collection: home.root.to_folder(), at, variables, changes: s.library.kept_for(s.library.sent_with(.Some(r.folder))), data, options, policy, known: s.library.known_hosts(i) }
+    let load: Option<LoadShape> = if r.kind == .Performance { .Some(LoadShape {
+        users: whole_number(r.users, 1, vectra.load.MAX_USERS) ?? fail BadRun { message: "The number of users has to be from 1 to ${vectra.load.MAX_USERS}." }
+        seconds: whole_number(r.seconds, 1, vectra.load.MAX_SECONDS) ?? fail BadRun { message: "The duration has to be from 1 to ${vectra.load.MAX_SECONDS} seconds." }
+        ramp_up: whole_number(r.ramp_up, 0, vectra.load.MAX_SECONDS) ?? fail BadRun { message: "The ramp-up has to be a whole number of seconds." }
+    }) } else { .None }
+    if load is .Some(shape) && shape.ramp_up >= shape.seconds { fail BadRun { message: "The ramp-up has to be shorter than the duration." } }
+    RunPlan { load, collection: home.root.to_folder(), at, variables, changes: s.library.kept_for(s.library.sent_with(.Some(r.folder))), data, options, policy, known: s.library.known_hosts(i) }
+}
+
+priv fn whole_number(field: ui.TextField, least: u32, most: u32) -> Option<u32> {
+    let n = (try std.num.parse_u32(std.text.trim(field.value))).ok()?
+    if n < least || n > most { .None } else { .Some(n) }
 }
 
 /// Gives the worker what the user asked for, and takes its results. Returns whether something changed.
@@ -221,6 +295,7 @@ priv fn RunScreen.serve(mut r: RunScreen) -> bool needs { Runner } {
         match news {
             .Started { total } => r.total = total
             .Line { line } => r.add(line.clone())
+            .Load { report } => r.load = .Some(report.clone())
             .Ended { left, cancelled, problem } => {
                 r.run = .None
                 r.ended = true
@@ -254,9 +329,16 @@ fn draw_runner(r: RunScreen, look: Look, width: f32, mut v: ui.View<RunMsg>) {
             }
             ui.kit.button(mut v, "close", if r.is_running() { "Hide" } else { "Close" }, ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Hide)
         }
-        if !r.is_running() { draw_run_options(r, look, mut v) }
+        if !r.is_running() {
+            ui.kit.tabs(mut v, "kind", ["Functional", "Performance"], if r.kind == .Performance { 1 } else { 0 }, .Pill, look.theme, |i| .PickKind(if i == 1 { .Performance } else { .Functional }))
+            if r.kind == .Performance { draw_load_options(r, look, mut v) } else { draw_run_options(r, look, mut v) }
+        }
         if !r.problem.is_empty() { ui.kit.callout(mut v, "problem", .Danger, "The run didn't start", r.problem, look.theme) }
         if r.phase is .Ready { return }
+        if r.kind == .Performance {
+            v.scroll("load_results", ui.Box { h: .Fill }) { mut v => v.col("all", ui.Box { h: .Hug, gap: SPACING_3 }) { mut v => draw_load(r, look, mut v) } }
+            return
+        }
         draw_run_totals(r, look, mut v)
         if r.scripts_skipped { v.text_box("skipped", "Some scripts didn't run, because you don't trust them. Tests are a part of scripts.", .Fill, .Hug, quiet) }
         if r.files_refused { v.text_box("refused", "Some requests weren't sent, because they have files that you didn't allow. Send each one by itself first.", .Fill, .Hug, quiet) }
@@ -366,5 +448,76 @@ priv fn draw_run_detail(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
             v.text_box("answer", "Iteration ${line.iteration}. ${answer}", .Fill, .Hug, quiet)
             v.text_box("text", if line.detail.is_empty() { "It has no tests." } else { safe_lines(line.detail) }, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
         }
+    }
+}
+
+priv fn draw_load_options(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let plain = v.style(ui.Style { color: .Some(p.base.text), font: small_font() })
+    v.row("load", ui.Box { gap: SPACING_3 }) { mut v =>
+        v.col("users", ui.Box { w: .Fixed { pt: 118.0 }, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Users (up to ${vectra.load.MAX_USERS})", quiet)
+            text_input(mut v, "field", "10", r.users, look.theme, |move change| .Users(move change))
+        }
+        v.col("seconds", ui.Box { w: .Fixed { pt: 118.0 }, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Duration (s)", quiet)
+            text_input(mut v, "field", "30", r.seconds, look.theme, |move change| .Seconds(move change))
+        }
+        v.col("ramp_up", ui.Box { w: .Fixed { pt: 118.0 }, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Ramp-up (s)", quiet)
+            text_input(mut v, "field", "0", r.ramp_up, look.theme, |move change| .RampUp(move change))
+        }
+        v.col("delay", ui.Box { w: .Fixed { pt: 118.0 }, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Delay (ms)", quiet)
+            text_input(mut v, "field", "0", r.delay, look.theme, |move change| .Delay(move change))
+        }
+    }
+    v.row("choices", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        tick_box(mut v, "cookies", "Keep and send cookies, separately for each user", r.cookies, look, .ToggleCookies)
+        v.text("cookies_label", "Keep and send cookies, separately for each user", plain)
+    }
+    v.text_box("about", "Each user sends the requests in order, again and again, over connections of its own. Scripts need much of this computer, so with many users they can hold the test back.", .Fill, .Hug, quiet)
+}
+
+/// The numbers of a load test, while it runs and after it.
+priv fn draw_load(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let now = r.load ?? vectra.load.LoadReport {}
+    let failed = now.failed()
+    v.row("totals", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
+        let (word, tone): (str, ui.kit.BadgeTone) = match r.phase {
+            .Ended { cancelled: true, .. } => ("Stopped", .Warn)
+            .Ended { .. } => if failed > 0 { ("${failed} failed", .Danger) } else { ("Done", .Ok) }
+            _ => ("Running", .Neutral)
+        }
+        ui.kit.badge(mut v, "state", word, tone, look.theme)
+        v.text_box("counts", "${now.requests} requests from ${now.users} users in ${now.elapsed_ms / 1000} s", .Fill, .Hug, quiet)
+    }
+    // First, because the numbers below mean less then.
+    if now.held_back() { ui.kit.callout(mut v, "held_back", .Warn, "Vectra can't keep up", vectra.load.held_back_text(now), look.theme) }
+    if now.requests == 0 && r.is_running() { v.text_box("waiting", "Waiting for the first answers.", .Fill, .Hug, quiet) }
+    let rate = if r.is_running() { now.per_second_now } else { now.per_second }
+    let rows: Vec<(str, str)> = [("Requests per second", vectra.load.short(rate))]
+    if now.answered > 0 { rows.append_cloned([
+        ("Middle time", vectra.load.ms_text(now.middle_us)), ("95 % are under", vectra.load.ms_text(now.p95_us))
+        ("99 % are under", vectra.load.ms_text(now.p99_us)), ("Longest", vectra.load.ms_text(now.max_us))
+    ]) }
+    v.col("numbers", ui.Box { h: .Hug, gap: SPACING_1 }) { mut v => for i in 0..rows.len() { draw_number(i, rows[i].0, rows[i].1, look, mut v) } }
+    if failed > 0 {
+        v.text("errors_title", "Errors", v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
+        v.col("errors", ui.Box { h: .Hug, gap: SPACING_1 }) { mut v => for i in 0..now.errors.len() { draw_number(i, now.errors[i].kind, "${now.errors[i].count}", look, mut v) } }
+        if !now.example.is_empty() { v.text_box("example", "The first one: ${one_line(now.example)}", .Fill, .Hug, quiet) }
+    }
+    if !r.is_running() && now.unfinished > 0 { v.text_box("unfinished", "${now.unfinished} requests still waited at the end. They count nowhere.", .Fill, .Hug, quiet) }
+    if now.users > 0 && (try std.num.parse_u32(std.text.trim(r.users.value))).ok() is .Some(asked) && now.users < asked { v.text_box("fewer", vectra.load.fewer_users(now.users), .Fill, .Hug, quiet) }
+}
+
+priv fn draw_number(i: u64, name: str, value: str, look: Look, mut v: ui.View<RunMsg>) {
+    let p = Palette.of(look.theme)
+    v.row_ix(i, ui.Box { h: .Hug, gap: SPACING_2 }) { mut v =>
+        v.text_box("name", name, .Fixed { pt: 240.0 }, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: body_font() }))
+        v.text_box("value", value, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
     }
 }

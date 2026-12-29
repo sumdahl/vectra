@@ -7,7 +7,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.curl.Sys, vectra.script.Sys } {
         let started = std.sys.Clock.now()
         provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.curl.Sockets.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.oauth.Tokens.InMemory, vectra.oauth.Browser.System } { provide { vectra.oauth.Transport.SignedIn, vectra.oauth.Sockets.SignedIn } {
-            provide { vectra.Secrets.Files, vectra.Collections.Files, Keeper.Thread(remembered_file()), Sender.Threads, Connector.Threads, Caller.Threads, Runner.Thread, Logins.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(provider_file(remembered_file())) } {
+            provide { vectra.load.LoadTest.Curl("") } { provide { vectra.Secrets.Files, vectra.Collections.Files, Keeper.Thread(remembered_file()), Sender.Threads, Connector.Threads, Caller.Threads, Runner.Thread, Logins.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(provider_file(remembered_file())) } {
                 report_startup(started)
                 let status = scope {
                     let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
@@ -35,7 +35,7 @@ pub fn main() -> u8 {
                 }
                 if status == NO_WINDOW { std.sys.Stdio.eprintln(NO_WINDOW_HELP) }
                 status
-            } } }
+            } } } }
         }
         }
     }

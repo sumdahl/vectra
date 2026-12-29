@@ -224,6 +224,9 @@ test "the time limit and cancelling also work during a slow DNS lookup" {
             assert late == .Some(.TimedOut { phase: .Dns })
             assert std.sys.Clock.now() - started < 1_000_000_000
 
+            // A transport that keeps connections must not think that it has one.
+            provide { Transport.Keeping("") } { assert (try send(vectra.Request { url: "http://slow.test/", timeout: std.time.millis(300) })).err() == late }
+
             let never = std.tasks.CancelSource.new()
             defer std.tasks.CancelSource.close(move never)
             let cancel = std.tasks.CancelSource.new()

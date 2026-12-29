@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifndef _WIN32
 #include <poll.h>
 #endif
@@ -21,6 +22,7 @@ enum { WHOLE, UNDECIDED, IN_PIECES };
 
 struct vectra_curl {
     CURLM *multi;
+    int shares_multi; /* It belongs to a vectra_curl_line. */
     CURL *easy;
     struct curl_slist *headers;
     buffer head, body;
@@ -29,6 +31,7 @@ struct vectra_curl {
     buffer piece;                       /* The part of the body that starts at `piece_at`. */
     uint64_t piece_at, asked_to, total; /* libcurl has asked for everything before `asked_to`. */
     int starved;
+    int connected; /* A connection was ready, new or kept, and the request began. */
     int quiet;                    /* Until the caller does something, nothing that arrives matters. */
     int reading, began, held;     /* `held`: libcurl was told to stop reading. */
     int more_body, said_last;     /* With `more_body`, `piece` has what wasn't sent, from `piece_at` on. */
@@ -43,6 +46,20 @@ static void nap(int32_t ms) {
     Sleep((DWORD)ms);
 #else
     poll(NULL, 0, ms);
+#endif
+}
+
+void vectra_curl_nap(int32_t ms) { nap(ms); }
+
+int64_t vectra_curl_used_ms(void) {
+#ifdef _WIN32
+    /* `clock` counts the time that passed there. */
+    FILETIME begun, ended, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &begun, &ended, &kernel, &user)) return 0;
+    uint64_t all = ((uint64_t)kernel.dwHighDateTime << 32) + kernel.dwLowDateTime + ((uint64_t)user.dwHighDateTime << 32) + user.dwLowDateTime;
+    return (int64_t)(all / 10000);
+#else
+    return (int64_t)clock() / (CLOCKS_PER_SEC / 1000);
 #endif
 }
 
@@ -118,6 +135,12 @@ static size_t on_piece(char *out, size_t size, size_t count, void *user) {
     return len;
 }
 
+static int on_connected(void *user, char *to, char *from, int to_port, int from_port) {
+    (void)to, (void)from, (void)to_port, (void)from_port;
+    ((vectra_curl *)user)->connected = 1;
+    return CURL_PREREQFUNC_OK;
+}
+
 static int on_seek(void *user, curl_off_t to, int origin) {
     vectra_curl *x = user;
     /* What was sent of such a body is gone. */
@@ -172,6 +195,8 @@ vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const ui
     SET(CURLOPT_HEADERDATA, x);
     SET(CURLOPT_WRITEFUNCTION, on_body);
     SET(CURLOPT_WRITEDATA, x);
+    SET(CURLOPT_PREREQFUNCTION, on_connected);
+    SET(CURLOPT_PREREQDATA, x);
     SET(CURLOPT_SSL_VERIFYPEER, verify_tls ? 1L : 0L);
     SET(CURLOPT_SSL_VERIFYHOST, verify_tls ? 2L : 0L);
     if (body_len) {
@@ -200,10 +225,26 @@ vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const ui
     return NULL;
 }
 
+vectra_curl_line *vectra_curl_line_open(void) {
+    CURLM *multi = curl_multi_init();
+#if LIBCURL_VERSION_NUM >= 0x081400
+    if (multi) curl_multi_setopt(multi, CURLMOPT_QUICK_EXIT, 1L);
+#endif
+    return (vectra_curl_line *)multi;
+}
+
+void vectra_curl_line_close(vectra_curl_line *line) { curl_multi_cleanup((CURLM *)line); }
+
+void vectra_curl_use_line(vectra_curl *x, vectra_curl_line *line) {
+    if (!x->shares_multi) curl_multi_cleanup(x->multi);
+    x->multi = (CURLM *)line;
+    x->shares_multi = 1;
+}
+
 void vectra_curl_close(vectra_curl *x) {
     if (x->multi && x->easy) curl_multi_remove_handle(x->multi, x->easy);
     curl_easy_cleanup(x->easy);
-    curl_multi_cleanup(x->multi);
+    if (!x->shares_multi) curl_multi_cleanup(x->multi);
     curl_slist_free_all(x->headers);
     free(x->head.data);
     free(x->body.data);
@@ -378,6 +419,9 @@ void vectra_curl_result(vectra_curl *x, int64_t *out, size_t out_len) {
     curl_easy_getinfo(x->easy, CURLINFO_SIZE_DOWNLOAD_T, &received);
     out[VECTRA_RECEIVED] = received;
     out[VECTRA_UNSENT] = (int64_t)(x->total - x->asked_to);
+    long opened = 0;
+    curl_easy_getinfo(x->easy, CURLINFO_NUM_CONNECTS, &opened);
+    out[VECTRA_KEPT] = x->connected && !opened;
 }
 
 int32_t vectra_curl_connect_only(vectra_curl *x) {

@@ -31,7 +31,7 @@ Every other address has all [`go-httpbin`](https://github.com/mccutchen/go-httpb
 | `/vectra/close` | Closes without answering. HTTP/1.1 only |
 | `/vectra/cut` | Closes in the middle of the body. HTTP/1.1 only |
 | `/vectra/malformed` | Sends something that isn't HTTP. HTTP/1.1 only |
-| `/vectra/client` | Who the client's certificate is for. Empty without one |
+| `/vectra/client` | Who the client's certificate is for. Empty without one. It also returns the address that the request came from |
 | `/vectra/duplicate-headers` | Sends `X-Twice` two times |
 | `/vectra/json?size=10485760` | Valid JSON of exactly that many bytes, up to 100 MB. Add `&line=single` for one line |
 | `/vectra/events?count=3` | Server-sent events. `count=0` never ends. `every=100` waits that many ms after each, `size=1000` makes them longer, `end=cr` or `end=crlf` changes the ends of lines, and `bytes=1` sends each byte alone |

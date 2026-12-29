@@ -177,7 +177,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .Exported { .. } | .TrustScripts { .. } | .TrustRun { .. } | .Cookies | .Code { .. } | .ClearHistory => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .Exported { .. } | .TrustScripts { .. } | .TrustRun { .. } | .StartLoad { .. } | .Cookies | .Code { .. } | .ClearHistory => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -249,6 +249,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .ClearHistory => s.library.give_quietly(.History(.Clear))
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
         .TrustRun { folder, .. } => choose_and_run(mut s, folder, .Trusted)
+        .StartLoad { .. } => start_asked_load(mut s)
     }
 }
 

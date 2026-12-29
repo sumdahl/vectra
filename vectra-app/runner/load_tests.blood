@@ -1,0 +1,105 @@
+/// The runner's load test in the window: what it asks, what it refuses, and that the rest goes on meanwhile.
+namespace vectra_app
+
+priv fn load_msg(mut d: Driver, move msg: RunMsg) needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
+    tell(mut d, .Run(move msg))
+    let _ = serve_run(mut d.state)
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+}
+
+priv fn load_screen(d: Driver) -> RunScreen { d.state.runner.clone() ?? RunScreen { folder: NodeId { n: 0 }, name: "none" } }
+
+/// Serves and draws until `ready`, or for 10 seconds.
+priv fn load_until(mut d: Driver, ready: |RunScreen| -> bool) needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    for _ in 0..2_000 {
+        load_msg(mut d, .List { event: ui.InputEvent { kind: .Leave, mods: ui.Mods {}, time_ns: 0, rect: ui.Rect.new(0.0, 0.0, 1.0, 1.0), x: 0.0, y: 0.0 } })
+        if ready(load_screen(d)) { return }
+        pause_for(5)
+    }
+    assert false
+}
+
+/// Opens the runner for one request, ready for a load test.
+priv fn open_load(url: str, users: str, seconds: str) -> Driver needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
+    let d = open_driver()
+    let id = d.state.library.add_collection(vectra.Folder { name: "Shop", items: [.Request { request: vectra.SavedRequest { name: "Get", url: url.clone() } }] })
+    open_runner(mut d.state, id)
+    load_msg(mut d, .PickKind(.Performance))
+    load_msg(mut d, .Users(typed_over(load_screen(d).users, users)))
+    load_msg(mut d, .Seconds(typed_over(load_screen(d).seconds, seconds)))
+    d
+}
+
+test "a load test asks each time, names the hosts and the users, and keeps to its limits" {
+    let report = vectra.load.LoadReport { users: 5, requests: 100, answered: 98, middle_us: 1_500, errors: [vectra.load.Errors { kind: "Time limit", count: 2 }], elapsed_ms: 1_000 }
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, Keeper.Idle } {
+        provide { Sender.Threads, vectra.load.LoadTest.Memory(report), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let running = fork { RunWork.work() }
+                defer { RunWork.stop(); running.join_ok() }
+                let d = open_load("https://a.test/x", "101", "10")
+                for (users, seconds, ramp, problem) in [("101", "10", "0", "The number of users"), ("0", "10", "0", "The number of users"), ("5", "3601", "0", "The duration"), ("5", "10", "10", "The ramp-up")] {
+                    load_msg(mut d, .Users(typed_over(load_screen(d).users, users)))
+                    load_msg(mut d, .Seconds(typed_over(load_screen(d).seconds, seconds)))
+                    load_msg(mut d, .RampUp(typed_over(load_screen(d).ramp_up, ramp)))
+                    load_msg(mut d, .Start)
+                    assert load_screen(d).problem.starts_with(problem) && d.state.library.dialog.is_none()
+                }
+                load_msg(mut d, .RampUp(typed_over(load_screen(d).ramp_up, "2")))
+                for _ in 0..2 {
+                    load_msg(mut d, .Start)
+                    assert d.state.library.dialog is .Some(dialog) && dialog.kind is .StartLoad { shape, sites } && shape == LoadShape { users: 5, seconds: 10, ramp_up: 2 } && sites == ["https://a.test"]
+                    assert !load_screen(d).is_running()
+                    // No is no.
+                    click(mut d, .Dismiss)
+                    assert !load_screen(d).is_running()
+                    load_msg(mut d, .Start)
+                    click(mut d, .Confirm)
+                    assert load_screen(d).is_running()
+                    load_until(mut d, { r => !r.is_running() })
+                    assert load_screen(d).load is .Some(r) && r.requests == 100 && r.failed() == 2 && load_screen(d).kind == .Performance
+                }
+            }
+        }
+    }
+}
+
+test "a host that isn't known is said before anything starts" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, Keeper.Idle } {
+        provide { Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            let d = open_load("https://{{nowhere}}/x", "5", "10")
+            load_msg(mut d, .Start)
+            assert load_screen(d).problem.contains("the host of") && d.state.library.dialog.is_none() && !load_screen(d).is_running()
+        }
+    }
+}
+
+@tag("network")
+test "100 users wait for a server while a request is still sent at once, and Stop is quick" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.oauth.Tokens.InMemory } {
+        // With fewer users there, the rest has less room.
+        if std.os.target() is .Windows { return }
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), Keeper.Idle, vectra.ScriptEngine.Memory } { provide { Sender.Threads, vectra.load.LoadTest.Curl(""), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let running = fork { RunWork.work() }
+                defer { RunWork.stop(); SendWorkers.stop(); running.join_ok(); worker.join_ok() }
+                let d = open_load("${http}/delay/0.2", "100", "60")
+                load_msg(mut d, .Start)
+                click(mut d, .Confirm)
+                load_until(mut d, { r => r.load is .Some(now) && now.requests > 100 })
+                let since = std.sys.Clock.now()
+                let .Some(id) = Sender.start(vectra.Request { url: "${http}/vectra/json?size=100" }) else { assert false; return }
+                while !is_finished(id) { pause_for(1) }
+                assert std.sys.Clock.now() - since < 300_000_000
+                since = std.sys.Clock.now()
+                load_msg(mut d, .Cancel)
+                load_until(mut d, { r => !r.is_running() })
+                assert std.sys.Clock.now() - since < 200_000_000
+                assert load_screen(d).phase is .Ended { cancelled: true, .. } && load_screen(d).load is .Some(r) && r.users == 100 && r.failed() == 0
+            }
+        } }
+    }
+}

@@ -132,13 +132,16 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     let (title, help, action) = dialog_words(l, d.kind)
     ui.kit.dialog(mut v, "dialog", true, title, look.theme, .Dismiss) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
-        // Enter must not allow scripts by accident.
-        let about_scripts = d.kind is .TrustScripts { .. } || d.kind is .TrustRun { .. }
-        if !about_scripts { v.key(.Enter, ui.Mods {}, .Confirm) }
+        // Enter must not allow scripts or start a load test by accident.
+        let careful = d.kind is .TrustScripts { .. } || d.kind is .TrustRun { .. } || d.kind is .StartLoad { .. }
+        if !careful { v.key(.Enter, ui.Mods {}, .Confirm) }
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
             .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .Move { .. } | .ClearHistory => ()
+            .StartLoad { sites, .. } => v.scroll("sites", ui.Box { h: .Fixed { pt: std.num.min(sites.len(), 8).to_f32() * 20.0 + 4.0 } }) { mut v =>
+                v.text_box("text", safe_lines(std.text.join(sites, "\n")), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
+            }
             .LeftOut { lines } | .Exported { lines, .. } => if !lines.is_empty() { v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
                 v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             } }
@@ -228,6 +231,11 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
             if name.is_empty() { "Run the scripts of this request?" } else { "Run the scripts of ${name}?" },
             SCRIPTS_CAN,
             if send { "Trust and send" } else { "Trust" }
+        )
+        .StartLoad { shape, sites } => (
+            "Start a load test with ${shape.users} ${if shape.users == 1 { "user" } else { "users" }}?",
+            "For ${shape.seconds} seconds, they send as much as they can to ${if sites.len() == 1 { "this address" } else { "these ${sites.len()} addresses" }}. That can slow a server down or cost money. Do this only with servers that are yours, or whose owner agreed.",
+            "Start the load test"
         )
         .TrustRun { name, .. } => ("Run the scripts of ${name}?", SCRIPTS_CAN, "Trust and run")
     }

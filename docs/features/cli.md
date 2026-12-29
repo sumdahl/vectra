@@ -21,7 +21,7 @@ The body goes to standard output, and everything about it to standard error. It 
 | 1 | There is no response, or the request can't be read |
 | 2 | The command line is wrong |
 | 3 | With `--fail`: the status is 400 or higher. With [`grpc`](grpc.md): the status isn't `OK` |
-| 4 | With `run`: a test failed, a script failed, or a request had no response |
+| 4 | With `run`: a test failed, a script failed, or a request had no response. With [`load`](load-test.md): a limit wasn't kept |
 
 ## Run a collection, also in CI
 

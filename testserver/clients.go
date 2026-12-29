@@ -59,7 +59,8 @@ func withClients(config *tls.Config, from *x509.CertPool, how tls.ClientAuthType
 	return config
 }
 
-// addClients adds /vectra/client, which says who the client's certificate is for. The name is empty without one.
+// addClients adds /vectra/client, which says who the client's certificate is for, and from which address and port the connection comes. The
+// name is empty without a certificate.
 func addClients(mux *http.ServeMux) {
 	mux.HandleFunc("/vectra/client", func(w http.ResponseWriter, r *http.Request) {
 		name := ""
@@ -67,6 +68,6 @@ func addClients(mux *http.ServeMux) {
 			name = r.TLS.PeerCertificates[0].Subject.CommonName
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"client": name})
+		json.NewEncoder(w).Encode(map[string]string{"client": name, "from": r.RemoteAddr})
 	})
 }

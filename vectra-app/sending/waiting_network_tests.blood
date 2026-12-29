@@ -11,7 +11,7 @@ priv fn ms_until(ready: || -> bool) -> u64 needs { std.sys.Clock, std.tasks.Task
     (std.sys.Clock.now() - since) / 1_000_000
 }
 
-priv fn is_finished(id: SendId) -> bool needs { Sender } {
+fn is_finished(id: SendId) -> bool needs { Sender } {
     while move Sender.next_finished() is .Some(done) { if done.id == id { return true } }
     false
 }

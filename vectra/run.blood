@@ -27,6 +27,8 @@ pub struct RunStep {
     /// `.None` when there was no response.
     pub status: Option<u16> = .None,
     pub time_ms: i64 = 0,
+    /// The same, for a load test.
+    pub time_us: i64 = 0,
     pub size: u64 = 0,
     /// Why the request wasn't sent, had no response, or had a script that failed.
     pub problems: Vec<str> = [],
@@ -39,6 +41,8 @@ pub struct RunStep {
     pub files_refused: bool = false,
     /// The same for a secret and the host that it would go to.
     pub secrets_refused: bool = false,
+    /// Why it ended early, also in `problems`.
+    pub error: Option<CommandError> = .None,
     /// See `Response.tokens`.
     pub tokens: Vec<str> = [],
 }
@@ -121,6 +125,7 @@ pub fn Run.next(mut r: Run, policy: SendPolicy, cancel: std.tasks.CancelSource) 
     r.changes = move changes
     if error is .Some(e) {
         step.problems.push(e.message())
+        step.error = .Some(e.clone())
         step.files_refused = e is .NoResponse { error: .FilesNotPicked { .. } }
         step.secrets_refused = e is .NoResponse { error: .SecretsNotAllowed { .. } }
     }
@@ -130,14 +135,41 @@ pub fn Run.next(mut r: Run, policy: SendPolicy, cancel: std.tasks.CancelSource) 
     .Some(step)
 }
 
-priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], options: RunOptions, policy: SendPolicy, cancel: std.tasks.CancelSource) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+/// An address that gets requests, as `secret_site` writes it. `shown` has names in place of the secrets in it.
+@derive(std.Eq)
+pub struct Site { pub to: str, pub shown: str }
+
+/// Every address that these requests go to, also for a login. It fails when one isn't known before scripts run.
+pub fn sites_of(items: [ScriptedRequest], changes: [VariableChange]) -> Vec<Site> fails { CommandError } {
+    let sites: Vec<Site> = []
+    for item in items {
+        if item.saved.body is .Grpc { .. } { fail .Incomplete { problem: .GrpcRequest } }
+        if item.saved.body is .Mcp { .. } { fail .Incomplete { problem: .McpRequest } }
+        let request = item.saved.prepare(item.variables_after(changes), item.around.auth).request
+        let urls: Vec<str> = [request.url.clone()]
+        if request.login is .OAuth { settings } { urls.push(settings.token_url.clone()) }
+        for url in urls {
+            let to = secret_site(url)
+            if to.contains("{{") || url.trim().is_empty() { fail .BadInput { message: "the host of ${item.path} isn't known yet, because a variable in its address has no value" } }
+            if !sites.any({ s => s.to == to }) { sites.push(Site { shown: without_values(to, request.secrets), to }) }
+        }
+    }
+    sites
+}
+
+/// The saved requests at `path` or inside it, with the environment and the values that the caller gives.
+pub fn Workspace.requests_at(w: Workspace, path: str, environment: Option<str>, given: [Variable]) -> Vec<ScriptedRequest> fails { CommandError } {
     let variables = Variables { local: [v.clone() for v in given], global: w.globals.environment.variables.clone() }
     let items = find_run(w, path, variables)?
     if environment is .Some(name) {
         let saved_environment = find_environment(w, name)?
         for i in 0..items.len() { items[i].variables.environment = saved_environment.clone() }
     }
-    let run = Run.new(std.text.trim(path), items, [], options.clone())
+    items
+}
+
+priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], options: RunOptions, policy: SendPolicy, cancel: std.tasks.CancelSource) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+    let run = Run.new(std.text.trim(path), w.requests_at(path, environment, given)?, [], options.clone())
     let steps: Vec<RunStep> = []
     while run.next(policy, cancel)? is .Some(step) { steps.push(step.clone()) }
     RunReport { name: run.name.clone(), steps, left: run.left() }
@@ -255,7 +287,8 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
     let t = response.timings
     r.step.status = .Some(response.status)
     r.step.tokens = response.tokens.clone()
-    r.step.time_ms = (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+    r.step.time_us = (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000
+    r.step.time_ms = r.step.time_us / 1_000
     r.step.size = response.body.len()
     if response.broke_off is .Some(why) { r.step.problems.push("the event stream broke off: ${send_error_text(why)}") }
     r.response = .Some(response.clone())

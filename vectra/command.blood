@@ -72,6 +72,8 @@ pub struct SendPolicy {
     pub allowed: bool = false,
     /// Host names, or `name:port`. Empty means every host. With a list, redirects aren't followed, because one could leave it.
     pub hosts: Vec<str> = [],
+    /// The only addresses that get requests, as `secret_site` writes them. Unlike `hosts`, it allows no secret. Redirects aren't followed.
+    pub sites: Option<Vec<str>> = .None,
     /// The caller's variables can't change where a saved request goes. For agents.
     pub keep_host: bool = false,
     /// Whether the user allows the scripts of saved requests to run.
@@ -144,6 +146,10 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
 /// Whether the policy lets `request` be sent. Its URL and headers have to be the ones that are sent.
 pub fn SendPolicy.check(policy: SendPolicy, request: Request) fails { CommandError } {
     check_allowed(policy)?
+    if policy.sites is .Some(sites) {
+        let login = if request.login is .OAuth { settings } { sites.contains(secret_site(settings.token_url)) } else { true }
+        if !login || !sites.contains(secret_site(request.url)) { fail .NotAllowed { message: "it would go to a host that you didn't confirm" } }
+    }
     if policy.hosts.is_empty() { return }
     if request.login is .OAuth { settings } && !allows(policy.hosts, settings.token_url) {
         fail .NotAllowed { message: "the server that gives the token isn't in the list given with --allow-host" }
@@ -158,7 +164,7 @@ priv fn check_allowed(policy: SendPolicy) fails { CommandError } {
 
 priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) -> Outcome needs { Transport } fails { CommandError } {
     policy.check(prepared)?
-    if !policy.hosts.is_empty() { prepared.follow_redirects = false }
+    if !policy.hosts.is_empty() || policy.sites.is_some() { prepared.follow_redirects = false }
     use_files(mut prepared, policy)?
     policy.allow_secrets(mut prepared)
     prepared.cookies = prepared.cookies && policy.cookies == .Keep

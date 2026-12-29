@@ -26,10 +26,12 @@ priv struct Measured {
     received: i64,
     /// How much of a body with files libcurl hasn't asked for.
     unsent: i64,
+    /// Whether the connection was open before.
+    kept: bool,
 }
 
 /// Sends with libcurl. `ca_pem` replaces the system's trusted certificates when it isn't empty.
-// ponytail: a new connection for every send. Keep one multi handle per worker when repeated sends to one host matter.
+/// Every send opens a new connection, so that nothing of one can have a part in another.
 pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } {
     let ready: i32 = start_libcurl()
     defer stop_libcurl(ready)
@@ -42,17 +44,17 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cook
     fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
         if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
         if request.more_body { fail .Other { message: "the rest of the body can't be sent this way" } }
-        send_all(request, ca_pem, false, cancel, { _ => vectra.ExchangeReply.Go })?
+        send_all(request, ca_pem, mut Kept {}, false, cancel, { _ => vectra.ExchangeReply.Go })?
     }
     fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
         if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
-        send_all(request, ca_pem, true, cancel, tell)?
+        send_all(request, ca_pem, mut Kept {}, true, cancel, tell)?
     }
 }
 
 /// Sends a request and what follows from it: redirects, and the answer to a question for a digest login. With `live`, `tell` hears about
 /// the last response while it arrives.
-priv fn send_all(request: vectra.Request, ca_pem: str, live: bool, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response
+priv fn send_all(request: vectra.Request, ca_pem: str, mut lines: Kept, live: bool, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response
     needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } fails { vectra.SendError } {
     check(request)?
     // Sending it without its login would look as if the server refused the user.
@@ -71,14 +73,15 @@ priv fn send_all(request: vectra.Request, ca_pem: str, live: bool, cancel: std.t
     loop {
         // A login often sets its cookie in the answer that redirects, so this looks again for each request.
         let sent = next.clone()
+        let cookies = if kept { vectra.Cookies.header_for(next.url, unix_seconds()) } else { "" }
+        let who = who_sends(next, cookies)
         if kept {
-            let cookies = vectra.Cookies.header_for(next.url, unix_seconds())
-            if !cookies.is_empty() { sent.headers.push(vectra.Header { name: "Cookie", value: cookies }) }
+            if !cookies.is_empty() { sent.headers.push(vectra.Header { name: "Cookie", value: cookies.clone() }) }
         }
         if !proof.is_empty() { sent.headers.push(vectra.Header { name: "Authorization", value: proof.clone() }) }
         // Only what is sent has the token, and no redirect and no message gets it.
         let token = sent.add_jwt()?
-        let (response, target, path) = exchange(sent, token, files, ca_pem, left, if live { .Some(begun) } else { .None }, cancel, tell) catch {
+        let (response, target, path) = exchange(sent, token, files, ca_pem, mut lines, who, left, if live { .Some(begun) } else { .None }, cancel, tell) catch {
             vectra.SendError.InvalidUrl { .. } => fail .InvalidUrl { url: next.url.clone() }
             e => fail e
         }
@@ -118,7 +121,7 @@ priv fn unix_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns 
 
 /// One request and its response, with the URL that the response redirects to, or an empty text, and the path and query that were asked for.
 /// `begun` is when a live exchange began, and `token` what is secret in the request already.
-priv fn exchange(request: vectra.Request, token: str, files: [CheckedFile], ca_pem: str, ms: i64, begun: Option<u64>, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> (vectra.Response, str, str)
+priv fn exchange(request: vectra.Request, token: str, files: [CheckedFile], ca_pem: str, mut lines: Kept, who: Who, ms: i64, begun: Option<u64>, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> (vectra.Response, str, str)
     needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } fails { vectra.SendError } {
     check(request)?
     // A redirect can take the body away. libcurl sends none with HEAD.
@@ -130,7 +133,8 @@ priv fn exchange(request: vectra.Request, token: str, files: [CheckedFile], ca_p
         fail .Other { message: "libcurl couldn't prepare the request" }
     }
     defer Sys.close(x)
-    add_certificate(x, request)?
+    let certificate = add_certificate(x, request)?
+    lines.use_for(x, Who { certificate, user: std.text.from_utf8_lossy(part(x, USER)), ..who.clone() })?
     let upload = Upload { text: if has_files { request.body.clone() } else { [] }, files: if has_files { [f.clone() for f in files] } else { [] } }
     let (signed, proof) = sign(x, request, upload, cancel)?
     let tokens = [t.clone() for t in [token.clone(), proof] if !t.is_empty()]
@@ -364,11 +368,11 @@ priv fn part(x: Handle, which: i32) -> Vec<u8> needs { Sys } {
 }
 
 priv fn measure(x: Handle) -> Measured needs { Sys } {
-    let out: [i64; 10] = [0; 10]
+    let out: [i64; 11] = [0; 11]
     Sys.result(x, mut out)
     Measured {
         status: out[0], version: out[1], dns: out[2], connect: out[3], tls: out[4], first_byte: out[5], total: out[6],
-        too_large: out[7] != 0, received: out[8], unsent: out[9],
+        too_large: out[7] != 0, received: out[8], unsent: out[9], kept: out[10] != 0,
     }
 }
 
@@ -420,6 +424,8 @@ priv fn error_of(code: i32, m: Measured, request: vectra.Request, move detail: s
 
 /// The phase an unfinished exchange was in.
 priv fn phase_of(m: Measured, url: str) -> vectra.Phase {
+    // A connection that was open before has none of the first phases.
+    if m.kept { return if m.unsent > 0 { .Upload } else if m.first_byte == 0 { .Wait } else { .Download } }
     if m.dns == 0 { return .Dns }
     if m.connect == 0 { return .Connect }
     if m.tls == 0 && url.starts_with("https:") { return .Tls }
