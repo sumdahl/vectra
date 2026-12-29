@@ -103,6 +103,65 @@ test "only confirmed hosts get requests, also after a redirect, and nothing star
     }
 }
 
+@tag("network")
+test "a server that stops answering makes the times long, and a user who only pauses doesn't count as waiting" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        if std.os.target() is .Windows { return }
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { LoadTest.Curl(at.ca) } {
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            // Each user gets one quick answer, and then waits for one that never comes.
+            let hangs = LoadTest.run(plan_of([get("Quick", "${at.http}/status/200"), get("Hangs", "${at.http}/vectra/stall/headers")], 10, 2)?, never, { _ => () })
+            assert hangs.answered == 10 && hangs.requests == 10 && hangs.unfinished == 10 && hangs.failed() == 0
+            assert hangs.p95_us > 1_000_000 && hangs.p99_us > 1_000_000 && hangs.max_us < 2_100_000 && hangs.middle_us < 1_000_000
+
+            let plan = plan_of([get("Quick", "${at.http}/status/200")], 10, 1)?
+            plan.delay = std.time.seconds(30)
+            let pauses = LoadTest.run(plan, never, { _ => () })
+            assert pauses.answered == 10 && pauses.unfinished == 0 && pauses.p99_us < 1_000_000
+        }
+    }
+}
+
+@tag("network")
+test "the example of an error has the name of a secret, not its value" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        // Nothing listens there, and the error names the host.
+        let secret = vectra.Variables { local: [vectra.Variable { name: "server", value: "127.0.0.1", secret: true }] }
+        let plan = plan_of([vectra.ScriptedRequest { variables: secret, ..get("Down", "http://{{server}}:1/") }], 1, 1)?
+        provide { LoadTest.Curl("") } {
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            let heard = ""
+            let r = LoadTest.run(plan, never, { now => heard = now.example.clone() })
+            assert r.errors[0].kind == "No connection" && r.example == heard
+            assert r.example.starts_with("Down: ") && !r.example.contains("127.0.0.1") && r.example.contains("server")
+        }
+    }
+}
+
+@tag("network")
+test "large answers aren't kept without scripts, and with scripts all users share a limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.oauth.Tokens.InMemory, vectra.Cookies.Off } {
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let large = vectra.Request { url: "${at.http}/vectra/json?size=3000000", max_body: 4_000_000 }
+        provide { vectra.curl.Transport.Curl("") } {
+            provide { Transport.Lighter(.Drop) } {
+                let r = vectra.Transport.converse(large, cancel, { _ => vectra.ExchangeReply.Go })?
+                assert r.status == 200 && r.body.is_empty() && r.received >= 3_000_000
+                assert (try vectra.Transport.converse(vectra.Request { max_body: 2_000_000, ..large.clone() }, cancel, { _ => vectra.ExchangeReply.Go })) == .Err(.BodyTooLarge { limit: 2_000_000 })
+                let stalled = vectra.Request { url: "${at.http}/vectra/stall/body", timeout: std.time.millis(200) }
+                assert (try vectra.Transport.converse(stalled, cancel, { _ => vectra.ExchangeReply.Go })) == .Err(.TimedOut { phase: .Download })
+            }
+            provide { Transport.Lighter(.UpTo { bytes: 2_000_000 }) } { assert (try vectra.Transport.converse(large, cancel, { _ => vectra.ExchangeReply.Go })) == .Err(.BodyTooLarge { limit: 2_000_000 }) }
+            provide { Transport.Lighter(.UpTo { bytes: 3_500_000 }) } { assert vectra.Transport.converse(large, cancel, { _ => vectra.ExchangeReply.Go })?.body.len() == 3_000_000 }
+        }
+    }
+}
+
 test "the addresses of a test are known before it starts, with names in place of secrets" {
     let v = vectra.Variables { local: [vectra.Variable { name: "host", value: "a.test" }, vectra.Variable { name: "key", value: "s3cret", secret: true }] }
     let item = vectra.ScriptedRequest { variables: v.clone(), ..get("A", "https://{{host}}/x") }

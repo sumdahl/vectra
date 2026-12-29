@@ -46,6 +46,9 @@ with tempfile.TemporaryDirectory() as top:
     r = json.loads(out)
     assert code == 4 and r["errors"][0]["kind"] == "Status 503" and r["failed"] == r["requests"] == r["answered"] > 0, r
     assert load("--allow-host", host, "--max-errors", "100", path="Shop/Broken")[0] == 0
+    for wrong in ["nan", "inf", "-1", "101"]:
+        code, out, err = load("--allow-host", host, f"--max-errors={wrong}", path="Shop/Broken")
+        assert code == 1 and "from 0 to 100" in err, (wrong, code, out, err)
 
     code, out, err = load("--allow-host", host, "--allow-scripts", "--json", path="Shop/Script")
     assert code == 0 and json.loads(out)["failed"] == 0, (code, out, err)

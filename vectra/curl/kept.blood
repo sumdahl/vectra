@@ -50,8 +50,8 @@ priv fn Kept.close_all_but(mut k: Kept, count: u64) needs { Sys } { while k.line
 
 /// Like `Transport.Curl`, and keeps connections until it ends. Each user of a load test needs one of its own, with its own cookies.
 ///
-/// When the server closed a kept connection in the meantime, libcurl sends the request again on a new one, if nothing of an answer came.
-/// So the server can get a request twice, also a POST. That is why ordinary sends don't use this.
+/// When the server closes a kept connection without an answer, libcurl sends a GET, or another request that may be repeated, again on a new
+/// one, so the server can get it twice. A POST fails then. That is why ordinary sends don't use this.
 pub layer Transport.Keeping(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } {
     let ready: i32 = start_libcurl()
     defer stop_libcurl(ready)

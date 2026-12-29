@@ -1,4 +1,5 @@
 /* A thin layer over libcurl. Decisions belong in Blood, not here. */
+#define _GNU_SOURCE /* For POLLRDHUP. */
 #include "shim.h"
 
 #include <curl/curl.h>
@@ -32,6 +33,8 @@ struct vectra_curl {
     uint64_t piece_at, asked_to, total; /* libcurl has asked for everything before `asked_to`. */
     int starved;
     int connected; /* A connection was ready, new or kept, and the request began. */
+    int was_closed; /* The server had closed that connection already, so it can't have got the request. */
+    int only_once; /* The method may do something twice when it is sent twice (RFC 9110, section 9.2.2). */
     int quiet;                    /* Until the caller does something, nothing that arrives matters. */
     int reading, began, held;     /* `held`: libcurl was told to stop reading. */
     int more_body, said_last;     /* With `more_body`, `piece` has what wasn't sent, from `piece_at` on. */
@@ -135,10 +138,37 @@ static size_t on_piece(char *out, size_t size, size_t count, void *user) {
     return len;
 }
 
+/* Whether the other side has closed the connection. libcurl looks for that only about once a second. */
+static int is_closed(CURL *easy) {
+    curl_socket_t s = CURL_SOCKET_BAD;
+    if (curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &s) != CURLE_OK || s == CURL_SOCKET_BAD) return 0;
+#ifdef _WIN32
+    WSAPOLLFD one = {s, POLLRDNORM, 0};
+    return WSAPoll(&one, 1, 0) > 0 && (one.revents & (POLLHUP | POLLERR));
+#else
+#ifndef POLLRDHUP
+#define POLLRDHUP 0 /* macOS says POLLHUP. */
+#endif
+    struct pollfd one = {s, POLLIN | POLLRDHUP, 0};
+    return poll(&one, 1, 0) > 0 && (one.revents & (POLLRDHUP | POLLHUP | POLLERR));
+#endif
+}
+
+/* libcurl comes here again before it repeats a request, because a kept connection closed without an answer. The server may have got it. */
 static int on_connected(void *user, char *to, char *from, int to_port, int from_port) {
+    vectra_curl *x = user;
     (void)to, (void)from, (void)to_port, (void)from_port;
-    ((vectra_curl *)user)->connected = 1;
+    if (x->connected && x->only_once && !x->status && !x->was_closed) return CURL_PREREQFUNC_ABORT;
+    x->connected = 1;
+    x->was_closed = is_closed(x->easy);
     return CURL_PREREQFUNC_OK;
+}
+
+static int can_repeat(const char *method, size_t len) {
+    static const char *const all[] = {"GET", "HEAD", "PUT", "DELETE", "OPTIONS", "TRACE", "QUERY"};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++)
+        if (len == strlen(all[i]) && !memcmp(method, all[i], len)) return 1;
+    return 0;
 }
 
 static int on_seek(void *user, curl_off_t to, int origin) {
@@ -195,6 +225,7 @@ vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const ui
     SET(CURLOPT_HEADERDATA, x);
     SET(CURLOPT_WRITEFUNCTION, on_body);
     SET(CURLOPT_WRITEDATA, x);
+    x->only_once = !can_repeat((const char *)method, method_len);
     SET(CURLOPT_PREREQFUNCTION, on_connected);
     SET(CURLOPT_PREREQDATA, x);
     SET(CURLOPT_SSL_VERIFYPEER, verify_tls ? 1L : 0L);

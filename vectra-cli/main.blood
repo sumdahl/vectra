@@ -323,6 +323,8 @@ pub fn main() -> u8 {
                 .Load { workspace, path, allow_host, users, seconds, ramp_up, delay, max_middle, max_p95, max_p99, max_errors, env, var, allow_scripts, allow_file, allow_secret_host, allow_certificate, cookies, json } => {
                     if users == 0 || users > vectra.load.MAX_USERS { return refuse("--users has to be from 1 to ${vectra.load.MAX_USERS}", json) }
                     if seconds == 0 || seconds > vectra.load.MAX_SECONDS { return refuse("--seconds has to be from 1 to ${vectra.load.MAX_SECONDS}", json) }
+                    // "nan" is a number too, and no share of errors is larger than it.
+                    if max_errors is .Some(most) && !(most >= 0.0 && most <= 100.0) { return refuse("--max-errors has to be from 0 to 100", json) }
                     if (ramp_up ?? 0) >= seconds { return refuse("--ramp-up has to be shorter than --seconds", json) }
                     let variables = read_variables(var) catch { vectra.agent.Refused { message } => return refuse(message, json) }
                     let loaded = vectra.agent.load_workspace(workspace) catch { vectra.agent.Refused { message } => return refuse(message, json) }
