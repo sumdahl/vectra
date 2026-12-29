@@ -18,24 +18,25 @@ priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut left: u64) ->
     let .Some(node) = doc.resolve(id) else { return .Null }
     match doc.kind(node) {
         .Map => {
-            let object = std.json.ObjectBuilder.new()
+            let object = std.json.object()
             let next = doc.first_child(node)
             while next is .Some(key) {
                 let .Some(value) = doc.next_child(node, key) else { break }
                 let name = if doc.resolve(key) is .Some(k) { doc.as_str(k) ?? "" } else { "" }
-                object.push(name, yaml_value(doc, value, depth + 1, mut left)?)
+                object.keys.push(name)
+                object.values.push(yaml_value(doc, value, depth + 1, mut left)?)
                 next = doc.next_child(node, value)
             }
             object.finish()
         }
         .Seq => {
-            let items: Vec<std.json.Value> = []
+            let items = std.buf.new<std.json.Value>()
             let next = doc.first_child(node)
             while next is .Some(item) {
                 items.push(yaml_value(doc, item, depth + 1, mut left)?)
                 next = doc.next_child(node, item)
             }
-            .List { items: items.into_buf() }
+            .List { items }
         }
         _ => {
             let text = doc.as_str(node) ?? ""

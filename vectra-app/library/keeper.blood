@@ -153,7 +153,7 @@ priv fn import_file(path: str) -> DiskResult needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) catch { e => return .Failed { title: "Couldn't read ${path}", reason: "${e}" } }
     if bytes.len() > MAX_IMPORT { return .Failed { title: "The file is too large", reason: "Vectra imports files up to 64 MB." } }
     let text = bytes.to_str() catch { std.Malformed {} => return .Failed { title: "Couldn't read ${path}", reason: "It isn't text." } }
-    match (vectra.import_postman(text) catch { e => return .Failed { title: "Couldn't import ${path}", reason: "${e.message()}." } }) {
+    match (vectra.import_file(text) catch { e => return .Failed { title: "Couldn't import ${path}", reason: "${e.message}." } }) {
         .Collection { found } => .CollectionImported { collection: found.collection.clone(), left_out: vectra.left_out(found.notes, found.unlisted) }
         .Environment { found } => .EnvironmentImported { environment: found.environment.clone(), left_out: vectra.left_out(found.notes, found.unlisted) }
     }

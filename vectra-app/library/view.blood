@@ -18,7 +18,7 @@ fn draw_collections(l: Library, active: Option<NodeId>, look: Look, mut v: ui.Vi
         ui.kit.button(mut v, "import", "Import", quiet, look.theme, .Ask(.Import))
         ui.kit.button(mut v, "folder", "Folder", quiet, look.theme, .Ask(.Workspace))
     }
-    if l.collections.is_empty() { side_note("No collections yet. Make one, or import one from Postman.", look, mut v) }
+    if l.collections.is_empty() { side_note("No collections yet. Make one, or import one from Postman or OpenAPI.", look, mut v) }
     let query = std.text.trim(l.search.value)
     v.row("search", ui.Box { gap: SPACING_1 }) { mut v =>
         v.key(.Escape, ui.Mods {}, .ClearSearch)
@@ -148,7 +148,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
 fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
     match kind {
         .Workspace => ("Open a workspace", "The folder that holds your collections. It is made if it doesn't exist.", "Open")
-        .Import => ("Import from Postman", "The path of a collection (v2.1) or environment that Postman exported. Vectra asks before its scripts run.", "Import")
+        .Import => ("Import a file", "The path of a collection (v2.1) or environment that Postman exported, or of an OpenAPI 3 description. Vectra asks before scripts run.", "Import")
         .NewCollection => ("New collection", "Its name.", "Create")
         .NewFolder { .. } => ("New folder", "Its name.", "Create")
         .Rename { .. } => ("Rename", "The new name.", "Rename")

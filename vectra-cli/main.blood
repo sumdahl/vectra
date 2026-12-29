@@ -49,11 +49,11 @@ pub enum Args {
         @cli.Command(help: "Print JSON")
         json: bool,
     },
-    @cli.Command(help: "Bring Postman collections and environments into a workspace")
+    @cli.Command(help: "Bring Postman collections, Postman environments and OpenAPI descriptions into a workspace")
     Import {
         @cli.Command(positional: true, help: "The folder of the workspace")
         workspace: str,
-        @cli.Command(positional: true, help: "Files that Postman exported. Collections need the format v2.1")
+        @cli.Command(positional: true, help: "Files that Postman exported as v2.1, or OpenAPI 3 descriptions as JSON or YAML")
         files: Vec<str>,
         @cli.Command(help: "Print JSON")
         json: bool,

@@ -99,7 +99,9 @@ priv fn follow(root: std.json.Value, value: std.json.Value, mut w: Work, hops: u
         w.note("${short_name(target)}, which is outside of this file")
         return .None
     }
-    let .Some(found) = walk(root, [decoded_name(p) for p in target[2..target.len()].split("/")], 0, mut w) else {
+    let path = target[2..target.len()].clone()
+    let names: Vec<str> = [decoded_name(p) for p in path.split("/")]
+    let .Some(found) = value_at_path(root, names, 0, mut w) else {
         w.note("${short_name(target)}, which isn't in the file")
         return .None
     }
@@ -107,18 +109,21 @@ priv fn follow(root: std.json.Value, value: std.json.Value, mut w: Work, hops: u
 }
 
 /// The value at `names[from..]` inside `now`.
-priv fn walk(now: std.json.Value, names: Vec<str>, from: u64, mut w: Work) -> Option<view std.json.Value> from { now } {
+priv fn value_at_path(now: std.json.Value, names: Vec<str>, from: u64, mut w: Work) -> Option<view std.json.Value> from { now } {
     if from == names.len() { return .Some(now) }
     // Names are compared one after the other.
     if !w.spend(1 + now.len() / 16) { return .None }
     let .Some(next) = now.get_view(names[from]) else { return .None }
-    walk(next, names, from + 1, mut w)
+    value_at_path(next, names, from + 1, mut w)
 }
 
 /// A name in a `$ref`, where `~1` is a slash and `~0` is a tilde.
-priv fn decoded_name(part: str) -> str { percent_plain(part).replace("~1", "/").replace("~0", "~").clone() }
-
-priv fn percent_plain(part: str) -> str { if part.contains("%") { std.url.percent_decode(part) ?? part.clone() } else { part.clone() } }
+priv fn decoded_name(part: str) -> str {
+    let plain = ""
+    std.enc.push_percent_decode_lossy(mut plain, part)
+    let slashes = plain.replace("~1", "/")
+    slashes.replace("~0", "~")
+}
 
 /// The first server's address, with the usual values of its variables.
 priv fn server_url(root: std.json.Value, mut w: Work) -> str {
@@ -148,7 +153,7 @@ priv fn first_security(object: std.json.Value) -> Option<str> {
 /// The auth of the security scheme `name`. Its secrets are empty variables of the collection.
 priv fn auth_of(root: std.json.Value, name: str, mut w: Work) -> Auth {
     if name.is_empty() { return .NoAuth }
-    let .Some(scheme) = walk(root, ["components", "securitySchemes", name.clone()], 0, mut w) else {
+    let .Some(scheme) = value_at_path(root, ["components", "securitySchemes", name.clone()], 0, mut w) else {
         w.note("auth ${short_name(name)}, which isn't described")
         return .NoAuth
     }
@@ -196,7 +201,7 @@ priv fn read_operation(root: std.json.Value, path: str, method: str, item: std.j
                 "path" => in_path.insert(name, Row { enabled: true, ..row })
                 "query" => request.params.push(row)
                 // OpenAPI says that these three are described elsewhere.
-                "header" => if !["accept", "content-type", "authorization"].contains(name.lower()) { request.headers.push(row) }
+                "header" => if !["accept", "content-type", "authorization"].any({ n => n == name.lower() }) { request.headers.push(row) }
                 "querystring" => w.note("the query string ${short_name(name)}")
                 _ => w.note("the ${short_name(place)} ${short_name(name)}")
             }
@@ -210,21 +215,20 @@ priv fn read_operation(root: std.json.Value, path: str, method: str, item: std.j
 
 priv fn parameters_of(object: std.json.Value) -> Vec<std.json.Value> {
     let .Some(all) = object.get_view("parameters") else { return [] }
-    let out: Vec<std.json.Value> = []
-    for i in 0..all.len() { if all.at_view(i) is .Some(p) { out.push(p.clone()) } }
-    out
+    let .List { items } = all else { return [] }
+    [items[i].clone() for i in 0..items.len()]
 }
 
 /// `/users/{id}` becomes `/users/:id` with a row for its value. A name that is only a part of its place becomes a variable.
 priv fn path_text(path: str, rows: std.BTreeMap<str, Row>, mut request: SavedRequest, mut w: Work) -> str {
     let out: Vec<str> = []
     for part in path.split("/") {
-        if part.starts_with("{") && part.find("}") == .Some(part.len() - 1) {
+        if part.starts_with("{") && part.ends_with("}") && !part[0..part.len() - 1].contains("}") {
             let name = part[1..part.len() - 1].clone()
             out.push(":${name}")
             if !request.path_variables.any({ r => r.name == name }) { request.path_variables.push(rows.get_cloned(name) ?? Row { name: name.clone() }) }
         } else if part.contains("{") {
-            for (name, row) in rows.entries() { if part.contains("{${name}}") { w.variable(name, row.value, false) } }
+            for (name, row) in rows.entries_cloned() { if part.contains("{${name}}") { w.variable(name, row.value, false) } }
             out.push(part.replace("{", "{{").replace("}", "}}").clone())
         } else { out.push(part.clone()) }
     }
@@ -240,7 +244,8 @@ priv fn parameter_value(root: std.json.Value, p: std.json.Value, mut w: Work) ->
         example_of(root, schema, [], mut left, mut w)
     }
     match (try std.json.Value.parse(text)).ok() {
-        .Some(.Str { value }) => value.clone()
+        // Without an example, the user has to fill it in.
+        .Some(.Str { value }) => if value == "string" { "" } else { value.clone() }
         .Some(.Null) | .None => ""
         .Some(.List { items }) if items.len() > 0 => if items[0] is .Str { value } { value.clone() } else { std.json.encode(items[0]) }
         _ => text
@@ -309,6 +314,12 @@ priv fn read_body(root: std.json.Value, content: std.json.Value, mut request: Sa
 /// The type without its parameters, such as `; charset=utf-8`.
 priv fn plain_type(kind: str) -> str { std.text.trim(kind.split(";")[0]).lower() }
 
+/// Whether the list `required` has the name.
+priv fn needs_name(list: std.json.Value, name: str) -> bool {
+    for i in 0..std.num.min(list.len(), 1_000) { if list.at_view(i) is .Some(v) && v.as_str() == .Some(name.clone()) { return true } }
+    false
+}
+
 /// The fields of a form, and whether each one is a file.
 priv fn form_fields(root: std.json.Value, media: std.json.Value, mut w: Work) -> Vec<(Row, bool)> {
     let out: Vec<(Row, bool)> = []
@@ -321,7 +332,7 @@ priv fn form_fields(root: std.json.Value, media: std.json.Value, mut w: Work) ->
         let .Some(field) = follow(root, values[i], mut w) else { continue }
         if !w.spend(10) { break }
         let is_file = text_at(field, "format") == "binary" || field.get_view("contentMediaType").is_some()
-        let is_needed = if needed is .Some(list) { (0..std.num.min(list.len(), 1_000)).any({ n => list.at_view(n) is .Some(v) && v.as_str() == .Some(keys[i].clone()) }) } else { false }
+        let is_needed = if needed is .Some(list) { needs_name(list, keys[i]) } else { false }
         let left = EXAMPLE_WORK
         let value = if is_file || !(is_needed || has_example(field)) { "" } else { example_of(root, field, [], mut left, mut w) }
         if (try std.json.Value.parse(value)).ok() is .Some(.Str { value: plain }) { value = plain.clone() }

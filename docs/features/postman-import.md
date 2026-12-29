@@ -41,4 +41,4 @@ It passes when every step matches. Step 5 matters most: nobody has tried it with
 
 ## Where it lives
 
-`vectra/postman_import.blood` reads the files. `vectra-cli/import.blood` and `vectra-app/library/keeper.blood` save them
+`vectra/postman_import.blood` reads the files, after `vectra/import_file.blood` found out what they are. `vectra-cli/import.blood` and `vectra-app/library/keeper.blood` save them

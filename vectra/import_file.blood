@@ -10,7 +10,7 @@ pub fn import_file(text: str) -> PostmanImport fails { ImportError } {
     if text.len() > MAX_POSTMAN_BYTES { fail ImportError { message: "it is larger than ${MAX_POSTMAN_BYTES / 1_048_576} MB" } }
     let plain = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() }
     let is_json = std.text.trim(plain).starts_with("{")
-    let root = if is_json { (try std.json.Value.parse(plain)).ok() } else { .Some(value_of_yaml(plain)?) }
+    let root: Option<std.json.Value> = if is_json { (try std.json.Value.parse(plain)).ok() } else { .Some(value_of_yaml(plain)?) }
     if root is .Some(value) {
         if value.get_view("openapi").is_some() || value.get_view("swagger").is_some() { return .Collection { found: import_openapi(value)? } }
         if !is_json { fail ImportError { message: "it isn't a Postman export or an OpenAPI description" } }

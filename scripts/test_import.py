@@ -53,4 +53,22 @@ with tempfile.TemporaryDirectory() as top:
     assert code == 0 and json.loads(out)["tests"] == 1 and json.loads(out)["failed_tests"] == 0, (out, err)
     assert run("import", work)[0] != 0
     assert run("import", top / "nowhere", top / "env.json")[0] == 1
-print("ok: files from Postman are imported and run")
+
+    # An OpenAPI description, whose requests can be sent at once.
+    (top / "api.yaml").write_text(f"""openapi: 3.0.3
+info: {{title: Bin}}
+servers: [{{url: {http}}}]
+paths:
+  /status/{{code}}:
+    get: {{operationId: status, parameters: [{{name: code, in: path, required: true, schema: {{type: integer, example: 204}}}}]}}
+  /anything:
+    post:
+      operationId: echo
+      requestBody: {{content: {{application/json: {{schema: {{type: object, properties: {{word: {{type: string, example: hello}}}}}}}}}}}}
+""")
+    (top / "old.yaml").write_text("swagger: '2.0'")
+    code, out, err = run("import", work, top / "api.yaml", top / "old.yaml")
+    assert code == 1 and "Imported the collection Bin" in out and "Swagger 2.0" in err, (out, err)
+    assert json.loads(run("send-saved", work, "Bin/status", "--json")[1])["status"] == 204
+    assert json.loads(json.loads(run("send-saved", work, "Bin/echo", "--json")[1])["text"])["json"] == {"word": "hello"}
+print("ok: files from Postman and OpenAPI are imported and run")
