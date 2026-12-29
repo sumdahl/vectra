@@ -52,11 +52,12 @@ These files go to Git, so an example is shown as it will be written before anyth
 - tokens that Vectra got to send the request, what the request logged in with, and what scripts set in secret variables
 - the values of `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie`, and of headers, params and form fields with names such as `api_key`. What they had is looked for in the body too
 - the login and the part after `#` in the URL
-- in JSON, texts whose field has such a name, and signed tokens (JWT). For what remains, the screen says "Still in it, and may be secret"
+- in JSON, texts whose field has such a name, and signed tokens (JWT). For what remains, the screen says "Still in it, and may be secret".
+  When you add such a field and press Save, it is named first, and the next Save writes it
 
 **It can't find:**
 
-- a new token or key in a field whose name doesn't say so, such as `id` or `value`, or in text that isn't JSON
+- a new token or key in a field whose name doesn't say so, such as `id` or `value`, in text that isn't JSON, or that is a number, such as `"otp": 123456`
 - a cookie that Vectra sent from its [cookies](cookies.md) and that the server repeats
 - a secret that is split, encoded in another way than Base64, JSON or a URL, or shorter than 8 characters, unless it is a secret of the workspace
 - names, addresses, and anything else about people

@@ -198,7 +198,8 @@ fn take_checked(mut s: State, c: CheckedExample) needs { Keeper } {
     if x.screen != c.screen { return }
     let .Checking { save } = x.state else { return }
     let (request, node) = (x.request, x.node)
-    if save && c.clean.example == c.given && c.problem.is_none() {
+    // Something new that looks like a secret is named first. The next Save means it.
+    if save && c.clean.example == c.given && c.problem.is_none() && c.clean.doubtful.all({ name => x.doubtful.contains(name) }) {
         with_example(mut s.library.example) { mut x => x.state = .Editing }
         s.library.write_example(request, node, c.given)
         return
@@ -209,7 +210,7 @@ fn take_checked(mut s: State, c: CheckedExample) needs { Keeper } {
     shown.sent.section = x.sent.section
     shown.edited = true
     shown.removed = c.clean.removed.clone()
-    if save && c.clean.example != c.given { shown.removed.push("Nothing is written yet. Look at it again, then press Save") }
+    if save { shown.removed.push("Nothing is written yet. Look at it again, then press Save") }
     shown.doubtful = c.clean.doubtful.clone()
     s.library.example = .Some(move shown)
 }
@@ -258,7 +259,6 @@ fn Library.settle_example(mut l: Library) {
         with_example(mut l.example) { mut x =>
             x.edited = false
             x.removed = []
-            x.doubtful = []
         }
     }
 }
