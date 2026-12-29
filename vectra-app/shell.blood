@@ -29,7 +29,7 @@ priv fn request_line(s: State, mut v: ui.View<Msg>) {
     v.row("request", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
         v.key(.Enter, ui.Mods {}, .Send)
         v.text("method", "GET", v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }))
-        v.row("url_box", ui.Box {}) { mut v => ui.kit.field(mut v, "url", "URL", s.url, .Dark, |move change| .Url(move change)) }
+        v.row("url_box", ui.Box {}) { mut v => ui.kit.field(mut v, "url", "Enter a URL", s.url, .Dark, |move change| .Url(move change)) }
         // Send and Cancel share one place and width, so the button doesn't move under the pointer.
         v.row("action", ui.Box { w: .Fixed(88.0) }) { mut v =>
             if s.exchange is .Sending { .. } {
