@@ -1,9 +1,10 @@
-/// `vectra.script`: runs JavaScript with quickjs-ng. A script gets no files, network or processes.
+/// `vectra.script`: runs JavaScript with quickjs-ng, in a process of its own. A script gets no files, network or processes.
 Package {
     name: "vectra.script"
     version: "0.1.0"
-    caps: []
-    test_caps: [.Clock, .Scheduler]
+    // `.Process` only to start this same program again, for one script.
+    caps: [.Process]
+    test_caps: [.Clock, .Process, .Scheduler]
     deps: [Dep { name: "vectra", caps: [] }]
     ffi: Ffi {
         symbols: ["vectra_script_*"]
