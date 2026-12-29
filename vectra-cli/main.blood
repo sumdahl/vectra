@@ -33,8 +33,32 @@ pub enum Args {
     ToCurl {
         @cli.Command(positional: true, help: "A URL, a request file, or - for standard input")
         request: str,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
         @cli.Command(help: "Print JSON")
         json: bool,
+    },
+    @cli.Command(help: "List the saved requests and environments of a workspace")
+    List {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Send a saved request, with its environment, folder variables and authorization")
+    SendSaved {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(positional: true, help: "The request, such as Shop/Users/Add")
+        path: str,
+        @cli.Command(value_name: "NAME", help: "Use the variables of this environment")
+        env: Option<str>,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
+        @cli.Command(help: "Print the status, headers and body as JSON")
+        json: bool,
+        @cli.Command(help: "Exit with 3 when the status is 400 or higher")
+        fail: bool,
     },
     @cli.Command(help: "Serve these commands to an AI agent over standard input and output")
     Mcp {
@@ -42,12 +66,14 @@ pub enum Args {
         allow_send: bool,
         @cli.Command(value_name: "HOST", help: "Limit sending to this host. Can be repeated")
         allow_host: Vec<str>,
+        @cli.Command(value_name: "FOLDER", help: "Let the agent list and use the saved requests in this workspace")
+        workspace: Option<str>,
     },
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, vectra.curl.Sys } {
-        provide { vectra.curl.Transport.Curl("") } {
+        provide { vectra.curl.Transport.Curl(""), vectra.Secrets.Files, vectra.Collections.Files } {
             let args = try { cli.parse<Args>(std.os.args())? } catch {
                 cli.Usage { kind, message, .. } => {
                     if kind is .Error { .. } {
@@ -59,7 +85,17 @@ pub fn main() -> u8 {
                 }
             }
             match args {
-                .Mcp { allow_send, allow_host } => serve(vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone() })
+                .List { workspace, json } => {
+                    let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.List { workspace: loaded }, json, false)
+                }
+                .SendSaved { workspace, path, env, var, json, fail } => {
+                    let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
+                    let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
+                    show(vectra.Command.SendSaved { workspace: loaded, path: path.clone(), environment: env.clone(), variables }, json, fail)
+                }
+                .Mcp { allow_send, allow_host, workspace } =>
+                    serve(vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true }, workspace)
                 .Send { request, var, json, fail } => {
                     let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let text = read_source(request) catch { Refused { message } => return refuse(message, json) }
@@ -69,9 +105,10 @@ pub fn main() -> u8 {
                     let text = read_source(command) catch { Refused { message } => return refuse(message, json) }
                     show(vectra.Command.FromCurl { command: text }, json, false)
                 }
-                .ToCurl { request, json } => {
+                .ToCurl { request, var, json } => {
+                    let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let text = read_source(request) catch { Refused { message } => return refuse(message, json) }
-                    show(vectra.Command.ToCurl { request: text }, json, false)
+                    show(vectra.Command.ToCurl { request: text, variables }, json, false)
                 }
             }
         }

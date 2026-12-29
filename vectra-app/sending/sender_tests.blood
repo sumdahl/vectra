@@ -59,3 +59,23 @@ test "a full queue refuses a send instead of waiting" {
         SendWorkers.stop()
     }
 }
+
+test "a send is waiting until a worker starts it" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads } {
+        vectra.TransportControl.delay(std.time.seconds(20))
+        let .Some(first) = Sender.start(vectra.Request { url: "http://a.test/" }) else { assert false; return }
+        let .Some(second) = Sender.start(vectra.Request { url: "http://b.test/" }) else { assert false; return }
+        assert Sender.waiting() == [first, second]
+        scope {
+            let worker = fork { SendWorkers.work() }
+            defer { SendWorkers.stop(); worker.join_ok() }
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            for _ in 0..2000 { if Sender.waiting().len() == 1 { break } else { let _ = never.token().wait_timeout(1_000_000) } }
+            assert Sender.waiting() == [second]
+            Sender.cancel(first)
+            assert wait_finished()?.id == first
+        }
+        assert Sender.waiting().is_empty()
+    }
+}

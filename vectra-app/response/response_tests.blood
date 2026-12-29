@@ -61,15 +61,15 @@ test "a folder that can't be used is explained" {
 
 /// Sends a request that gets `response`, and waits until its body is shown. The test gives the rest.
 priv fn shown_response(mut d: Driver, response: vectra.Response, url: str) needs {
-    Sender, vectra_app.viewer.Preparer, vectra.TransportControl, std.sys.Clock, std.tasks.Tasks,
+    Sender, Keeper, vectra_app.viewer.Preparer, vectra.TransportControl, std.sys.Clock, std.tasks.Tasks,
 } {
     vectra.TransportControl.respond(response)
     send_to(mut d, url)
-    settle(mut d)
+    settle_response(mut d)
 }
 
 /// Looks for results until nothing is running.
-priv fn settle(mut d: Driver) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn settle_response(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..2000 {
@@ -83,7 +83,7 @@ priv fn settle(mut d: Driver) needs { Sender, vectra_app.viewer.Preparer, std.sy
 }
 
 test "a response is looked at, searched, copied and saved with the keyboard alone" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         scope {
             let worker = fork { SendWorkers.work() }
             let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -136,7 +136,7 @@ test "a response is looked at, searched, copied and saved with the keyboard alon
             press(mut d, .Enter, ui.Mods {})
             give(mut d, .Focus { id: save_name_field(d.state.tabs.current()) })
             press(mut d, .Enter, ui.Mods {})
-            settle(mut d)
+            settle_response(mut d)
             assert d.state.tabs.current().response.save.state is .Saved { path } && path == "${dir.path()}/notes.txt"
             assert std.sys.Fs.read("${dir.path()}/notes.txt")? == b"find me, FIND me"
             press(mut d, .Escape, ui.Mods {})

@@ -33,7 +33,7 @@ test "a command copied from Firefox gives the same request" {
     } }
 }
 
-test "a command copied from Postman gives the same request, and says that redirects aren't followed" {
+test "a command copied from Postman gives the same request, and follows redirects" {
     let import = parse_curl(r#"curl --location --request POST 'https://a.test/users' \
 --header 'Content-Type: application/json' \
 --header 'Authorization: Bearer {{token}}' \
@@ -44,9 +44,9 @@ test "a command copied from Postman gives the same request, and says that redire
         method: "POST"
         url: "https://a.test/users"
         headers: [header("Content-Type", "application/json"), header("Authorization", "Bearer {{token}}")]
-        body: b"{\n    \"name\": \"Asha\"\n}"
+        body: b"{\n    \"name\": \"Asha\"\n}", follow_redirects: true
     }
-    assert import.notes == [.Unsupported { option: "--location" }]
+    assert import.notes.is_empty()
 }
 
 test "a form copied from Postman becomes a multipart body, and its files are reported" {
@@ -79,8 +79,8 @@ test "short options can share a dash and carry their value" {
         method: "PATCH", url: "a.test", headers: [header("x", "1"), header("Authorization", "Basic YXNoYTpwdw==")]
     } }
     let shared = parse_curl("curl -skIm2.5 --url a.test")?
-    assert shared.request == Request { method: "HEAD", url: "a.test", timeout: std.time.millis(2500) }
-    assert shared.notes == [.Unsupported { option: "-s" }, .Unsupported { option: "-k" }]
+    assert shared.request == Request { method: "HEAD", url: "a.test", timeout: std.time.millis(2500), verify_tls: false }
+    assert shared.notes == [.Unsupported { option: "-s" }]
 }
 
 test "a password for another auth scheme is never sent as basic auth" {
@@ -142,7 +142,7 @@ test "a command that can't be a request says why" {
 test "a request is written as a command that people can read" {
     let request = Request {
         method: "PUT", url: "https://a.test/{id}", headers: [header("Accept", "a/b"), header("X", "")]
-        body: b"it's", timeout: std.time.millis(1500)
+        body: b"it's", timeout: std.time.millis(1500), follow_redirects: true, verify_tls: false
     }
     assert request.to_curl()? == r#"curl --globoff 'https://a.test/{id}' \
   -X PUT \
@@ -150,6 +150,8 @@ test "a request is written as a command that people can read" {
   -H 'X;' \
   -H 'Content-Type:' \
   --data-raw 'it'\''s' \
+  --location \
+  --insecure \
   --max-time 1.5"#
     assert Request { url: "http://a.test/" }.to_curl()? == "curl http://a.test/"
 }
@@ -191,7 +193,7 @@ priv fn draw_request(mut t: std.Tape) -> Request {
         url: t.utf8(20).replace("\0", "")
         headers, body
         timeout: std.time.nanos(t.uint_span(1, 100_000_000_000))
-        max_body: t.pick(1000)
+        max_body: t.pick(1000), follow_redirects: t.bool(), verify_tls: t.bool()
     }
 }
 
@@ -216,5 +218,26 @@ test "any command is read without a crash" {
         }
         let _ = try parse_curl(command)
         true
+    }
+}
+
+test "the last redirect and certificate options count, and credentials never follow a redirect" {
+    let import = parse_curl("curl -kL a.test --no-insecure --no-location")?
+    assert import == CurlImport { request: Request { url: "a.test" } }
+    let trusted = parse_curl("curl --location-trusted a.test")?
+    assert trusted.request.follow_redirects && trusted.notes == [.Unsupported { option: "--location-trusted" }]
+}
+
+test "a header with only spaces isn't removed by the exported command" {
+    assert Request { url: "a.test", headers: [header("X", "  ")] }.to_curl()? == "curl a.test \\\n  -H 'X;'"
+}
+
+test "a saved request keeps the command's time limit, redirects and certificate check" {
+    let plain = SavedRequest.of(parse_curl("curl a.test")?.request).settings
+    assert plain == RequestSettings { follow_redirects: .Some(false) }
+    let all = SavedRequest.of(parse_curl("curl -kL -m 1.5 a.test")?.request).settings
+    assert all == RequestSettings { timeout: TimeoutMs.check(1500), verify_tls: .Some(false) }
+    for (seconds, ms) in [("0.0001", 1u32), ("9000000000", 4_294_967_295u32)] {
+        assert SavedRequest.of(parse_curl("curl a.test -m $seconds")?.request).settings.timeout == TimeoutMs.check(ms)
     }
 }

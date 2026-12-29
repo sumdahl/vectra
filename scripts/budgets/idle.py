@@ -1,6 +1,6 @@
-"""Memory and processor use when nothing happens. SPEC.md sets the limit with 1,000 saved requests, which don't exist yet."""
+"""Memory and processor use when nothing happens. The workspace has 1,000 saved requests, as in SPEC.md."""
 import os, sys, time
-from measure import close, judge, open_window
+from measure import REQUESTS, cannot, close, judge, open_window
 
 RUNS, SETTLE, WATCH = 3, 2, 4
 
@@ -25,5 +25,7 @@ for _ in range(RUNS):
     cpu.append((cpu_seconds(app.pid) - before) / WATCH * 100)
     memory.append(private_and_shared_mb(app.pid))
     close(app)
+    if f"saved-requests {REQUESTS}" not in app.stderr.read():
+        cannot(f"Vectra didn't load the {REQUESTS} saved requests")
 results = [judge("idle memory", memory, 150, "MB"), judge("idle processor use", cpu, 1, "% of one core")]
 sys.exit(not all(results))

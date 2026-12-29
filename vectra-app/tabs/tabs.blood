@@ -8,6 +8,10 @@ pub struct TabId { priv n: u64 }
 pub struct Tab {
     pub id: TabId,
     pub request: RequestEditor = RequestEditor.new(),
+    /// The saved request that this tab shows. `.None` for one that was never saved.
+    pub node: Option<NodeId> = .None,
+    /// The saved request before a save that hasn't succeeded yet.
+    pub before: Option<vectra.SavedRequest> = .None,
     /// Whether there are changes that haven't been saved.
     pub edited: bool = false,
     pub exchange: Exchange = .Idle,
@@ -20,8 +24,12 @@ pub struct Tab {
     priv pasted_curl: Option<str> = .None,
 }
 
-/// What the tab bar calls the tab: the path, or the host when there is no path.
+/// Whether closing the tab would lose something.
+pub fn Tab.would_lose(t: Tab) -> bool { t.edited && (t.node.is_some() || t.request.saved() != RequestEditor.new().saved()) }
+
+/// What the tab bar calls the tab: the saved name, the path, or the host when there is no path.
 pub fn Tab.name(t: Tab) -> str {
+    if t.node.is_some() && !t.request.name().is_empty() { return t.request.name() }
     let url = std.text.trim(t.request.url.value)
     if url.is_empty() { return "New request" }
     let rest = url.split("://")
@@ -95,6 +103,17 @@ pub fn Tabs.open_request(mut t: Tabs, saved: vectra.SavedRequest) {
     t.list[t.active].request = RequestEditor.open(saved)
 }
 
+/// Opens a tab for a saved request.
+pub fn Tabs.open_saved(mut t: Tabs, saved: vectra.SavedRequest, node: NodeId) {
+    t.open_request(saved)
+    t.list[t.active].node = .Some(node)
+}
+
+/// Gives the tab of a saved request its new name.
+pub fn Tabs.rename_node(mut t: Tabs, node: NodeId, name: str) {
+    for i in 0..t.list.len() { if t.list[i].node == .Some(node) { t.list[i].request.rename(name) } }
+}
+
 pub fn Tabs.edit(mut t: Tabs, move msg: EditorMsg) { edit_tab(mut t.list[t.active], move msg) }
 
 /// Applies an edit. A cURL command that is pasted into the URL field becomes the request that it describes.
@@ -106,15 +125,17 @@ priv fn edit_tab(mut tab: Tab, move msg: EditorMsg) {
 }
 
 /// Sends the active tab's request, unless it is empty or already being sent.
-pub fn Tabs.send(mut t: Tabs) needs { Sender, std.sys.Clock } { send_tab(mut t.list[t.active]) }
+pub fn Tabs.send(mut t: Tabs, variables: vectra.Variables = vectra.Variables {}, inherited: vectra.Auth = .NoAuth) needs { Sender, std.sys.Clock } {
+    send_tab(mut t.list[t.active], variables, inherited)
+}
 
-priv fn send_tab(mut tab: Tab) needs { Sender, std.sys.Clock } {
+priv fn send_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Auth) needs { Sender, std.sys.Clock } {
     if std.text.trim(tab.request.url.value).is_empty() || tab.exchange is .Sending { .. } { return }
     if curl_problem(tab.request.url.value) is .Some(problem) {
         tab.exchange = .Failed { problem }
         return
     }
-    let prepared = tab.request.saved().prepare(vectra.Variables {}, .NoAuth)
+    let prepared = tab.request.saved().prepare(variables, inherited)
     if problem_before_sending(prepared) is .Some(problem) {
         tab.exchange = .Failed { problem }
         return

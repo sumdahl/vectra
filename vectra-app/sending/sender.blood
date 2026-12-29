@@ -19,6 +19,8 @@ pub shareable service Sender {
     fn start(request: vectra.Request) -> Option<SendId>;
     /// Stops a send soon. It still finishes, with `.Cancelled`. A send that has finished is left alone.
     fn cancel(id: SendId);
+    /// The sends that no worker has started yet.
+    fn waiting() -> Vec<SendId>;
     /// Takes the next finished send, if there is one. Never waits.
     fn next_finished() -> Option<Finished>;
 }
@@ -33,8 +35,8 @@ pub shareable service SendWorkers {
 
 priv struct Job { id: SendId, request: vectra.Request, cancel: std.tasks.CancelSource }
 
-/// Work that hasn't finished, and the handle that cancels it.
-struct Pending { n: u64, cancel: std.tasks.CancelSource }
+/// A send that hasn't finished, and the handle that cancels it.
+struct Pending { n: u64, started: bool = false, cancel: std.tasks.CancelSource }
 
 struct Running { last: u64, sends: Vec<Pending> }
 
@@ -67,6 +69,7 @@ pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport } {
     fn cancel(id: SendId) {
         running.with { mut r => for send in r.sends { if send.n == id.n { send.cancel.cancel() } } }
     }
+    fn waiting() -> Vec<SendId> { running.with { mut r => [SendId { n: send.n } for send in r.sends if !send.started] } }
     fn next_finished() -> Option<Finished> {
         match finished.try_recv() {
             .Ok(done) => .Some(move done)
@@ -76,6 +79,7 @@ pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport } {
     fn work() {
         loop {
             let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            running.with { mut r => for i in 0..r.sends.len() { if r.sends[i].n == job.id.n { r.sends[i].started = true } } }
             let result = try vectra.Transport.send(job.request, job.cancel)
             let id = job.id
             close_job(move job)

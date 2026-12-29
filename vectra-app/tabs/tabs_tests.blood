@@ -45,7 +45,7 @@ test "a tab is named after its path, then its host" {
 }
 
 test "closing keeps the neighbour active, and the last tab is replaced by an empty one" {
-    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let t = Tabs.new()
         let first = t.current().id
         let b = open_at(mut t, "b")
@@ -63,7 +63,7 @@ test "closing keeps the neighbour active, and the last tab is replaced by an emp
 }
 
 test "tabs send at the same time, and each result goes to its own tab" {
-    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.respond(vectra.Response { status: 201 })
         vectra.TransportControl.fail_with(.HostNotFound { host: "b.test" })
         let t = Tabs.new()
@@ -83,7 +83,7 @@ test "tabs send at the same time, and each result goes to its own tab" {
 }
 
 test "closing a tab cancels its send, and the late result goes nowhere" {
-    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         vectra.TransportControl.delay(std.time.seconds(20))
         let t = Tabs.new()
         let stalled = open_at(mut t, "http://slow.test/")
@@ -110,7 +110,7 @@ test "the active tab is always on the page that is shown" {
 }
 
 test "each tab shows its own body, also when the bodies are ready in another order" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let json = [vectra.Header { name: "Content-Type", value: "application/json" }]
         vectra.TransportControl.respond(vectra.Response { status: 200, headers: json.to_vec(), body: b"[1]".to_vec() })
         vectra.TransportControl.respond(vectra.Response { status: 200, body: b"plain".to_vec() })
@@ -137,7 +137,7 @@ test "each tab shows its own body, also when the bodies are ready in another ord
 }
 
 test "closing a tab stops preparing its body" {
-    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         let t = Tabs.new()
         let id = open_at(mut t, "http://a.test/")
         t.list[1].viewer.open(b"[1]".to_vec(), "application/json")

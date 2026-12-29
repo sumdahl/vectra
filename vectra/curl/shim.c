@@ -109,6 +109,12 @@ vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const ui
         SET(CURLOPT_CAINFO_BLOB, &blob);
     }
 #undef SET
+    /* A DNS lookup can't be stopped. Without these, closing waits for it. With them, its thread ends by itself and frees what
+     * it holds. libcurl older than 8.20 has only the first. */
+    if (ok) curl_easy_setopt(e, CURLOPT_QUICK_EXIT, 1L);
+#if LIBCURL_VERSION_NUM >= 0x081400
+    if (ok) curl_multi_setopt(x->multi, CURLMOPT_QUICK_EXIT, 1L);
+#endif
     if (ok) return x;
     vectra_curl_close(x);
     return NULL;

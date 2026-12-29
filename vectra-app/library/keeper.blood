@@ -1,0 +1,151 @@
+/// Works with the disk on its own thread, so the window never waits for it.
+namespace vectra_app
+
+/// The largest file to import.
+priv const MAX_IMPORT: u64 = 67_108_864
+
+pub enum DiskJob {
+    /// Loads the workspace of the last time, if there is one.
+    Resume,
+    /// Makes the folder when it is missing, loads it, and remembers it for the next start.
+    Load { path: str },
+    SaveCollection { workspace: str, id: NodeId, saved: vectra.SavedCollection },
+    /// `screen` is the variables screen that asked, if one did.
+    SaveEnvironment { workspace: str, index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment },
+    Delete { workspace: str, on_disk: vectra.OnDisk },
+    /// Reads a Postman collection or environment.
+    Import { path: str },
+}
+
+pub enum DiskResult {
+    NoWorkspace,
+    Loaded { path: str, workspace: vectra.Workspace },
+    CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
+    EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
+    CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
+    EnvironmentImported { environment: vectra.Environment, left_out: Vec<str> },
+    Failed { title: str, reason: str },
+    Deleted,
+}
+
+/// Jobs run one after another, in the order they were given.
+pub shareable service Keeper {
+    fn give(job: DiskJob);
+    /// Takes the next result, if there is one. Never waits.
+    fn next_result() -> Option<DiskResult>;
+}
+
+/// The thread behind `Keeper.Thread`. `main` starts it.
+pub shareable service KeeperWork {
+    /// Runs jobs until `finish` is called and none is left, so that no save is lost when the window closes.
+    fn work();
+    fn finish();
+}
+
+/// `remembered` is the file that holds the path of the last workspace.
+pub layer Keeper.Thread(remembered: str): Keeper, KeeperWork needs { vectra.Collections, std.sys.Fs } {
+    let jobs: std.sync.Channel<DiskJob> = new_disk_jobs()
+    defer drop_disk_jobs(move jobs)
+    let results: std.sync.Channel<DiskResult> = new_disk_results()
+    defer drop_disk_results(move results)
+
+    fn give(job: DiskJob) { let _ = jobs.send(job.clone()) }
+    fn next_result() -> Option<DiskResult> {
+        match results.try_recv() {
+            .Ok(result) => .Some(move result)
+            .Err(_) => .None
+        }
+    }
+    fn work() {
+        loop {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let _ = results.send(run_disk_job(move job, remembered))
+        }
+    }
+    fn finish() { jobs.close() }
+}
+
+priv fn new_disk_jobs() -> std.sync.Channel<DiskJob> { std.sync.Channel.new<DiskJob>(0) }
+priv fn new_disk_results() -> std.sync.Channel<DiskResult> { std.sync.Channel.new<DiskResult>(0) }
+priv fn drop_disk_jobs(move jobs: std.sync.Channel<DiskJob>) { std.sync.Channel.release(move jobs) }
+priv fn drop_disk_results(move results: std.sync.Channel<DiskResult>) { std.sync.Channel.release(move results) }
+
+priv fn run_disk_job(move job: DiskJob, remembered: str) -> DiskResult needs { vectra.Collections, std.sys.Fs } {
+    match move job {
+        .Resume => {
+            let path = std.text.trim(std.sys.Fs.read_text(remembered) ?? "")
+            if path.is_empty() { .NoWorkspace } else { load(path) }
+        }
+        .Load { path } => {
+            std.sys.Fs.make_dir_all(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: "${e}" } }
+            let result = load(path)
+            if result is .Loaded { .. } { remember(remembered, path) }
+            result
+        }
+        .SaveCollection { workspace, id, saved } => {
+            let error = (try vectra.Collections.save_collection(workspace, mut saved)).err()
+            .CollectionSaved { id, on_disk: saved.on_disk.clone(), error: store_reason(error) }
+        }
+        .SaveEnvironment { workspace, index, screen, saved } => {
+            let error = (try vectra.Collections.save_environment(workspace, mut saved)).err()
+            .EnvironmentSaved { index, screen, saved, error: store_reason(error) }
+        }
+        .Delete { workspace, on_disk } => {
+            vectra.Collections.delete(workspace, mut on_disk) catch { e => return .Failed { title: "Couldn't delete ${on_disk.name}", reason: store_text(e) } }
+            .Deleted
+        }
+        .Import { path } => import_file(path)
+    }
+}
+
+priv fn load(path: str) -> DiskResult needs { vectra.Collections } {
+    let workspace = vectra.Collections.load(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: store_text(e) } }
+    .Loaded { path: path.clone(), workspace }
+}
+
+priv fn store_reason(error: Option<vectra.StoreError>) -> Option<str> { if error is .Some(e) { .Some(store_text(e)) } else { .None } }
+
+/// A problem with a file, in words.
+fn store_text(e: vectra.StoreError) -> str {
+    let why = match e.reason {
+        .Broken { error } => "it isn't a valid Vectra file: ${error}"
+        .NotText => "it isn't text"
+        .Link => "it is a symbolic link, and Vectra doesn't follow those"
+        .ChangedOutside => "another program changed it. Open the workspace again to see its version"
+        .Refused { message } => message.clone()
+    }
+    "${e.path}: ${why}"
+}
+
+priv fn import_file(path: str) -> DiskResult needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { e => return .Failed { title: "Couldn't read ${path}", reason: "${e}" } }
+    if bytes.len() > MAX_IMPORT { return .Failed { title: "The file is too large", reason: "Vectra imports files up to 64 MB." } }
+    let text = bytes.to_str() catch { std.Malformed {} => return .Failed { title: "Couldn't read ${path}", reason: "It isn't text." } }
+    match try vectra.import_postman_collection(text) {
+        .Ok(found) => return .CollectionImported { collection: found.collection.clone(), left_out: left_out(found.notes, found.unlisted) }
+        .Err(.NotVersion2_1) => return .Failed { title: "This collection is in an older format", reason: "Export it from Postman as Collection v2.1." }
+        .Err(_) => ()
+    }
+    let found = vectra.import_postman_environment(text) catch {
+        e => return .Failed { title: "This isn't a Postman collection or environment", reason: "${e}" }
+    }
+    .EnvironmentImported { environment: found.environment.clone(), left_out: left_out(found.notes, found.unlisted) }
+}
+
+priv fn left_out(notes: [vectra.ImportNote], unlisted: u64) -> Vec<str> {
+    let lines: Vec<str> = ["${std.text.join(n.place, " / ")}: ${n.item}" for n in notes]
+    if unlisted > 0 { lines.push("and ${unlisted} more") }
+    lines
+}
+
+/// Where the path of the last workspace is kept.
+fn remembered_file() -> str needs { std.sys.Env } {
+    let folder = std.sys.Env.var("APPDATA") ?? std.sys.Env.var("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/.config"
+    "${folder}/vectra/workspace"
+}
+
+/// Forgetting the path only means that it has to be typed again, so a failure isn't reported.
+priv fn remember(file: str, path: str) needs { std.sys.Fs } {
+    if (try file.find("/workspace")).ok() is .Some(_) { std.sys.Fs.make_dir_all(file[0..file.len() - "/workspace".len()].clone()) ?? () }
+    std.sys.Fs.write(file, std.bytes.of_str(path)) ?? ()
+}

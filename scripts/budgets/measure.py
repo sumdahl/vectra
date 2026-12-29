@@ -2,7 +2,7 @@
 
 A check exits with 0 when its budget is met, 1 when it is broken, and 2 when it couldn't measure.
 """
-import json, os, shutil, statistics, subprocess, sys, time
+import atexit, json, os, shutil, statistics, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +23,24 @@ def judge(name, values, limit, unit):
     return ok
 
 
+def workspace(requests):
+    """Makes a workspace with saved requests, and settings that open it. Returns the settings folder. The user's own aren't used."""
+    top = Path(tempfile.mkdtemp(prefix="vectra-budget-"))
+    atexit.register(shutil.rmtree, top)
+    shop = top / "work/collections/Shop"
+    shop.mkdir(parents=True)
+    (shop / "collection.toml").write_text('name = "Shop"\n')
+    for i in range(requests):
+        (shop / f"item-{i}.toml").write_text(f'name = "Item {i}"\nmethod = "GET"\nurl = "https://api.example.com/items/{i}?page=1"\n')
+    (top / "vectra").mkdir()
+    (top / "vectra/workspace").write_text(str(top / "work"))
+    return top
+
+
+REQUESTS = int(os.environ.get("VECTRA_REQUESTS", 1000))
+SETTINGS = workspace(REQUESTS)
+
+
 def open_window(timeout=10):
     """Starts Vectra and waits for its window. Returns the process and the milliseconds it took."""
     if not APP.exists():
@@ -31,7 +49,7 @@ def open_window(timeout=10):
         cannot("finding the window needs a Hyprland desktop")
     start = time.perf_counter()
     app = subprocess.Popen([APP], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                           env={**os.environ, "VECTRA_STARTUP": "1"})
+                           env={**os.environ, "VECTRA_STARTUP": "1", "XDG_CONFIG_HOME": str(SETTINGS)})
     while time.perf_counter() - start < timeout:
         if app.poll() is not None:
             cannot(f"Vectra stopped with status {app.returncode}: {app.stderr.read().strip()}")

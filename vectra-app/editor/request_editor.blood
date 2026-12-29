@@ -235,6 +235,10 @@ priv fn saved_body(b: BodyEditor) -> vectra.Body {
     }
 }
 
+pub fn RequestEditor.name(e: RequestEditor) -> str { e.from.name.clone() }
+
+pub fn RequestEditor.rename(mut e: RequestEditor, name: str) { e.from.name = name.clone() }
+
 /// The typed time limit. `.None` when the field is empty or isn't a number above zero.
 pub fn RequestEditor.timeout_ms(e: RequestEditor) -> Option<vectra.TimeoutMs> {
     let n = (try std.num.parse_u32(std.text.trim(e.timeout.value))).ok()?

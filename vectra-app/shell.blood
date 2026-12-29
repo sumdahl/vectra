@@ -4,7 +4,7 @@ namespace vectra_app
 /// How often the window looks for a result while a send is running.
 priv const LOOK_EVERY: std.time.Duration = std.time.millis(4)
 
-priv const RAIL_WIDTH: f32 = 72.0
+priv const RAIL_WIDTH: f32 = 96.0
 priv const SIDEBAR_MIN: f32 = 200.0
 priv const SIDEBAR_MAX: f32 = 480.0
 priv const REQUEST_MIN: f32 = 96.0
@@ -22,7 +22,11 @@ pub enum Msg {
     Editor(EditorMsg),
     Send,
     Cancel,
-    /// Time to look for finished sends and prepared bodies.
+    /// Something in the sidebar, the environment menu or a dialog.
+    Library(LibraryMsg),
+    /// Saves the active tab.
+    Save,
+    /// Time to look for finished sends, prepared bodies and disk jobs.
     Look,
     /// Opens a request from the history in a new tab.
     Reopen { index: u64 },
@@ -30,15 +34,28 @@ pub enum Msg {
     Viewer(vectra_app.viewer.Msg),
     Response(ResponseMsg),
     ToggleSidebar,
+    ShowArea(Area),
     SidebarWidth(f32),
     RequestHeight(f32),
     Quit,
 }
 
+/// What the sidebar shows.
+@derive(Copy, Eq)
+pub enum Area { Collections, Environments, History }
+
 pub struct State {
     pub look: Look = Look {},
     pub tabs: Tabs = Tabs.new(),
     pub history: History = History {},
+    pub library: Library = Library {},
+    pub area: Area = .Collections,
+    /// Whether the user chose to quit without saving.
+    pub quitting: bool = false,
+    /// Whether to quit as soon as every save has finished.
+    pub closing: bool = false,
+    /// The user's home folder.
+    pub home: str = "",
     pub sidebar: bool = true,
     pub sidebar_width: f32 = 260.0,
     pub request_height: f32 = 320.0,
@@ -48,6 +65,8 @@ pub struct State {
     pub now: u64 = 0,
     /// Whether a `Look` is on its way, so that there is never more than one.
     pub looking: bool = false,
+    /// The sends that wait for a free worker, as of the last `Look`.
+    pub waiting: Vec<SendId> = [],
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -56,30 +75,43 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, cmd, .Quit)
     v.key(.Char { ch: 'b' }, cmd, .ToggleSidebar)
     v.key(.Enter, cmd, .Send)
+    v.key(.Char { ch: 's' }, cmd, .Save)
     v.key(.Char { ch: '.' }, cmd, .Cancel)
     v.key(.Char { ch: 'f' }, cmd, .Viewer(.Find))
     let sidebar_shown = shows_sidebar(s, v.width())
     let workspace = workspace_width(s, v.width())
-    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
-        rail(s, mut v)
-        if sidebar_shown {
-            sidebar(s, mut v)
-            divider(mut v, "sidebar_edge", true, s.sidebar_width, s.look.theme, |x, at| .SidebarWidth(if x is .Some(e) { e.x - RAIL_WIDTH } else { at }))
-        }
-        v.col("workspace", ui.Box { h: .Fill }) { mut v =>
-            v.scope("tabs", |move m| .Tabs(move m)) { mut v => draw_tabs(s.tabs, workspace, s.look.theme, mut v) }
-            let tab = s.tabs.current()
-            let tallest = v.height() - TAB_BAR_HEIGHT - DIVIDER - RESPONSE_MIN
-            let request_height = std.f32.min(s.request_height, tallest)
-            v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
-                v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
-                    request_line(tab, s.look, mut v)
-                    v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v) }
+    v.stack("window", ui.Box.fill()) { mut v =>
+        v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
+            rail(s, mut v)
+            if sidebar_shown {
+                sidebar(s, mut v)
+                divider(mut v, "sidebar_edge", true, s.sidebar_width, s.look.theme, |x, at| .SidebarWidth(if x is .Some(e) { e.x - RAIL_WIDTH } else { at }))
+            }
+            v.col("workspace", ui.Box { h: .Fill }) { mut v =>
+                if s.library.settings is .Some(settings) {
+                    if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                    v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, mut v) }
+                    return
                 }
-                divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
-                response_area(tab, s, tallest + RESPONSE_MIN - request_height, mut v)
+                v.row("top", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+                    v.scope("tabs", |move m| .Tabs(move m)) { mut v => draw_tabs(s.tabs, workspace - ENVIRONMENT_WIDTH, s.look.theme, mut v) }
+                    v.scope("library", |move m| .Library(move m)) { mut v => draw_environment(s.library, s.look, mut v) }
+                }
+                if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
+                let tab = s.tabs.current()
+                let tallest = v.height() - TAB_BAR_HEIGHT - DIVIDER - RESPONSE_MIN
+                let request_height = std.f32.min(s.request_height, tallest)
+                v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
+                    v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
+                        request_line(tab, s.look, mut v)
+                        v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v) }
+                    }
+                    divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
+                    response_area(tab, s, tallest + RESPONSE_MIN - request_height, mut v)
+                }
             }
         }
+        v.scope("dialog", |move m| .Library(move m)) { mut v => draw_dialog(s.library, s.look, mut v) }
     }
 }
 
@@ -94,18 +126,33 @@ priv fn workspace_width(s: State, window: f32) -> f32 {
 priv fn rail(s: State, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
     v.col("rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Fill, pad: ui.Insets.all(SPACING_1), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
-        ui.kit.button(mut v, "history", "History", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, s.look.theme, .ToggleSidebar)
+        for (area, name) in [(Area.Collections, "Collections"), (Area.Environments, "Environments"), (Area.History, "History")] {
+            let kind: ui.kit.ButtonKind = if s.sidebar && s.area == area { .Secondary } else { .Ghost }
+            ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ShowArea(area))
+        }
     }
 }
 
 priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
     v.col("sidebar", ui.Box { w: .Fixed { pt: s.sidebar_width }, h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_2), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
-        ui.kit.section_heading(mut v, "heading", "History", s.look.theme)
-        let sent = s.history.all()
-        if sent.is_empty() { note(s.look, mut v, "Nothing sent yet", "Requests you send appear here.") }
-        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
-            for i in 0..sent.len() { row(mut v, "sent${i}", "${sent[i].method}  ${sent[i].url}", .Normal, s.look.theme, .Reopen { index: i }) }
+        match s.area {
+            .Collections => {
+                ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, s.tabs.current().node, s.look, mut v) }
+            }
+            .Environments => {
+                ui.kit.section_heading(mut v, "heading", "Environments", s.look.theme)
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_environments(s.library, s.look, mut v) }
+            }
+            .History => {
+                ui.kit.section_heading(mut v, "heading", "History", s.look.theme)
+                let sent = s.history.all()
+                if sent.is_empty() { note(s.look, mut v, "Nothing sent yet", "Requests you send appear here.") }
+                v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                    for i in 0..sent.len() { row(mut v, "sent${i}", "${sent[i].method}  ${sent[i].url}", .Normal, s.look.theme, .Reopen { index: i }) }
+                }
+            }
         }
     }
 }
@@ -146,9 +193,13 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
         if !(tab.exchange is .Done { .. }) { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
         match tab.exchange {
             .Idle => note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.")
-            .Sending { started, previous, .. } => {
+            .Sending { id, started, previous } => {
                 let elapsed = std.time.Duration { ns: (s.now.saturating_sub(started)).to_i64() }
-                note(s.look, mut v, "Sending... ${time_text(elapsed)}", "")
+                if s.waiting.contains(id) {
+                    note(s.look, mut v, "Waiting... ${time_text(elapsed)}", "${WORKERS} requests are being sent. This one starts when one of them ends.")
+                } else {
+                    note(s.look, mut v, "Sending... ${time_text(elapsed)}", "")
+                }
                 if previous is .Some(response) {
                     v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v =>
                         note(s.look, mut v, "Previous response", "")
@@ -164,7 +215,7 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
 }
 
 /// Where the response of `tab` is in the window, to move the focus there.
-priv fn response_id(tab: Tab) -> ui.Id { ui.key("root").child("workspace").index(tab.id.n).child("response") }
+priv fn response_id(tab: Tab) -> ui.Id { ui.key("window").child("root").child("workspace").index(tab.id.n).child("response") }
 
 priv fn search_field(tab: Tab) -> ui.Id { response_id(tab).child("body").child("viewer").child("search").child("field") }
 
@@ -188,10 +239,34 @@ priv fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
     }
 }
 
-fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock } {
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     match move msg {
-        .Tabs(m) => { s.tabs.apply(move m); s.tabs.stop_closed() }
-        .Viewer(m) => {
+        .Tabs(m) => {
+            match move m {
+                .Close { id } => close_tab(mut s, id)
+                .CloseActive => {
+                    let id = s.tabs.current().id
+                    close_tab(mut s, id)
+                }
+                other => s.tabs.apply(move other)
+            }
+            s.tabs.stop_closed()
+        }
+        .Library(m) => {
+            let asked = s.library.dialog.is_some()
+            on_library(mut s, move m)
+            if s.quitting { cmds.quit() }
+            s.tabs.stop_closed()
+            if !asked && s.library.dialog.is_some() { cmds.focus(dialog_field()) }
+            look_again(mut s, mut cmds)
+        }
+        .Save => {
+            save_tab(mut s)
+            if s.library.dialog.is_some() { cmds.focus(dialog_field()) }
+            look_again(mut s, mut cmds)
+        }
+        // The settings of a folder or environment lie over the tabs.
+        .Viewer(m) => if s.library.settings.is_none() {
             let find = m is .Find
             update_viewer(mut s.tabs.list[s.tabs.active], move m)
             if find { cmds.focus(search_field(s.tabs.current())) }
@@ -204,27 +279,42 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, vectr
             look_again(mut s, mut cmds)
         }
         .Editor(m) => if m is .Submit { send(mut s, mut cmds) } else { s.tabs.edit(move m) }
-        .Send => send(mut s, mut cmds)
+        .Send => if s.library.settings.is_none() { send(mut s, mut cmds) }
         .Cancel => s.tabs.cancel()
         .Look => {
             s.looking = false
             s.tabs.collect()
+            collect_library(mut s)
+            if s.closing && !s.library.is_waiting() {
+                request_quit(mut s)
+                if s.quitting { cmds.quit() }
+            }
+            s.waiting = Sender.waiting()
             look_again(mut s, mut cmds)
         }
-        .Reopen { index } => if index < s.history.all().len() {
+        .Reopen { index } => if index < s.history.all().len() && leave_settings(mut s) {
             let sent = s.history.all()[index]
             s.tabs.open_request(vectra.SavedRequest { method: sent.method.clone(), url: sent.url.clone() })
         }
         .ToggleSidebar => s.sidebar = !s.sidebar
+        .ShowArea(area) => {
+            s.sidebar = !s.sidebar || s.area != area
+            s.area = area
+        }
         .SidebarWidth(width) => s.sidebar_width = std.f32.clamp(width, SIDEBAR_MIN, SIDEBAR_MAX)
         .RequestHeight(height) => s.request_height = std.f32.max(height, REQUEST_MIN)
-        .Quit => cmds.quit()
+        .Quit => {
+            request_quit(mut s)
+            if s.quitting { cmds.quit() }
+            look_again(mut s, mut cmds)
+        }
     }
 }
 
 priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock } {
     let already = s.tabs.current().exchange is .Sending { .. }
-    s.tabs.send()
+    let (variables, inherited) = s.library.context(s.tabs.current().node)
+    s.tabs.send(variables, inherited)
     if !already && s.tabs.current().exchange is .Sending { .. } {
         s.history.add(s.tabs.current().request.method.value, std.text.trim(s.tabs.current().request.url.value))
     }
@@ -232,7 +322,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, std.sys.Clock
 }
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
-    if s.looking || !s.tabs.is_waiting() { return }
+    if s.looking || !(s.tabs.is_waiting() || s.library.is_waiting()) { return }
     s.now = std.sys.Clock.now()
     s.looking = true
     cmds.after(LOOK_EVERY, .Look)
