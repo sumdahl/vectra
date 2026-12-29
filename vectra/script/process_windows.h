@@ -47,6 +47,8 @@ static bool start_guard(vectra_run *run) {
 static bool leave_vectra(void) {
     /* A crash ends the process at once, without a window that asks what to do. */
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    /* Windows gave the process a console of its own that nobody sees, with another process behind it. Its streams aren't part of that. */
+    FreeConsole();
     if (_setmode(_fileno(stdin), _O_BINARY) == -1) return false;
     wchar_t system[MAX_PATH];
     UINT len = GetSystemDirectoryW(system, MAX_PATH);

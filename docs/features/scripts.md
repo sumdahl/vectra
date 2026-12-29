@@ -96,12 +96,22 @@ On Linux:
 - The C code with Clang's address and undefined behaviour checks, at about 500 memory limits. They found one error, in quickjs-ng 0.18.0
   itself: its parser reads outside its memory when that runs out. Only the script's own process can be damaged.
 
+On Windows, in CI on Windows Server 2025:
+
+- All tests of the engine, also the 12 stuck scripts, with the same 200 ms for the time limit and Cancel, and the 40 memory limits.
+- `scripts/test_script_process.py` reads the process from outside: its arguments, its empty environment, its working folder (the system's), its
+  integrity level, and each open file. Those are its two pipes, the closed error stream, its working folder, and at most a device of Windows for
+  random numbers. A file that Vectra has open and could pass on isn't among them.
+- A process that ends like after a crash gives a script error, and the next request still runs. No process is left after Vectra is killed or gets
+  Ctrl+Break. Windows has no other signals, and Ctrl+C can't be sent to one group of processes, so those two stand for the three on Linux.
+- Not checked there: the limits on memory, processor time and other processes one by one. No script runs when Windows refuses to set them.
+
 The new process costs about 4 ms for each script with the command line. A script process takes 6 to 7 ms in all there, and 12 to 13 ms with
 the window's program, which loads more libraries.
 - In the window, tests cover the order of the scripts, the question, sending without scripts, trust after an edit here, after a change on disk, after a copy
   and with a damaged list, variables that stay out of every file, and an endless script that is cancelled while the user types. One test uses a real server.
 
-**Not checked:** the steps above by hand, macOS, real scripts from exported Postman collections, and an outside security review.
+**Not checked:** the steps above by hand, macOS and Windows by hand, what the process costs on Windows, real scripts from exported Postman collections, and an outside security review.
 
 ## Known problems
 
