@@ -17,6 +17,8 @@ pub struct Sent {
     pub at: i64 = 0,
     /// How it went, such as `200` or `failed`. Empty until that is known. Never a text of the server.
     pub result: str = "",
+    /// Which send it is, in every window. 0 when a version wrote it that had no ids.
+    pub id: i64 = 0,
 }
 
 /// Newest first.
@@ -26,6 +28,8 @@ pub struct History {
     on: bool = true,
     /// How many seconds the user's clock is ahead of UTC.
     zone: i64 = 0,
+    /// The id of the latest send.
+    priv last_id: i64 = 0,
     rows: u64 = ROWS,
     priv search: ui.TextField = ui.TextField {},
     /// The places in `sent` of what the search finds. It is only looked up when one of them changes, and not for each drawing.
@@ -33,9 +37,9 @@ pub struct History {
 }
 
 /// Adds a send. The same request sent twice in a row is listed once.
-pub fn History.add(mut h: History, method: str, url: str, at: i64 = 0) {
+pub fn History.add(mut h: History, method: str, url: str, at: i64 = 0, id: i64 = 0) {
     if !h.on { return }
-    add_sent(mut h.sent, Sent { method: method.clone(), url: url.clone(), at })
+    add_sent(mut h.sent, Sent { method: method.clone(), url: url.clone(), at, id })
     h.look_up()
 }
 
@@ -50,7 +54,8 @@ fn set_result(mut sent: Vec<Sent>, entry: Sent) {
     for s in mut sent { if s.is_same(entry) { s.result = entry.result.clone(); return } }
 }
 
-fn Sent.is_same(s: Sent, other: Sent) -> bool { s.at == other.at && s.method == other.method && s.url == other.url }
+/// The time alone doesn't tell: two sends can be in one second, and a clock can be set back.
+fn Sent.is_same(s: Sent, other: Sent) -> bool { s.id == other.id && (s.id != 0 || s.at == other.at && s.method == other.method && s.url == other.url) }
 
 fn History.edit_search(mut h: History, change: ui.FieldChange) {
     if edit_field(mut h.search, change) {
@@ -158,8 +163,10 @@ fn State.remember_sent(mut s: State) needs { Keeper, std.sys.Clock } {
     let request = s.tabs.current().request
     let url = std.text.trim(request.url.value)
     let (method, address) = if request.is_grpc() { (GRPC, "${std.text.strip_suffix(url, "/") ?? url}/${with_slash(std.text.trim(request.body.grpc.method.value))}") } else { (request.method.value.clone(), url) }
-    let entry = Sent { method, url: kept_url(address, s.library.mask()), at: seconds_now() }
-    s.history.add(entry.method, entry.url, entry.at)
+    // Nanoseconds, so that two windows don't make the same id. In one window it always grows.
+    s.history.last_id = std.num.max(std.sys.Clock.wall().ns, s.history.last_id + 1)
+    let entry = Sent { method, url: kept_url(address, s.library.mask()), at: seconds_now(), id: s.history.last_id }
+    s.history.add(entry.method, entry.url, entry.at, entry.id)
     s.tabs.list[s.tabs.active].logged = .Some(entry.clone())
     s.library.give_quietly(.History(.Add { entry }))
 }

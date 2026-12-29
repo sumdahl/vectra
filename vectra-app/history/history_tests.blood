@@ -53,3 +53,19 @@ test "the search finds words in any order, in the method, the URL and the result
         assert h.found_count() == found
     }
 }
+
+test "how a send went isn't written on an identical one of the same second" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let d = open_driver()
+        // Nobody sends them, so all three still wait.
+        for url in ["http://a.test/", "http://b.test/", "http://a.test/"] {
+            let _ = d.state.tabs.open()
+            send_to(mut d, url)
+        }
+        let first = d.state.tabs.list.len() - 3
+        assert d.state.tabs.list[first].request.url.value == "http://a.test/"
+        d.state.tabs.list[first].exchange = .Cancelled { after: std.time.seconds(0) }
+        assert d.state.note_results()
+        assert ["${s.url} ${s.result}" for s in d.state.history.all()] == ["http://a.test/ ", "http://b.test/ ", "http://a.test/ cancelled"]
+    } }
+}

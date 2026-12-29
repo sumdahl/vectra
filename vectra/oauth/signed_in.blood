@@ -25,12 +25,12 @@ pub layer Transport.SignedIn: vectra.Transport needs { vectra.Transport, Tokens,
 /// The request with its token, and which one that is. `.None` when it needs none.
 priv fn sign(request: vectra.Request, cancel: std.tasks.CancelSource) -> (vectra.Request, Option<(TokenKey, str)>) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
     let vectra.Login.OAuth { settings } = request.login else { return (request.clone(), .None) }
-    let key = TokenKey.of(settings, request.url) ?? fail .InvalidUrl { url: request.url.clone() }
+    let key = TokenKey.of(settings, request.url, request.verify_tls) ?? fail .InvalidUrl { url: request.url.clone() }
     // Without this, a refused file or secret would be found only after the token was asked for.
     vectra.Transport.check_files(request)?
     // The files of the token server's certificate are asked for here too, because a login in the browser can't ask.
     vectra.Transport.check_files(certificate_only(settings.token_url, request.certificates))?
-    let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout, certificates: request.certificates.clone() }, false, cancel)?
+    let token = token_for(key, How { timeout: request.timeout, certificates: request.certificates.clone() }, false, cancel)?
     let signed = request.clone()
     signed.login = .Nothing
     // The network's layer never sends this header along with a redirect to another site.
@@ -59,28 +59,33 @@ priv fn after_sending(move response: vectra.Response, used: Option<(TokenKey, st
 }
 
 /// Gets a new token now, whether one is kept or not. Not for a login in the browser.
-pub fn renew(key: TokenKey, verify_tls: bool, timeout: std.time.Duration, certificates: vectra.CertificateUse, cancel: std.tasks.CancelSource) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
-    let _ = token_for(key, How { verify_tls, timeout, certificates: certificates.clone() }, true, cancel)?
+pub fn renew(key: TokenKey, timeout: std.time.Duration, certificates: vectra.CertificateUse, cancel: std.tasks.CancelSource) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
+    let _ = token_for(key, How { timeout, certificates: certificates.clone() }, true, cancel)?
 }
 
 /// The kept token, or a new one. `fresh` is for a user who wants a new one.
 priv fn token_for(key: TokenKey, how: How, fresh: bool, cancel: std.tasks.CancelSource) -> Token needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
+    let waited = false
     loop {
         if cancel.is_cancelled() { fail .Cancelled }
-        match Tokens.turn(key, unix_seconds(), fresh) {
+        match Tokens.turn(key, unix_seconds(), fresh, waited) {
             .Ready { token } => return token.clone()
             // ponytail: it looks 100 times a second. A condition variable can't wait for Cancel too.
-            .Wait => { let _ = cancel.token().wait_timeout(WAIT_NS) }
+            .Wait => {
+                waited = true
+                let _ = cancel.token().wait_timeout(WAIT_NS)
+            }
+            .Failed { error } => fail error.clone()
             .Yours { refresh } => {
                 let old = refresh.clone()
-                match try get_token(key.settings, old, how, cancel) {
+                match try get_token(key, old, how, cancel) {
                     .Ok(token) => {
                         Tokens.done(key, .Got { token: token.clone() })
                         return token
                     }
                     .Err(e) => {
                         // Without a network, the refresh token is still good.
-                        Tokens.done(key, if e is .LoginNeeded { .Gone } else { .Same })
+                        Tokens.done(key, .Failed { error: e.clone() })
                         fail e.clone()
                     }
                 }
@@ -89,28 +94,29 @@ priv fn token_for(key: TokenKey, how: How, fresh: bool, cancel: std.tasks.Cancel
     }
 }
 
-priv fn get_token(s: vectra.OAuthSettings, refresh: str, how: How, cancel: std.tasks.CancelSource) -> Token needs { vectra.Transport, std.sys.Clock } fails { vectra.SendError } {
+priv fn get_token(key: TokenKey, refresh: str, how: How, cancel: std.tasks.CancelSource) -> Token needs { vectra.Transport, std.sys.Clock } fails { vectra.SendError } {
     if !refresh.is_empty() {
-        match ask_server(s, .Refresh { token: refresh.clone() }, how, cancel)? {
+        match ask_server(key, .Refresh { token: refresh.clone() }, how, cancel)? {
             .Ok(token) => return Token { refresh: if token.refresh.is_empty() { refresh.clone() } else { token.refresh.clone() }, ..token.clone() }
             // The refresh token ended too, so the user or the client has to log in again.
             .Err(no) => if no.code != "invalid_grant" { fail .LoginFailed { message: no.message.clone() } }
         }
     }
-    let proof: Proof = match s.grant { .ClientCredentials => .Client, .Password => .Password, .AuthorizationCode => fail .LoginNeeded }
-    match ask_server(s, proof, how, cancel)? {
+    let proof: Proof = match key.settings.grant { .ClientCredentials => .Client, .Password => .Password, .AuthorizationCode => fail .LoginNeeded }
+    match ask_server(key, proof, how, cancel)? {
         .Ok(token) => token.clone()
         .Err(no) => fail .LoginFailed { message: no.message.clone() }
     }
 }
 
 /// Asks for a token. The inner result is what the server said.
-priv fn ask_server(s: vectra.OAuthSettings, proof: Proof, how: How, cancel: std.tasks.CancelSource) -> Result<Token, NoToken> needs { vectra.Transport, std.sys.Clock } fails { vectra.SendError } {
+priv fn ask_server(key: TokenKey, proof: Proof, how: How, cancel: std.tasks.CancelSource) -> Result<Token, NoToken> needs { vectra.Transport, std.sys.Clock } fails { vectra.SendError } {
+    let s = key.settings
     if s.token_url.is_empty() { fail .LoginFailed { message: "The token URL is empty" } }
     if vectra.site_of(s.token_url).is_none() { fail .LoginFailed { message: "The token URL has to start with http:// or https://, and can't have a user name in it" } }
     if s.client_id.is_empty() { fail .LoginFailed { message: "The client ID is empty" } }
     let sent: Vec<str> = match proof { .Code { code, verifier, .. } => [code.clone(), verifier.clone()], .Refresh { token } => [token.clone()], _ => [] }
-    let response = vectra.Transport.send(token_request(s, proof, how), cancel) catch {
+    let response = vectra.Transport.send(token_request(s, proof, how, key.verify_tls), cancel) catch {
         vectra.SendError.Cancelled => fail .Cancelled
         // The user is asked, or told which certificate it is.
         vectra.SendError.FilesNotPicked { files } => fail .FilesNotPicked { files: files.clone() }
@@ -131,10 +137,10 @@ priv fn unix_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns 
 pub layer Sockets.SignedIn: vectra.Sockets needs { vectra.Sockets, vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } {
     fn open(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Socket fails { vectra.SocketError } {
         let vectra.Login.OAuth { settings } = request.login else { return vectra.Sockets.open(request, cancel)? }
-        let key = TokenKey.of(settings, vectra.http_url_of(request.url) ?? "") ?? fail .Failed { error: .InvalidUrl { url: request.url.clone() } }
+        let key = TokenKey.of(settings, vectra.http_url_of(request.url) ?? "", request.verify_tls) ?? fail .Failed { error: .InvalidUrl { url: request.url.clone() } }
         vectra.check_secrets(request) catch { error => fail .Failed { error } }
         vectra.Transport.check_files(certificate_only(settings.token_url, request.certificates)) catch { error => fail .Failed { error } }
-        let token = token_for(key, How { verify_tls: request.verify_tls, timeout: request.timeout, certificates: request.certificates.clone() }, false, cancel) catch { error => fail .Failed { error } }
+        let token = token_for(key, How { timeout: request.timeout, certificates: request.certificates.clone() }, false, cancel) catch { error => fail .Failed { error } }
         let signed = request.clone()
         signed.login = .Nothing
         signed.headers.push(vectra.Header { name: "Authorization", value: "Bearer ${token.access}" })

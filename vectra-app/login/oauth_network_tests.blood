@@ -54,11 +54,14 @@ test "a token that ended is refreshed with a refresh token that changes each tim
             let seen: Vec<str> = []
             for _ in 0..3 {
                 let r = send_once(api_request(s, "${http}/vectra/oauth/api"))?
-                assert r.tokens.len() == 1 && !seen.contains(r.tokens[0])
-                seen.push(r.tokens[0].clone())
+                // The new one is the last, after those that stay hidden.
+                let new = r.tokens[r.tokens.len() - 1].clone()
+                assert !seen.contains(new)
+                seen.push(new)
+                assert r.tokens == seen
             }
             assert given(http, "refreshed")? == "3"
-            let key = vectra.oauth.TokenKey.of(s, http)
+            let key = vectra.oauth.TokenKey.of(s, http, true)
             assert key is .Some(k) && vectra.oauth.Tokens.status(k, 0) is .Some(t) && t.refreshes
         } }
     }
@@ -120,7 +123,7 @@ test "Cancel ends a wait for the authorization server within 200 ms" {
             assert cancelled_in_time { cancel => (try vectra.Transport.send(api_request(s, http), cancel)) is .Err(.Cancelled) }
             // The browser's answer never comes.
             let key = vectra.oauth.TokenKey { settings: real(http, .AuthorizationCode, "stalled"), site: http.clone() }
-            assert cancelled_in_time { cancel => (try vectra.oauth.log_in(key, true, std.time.seconds(5), vectra.CertificateUse {}, cancel, |_| ())) is .Err(.Cancelled) }
+            assert cancelled_in_time { cancel => (try vectra.oauth.log_in(key, std.time.seconds(5), vectra.CertificateUse {}, cancel, |_| ())) is .Err(.Cancelled) }
         } }
     }
 }
@@ -152,14 +155,14 @@ test "a login in the browser gets a token with PKCE, past visitors that don't be
         provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn } {
             let s = real(http, .AuthorizationCode, "browser")
             let request = api_request(s, "${http}/vectra/oauth/api")
-            let key = vectra.oauth.TokenKey.of(s, request.url) ?? vectra.oauth.TokenKey { settings: s.clone(), site: "" }
+            let key = vectra.oauth.TokenKey.of(s, request.url, true) ?? vectra.oauth.TokenKey { settings: s.clone(), site: "" }
             assert (try send_once(request)) is .Err(.LoginNeeded)
             let addresses = std.sync.Channel.new<str>(0)
             defer std.sync.Channel.release(move addresses)
             let cancel = std.tasks.CancelSource.new()
             defer std.tasks.CancelSource.close(move cancel)
             scope {
-                let waiting = fork { (try vectra.oauth.log_in(key, true, std.time.seconds(5), vectra.CertificateUse {}, cancel, |url| { let _ = addresses.send(url.clone()) })).is_ok() }
+                let waiting = fork { (try vectra.oauth.log_in(key, std.time.seconds(5), vectra.CertificateUse {}, cancel, |url| { let _ = addresses.send(url.clone()) })).is_ok() }
                 let url = addresses.recv() ?? ""
                 let callback = std.url.query_param(url[(url.find("?") ?? 0) + 1..], "redirect_uri") ?? ""
                 assert callback.starts_with("http://127.0.0.1:")

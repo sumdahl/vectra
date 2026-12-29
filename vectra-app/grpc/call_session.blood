@@ -51,6 +51,8 @@ pub struct CallSession {
     pub metadata: vectra_app.viewer.Viewer = vectra_app.viewer.Viewer {},
     /// The server that the call goes to.
     priv to: str = "",
+    /// Whether no worker is free for the call yet.
+    priv waits: bool = false,
     priv order: Option<CallWork> = .None,
     priv id: Option<CallId> = .None,
     /// What to send in the open call, and whether to finish, until `Tabs.serve_calls`.
@@ -199,6 +201,14 @@ fn Tabs.serve_calls(mut t: Tabs) -> bool needs { Caller, vectra_app.viewer.Prepa
         if t.list.find_index({ tab => tab.unfinished_calls().contains(id) }) is .Some(i) { take_call_news(mut t.list[i], id, move news) }
     }
     t.give_moved(of, moved)
+    let waiting = Caller.waiting()
+    for tab in mut t.list {
+        let call = tab.call.id is .Some(id) && waiting.contains(id)
+        let methods = tab.request.body.grpc.fetching is .Some(id) && waiting.contains(id)
+        if call != tab.call.waits || methods != tab.request.body.grpc.waits { changed = true }
+        tab.call.waits = call
+        tab.request.body.grpc.waits = methods
+    }
     let wanted: Vec<SchemaId> = [l.id for tab in t.list if tab.request.body.grpc.loaded is .Some(l)]
     if loaded || wanted != t.schemas {
         Caller.keep_schemas(wanted)
@@ -347,9 +357,9 @@ fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
     match c.link {
         .Never => {}
         .Calling { started } => {
-            let time = "Calling... ${time_text(std.time.Duration { ns: now.saturating_sub(started).to_i64() })}"
+            let time = "${if c.waits { "Waiting" } else { "Calling" }}... ${time_text(std.time.Duration { ns: now.saturating_sub(started).to_i64() })}"
             if !c.current {
-                note(look, mut v, time, "")
+                note(look, mut v, time, if c.waits { "${CALLERS} calls are going on. This one starts when one of them ends." } else { "" })
                 if c.answer.is_some() {
                     v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v => draw_answer(tab, look, width, mut v) }
                 }

@@ -72,6 +72,8 @@ pub shareable service Caller {
     fn finish(id: CallId);
     /// Stops it soon. Its news still comes.
     fn cancel(id: CallId);
+    /// The work that no worker has started yet.
+    fn waiting() -> Vec<CallId>;
     /// What happened since the last time, oldest first. Each piece of work ends once.
     fn take_news() -> Vec<(CallId, CallNews)>;
     /// Forgets every schema that was in the news, except these.
@@ -136,6 +138,7 @@ pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.
     fn say(id: CallId, message: str) { wishes.with { mut all => for w in mut all { if w.n == id.n { w.messages.push(message.clone()) } } } }
     fn finish(id: CallId) { wishes.with { mut all => for w in mut all { if w.n == id.n { w.finish = true } } } }
     fn cancel(id: CallId) { running.with { mut r => for send in r.sends { if send.n == id.n { send.cancel.cancel() } } } }
+    fn waiting() -> Vec<CallId> { running.with { mut r => [CallId { n: send.n } for send in r.sends if !send.started] } }
     fn take_news() -> Vec<(CallId, CallNews)> {
         empty_backlog(backlog)
         let out: Vec<(CallId, CallNews)> = []
@@ -150,6 +153,7 @@ pub layer Caller.Threads: Caller, CallWorkers needs { vectra.Transport, std.sys.
     fn work() {
         loop {
             let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            running.with { mut r => for i in 0..r.sends.len() { if r.sends[i].n == job.n { r.sends[i].started = true } } }
             free_schemas(schemas)
             let done: CallNews = match move try do_call_work(job, schemas, news, backlog, wishes) {
                 .Ok(news) => move news

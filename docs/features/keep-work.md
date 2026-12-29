@@ -45,6 +45,7 @@ From the URL it leaves out:
 - everything after `#`, where some logins put tokens
 - the saved secret values of the open workspace, which become `{{name}}`
 
+Each send has a number, so that a result is never written on another one with the same URL. The same request sent twice in a row is listed once, with the result of the last one.
 A send whose tab was closed before the answer has no result. Neither do entries from before this version.
 
 It has the last 1,000 sends of the last 30 days, and no URL above 8 KB. All windows share it.

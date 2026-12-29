@@ -11,7 +11,7 @@ pub struct LoginId { priv n: u64 }
 
 pub enum LoginWork {
     /// Gets a new token. With `browser`, the user has to log in there.
-    Get { key: vectra.oauth.TokenKey, browser: bool, verify_tls: bool, timeout: std.time.Duration, certificates: vectra.CertificateUse },
+    Get { key: vectra.oauth.TokenKey, browser: bool, timeout: std.time.Duration, certificates: vectra.CertificateUse },
     OpenBrowser { url: str },
 }
 
@@ -76,9 +76,9 @@ pub layer Logins.Threads: Logins, LoginWorkers needs { vectra.Transport, vectra.
             let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
             let id = LoginId { n: job.n }
             let problem = match job.work {
-                .Get { key, browser, verify_tls, timeout, certificates } => {
-                    let done = if browser { try vectra.oauth.log_in(key, verify_tls, timeout, certificates, job.cancel, |url| { let _ = news.send((id, .Address { url: url.clone() })) }) }
-                        else { try vectra.oauth.renew(key, verify_tls, timeout, certificates, job.cancel) }
+                .Get { key, browser, timeout, certificates } => {
+                    let done = if browser { try vectra.oauth.log_in(key, timeout, certificates, job.cancel, |url| { let _ = news.send((id, .Address { url: url.clone() })) }) }
+                        else { try vectra.oauth.renew(key, timeout, certificates, job.cancel) }
                     match done {
                         .Ok(_) | .Err(.Cancelled) => ""
                         .Err(.FilesNotPicked { .. }) => "The token server needs a client certificate that you didn't allow yet. Press Send, and Vectra asks about its files."

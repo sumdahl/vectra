@@ -117,3 +117,15 @@ test "the history has how each request went, and one entry can be removed" {
         }
     }
 }
+
+test "a result is written down also after the clock was set back, and a file without ids still works" {
+    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+        let entry = Sent { method: "GET", url: "a", at: seconds_now() + 100, id: 5 }
+        let _ = run_history(.Add { entry: entry.clone() })
+        let _ = run_history(.Read)
+        assert run_history(.Finish { entry: Sent { result: "200", ..entry.clone() } }).sent[0].result == "200"
+        assert run_history(.Forget { entry }).sent.is_empty()
+        std.sys.Fs.write(HISTORY, std.bytes.of_str("{\"sent\":[{\"method\":\"GET\",\"url\":\"old\",\"at\":${seconds_now()}}]}"))?
+        assert run_history(.Forget { entry: run_history(.Read).sent[0].clone() }).sent.is_empty()
+    }
+}
