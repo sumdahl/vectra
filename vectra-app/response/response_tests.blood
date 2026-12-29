@@ -35,11 +35,11 @@ test "no name can leave the chosen folder, and no file is replaced" {
             "a\u{202e}txt.exe", "~/x", std.text.repeat("long", 200), "x.${std.text.repeat("e", 300)}"
         ]
         for name in names {
-            let direct = save_file(folder, name, std.bytes.of_str(name)) catch { e => { std.sys.Stdio.eprintln("${name}: ${e}"); fail e } }
+            let direct = save_file(folder, name, std.bytes.of_str(name))?
             assert std.path.parent(direct)? == folder && std.sys.Fs.read(direct)? == std.bytes.of_str(name)
             let sent = suggested_name([header("Content-Disposition", "attachment; filename=\"${name.replace("\\", "\\\\")}\"")], "http://a.test/${name}")
             assert !sent.contains("/") && !sent.contains("\\") && !sent.starts_with(".") && !sent.is_empty()
-            let _ = save_file(folder, sent, b"") catch { e => { std.sys.Stdio.eprintln("sent ${sent}: ${e}"); fail e } }
+            let _ = save_file(folder, sent, b"")?
         }
         assert [e.name.clone() for e in std.sys.Fs.list(root)?] == ["chosen"]
         assert std.sys.Fs.list(folder)?.len() == names.len() * 2
