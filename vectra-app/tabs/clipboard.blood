@@ -15,6 +15,10 @@ fn Tabs.serve_clipboard_with(mut t: Tabs, read: || -> Option<str>, write: |str| 
             tab.viewer.copy_finished(write(text))
             served = true
         }
+        if tab.pasted_curl.is_some() {
+            reread_curl(mut tab, read())
+            served = true
+        }
         if tab.request.body.text.needs_clipboard() {
             if tab.request.body.text.serve_clipboard_with(read, write) { tab.edited = true }
             served = true

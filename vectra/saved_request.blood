@@ -115,6 +115,10 @@ pub fn SavedRequest.of(request: Request) -> SavedRequest {
         method: request.method.clone(), url, params
         headers: [Row { name: h.name.clone(), value: h.value.clone() } for h in request.headers]
     }
+    if request.timeout != (Request { url: "" }).timeout {
+        let ms = request.timeout.ns / 1_000_000
+        if ms > 0 && ms <= 0xFFFF_FFFF { saved.settings.timeout = TimeoutMs.check(ms.to_u32()) }
+    }
     if !request.body.is_empty() && (try request.body.to_str()) is .Ok(text) {
         saved.body = .Raw { format: raw_format_in(request.headers), text: text.clone() }
     }

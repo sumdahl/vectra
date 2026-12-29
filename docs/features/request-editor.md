@@ -1,6 +1,6 @@
 # Request editor
 
-Edit a whole request: method, params, authorization, headers, body and settings. Issue: #22.
+Edit a whole request: method, params, authorization, headers, body and settings. Issues: #22, #37.
 
 ## Try it
 
@@ -23,7 +23,18 @@ Start the test server and Vectra as in [Sending](sending.md). `HTTP` and `EXPIRE
 | 11. Send `EXPIRED/get` | "The server's certificate isn't trusted" |
 | 12. Turn off Verify the server's certificate, and send again | `200`, and "TLS not verified" beside Send |
 | 13. Type `http://{{host}}/` and send | "The variable host has no value". Nothing is sent |
-| 14. Paste `curl -X PUT 'HTTP/anything' -d '{"a":1}'` into the URL | It becomes a PUT with that body |
+| 14. Copy the command below this table and paste it into the URL | It becomes a PUT. The body has three lines |
+| 15. Type `curl HTTP/get` into the URL by hand | It stays as you type it |
+| 16. Paste `curl HTTP/anything -d @secret.json`, then press Send | "The cURL command needs a file", with the option `-d`. Nothing is sent |
+| 17. Send `HTTP/anything?a&&b` | The URL in the response has `a&&b` |
+| 18. Drag the edge below the request to the bottom of the window | It stops while there is room for the response |
+
+```sh
+curl -X PUT 'HTTP/anything' \
+  -d '{
+  "a": 1
+}'
+```
 
 It passes when every step matches.
 
@@ -32,7 +43,12 @@ It passes when every step matches.
 Automated tests on Linux:
 
 - The URL and table follow each other, and a param is sent and encoded once.
-- Every kind of saved request is the same after it was opened, also the parts that can't be edited here.
+- Every kind of saved request is the same after it was opened and saved, also the parts that can't be edited here. Every text had
+  line breaks, tabs and invisible characters: names, descriptions, scripts, params, headers, form fields, auth, bodies and GraphQL.
+- Editing one field keeps the line breaks of the others. A setting saved as `true` stays `true`.
+- Only pasted cURL is converted. It is read from the clipboard, so its body keeps its line breaks, and the name, description and
+  scripts of the request stay. The system's clipboard was replaced for this test.
+- cURL commands with `-d @`, `-F f=@`, `-T`, `-H @`, `-b` and `--data-urlencode` files aren't sent.
 - Form, URL-encoded, raw, params, API key and basic auth arrive at the Go test server as edited.
 - A redirect to another scheme, host or port drops `Authorization`, `Cookie` and the API key's header. More than 10 redirects, or one to a `file:` URL, fails.
 - A bad certificate is accepted only when verification is off for that request.
@@ -48,12 +64,15 @@ Not checked: the steps above by hand, using it with only the keyboard, a screen 
 - The raw body has the limits of the [code editor](code-editor.md), such as `{{variables}}` outside quotes being shown as a mistake.
 - Files, GraphQL, scripts, path variables, HTTP version and cookies can't be edited yet. What a saved request has is kept.
 - A credential typed in the Headers table under a name other than `Authorization` or `Cookie` is sent on when a redirect goes to another host. The API key type is safe.
-- `?flag` is sent as `?flag=`.
-- Notes from a pasted cURL command, such as options that Vectra ignores, aren't shown. A command with a binary body stays as text.
+- A field shows one line. A text with line breaks is kept while it isn't edited, and becomes one line once it is. Raw bodies don't
+  have this limit.
+- In a URL that was edited, `?flag` is sent as `?flag=`. When a param has a description, empty parts such as in `?a&&b` are left out.
+- A cURL command that needs a file stays in the URL field, because Vectra can't read files for a request yet.
+- Other notes from a pasted cURL command, such as options that Vectra ignores, aren't shown. A command with a binary body stays as text.
 - Generated headers are listed, but can't be switched off.
 
 ## Where it lives
 
 - `vectra-app/editor/request_editor.blood`: the state. `params.blood`: the URL and table. `view.blood`: what is drawn.
-- `vectra-app/tabs/clipboard.blood`: gives the tabs the system's clipboard.
+- `vectra-app/tabs/clipboard.blood`: gives the tabs the system's clipboard. `pasted_curl.blood`: turns cURL into a request.
 - `vectra/prepare_request.blood`: what is sent. `vectra/curl/redirect.blood`: redirects.
