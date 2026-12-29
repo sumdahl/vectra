@@ -417,6 +417,7 @@ priv fn draw_asked_send(n: u64, send: AskedSend, look: Look, mut v: ui.View<Assi
         // It stays in sight, whatever is above the body.
         v.text_box("size", "With ${send.size}", .Fill, .Hug, quiet)
         if !send.secrets.is_empty() { v.text_box("secrets", "It has your ${if send.secrets.len() == 1 { "secret" } else { "secrets" }} ${one_line(std.text.join(send.secrets, ", "))}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() })) }
+        if !send.certificates.is_empty() { v.text_box("certificates", "Your client certificate is shown to ${one_line(std.text.join(send.certificates, " and to "))}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() })) }
         v.scroll("request", ui.Box { h: .Fixed { pt: 120.0 }, gap: SPACING_1 }) { mut v =>
             v.text_box("line", "${one_line(send.method)} ${safe_lines(send.url)}", .Fill, .Hug, code)
             if !send.headers.is_empty() { v.text_box("headers", safe_lines(send.headers), .Fill, .Hug, quiet) }

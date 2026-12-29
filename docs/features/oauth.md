@@ -52,7 +52,7 @@ that the password never leaves. The server asks, and Vectra answers once, or twi
 another site it doesn't answer. The body is sent again with the answer, and also the first time.
 
 **Agents and models** can use the login of a saved request. They can't send their own, change it with variables, or see the token: `{{token}}` is shown instead,
-also when the API repeats it. With `--allow-host`, the token server has to be in the list too.
+also when the API repeats it, or repeats one that went out with a request that failed. With `--allow-host`, the token server has to be in the list too.
 
 **GraphQL, gRPC, WebSocket** and the runner use the same tokens. WebSocket connections can't use digest.
 

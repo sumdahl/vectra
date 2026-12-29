@@ -30,7 +30,7 @@ For gRPC streams, see steps 18 to 22 of [gRPC](grpc.md).
 - **The headers of the response decide**, not the request. A response of any other type takes the same way as before.
 - Events are read as the HTML standard says. An event without its empty line at the end isn't one. **One difference:** an id may have 1 KB. Every later event
   has the last id too, so a longer one could fill the memory. An event may have 16 MB. Beyond either, the stream breaks off.
-- **Memory.** The list keeps 10,000 entries or about 32 MB, and drops the oldest. When 2,000 events or 4 MB wait for the window, Vectra stops
+- **Memory.** The kept start of the stream has a limit too, also when a server sends only comments. The list keeps 10,000 entries or about 32 MB, and drops the oldest. When 2,000 events or 4 MB wait for the window, Vectra stops
   reading, and the server has to wait.
 - **Time.** In the window, a stream has no time limit after it began, because you see it and can stop it. An open gRPC call is the same.
 - **8 streams** can be open at once, of 16 sends. A ninth says so, so that streams never keep normal requests waiting.
@@ -52,7 +52,7 @@ send messages one by one, because you couldn't see them before.
 A server can send `{"delta": "sec"}` and then `{"delta": "ret"}`. Neither has the secret, but an agent could join them. So Vectra joins the data of all events
 in their order, once for each type of event, and once for each place in their JSON. When a secret is in the joined text, every event with a part of it is
 replaced as a whole by `[hidden: it has a part of {{name}}]`. The first half or more of a secret at the very end is hidden too, because the stream may have been
-stopped there. The same counts for gRPC messages, and for events that you attach for the assistant. The window and `vectra-cli` in a shell hide nothing.
+stopped there. So is the last half or more at the very start, because older events may be left out. The same counts for gRPC messages, and for events that you attach for the assistant. The window and `vectra-cli` in a shell hide nothing.
 
 ## Checked
 

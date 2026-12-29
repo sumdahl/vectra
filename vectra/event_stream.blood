@@ -162,7 +162,7 @@ pub enum Watching { More, Wait, Stop }
 @derive(std.Eq)
 pub struct Followed { pub response: Response, pub end: Option<StreamEnd> = .None, pub left_out: bool = false }
 
-priv struct Following {
+struct Following {
     limit: StreamLimit,
     reader: EventReader = EventReader {},
     /// What arrived. From `at` on, it isn't read yet.
@@ -179,8 +179,14 @@ priv struct Following {
     stopped: Option<StreamEnd> = .None,
 }
 
+/// Takes a piece of the stream. The body stops growing at the limit also when there are no events, such as in a stream of comments.
+fn Following.take(mut f: Following, bytes: [u8]) {
+    if f.body.len() < f.limit.keep { f.body.append_copy(bytes.to_vec()) }
+    f.piece.append_copy(bytes.to_vec())
+}
+
 /// Tells what waits, until there is no room. Returns whether something is left. With `all`, it tells everything.
-priv fn Following.tell_kept(mut f: Following, all: bool, watch: |StreamNews| -> Watching) -> bool {
+fn Following.tell_kept(mut f: Following, all: bool, watch: |StreamNews| -> Watching) -> bool {
     while f.stopped.is_none() {
         if f.next == f.kept.len() {
             f.next = 0
@@ -222,8 +228,7 @@ pub fn follow_events(request: Request, limit: StreamLimit, cancel: std.tasks.Can
             }
             .Quiet => ()
             .Piece { bytes } => {
-                if !f.left_out { f.body.append_cloned(bytes) }
-                f.piece.append_cloned(bytes)
+                f.take(bytes)
             }
         }
         if f.tell_kept(false, watch) { return .Wait }
