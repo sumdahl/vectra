@@ -61,7 +61,36 @@ test "cURL becomes a request file and comes back" {
     provide { std.tasks.PoolTasks, Transport.Memory } {
         let .Text { text, .. } = run(.FromCurl { command: "curl -X PUT http://a.test/x -H 'X-A: 1' -d hi" }, SendPolicy {})? else { assert false; return }
         assert text.contains("url = \"http://a.test/x\"")
-        let .Text { text: curl, .. } = run(.ToCurl { request: text }, SendPolicy {})? else { assert false; return }
+        let .Text { text: curl, .. } = run(.ToCurl { request: text, variables: [] }, SendPolicy {})? else { assert false; return }
         assert curl.contains("PUT") && curl.contains("X-A: 1") && curl.contains("http://a.test/x")
+    }
+}
+
+test "to-curl keeps the settings, and fills in variables" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let file = "url = \"http://{{host}}/x\"\n[settings]\ntimeout_ms = 1500\nverify_tls = false\n"
+        let to_curl = Command.ToCurl { request: file.clone(), variables: [Variable { name: "host", value: "a.test" }] }
+        let .Text { text, notes } = run(to_curl, SendPolicy {})? else { assert false; return }
+        assert text == "curl http://a.test/x \\\n  --location \\\n  --insecure \\\n  --max-time 1.5"
+        assert notes.is_empty()
+        let missing = (try run(.ToCurl { request: file, variables: [] }, SendPolicy {})).err()
+        assert missing is .Some(.BadInput { message }) && message.contains("host")
+
+        let key = "url = \"http://a.test/\"\n[auth]\ntype = \"api-key\"\nname = \"X-Key\"\nvalue = \"s3cret\"\n"
+        let .Text { notes: warned, .. } = run(.ToCurl { request: key, variables: [] }, SendPolicy {})? else { assert false; return }
+        assert warned.len() == 1 && warned[0].contains("X-Key") && !warned[0].contains("s3cret")
+    }
+}
+
+test "a cURL command is sent with its own settings, and turning off the certificate check is said" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        for _ in 0..2 { TransportControl.respond(Response { status: 200 }) }
+        let policy = SendPolicy { allowed: true }
+        let .Sent { notes, .. } = run(send("curl http://a.test/ -k -L -m 1"), policy)? else { assert false; return }
+        assert notes.len() == 1 && notes[0].contains("certificate")
+        let _ = run(send("curl http://a.test/"), policy)?
+        let sent = TransportControl.sent()
+        assert sent[0].follow_redirects && !sent[0].verify_tls && sent[0].timeout == std.time.seconds(1)
+        assert !sent[1].follow_redirects && sent[1].verify_tls
     }
 }

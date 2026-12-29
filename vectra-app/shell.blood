@@ -39,6 +39,8 @@ pub struct State {
     pub now: u64 = 0,
     /// Whether a `Look` is on its way, so that there is never more than one.
     pub looking: bool = false,
+    /// The sends that wait for a free worker, as of the last `Look`.
+    pub waiting: Vec<SendId> = [],
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -126,9 +128,13 @@ priv fn response_area(tab: Tab, s: State, mut v: ui.View<Msg>) {
         ui.kit.section_heading(mut v, "heading", "Response", s.look.theme)
         match tab.exchange {
             .Idle => note(s.look, mut v, "Send a request to see the response", "Type a URL, then press Enter.")
-            .Sending { started, previous, .. } => {
+            .Sending { id, started, previous } => {
                 let elapsed = std.time.Duration { ns: (s.now.saturating_sub(started)).to_i64() }
-                note(s.look, mut v, "Sending... ${time_text(elapsed)}", "")
+                if s.waiting.contains(id) {
+                    note(s.look, mut v, "Waiting... ${time_text(elapsed)}", "${WORKERS} requests are being sent. This one starts when one of them ends.")
+                } else {
+                    note(s.look, mut v, "Sending... ${time_text(elapsed)}", "")
+                }
                 if previous is .Some(response) {
                     v.col("previous", ui.Box { h: .Fill, gap: SPACING_3, style: v.style(ui.Style { opacity: DISABLED_OPACITY }) }) { mut v =>
                         note(s.look, mut v, "Previous response", "")
@@ -201,6 +207,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, std.s
         .Look => {
             s.looking = false
             s.tabs.collect()
+            s.waiting = Sender.waiting()
             look_again(mut s, mut cmds)
         }
         .Reopen { index } => if index < s.history.all().len() {

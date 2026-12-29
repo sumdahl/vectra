@@ -8,7 +8,7 @@ pub enum Command {
     /// Turns a cURL command into the text of a request file.
     FromCurl { command: str },
     /// Turns a request into a cURL command, without sending it.
-    ToCurl { request: str },
+    ToCurl { request: str, variables: Vec<Variable> },
 }
 
 /// The name of every command, for checking that each program offers them all.
@@ -61,8 +61,11 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
             if (try import.request.body.to_str()).is_err() { fail .BadInput { message: "the body isn't text, so it can't be kept in a request file" } }
             .Text { text: write_request(SavedRequest.of(import.request)), notes: note_texts(import.notes) }
         }
-        .ToCurl { request } => {
-            let (prepared, notes) = prepare_text(request, Variables {})?
+        .ToCurl { request, variables } => {
+            let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
+            if prepared.follow_redirects {
+                for name in prepared.credentials { notes.push("cURL sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }
+            }
             .Text { text: (prepared.to_curl() catch { e => fail .BadInput { message: "it can't be written as cURL: ${e}" } }), notes }
         }
         .Send { request, variables } => {
@@ -73,6 +76,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
                 if escape_in(prepared) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
                 prepared.follow_redirects = false
             }
+            if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
             .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
         }
     }

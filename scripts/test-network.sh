@@ -16,6 +16,12 @@ done
 VECTRA_TESTSERVER=$(cat "$dir/addresses")
 export VECTRA_TESTSERVER
 failed=0
-blood test --tag network || failed=1
+if [ "$(uname)" = Linux ]; then
+    cc -shared -fPIC -o "$dir/slow_dns.so" scripts/slow_dns.c -ldl || exit 1
+    VECTRA_SLOW_DNS=1 LD_PRELOAD="$dir/slow_dns.so" blood test --tag network || failed=1
+else
+    echo "The tests with a slow DNS lookup only run on Linux. Here they pass without checking anything."
+    blood test --tag network || failed=1
+fi
 blood build vectra_cli.main -o "$dir/vectra-cli" && python3 scripts/test_cli.py "$dir/vectra-cli" || failed=1
 exit "$failed"

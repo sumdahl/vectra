@@ -33,6 +33,8 @@ pub enum Args {
     ToCurl {
         @cli.Command(positional: true, help: "A URL, a request file, or - for standard input")
         request: str,
+        @cli.Command(value_name: "NAME=VALUE", help: "Give a {{variable}} a value")
+        var: Vec<str>,
         @cli.Command(help: "Print JSON")
         json: bool,
     },
@@ -69,9 +71,10 @@ pub fn main() -> u8 {
                     let text = read_source(command) catch { Refused { message } => return refuse(message, json) }
                     show(vectra.Command.FromCurl { command: text }, json, false)
                 }
-                .ToCurl { request, json } => {
+                .ToCurl { request, var, json } => {
+                    let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let text = read_source(request) catch { Refused { message } => return refuse(message, json) }
-                    show(vectra.Command.ToCurl { request: text }, json, false)
+                    show(vectra.Command.ToCurl { request: text, variables }, json, false)
                 }
             }
         }

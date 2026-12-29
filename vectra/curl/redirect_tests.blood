@@ -94,3 +94,9 @@ test "a header name that libcurl could read differently is refused" {
         assert (try check(request)).is_err()
     }
 }
+
+test "a Host header stays on the host that it was written for" {
+    let request = vectra.Request { url: "http://a.test/", headers: [vectra.Header { name: "hOST", value: "shop.test" }, vectra.Header { name: "X", value: "1" }] }
+    assert names(redirected(request, 302, "http://a.test/next")) == ["hOST", "X"]
+    assert names(redirected(request, 302, "http://b.test/")) == ["X"]
+}
