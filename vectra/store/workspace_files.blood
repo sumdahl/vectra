@@ -65,15 +65,29 @@ fn read_file(root: str, path: str) -> Option<str> needs { std.sys.Fs } fails { v
     .Some(read_listed_file(root, path)?)
 }
 
+/// What the file at `path` holds, or nothing if there is no file.
+fn read_bytes(root: str, path: str, limit: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { vectra.StoreError } {
+    match kind_at(root, path)? {
+        .None => return .None
+        .Some(.File) => ()
+        .Some(.Symlink) => fail problem(path, .Link)
+        .Some(_) => fail problem(path, .Refused { message: "Not a file" })
+    }
+    .Some(read_bounded(root, path, limit)?)
+}
+
 /// The text of a file that was just seen in a listing.
 fn read_listed_file(root: str, path: str) -> str needs { std.sys.Fs } fails { vectra.StoreError } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", vectra.MAX_COLLECTION_FILE_BYTES) catch {
-        // The only limit that this call checks is the size, and a listing gives nothing but regular files.
-        std.sys.IoError { kind: .Invalid, .. } =>
-            fail problem(path, .Broken { error: .TooLarge { path: path.clone(), limit: vectra.MAX_COLLECTION_FILE_BYTES } })
+    let bytes = read_bounded(root, path, vectra.MAX_COLLECTION_FILE_BYTES)?
+    bytes.into_str() catch { _ => fail problem(path, .NotText) }
+}
+
+priv fn read_bounded(root: str, path: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { vectra.StoreError } {
+    std.sys.Fs.read_regular_bounded_nofollow("$root/$path", limit) catch {
+        // The only limit that this call checks is the size, and the caller has seen that it is a regular file.
+        std.sys.IoError { kind: .Invalid, .. } => fail problem(path, .Broken { error: .TooLarge { path: path.clone(), limit } })
         e => fail refused(path, e)
     }
-    bytes.into_str() catch { _ => fail problem(path, .NotText) }
 }
 
 /// Makes the folder at `path` and those around it, unless they are there.
@@ -93,13 +107,13 @@ fn make_folder(root: str, path: str, access: Access) needs { std.sys.Fs } fails 
     }
 }
 
-/// Replaces the file at `path`, and makes its folder. After a crash or an error, it holds either the old text or the new text.
-fn replace_file(root: str, path: str, text: str, access: Access) needs { std.sys.Fs } fails { vectra.StoreError } {
+/// Replaces the file at `path`, and makes its folder. After a crash or an error, it holds either all of the old or all of the new.
+fn replace_file(root: str, path: str, bytes: [u8], access: Access) needs { std.sys.Fs } fails { vectra.StoreError } {
     if parent_of(path) is .Some(parent) { make_folder(root, parent, access)? }
     let mode = match access { .Shared => SHARED_FILE, .Private => PRIVATE_FILE }
     try {
         let file = std.sys.AtomicFile.create("$root/$path", mode)?
-        file.write_all(text) catch {
+        file.write_all(bytes) catch {
             e => {
                 file.abort()
                 fail e

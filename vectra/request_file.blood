@@ -1,8 +1,11 @@
 /// The TOML file of one saved request.
 namespace vectra
 
-/// Writes `request` as TOML. The same request always gives the same text.
-pub fn write_request(request: SavedRequest) -> str {
+/// Writes `request` as TOML, without its examples. The same request always gives the same text.
+pub fn write_request(request: SavedRequest) -> str { write_request_file(request, []) }
+
+/// The same with its examples. `files` has the file of each one's body, or an empty name when the body is written here.
+fn write_request_file(request: SavedRequest, files: [str]) -> str {
     let out = ""
     write_field(mut out, "name", request.name)
     write_optional_field(mut out, "description", request.description)
@@ -11,15 +14,23 @@ pub fn write_request(request: SavedRequest) -> str {
     write_rows(mut out, "path_variables", request.path_variables)
     write_rows(mut out, "params", request.params)
     write_rows(mut out, "headers", request.headers)
-    write_body(mut out, request.body)
+    write_body(mut out, request.body, "body")
     write_auth(mut out, request.auth)
     write_scripts(mut out, request.scripts)
     write_settings(mut out, request.settings)
+    for i in 0..files.len { write_example(mut out, request.examples[i], files[i]) }
     out
 }
 
-/// Reads a request from the text of a file. `path` is used in errors, and its file name when the request has no name.
+/// Reads a request from the text of a file, without its examples. `path` is used in errors, and its file name when the request has no name.
 pub fn read_request(path: str, text: str) -> SavedRequest fails { CollectionError } {
+    let request = read_request_file(path, text, { _ => .None })?
+    request.examples = []
+    request
+}
+
+/// The same with its examples. `body_of` gives the content of a file in the same folder.
+fn read_request_file(path: str, text: str, body_of: |str| -> Option<Vec<u8>>) -> SavedRequest fails { CollectionError } {
     let f = Fields.parse(path, text)?
     let request = SavedRequest {
         name: f.take_text("name")? ?? file_stem(path)
@@ -33,6 +44,7 @@ pub fn read_request(path: str, text: str) -> SavedRequest fails { CollectionErro
         auth: f.take_auth()?
         scripts: f.take_scripts()?
         settings: take_settings(mut f)?
+        examples: f.take_examples(body_of)?
     }
     f.finish()?
     request
@@ -45,9 +57,10 @@ priv fn file_stem(path: str) -> str {
     std.text.strip_suffix(last, ".toml") ?? last
 }
 
-priv fn write_body(mut out: str, body: Body) {
+/// `table` is where it goes, such as `body`.
+fn write_body(mut out: str, body: Body, table: str) {
     if body == .Empty { return }
-    out.push("\n[body]\n")
+    out.push("\n[${table}]\n")
     match body {
         .Empty => ()
         .Raw { format, text } => {
@@ -120,7 +133,7 @@ priv fn raw_format_of(name: str) -> Option<RawFormat> {
     }
 }
 
-priv fn take_body(mut f: Fields) -> Body fails { CollectionError } {
+fn take_body(mut f: Fields) -> Body fails { CollectionError } {
     let t = f.take_table("body")?
     if t.entries.is_empty() { return .Empty }
     let body: Body = match t.take_text("type")? ?? "" {

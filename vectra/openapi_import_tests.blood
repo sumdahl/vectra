@@ -134,13 +134,23 @@ priv fn import_size(text: str) -> u64 fails { ImportError } {
     }
 }
 
+priv fn examples_size(examples: Vec<Example>) -> u64 {
+    let size: u64 = 0
+    for e in examples {
+        let out = ""
+        write_example(mut out, e, "")
+        size += out.len()
+    }
+    size
+}
+
 priv fn text_of(f: Folder) -> u64 {
     let size = f.name.len() + f.description.len()
     for v in f.variables { size += v.value.len() }
     for item in f.items {
         size += match item {
             .Folder { folder } => text_of(folder)
-            .Request { request } => request.name.len() + request.description.len() + request.url.len() + (if request.body is .Raw { text, .. } { text.len() } else { 0 }) + (if request.auth is .ApiKey { name, .. } { name.len() } else { 0 })
+            .Request { request } => request.name.len() + request.description.len() + request.url.len() + (if request.body is .Raw { text, .. } { text.len() } else { 0 }) + (if request.auth is .ApiKey { name, .. } { name.len() } else { 0 }) + examples_size(request.examples)
         }
     }
     size
@@ -155,6 +165,9 @@ test "a small description can't grow without end" {
         "\"security\":[{\"k\":[]}]"
         "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"properties\":{\"${long}\":{\"type\":\"string\"}}}}}}"
         "\"requestBody\":{\"content\":{\"application/json\":{\"example\":\"${long}\"}}}"
+        "\"responses\":{\"200\":{\"content\":{\"text/plain\":{\"example\":\"${long}\"}}}}"
+        "\"responses\":{\"200\":{\"headers\":{\"X-A\":{\"example\":\"${"h".repeat(200_000)}\"}}},\"404\":{\"description\":\"${long}\"}}"
+        "\"requestBody\":{\"content\":{\"application/json\":{\"example\":\"${"r".repeat(200_000)}\"}}},\"responses\":{${std.text.join(["\"${n}\":{}" for n in 200..500u64], ",")}}"
         "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"type\":\"number\",\"minimum\":1${"0".repeat(300_000)}}}}}"
     ] {
         let size = import_size("{\"openapi\":\"3.1.0\",\"paths\":{${paths}},\"components\":{\"securitySchemes\":{\"k\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"${long}\"}},\"pathItems\":{\"x\":{\"get\":{${shared}}}}}}")?
@@ -175,4 +188,51 @@ test "YAML can't repeat a long text without end, or point to nothing" {
     assert (try import_file(names)).is_err()
     assert (try import_file("openapi: 3.1.0\nx: *nope\npaths: {/a: {get: {}}}\n")).err() is .Some(e) && e.message.contains("alias")
     assert (try import_file("openapi: 3.1.0\nx: &a [*a, *a]\npaths: {/a: {get: {}}}\n")).is_err()
+}
+
+priv const ANSWERS: str = "openapi: 3.1.0
+paths:
+  /users/{id}:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: integer, example: 7}}]
+      responses:
+        '200':
+          description: The user
+          headers: {X-Rate: {schema: {type: integer, example: 60}}, X-Empty: {schema: {type: string}}, Set-Cookie: {schema: {type: string, example: sid=s3cret}}}
+          content:
+            application/json:
+              examples:
+                asha: {summary: Asha, value: {id: 7, name: Asha}}
+                bibek: {value: {id: 8}}
+                far: {externalValue: 'http://evil.test/x.json'}
+        '404': {$$ref: '#/components/responses/Missing'}
+        5XX: {description: '', content: {text/plain: {example: Try again}}}
+        default: {description: Anything else, content: {application/problem+json: {schema: {type: object, properties: {code: {type: integer, minimum: 3}}}}, text/html: {}}}
+        x-note: {description: not an answer}
+    delete: {responses: {204: {description: Gone}}}
+components:
+  responses:
+    Missing: {description: No such user, content: {application/json: {schema: {$$ref: '#/components/schemas/Problem'}}}}
+  schemas:
+    Problem: {type: object, properties: {at: {type: string, format: date, readOnly: true}, password: {type: string, writeOnly: true}, why: {type: string, example: gone}}}
+"
+
+test "the answers in a description become examples" {
+    let found = imported(ANSWERS)?
+    let get = request_in(found.collection, "", 0)
+    assert ["${e.status.number()} ${e.name}" for e in get.examples] == ["200 Asha", "200 bibek", "404 No such user", "500 Internal Server Error", "500 Anything else"]
+    assert get.examples.all({ e => e.request == ExampleRequest.of(get) }) && get.examples[0].request.path_variables == [Row { name: "id", value: "7" }]
+    assert get.examples[0].headers == [Header { name: "X-Rate", value: "60" }, Header { name: "X-Empty", value: "" }, Header { name: "Set-Cookie", value: "" }, Header { name: "Content-Type", value: "application/json" }]
+    assert [body_text_of(e) for e in get.examples] == ["{\n  \"id\": 7,\n  \"name\": \"Asha\"\n}", "{\n  \"id\": 8\n}", "{\n  \"at\": \"2026-01-31\",\n  \"why\": \"gone\"\n}", "Try again", "{\n  \"code\": 3\n}"]
+    assert request_in(found.collection, "", 1).examples == [Example { name: "Gone", status: AnswerStatus(204), request: ExampleRequest { method: "DELETE", url: "{{baseUrl}}/users/:id", path_variables: [Row { name: "id" }] } }]
+    assert left_out(found.notes, found.unlisted).any({ n => n == "GET /users/{id}: the example far, which isn't in the file" })
+}
+
+test "answers that cost too much don't take an operation away" {
+    let types = ""
+    for i in 0..30 { types.push("    T${i}: {type: object, properties: {${std.text.join(["f${k}: {$$ref: '#/components/schemas/T${(i + 1) % 30}'}" for k in 0..10], ", ")}}}\n") }
+    let paths = std.text.join(["  /p${i}: {get: {responses: {${std.text.join(["'${n}': {content: {application/json: {schema: {$$ref: '#/components/schemas/T0'}}}}" for n in 200..230], ", ")}}}}" for i in 0..300], "\n")
+    let found = imported("openapi: 3.0.0\npaths:\n${paths}\ncomponents:\n  schemas:\n${types}")?
+    assert found.collection.items.len() == 300
+    assert left_out(found.notes, found.unlisted).any({ n => n.contains("the rest of the examples of answers") })
 }

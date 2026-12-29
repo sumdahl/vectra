@@ -6,6 +6,10 @@ namespace vectra
 @derive(std.Eq)
 pub struct CollectionFile { pub path: str, pub text: str }
 
+/// What an example's own file holds. `path` is like that of a `CollectionFile`.
+@derive(std.Eq)
+pub struct BodyOnDisk { pub path: str, pub bytes: Vec<u8> }
+
 /// The value of a secret variable, which isn't in the collection's files. It belongs in a file that Git ignores.
 @derive(std.Eq)
 pub struct SecretValue {
@@ -20,6 +24,8 @@ pub struct SecretValue {
 pub struct CollectionFiles {
     pub files: Vec<CollectionFile> = [],
     pub secrets: Vec<SecretValue> = [],
+    /// The bodies of examples that aren't in their request's file.
+    pub bodies: Vec<BodyOnDisk> = [],
 }
 
 /// Writes a collection as files. The same collection always gives the same files.
@@ -58,8 +64,28 @@ pub fn read_intact_files(files: CollectionFiles, unread: Vec<str>) -> ReadCollec
     }
     if !tree.files.contains("collection.toml") && !tree.unread.contains("collection.toml") { fail .NotACollection }
     let secrets = files.secrets.clone()
-    let collection = read_folder(files.files, tree, "", mut secrets, mut problems)
+    for i in 0..files.bodies.len() { tree.bodies.insert(files.bodies[i].path.clone(), i) }
+    let collection = read_folder(files, tree, "", mut secrets, mut problems)
     ReadCollection { collection, problems }
+}
+
+/// The files that the examples of these files name, each once. They are plain names in the folder of the request. A file that can't be read
+/// names none.
+pub fn example_files(files: [CollectionFile]) -> Vec<str> {
+    let found = std.BTreeSet.new<str>()
+    for f in files {
+        if !f.text.contains("body_file") { continue }
+        let folder = if (try std.text.rfind(f.path, "/")).ok() is .Some(at) { f.path[..at].clone() } else { "" }
+        let read = try read_request_file(f.path, f.text, { name =>
+            let _ = found.insert(join_path(folder, name));
+            .None
+        })
+        // `read_collection` reads it again, and says what is wrong with it.
+        if read.is_err() { continue }
+    }
+    let all: Vec<str> = []
+    found.for_each({ path => all.push(path.clone()) })
+    all
 }
 
 /// The name of the file that describes the folder at `path`.
@@ -72,6 +98,10 @@ priv fn write_folder(folder: Folder, path: str, depth: u64, mut out: CollectionF
     let names = FileNames {}
     names.taken.insert("collection.toml", 2)
     names.taken.insert("folder.toml", 2)
+    for item in folder.items {
+        // No other body may get the name of a file that is only missing now.
+        if item is .Request { request } { for e in request.examples { if e.body is .Unread { file } { names.taken.insert(fold_case(file), 2) } } }
+    }
     let order: Vec<str> = []
     // This folder's own file comes first, but needs the names of what is in it.
     let own = out.files.len()
@@ -88,7 +118,17 @@ priv fn write_folder(folder: Folder, path: str, depth: u64, mut out: CollectionF
                 let file = join_path(path, name)
                 let shared = request.clone()
                 shared.auth = without_secrets(request.auth, file, mut out.secrets)
-                add_text(mut out, file, write_request(shared))?
+                let bodies: Vec<str> = []
+                for e in request.examples {
+                    if e.is_inside() {
+                        bodies.push("")
+                    } else if e.body is .Unread { file: kept } { bodies.push(kept.clone()) } else {
+                        let own = names.take("${request.name} - ${e.name}", e.file_ending())
+                        out.bodies.push(BodyOnDisk { path: join_path(path, own), bytes: match e.body { .Text { text } => std.bytes.of_str(text), .Binary { bytes } => bytes.clone(), .Unread { .. } => [] } })
+                        bodies.push(own)
+                    }
+                }
+                add_text(mut out, file, write_request_file(shared, bodies))?
                 order.push(name)
             }
         }
@@ -214,6 +254,8 @@ priv struct FileTree {
     /// The names in each folder, by the folder's path.
     children: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new<str, Vec<str>>(),
     unread: std.BTreeSet<str> = std.BTreeSet.new<str>(),
+    /// Where each example's file is in the list, by path.
+    bodies: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>(),
 }
 
 priv fn add_file(mut tree: FileTree, path: str, at: u64) fails { CollectionError } {
@@ -247,10 +289,10 @@ priv struct FolderFile { folder: Folder, order: Vec<str> = [] }
 
 /// Reads the folder at `path`, and takes the values of its secret variables from `secrets`.
 priv fn read_folder(
-    files: Vec<CollectionFile>, tree: FileTree, path: str, mut secrets: Vec<SecretValue>, mut problems: Vec<FileProblem>,
+    files: CollectionFiles, tree: FileTree, path: str, mut secrets: Vec<SecretValue>, mut problems: Vec<FileProblem>,
 ) -> Folder {
     let own = join_path(path, folder_file(path))
-    let text = match tree.files.get_cloned(own) { .Some(i) => files[i].text.clone(), .None => "" }
+    let text = match tree.files.get_cloned(own) { .Some(i) => files.files[i].text.clone(), .None => "" }
     let unknown = FolderFile { folder: Folder { name: file_stem(path), auth: .NoAuth } }
     let read = if tree.unread.contains(own) { unknown } else {
         match try read_folder_file(own, path, text, mut secrets) {
@@ -268,7 +310,7 @@ priv fn read_folder(
             folder.items.push(.Folder(read_folder(files, tree, child, mut secrets, mut problems)))
         } else if child != own {
             let i = tree.files.get_cloned(child) ?? continue
-            match try read_request(child, files[i].text) {
+            match try read_request_file(child, files.files[i].text, { name => .Some(files.bodies[tree.bodies.get_cloned(join_path(path, name))?].bytes.clone()) }) {
                 .Ok(request) => {
                     let whole = request.clone()
                     whole.auth = with_secrets(request.auth, child, mut secrets)

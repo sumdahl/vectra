@@ -4,8 +4,8 @@ namespace vectra_app
 @derive(Copy, Eq, Show)
 pub struct NodeId { priv n: u64 }
 
-/// A folder's own `items` are empty here: `children` has them.
-pub enum NodeKind { Folder { folder: vectra.Folder }, Request { request: vectra.SavedRequest } }
+/// A folder's own `items` and a request's own `examples` are empty here: `children` has them. Only a request has examples as children.
+pub enum NodeKind { Folder { folder: vectra.Folder }, Request { request: vectra.SavedRequest }, Example { example: vectra.Example } }
 
 pub struct Node { pub id: NodeId, pub kind: NodeKind, pub open: bool = false, pub children: Vec<Node> = [] }
 
@@ -18,31 +18,55 @@ pub fn NodeIds.take(mut ids: NodeIds) -> NodeId {
     NodeId { n: ids.next - 1 }
 }
 
-pub enum NodeChange { Toggle, Open, Rename { name: str }, Replace { request: vectra.SavedRequest }, Settings { variables: Vec<vectra.Variable>, auth: vectra.Auth, certificates: Vec<vectra.ClientCertificate> }, Add { node: Node }, Remove }
+/// Makes room for `trees`, which were numbered by a counter of their own, and gives them ids that nobody else has.
+fn NodeIds.adopt(mut ids: NodeIds, mut trees: Vec<Node>, own: NodeIds) {
+    let by = ids.next
+    for t in mut trees { t.shift(by) }
+    ids.next += own.next
+}
+
+priv fn Node.shift(mut n: Node, by: u64) {
+    n.id = NodeId { n: n.id.n + by }
+    for child in mut n.children { child.shift(by) }
+}
+
+pub enum NodeChange { Toggle, Open, Rename { name: str }, Replace { request: vectra.SavedRequest }, ReplaceExample { example: vectra.Example }, Settings { variables: Vec<vectra.Variable>, auth: vectra.Auth, certificates: Vec<vectra.ClientCertificate> }, Add { node: Node }, Remove }
 
 pub fn Node.of_folder(folder: vectra.Folder, mut ids: NodeIds) -> Node {
     let node = Node { id: ids.take(), kind: .Folder { folder: vectra.Folder { items: [], ..folder.clone() } } }
     for item in folder.items {
         node.children.push(match item {
             .Folder { folder: inner } => Node.of_folder(inner, mut ids)
-            .Request { request } => Node { id: ids.take(), kind: .Request { request: request.clone() } }
+            .Request { request } => Node.of_request(request, mut ids)
         })
     }
     node
 }
 
-/// The folder with everything in it. A request alone gives an empty folder.
+priv fn Node.of_request(request: vectra.SavedRequest, mut ids: NodeIds) -> Node {
+    let node = Node { id: ids.take(), kind: .Request { request: vectra.SavedRequest { examples: [], ..request.clone() } } }
+    for example in request.examples { node.children.push(Node { id: ids.take(), kind: .Example { example: example.clone() } }) }
+    node
+}
+
+/// The folder with everything in it. Anything else gives an empty folder.
 pub fn Node.to_folder(n: Node) -> vectra.Folder {
     let .Folder { folder } = n.kind else { return vectra.Folder {} }
     let whole = folder.clone()
-    for child in n.children { whole.items.push(item_of(child)) }
+    for child in n.children { if item_of(child) is .Some(item) { whole.items.push(item) } }
     whole
 }
 
-fn item_of(n: Node) -> vectra.Item {
+/// What a folder holds for this node. An example belongs to its request.
+fn item_of(n: Node) -> Option<vectra.Item> {
     match n.kind {
-        .Folder { .. } => .Folder { folder: n.to_folder() }
-        .Request { request } => .Request { request: request.clone() }
+        .Folder { .. } => .Some(.Folder { folder: n.to_folder() })
+        .Request { request } => {
+            let whole = request.clone()
+            for child in n.children { if child.kind is .Example { example } { whole.examples.push(example.clone()) } }
+            .Some(.Request { request: whole })
+        }
+        .Example { .. } => .None
     }
 }
 
@@ -52,10 +76,11 @@ fn Node.only(n: Node, path: [u64]) -> vectra.Folder {
     let chain = folder.clone()
     if path.len() == 0 { return chain }
     let next = n.children[path[0]]
-    chain.items = [match next.kind {
-        .Folder { .. } => vectra.Item.Folder { folder: next.only(path[1..path.len()]) }
-        .Request { request } => vectra.Item.Request { request: request.clone() }
-    }]
+    chain.items = match next.kind {
+        .Folder { .. } => [vectra.Item.Folder { folder: next.only(path[1..path.len()]) }]
+        .Request { request } => [vectra.Item.Request { request: request.clone() }]
+        .Example { .. } => []
+    }
     chain
 }
 
@@ -63,6 +88,7 @@ pub fn Node.name(n: Node) -> str {
     match n.kind {
         .Folder { folder } => folder.name.clone()
         .Request { request } => request.name.clone()
+        .Example { example } => example.name.clone()
     }
 }
 
@@ -85,7 +111,7 @@ pub fn Node.has(n: Node, id: NodeId) -> bool { n.path_to(id).is_some() }
 
 /// The ids of every request in it.
 fn Node.all_requests(n: Node) -> Vec<NodeId> {
-    if !n.is_folder() { return [n.id] }
+    if n.kind is .Request { .. } { return [n.id] }
     let all: Vec<NodeId> = []
     for child in n.children { for id in child.all_requests() { all.push(id) } }
     all
@@ -98,6 +124,13 @@ pub fn Node.request(n: Node, id: NodeId) -> Option<vectra.SavedRequest> {
     .None
 }
 
+/// The example with this id.
+pub fn Node.example(n: Node, id: NodeId) -> Option<vectra.Example> {
+    if n.id == id { return if n.kind is .Example { example } { .Some(example.clone()) } else { .None } }
+    for child in n.children { if child.example(id) is .Some(found) { return .Some(found.clone()) } }
+    .None
+}
+
 /// The folder with this id, without what is in it.
 pub fn Node.folder(n: Node, id: NodeId) -> Option<vectra.Folder> {
     if n.id == id { return if n.kind is .Folder { folder } { .Some(folder.clone()) } else { .None } }
@@ -107,7 +140,7 @@ pub fn Node.folder(n: Node, id: NodeId) -> Option<vectra.Folder> {
 
 /// How many requests are in `n`.
 pub fn Node.count(n: Node) -> u64 {
-    if !n.is_folder() { return 1 }
+    if n.kind is .Request { .. } { return 1 }
     let total: u64 = 0
     for child in n.children { total += child.count() }
     total
@@ -133,7 +166,8 @@ pub fn Node.parent_of(n: Node, id: NodeId) -> Option<NodeId> {
 pub fn Node.copied(n: Node, name: str, mut ids: NodeIds) -> Node {
     let copy = match n.kind {
         .Folder { .. } => Node.of_folder(n.to_folder(), mut ids)
-        .Request { request } => Node { id: ids.take(), kind: .Request { request: request.clone() } }
+        .Request { .. } => if item_of(n) is .Some(.Request { request }) { Node.of_request(request, mut ids) } else { n.clone() }
+        .Example { .. } => Node { id: ids.take(), kind: n.kind.clone() }
     }
     rename_node(mut copy.kind, name)
     copy
@@ -154,8 +188,7 @@ priv fn push_matches(n: Node, query: str, depth: u64, mut out: Vec<TreeRow>) -> 
         return true
     }
     let at = out.len()
-    let method = if n.kind is .Request { request } { request.method.clone() } else { "" }
-    out.push(TreeRow { id: n.id, depth, name: n.name(), method, folder: n.is_folder(), open: true })
+    out.push(row_of(n, depth, true))
     let found = false
     for child in n.children { if push_matches(child, query, depth + 1, mut out) { found = true } }
     if !found { let _ = out.try_remove(at) }
@@ -170,6 +203,7 @@ pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
             .Open => n.open = true
             .Rename { name } => rename_node(mut n.kind, name)
             .Replace { request } => n.kind = .Request { request: request.clone() }
+            .ReplaceExample { example } => n.kind = .Example { example: example.clone() }
             .Settings { variables, auth, certificates } => set_folder(mut n.kind, variables, auth, certificates)
             .Add { node } => {
                 n.children.push(node.clone())
@@ -200,11 +234,24 @@ priv fn rename_node(mut kind: NodeKind, name: str) {
     kind = match kind {
         .Folder { folder } => NodeKind.Folder { folder: vectra.Folder { name: name.clone(), ..folder.clone() } }
         .Request { request } => NodeKind.Request { request: vectra.SavedRequest { name: name.clone(), ..request.clone() } }
+        .Example { example } => NodeKind.Example { example: vectra.Example { name: name.clone(), ..example.clone() } }
     }
 }
 
-/// One visible line of the tree.
-pub struct TreeRow { pub id: NodeId, pub depth: u64, pub name: str, pub method: str, pub folder: bool, pub open: bool }
+@derive(Copy, Eq, Show)
+pub enum RowKind { Folder, Request, Example }
+
+/// One visible line of the tree. `mark` is a request's method or an example's status, and `count` how many examples a request has.
+pub struct TreeRow { pub id: NodeId, pub depth: u64, pub name: str, pub mark: str, pub kind: RowKind, pub open: bool, pub count: u64 }
+
+priv fn row_of(n: Node, depth: u64, open: bool) -> TreeRow {
+    let (kind, mark): (RowKind, str) = match n.kind {
+        .Folder { .. } => (.Folder, "")
+        .Request { request } => (.Request, request.method.clone())
+        .Example { example } => (.Example, "${example.status.number()}")
+    }
+    TreeRow { id: n.id, depth, name: n.name(), mark, kind, open, count: if kind == .Request { n.children.len() } else { 0 } }
+}
 
 /// The visible lines of `n`, from top to bottom. Closed folders hide what is in them.
 pub fn Node.rows(n: Node) -> Vec<TreeRow> {
@@ -217,11 +264,11 @@ pub fn Node.rows(n: Node) -> Vec<TreeRow> {
 pub fn Node.folders(n: Node) -> Vec<TreeRow> {
     let out: Vec<TreeRow> = []
     push_rows(n, 0, true, mut out)
-    [r.clone() for r in out if r.folder]
+    [r.clone() for r in out if r.kind == .Folder]
 }
 
+/// `all` also shows what closed folders hold.
 priv fn push_rows(n: Node, depth: u64, all: bool, mut out: Vec<TreeRow>) {
-    let method = if n.kind is .Request { request } { request.method.clone() } else { "" }
-    out.push(TreeRow { id: n.id, depth, name: n.name(), method, folder: n.is_folder(), open: n.open })
-    if n.open || all { for child in n.children { push_rows(child, depth + 1, all, mut out) } }
+    out.push(row_of(n, depth, n.open))
+    if n.open || (all && n.is_folder()) { for child in n.children { push_rows(child, depth + 1, all, mut out) } }
 }

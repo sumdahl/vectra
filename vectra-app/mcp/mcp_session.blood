@@ -187,7 +187,7 @@ fn draw_unfit(reasons: [str], look: Look, mut v: ui.View<Msg>) {
 /// The part after the URL in the history, such as `#tool=greet`. A URL is written there without its own `#`.
 fn McpEditor.history_part(m: McpEditor, mask: vectra.SecretMask) -> str {
     let name = std.text.trim(m.name.value)
-    "#${kind_word(m.kind)}=${if m.kind == .Resource { kept_url(name, mask) } else { mask.hide(name) }}"
+    "#${kind_word(m.kind)}=${if m.kind == .Resource { vectra.kept_url(name, mask) } else { mask.hide(name) }}"
 }
 
 /// The request of an entry in the history.

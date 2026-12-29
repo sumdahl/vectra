@@ -1,0 +1,135 @@
+namespace vectra
+
+priv fn kept_answer(name: str, body: ExampleBody, kind: str = "application/json") -> Example {
+    Example {
+        name: name.clone(), status: AnswerStatus(201), headers: [Header { name: "Content-Type", value: kind.clone() }, Header { name: "X-Odd", value: "a \"b\"" }], body: body.clone()
+        request: ExampleRequest {
+            method: "POST", url: "{{host}}/users/:id", path_variables: [Row { name: "id", value: "7" }], params: [Row { name: "q", value: "1", enabled: false }]
+            headers: [Row { name: "Accept", value: "*/*" }], body: .Raw { format: .Json, text: "{\n  \"name\": \"Asha\"\n}" }
+        }
+    }
+}
+
+priv fn with_examples(examples: Vec<Example>) -> Folder { Folder { name: "C", items: [.Request(SavedRequest { name: "Add user", method: "POST", settings: RequestSettings { cookies: .Some(false) }, examples: examples.clone() })] } }
+
+priv fn many(size: u64) -> str { std.text.repeat("x", size) }
+
+/// `a.toml` with this text after its name, and what reading it says.
+priv fn read_file_error(text: str) -> Option<CollectionError> {
+    (try read_collection(CollectionFiles { files: [CollectionFile { path: "collection.toml", text: "" }, CollectionFile { path: "a.toml", text: text.clone() }] })).err()
+}
+
+test "examples are at the end of the request's file, where Git shows each line" {
+    let files = write_collection(with_examples([kept_answer("Created", .Text { text: "{\n  \"id\": 7\n}" }), Example { name: "Empty", status: AnswerStatus(204) }]))?
+    assert files.bodies.is_empty()
+    assert files.files[1].text == r#"name = "Add user"
+method = "POST"
+url = ""
+
+[settings]
+cookies = false
+
+[[examples]]
+name = "Created"
+status = 201
+headers = [
+  { name = "Content-Type", value = "application/json" },
+  { name = "X-Odd", value = "a \"b\"" },
+]
+body = '''
+{
+  "id": 7
+}'''
+
+[examples.request]
+method = "POST"
+url = "{{host}}/users/:id"
+path_variables = [
+  { name = "id", value = "7" },
+]
+params = [
+  { name = "q", value = "1", enabled = false },
+]
+headers = [
+  { name = "Accept", value = "*/*" },
+]
+
+[examples.request.body]
+type = "raw"
+format = "json"
+text = '''
+{
+  "name": "Asha"
+}'''
+
+[[examples]]
+name = "Empty"
+status = 204
+
+[examples.request]
+method = "GET"
+url = ""
+"#
+}
+
+test "every example loads back the same" {
+    let collection = with_examples([
+        kept_answer("Small", .Text { text: "a\r\nb\u{0}\u{1b}'''\n" }), kept_answer("Empty", .Text { text: "" })
+        kept_answer("Large", .Text { text: "[\"é\r\n${many(70_000)}\"]" }), kept_answer("Escaped", .Text { text: std.text.repeat("\u{1}", 20_000) })
+        kept_answer("Picture", .Binary { bytes: [0x89, 0x50, 0, 0xff] }, "image/png"), kept_answer("Large", .Binary { bytes: [0xff] }, "")
+        Example { request: ExampleRequest { body: .Form { fields: [FormField { name: "f", value: .File { path: "/a" } }] } } }
+    ])
+    let files = write_collection(collection)?
+    assert [b.path.clone() for b in files.bodies] == ["Add user - Large.example.json", "Add user - Escaped.example.json", "Add user - Picture.example.png", "Add user - Large.example.bin"]
+    assert files.files[1].text.contains("body_file = \"Add user - Picture.example.png\"")
+    assert example_files(files.files) == ["Add user - Escaped.example.json", "Add user - Large.example.bin", "Add user - Large.example.json", "Add user - Picture.example.png"]
+    assert read_collection(files)? == collection
+}
+
+test "a request without examples has the same file as before" {
+    let r = SavedRequest { name: "Get", url: "http://a.test" }
+    assert write_collection(Folder { name: "C", items: [.Request(r.clone())] })?.files[1].text == "name = \"Get\"\nmethod = \"GET\"\nurl = \"http://a.test\"\n"
+    assert write_request(SavedRequest { examples: [Example {}], ..r.clone() }) == write_request(r)
+}
+
+test "an example whose file is missing stays, and a save leaves its name in the file" {
+    let files = write_collection(with_examples([kept_answer("Large", .Text { text: many(70_000) })]))?
+    let text = files.files[1].text.clone()
+    files.bodies = []
+    let read = read_collection(files)?
+    assert read.items[0] is .Request { request } && request.examples[0].body == .Unread { file: "Add user - Large.example.json" } && request.examples[0].name == "Large"
+    let again = write_collection(read)?
+    assert again.files[1].text == text && again.bodies.is_empty()
+}
+
+test "a body can only come from an example's file in the same folder" {
+    for name in ["../a.example.json", "/etc/passwd", "a/b.example.json", "a\\\\b.example.json", "C:a.example.json", ".example.json", ".git.example.txt", "README.md", "a.toml", "a.example.toml", "a.json", ""] {
+        assert read_file_error("[[examples]]\nbody_file = \"${name}\"") == .Some(.InvalidField { path: "a.toml", field: "examples.body_file" })
+    }
+    assert read_file_error("[[examples]]\nbody_file = \"a.example.json\"\nbody = \"x\"") == .Some(.InvalidField { path: "a.toml", field: "examples.body_file" })
+}
+
+test "a broken example is an error with its field" {
+    for status in ["99", "1000", "-1", "\"200\""] { assert read_file_error("[[examples]]\nstatus = ${status}") == .Some(.InvalidField { path: "a.toml", field: "examples.status" }) }
+    assert read_file_error("[[examples]]\nother = 1") == .Some(.UnknownField { path: "a.toml", field: "other" })
+    assert read_file_error("[[examples]]\n[examples.request]\nauth = 1") == .Some(.UnknownField { path: "a.toml", field: "auth" })
+    assert read_file_error("examples = 1") == .Some(.InvalidField { path: "a.toml", field: "examples" })
+}
+
+test "a request can be read for sending without its examples" {
+    let files = write_collection(with_examples([kept_answer("Large", .Text { text: many(70_000) })]))?
+    assert read_request("a.toml", files.files[1].text)?.examples.is_empty()
+}
+
+test "an example that is too large says why" {
+    assert kept_answer("a", .Text { text: many(MAX_EXAMPLE_BODY) }).problem() == .None
+    assert kept_answer("a", .Text { text: many(MAX_EXAMPLE_BODY + 1) }).problem() == .Some("its body is larger than 1 MB")
+    let sent = kept_answer("a", .Text { text: "" })
+    sent.request.body = .Raw { format: .Text, text: many(MAX_EXAMPLE_TEXT) }
+    assert sent.problem() == .Some("its headers and what was sent are larger than 256 KB")
+}
+
+test "a body is text only when all of it is UTF-8" {
+    assert ExampleBody.of(std.bytes.of_str("é")) == .Text { text: "é" }
+    assert ExampleBody.of([0x61, 0xff]) == .Binary { bytes: [0x61, 0xff] }
+}

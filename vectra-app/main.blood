@@ -85,6 +85,7 @@ priv fn run_window() -> u8 needs { ui.WindowHost, Sender, Connector, Caller, Run
         let served = false
         runner.with_window(ui.app.MAIN) { mut window =>
             served = state.tabs.serve_window(mut window)
+            if state.library.serve_window(mut window) { served = true }
             if state.login.take_copied() is .Some(address) { let _ = window.clipboard_write(address) }
         }
         if state.tabs.serve_sockets() { served = true }

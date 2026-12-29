@@ -29,9 +29,9 @@ priv fn import_files(workspace: str, files: [str], json: bool) -> u8 needs { std
 
 priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, vectra.Collections } fails { vectra.agent.Refused } {
     let text = std.sys.Fs.read_text(file) catch { _ => fail vectra.agent.Refused { message: "it can't be read as text" } }
-    let found = vectra.import_file(text) catch { e => fail vectra.agent.Refused { message: e.message.clone() } }
     // Read again for each file, so that two files with the same name are noticed too.
     let saved = vectra.agent.load_workspace(workspace)?
+    let found = vectra.import_file(text, vectra.SecretMask.of(saved)) catch { e => fail vectra.agent.Refused { message: e.message.clone() } }
     match found {
         .Collection { found } => {
             let name = found.collection.name.clone()
@@ -89,7 +89,7 @@ priv fn export_named(workspace: str, name: str, environment: bool, docs: Option<
         if name == saved.globals.environment.name { return vectra.export_postman_environment(saved.globals.environment, true) }
     } else {
         for c in saved.collections { if c.collection.name == name {
-            return if format is .Some(f) { vectra.export_docs(c.collection, f, vectra.SecretMask.of(saved)) } else { vectra.export_postman_collection(c.collection) }
+            return if format is .Some(f) { vectra.export_docs(c.collection, f, vectra.SecretMask.of(saved)) } else { vectra.export_postman_collection(c.collection, vectra.SecretMask.of(saved)) }
         } }
     }
     fail vectra.agent.Refused { message: "the workspace has no ${if environment { "environment" } else { "collection" }} ${name}" }

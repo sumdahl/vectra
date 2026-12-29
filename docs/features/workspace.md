@@ -8,6 +8,8 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
 - The tree shows collections, folders and requests. Click a request to open it in a tab. A request that is already open is shown, not opened twice.
 - "..." or a right click shows a row's actions: add a request or folder, rename, delete. Deleting asks first and says how many requests go.
 - The search field shows what matches by name, method or URL. The request of the active tab is marked.
+- With a workspace of thousands of requests, only the rows in view are drawn. The wheel scrolls, and with the focus on a row, Up, Down, Page Up and Page Down move it. Tab goes only through
+  the rows in view.
 - **Duplicate** copies a request, folder or collection beside itself. **Move** puts one in another folder or collection. Between collections, the new
   place is saved before the old one, so a failure leaves two copies and never none.
 - **Ctrl+S** saves the tab. A request that was never saved asks for a name and a folder. "•" on a tab means unsaved changes, and closing such a tab asks first.

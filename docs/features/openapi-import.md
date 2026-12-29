@@ -25,6 +25,8 @@ It passes when every step matches.
 - A body is JSON if the operation takes JSON, then a form, then anything else. It comes from the first example, or is made from the schema.
 - Basic, bearer and API key auth become the auth of the collection or the request. OAuth 2 and OpenID become a bearer token. The secrets are empty variables: `token`,
   `apiKey`, or `username` and `password`.
+- The answers of an operation become [examples](examples.md) of its request, one for each example in the description, or one made from the schema. `2XX` becomes 200 and `default` becomes 500.
+  Fields that are only written aren't in an answer. Together, the answers of a file can have about 20 MB.
 - The file isn't trusted. A `$ref` to another file or address is never opened, only listed. Files that repeat themselves without end are refused or cut short, also when they
   repeat only a long text. A collection gets at most about 60 MB of text.
 
@@ -41,7 +43,7 @@ It passes when every step matches.
 
 - Swagger 2.0 is refused. Convert it to OpenAPI 3 first. A description in several files needs to be put in one first.
 - Importing a newer version of a description makes a new collection. It doesn't update the old one.
-- Example responses, tests, callbacks, webhooks and cookie parameters aren't imported. Callbacks, webhooks and cookies are listed.
+- Tests, callbacks, webhooks and cookie parameters aren't imported. Callbacks, webhooks and cookies are listed.
 - Only the first tag, the first auth and the first example of an operation are used. A server that belongs to one operation isn't used.
 - An example over 100,000 bytes has no lines and spaces added.
 - A description can have `{{name}}` in an address or a value. If you have a variable with this name, its value is sent there. For a secret one, Vectra

@@ -40,12 +40,20 @@ pub struct Table {
     /// Whether a row can be a file.
     pub files: bool = false,
     pub reveal: bool = false,
+    /// Whether a row has a description.
+    pub notes: bool = true,
 }
 
 pub fn Table.new() -> Table { Table { rows: [TableRow { id: 0 }], next: 1 } }
 
 /// Adds the choice to make a value secret.
 pub fn Table.with_secrets(mut t: Table) { t.secrets = true }
+
+/// Leaves the descriptions out.
+fn Table.without_notes(move t: Table) -> Table {
+    t.notes = false
+    move t
+}
 
 /// Adds the choice to send a file as the value.
 fn Table.with_files(move t: Table) -> Table {

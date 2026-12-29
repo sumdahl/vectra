@@ -6,6 +6,9 @@ namespace vectra
 /// because every operation can point to the same long text.
 priv const OPENAPI_WORK: u64 = 30_000_000
 
+/// The same for all answers together, so that no operation is lost because of them.
+priv const ANSWER_WORK: u64 = 20_000_000
+
 /// How much one example body may do, so that a type with very many parts gives a short example.
 priv const EXAMPLE_WORK: u64 = 20_000
 
@@ -19,7 +22,8 @@ priv const EXAMPLE_LEVELS: u64 = 12
 priv const METHODS: [str; 9] = ["get", "post", "put", "patch", "delete", "head", "options", "trace", "query"]
 
 /// What the import still may do, and what it left out.
-struct Work { left: u64 = OPENAPI_WORK, place: str = "", notes: Vec<ImportNote> = [], unlisted: u64 = 0, variables: Vec<Variable> = [] }
+/// `answers_left` is for the answers, and `answering` is whether one is being read.
+struct Work { left: u64 = OPENAPI_WORK, answers_left: u64 = ANSWER_WORK, answering: bool = false, place: str = "", notes: Vec<ImportNote> = [], unlisted: u64 = 0, variables: Vec<Variable> = [] }
 
 /// Whether there is work left for this.
 fn Work.spend(mut w: Work, cost: u64) -> bool {
@@ -87,6 +91,7 @@ fn import_openapi(root: std.json.Value) -> CollectionImport fails { ImportError 
     }
     w.place = ""
     if w.left == 0 { w.note("the rest of the description, which is too large") }
+    if w.answers_left == 0 { w.note("the rest of the examples of answers, which are too large") }
     if root.get_view("webhooks") is .Some(hooks) && hooks.len() > 0 { w.note("${hooks.len()} webhooks") }
     for f in folders { if !f.items.is_empty() { collection.items.push(.Folder { folder: f.clone() }) } }
     collection.items.append_cloned(loose)
@@ -230,8 +235,88 @@ priv fn read_operation(root: std.json.Value, path: str, method: str, item: std.j
     }
     request.url = "{{baseUrl}}${path_text(path, in_path, mut request, mut w)}"
     if operation.get_view("requestBody") is .Some(given) && follow(root, given, mut w) is .Some(body) && body.get_view("content") is .Some(content) { read_body(root, content, mut request, mut w) }
+    if operation.get_view("responses") is .Some(all) {
+        let left = w.left
+        w.left = w.answers_left
+        w.answering = true
+        request.examples = read_answers(root, all, request, mut w)
+        w.answering = false
+        w.answers_left = w.left
+        w.left = left
+    }
     if operation.get_view("callbacks") is .Some(c) && c.len() > 0 { w.note("callbacks") }
     request
+}
+
+/// The answers of an operation: each named example, or else one that fits the type.
+priv fn read_answers(root: std.json.Value, all: std.json.Value, request: SavedRequest, mut w: Work) -> Vec<Example> {
+    let found: Vec<Example> = []
+    let .Object { keys, values } = all else { return found }
+    let sent = ExampleRequest.of(request)
+    let size = request.url.len() + (if request.body is .Raw { text, .. } { text.len() } else { 0 }) + 100 * (request.params.len() + request.headers.len() + request.path_variables.len())
+    for i in 0..keys.len() {
+        let .Some(status) = status_of_key(keys[i]) else { continue }
+        let .Some(answer) = follow(root, values[i], mut w) else { continue }
+        let e = Example { name: short_name(text_at(answer, "description").trim()), status, request: sent.clone() }
+        if e.name.is_empty() { e.name = reason_of(status.number()) }
+        if answer.get_view("headers") is .Some(.Object { keys: names, values: headers }) {
+            for n in 0..names.len() {
+                let .Some(h) = follow(root, headers[n], mut w) else { continue }
+                if !w.spend(10 + names[n].len()) || std.text.eq_ignore_ascii_case(names[n], "Content-Type") { continue }
+                e.headers.push(Header { name: names[n].clone(), value: parameter_value(root, h, mut w) })
+            }
+        }
+        let bodies: Vec<(str, str)> = [("", "")]
+        if answer.get_view("content") is .Some(content) && content is .Object { keys: kinds, values: medias } && kinds.len() > 0 {
+            let at = easiest_type([kinds[i].clone() for i in 0..std.num.min(kinds.len(), 50)])
+            if kinds.len() > 1 { w.note("${kinds.len() - 1} other types of the answer ${short_name(keys[i])}") }
+            if !w.spend(kinds[at].len() + medias[at].len() / 4) { break }
+            if !kinds[at].contains("*") { e.headers.push(Header { name: "Content-Type", value: kinds[at].clone() }) }
+            bodies = answer_bodies(root, medias[at], plain_type(kinds[at]), mut w)
+        }
+        for (name, text) in bodies {
+            if !w.spend(100 + size / 2 + text.len() / 2) { return found }
+            let one = Example { name: if name.is_empty() { e.name.clone() } else { name.clone() }, body: .Text { text: text.clone() }, ..e.clone() }
+            if found.len() == MAX_EXAMPLES {
+                w.note("more than ${MAX_EXAMPLES} examples of answers")
+                return found
+            }
+            if one.problem() is .Some(why) { w.note("the example ${one.name}, because ${why}") } else { found.push(one) }
+        }
+    }
+    found
+}
+
+/// The bodies of an answer, each with the name of its example, or none for one that is made from the type.
+priv fn answer_bodies(root: std.json.Value, media: std.json.Value, kind: str, mut w: Work) -> Vec<(str, str)> {
+    let is_json = kind == "application/json" || kind.ends_with("+json") || kind.contains("*")
+    let out: Vec<(str, str)> = []
+    if media.get_view("examples") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let .Some(one) = follow(root, values[i], mut w) else { continue }
+            let .Some(value) = one.get_view("value") else {
+                w.note("the example ${short_name(keys[i])}, which isn't in the file")
+                continue
+            }
+            let summary = short_name(text_at(one, "summary"))
+            if kept_example(value, mut w) is .Some(json) { out.push((if summary.is_empty() { short_name(keys[i]) } else { summary }, body_text(json, is_json, mut w))) } else { break }
+        }
+    }
+    if !out.is_empty() { return out }
+    let json = if own_example(root, media, mut w) is .Some(given) { given } else if is_json && media.get_view("schema") is .Some(schema) {
+        let left = EXAMPLE_WORK
+        example_of(root, schema, [], mut left, mut w)
+    } else { "" }
+    [("", body_text(json, is_json, mut w))]
+}
+
+/// The status of an answer. `2XX` stands for all that start with 2, and `default` for every error that isn't described.
+priv fn status_of_key(key: str) -> Option<AnswerStatus> {
+    if key == "default" { return .Some(AnswerStatus(500)) }
+    if key.len() != 3 { return .None }
+    let digits = if key.upper().ends_with("XX") { "${key[0..1]}00" } else { key.clone() }
+    let n = (try std.num.parse_u64(digits)).ok()?
+    AnswerStatus.check(n.to_u16())
 }
 
 priv fn parameters_of(object: std.json.Value) -> Vec<std.json.Value> {
@@ -299,16 +384,7 @@ priv fn has_example(schema: std.json.Value) -> bool { ["example", "examples", "d
 priv fn read_body(root: std.json.Value, content: std.json.Value, mut request: SavedRequest, mut w: Work) {
     let .Object { keys, values } = content else { return }
     if keys.len() == 0 { return }
-    let at: u64 = 0
-    let best: u64 = 0
-    for i in 0..std.num.min(keys.len(), 50) {
-        let kind = plain_type(keys[i])
-        let worth: u64 = if kind == "application/json" { 5 } else if kind.ends_with("+json") { 4 } else if kind == "application/x-www-form-urlencoded" { 3 } else if kind == "multipart/form-data" { 2 } else { 1 }
-        if worth > best {
-            best = worth
-            at = i
-        }
-    }
+    let at = easiest_type([keys[i].clone() for i in 0..std.num.min(keys.len(), 50)])
     if keys.len() > 1 { w.note("${keys.len() - 1} other types of its body") }
     let kind = plain_type(keys[at])
     if !w.spend(keys[at].len() / 2 + values[at].len() / 4) { return }
@@ -325,18 +401,36 @@ priv fn read_body(root: std.json.Value, content: std.json.Value, mut request: Sa
         let left = EXAMPLE_WORK
         example_of(root, schema, [], mut left, mut w)
     } else { "" }
-    if is_json {
-        if !w.spend(text.len() / 2) { text = "" }
-        // The spaces of deep lists can be a hundred times as long as what is in them.
-        if text.len() < MAX_PRETTY && (try std.json.Value.parse(text)).ok() is .Some(value) { text = std.json.encode_pretty(value) }
-        request.body = .Raw { format: .Json, text }
-    } else {
-        if (try std.json.Value.parse(text)).ok() is .Some(.Str { value }) { text = value.clone() }
+    text = body_text(text, is_json, mut w)
+    if is_json { request.body = .Raw { format: .Json, text } } else {
         request.body = .Raw { format: if kind.ends_with("xml") { .Xml } else if kind == "text/html" { .Html } else { .Text }, text }
     }
     if kind != "application/json" && !request.headers.any({ h => std.text.eq_ignore_ascii_case(h.name, "Content-Type") }) {
         request.headers.push(Row { name: "Content-Type", value: keys[at].clone() })
     }
+}
+
+/// An example, which is JSON, as the text of a body.
+priv fn body_text(json: str, is_json: bool, mut w: Work) -> str {
+    if !is_json { return if (try std.json.Value.parse(json)).ok() is .Some(.Str { value }) { value.clone() } else { json.clone() } }
+    if !w.spend(json.len() / 2) { return "" }
+    // The spaces of deep lists can be a hundred times as long as what is in them.
+    if json.len() < MAX_PRETTY && (try std.json.Value.parse(json)).ok() is .Some(value) { std.json.encode_pretty(value) } else { json.clone() }
+}
+
+/// Which of the types of a body is the easiest to edit.
+priv fn easiest_type(kinds: [str]) -> u64 {
+    let at: u64 = 0
+    let best: u64 = 0
+    for i in 0..kinds.len {
+        let kind = plain_type(kinds[i])
+        let worth: u64 = if kind == "application/json" { 5 } else if kind.ends_with("+json") { 4 } else if kind == "application/x-www-form-urlencoded" { 3 } else if kind == "multipart/form-data" { 2 } else { 1 }
+        if worth > best {
+            best = worth
+            at = i
+        }
+    }
+    at
 }
 
 /// The type without its parameters, such as `; charset=utf-8`.
@@ -433,7 +527,8 @@ priv fn type_of(s: std.json.Value) -> str {
     if s.get_view("items").is_some() { "array" } else { "" }
 }
 
-/// The properties of an object and of everything in its `allOf`, each once. Those that only a server sends are left out.
+/// The properties of an object and of everything in its `allOf`, each once. Those that only a server sends are left out of a request, and those that
+/// only a client sends out of an answer.
 priv fn properties_of(root: std.json.Value, s: std.json.Value, inside: Vec<str>, mut left: u64, mut w: Work) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     if s.get_view("allOf") is .Some(all) {
@@ -455,7 +550,7 @@ priv fn properties_of(root: std.json.Value, s: std.json.Value, inside: Vec<str>,
     if s.get_view("properties") is .Some(all) && all is .Object { keys, values } {
         for i in 0..keys.len() {
             if left == 0 || !w.spend(1 + out.len() / 16 + keys[i].len() / 2) { break }
-            if is_set(values[i], "readOnly") { continue }
+            if is_set(values[i], if w.answering { "writeOnly" } else { "readOnly" }) { continue }
             let value = example_of(root, values[i], inside, mut left, mut w)
             // A part that would contain itself is left out.
             if value != "null" { put_property(mut out, keys[i], value) }

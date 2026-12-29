@@ -6,7 +6,8 @@ priv fn example(url: str) -> vectra.SavedCollection {
         collection: vectra.Folder {
             name: "Shop"
             variables: [vectra.Variable { name: "token", value: url.clone(), secret: true }]
-            items: [.Request(vectra.SavedRequest { name: "Get", url: url.clone() })]
+            // The body has a file of its own, whose name changes with the example's.
+            items: [.Request(vectra.SavedRequest { name: "Get", url: url.clone(), examples: [vectra.Example { name: url.clone(), body: .Binary { bytes: [0xff, url.len().to_u8()] } }] })]
         }
     }
 }

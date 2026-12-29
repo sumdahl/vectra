@@ -7,10 +7,13 @@ A collection is a folder:
 
     collection.toml        name, description, order, variables, auth, scripts
     Get user.toml          one request
+    Get user - Found.example.json   the large body of its example "Found"
     Admin/folder.toml      the same fields as collection.toml
     Admin/Delete user.toml
 
 `order` lists the files and folders as the user arranged them. A file that it doesn't list comes last.
+
+[Examples](examples.md) of a request are in its own file. Only a body that is large or isn't text has a file beside it.
 
 ## Try it
 

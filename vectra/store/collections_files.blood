@@ -38,6 +38,7 @@ pub layer vectra.Collections.Files: vectra.Collections needs { std.sys.Fs, vectr
         let path = path_for(root, .Collections, saved.collection.name, saved.on_disk)?
         let out = vectra.write_collection(saved.collection) catch { error => fail problem(path, .Broken { error }) }
         for i in 0..out.files.len() { out.files[i].path = "$path/${out.files[i].path}" }
+        for i in 0..out.bodies.len() { out.bodies[i].path = "$path/${out.bodies[i].path}" }
         save_files(root, path, saved.collection.name, out, mut saved.on_disk)?
     }
 
@@ -64,7 +65,7 @@ pub layer vectra.Collections.Files: vectra.Collections needs { std.sys.Fs, vectr
     }
 }
 
-priv fn hash(text: str) -> [u8; 32] { std.hash.blake3(text) }
+priv fn hash(bytes: [u8]) -> [u8; 32] { std.hash.blake3(bytes) }
 
 /// What is in a folder of the workspace, by name. Hidden files are passed over, and a link is a problem.
 priv fn list_folder(
@@ -128,12 +129,20 @@ priv fn load_collection(root: str, path: str, groups: Vec<vectra.SecretGroup>, m
     for p in found.problems {
         if p.reason is .Link && p.path.starts_with("$path/") { found.unread.push(p.path[path.len() + 1..p.path.len()].clone()) }
     }
+    let bodies: Vec<vectra.BodyOnDisk> = []
+    for file in vectra.example_files(found.files) {
+        match move try read_bytes(root, "$path/$file", vectra.MAX_EXAMPLE_BODY) {
+            .Ok(.Some(bytes)) => bodies.push(vectra.BodyOnDisk { path: file.clone(), bytes: std.bytes.Bytes.into_vec(move bytes) })
+            .Ok(.None) => found.problems.push(problem("$path/$file", .Refused { message: "An example's answer should be in it, but it is missing" }))
+            .Err(error) => found.problems.push(error)
+        }
+    }
     workspace.problems.append_cloned(found.problems)
     // A folder without any of our files isn't a collection.
     if found.files.is_empty() && found.unread.is_empty() { return }
 
     let secrets = secrets_of(groups, path)
-    let files = vectra.CollectionFiles { files: found.files, secrets: secrets.clone() }
+    let files = vectra.CollectionFiles { files: found.files, secrets: secrets.clone(), bodies }
     let read = vectra.read_intact_files(files, found.unread) catch {
         error => {
             workspace.problems.push(problem(path, .Broken { error }))
@@ -149,14 +158,23 @@ priv fn load_collection(root: str, path: str, groups: Vec<vectra.SecretGroup>, m
     let written = std.BTreeMap.new<str, [u8; 32]>()
     if (try vectra.write_collection(read.collection)) is .Ok(out) {
         for file in out.files { written.insert(file.path.clone(), hash(file.text)) }
+        for body in out.bodies { written.insert(body.path.clone(), hash(body.bytes)) }
     }
     let versions: Vec<vectra.FileVersion> = []
+    // One that only a broken file names stays as it is.
+    let named = if broken.is_empty() { [] } else { vectra.example_files([f.clone() for f in files.files if !broken.contains(f.path)]) }
+    for body in files.bodies {
+        if !broken.is_empty() && !named.contains(body.path) { continue }
+        let held = hash(body.bytes)
+        versions.push(vectra.FileVersion { path: "$path/${body.path}", held, written: written.get_cloned(body.path) ?? held })
+    }
     for file in files.files {
         if broken.contains(file.path) { continue }
         let held = hash(file.text)
-        versions.push(vectra.FileVersion {
-            path: "$path/${file.path}", held, written: written.get_cloned(file.path) ?? held
-        })
+        let new = written.get_cloned(file.path) ?? held
+        // A save can give the bodies other names, and then the file that names them has to be written too.
+        if new != held && file.text.contains("body_file") { new = held }
+        versions.push(vectra.FileVersion { path: "$path/${file.path}", held, written: new })
     }
     let on_disk = vectra.OnDisk {
         path: path.clone(), name: read.collection.name.clone(), files: versions, secrets: group_list(path, secrets)
@@ -228,30 +246,30 @@ priv fn path_for(
 priv fn save_files(
     root: str, path: str, name: str, out: vectra.CollectionFiles, mut on_disk: vectra.OnDisk,
 ) needs { std.sys.Fs, vectra.Secrets } fails { vectra.StoreError } {
+    // The bodies come first, so that a request's file never names one that isn't there yet.
+    let paths = [b.path.clone() for b in out.bodies]
+    for file in out.files { paths.push(file.path.clone()) }
     let wanted = std.BTreeSet.new<str>()
-    for file in out.files { let _ = wanted.insert(file.path.clone()) }
-    follow_case_changes(root, out.files, wanted, mut on_disk)?
+    for one in paths { let _ = wanted.insert(one.clone()) }
+    follow_case_changes(root, paths, wanted, mut on_disk)?
 
     let places = std.BTreeMap.new<str, u64>()
     for i in 0..on_disk.files.len() { places.insert(on_disk.files[i].path.clone(), i) }
     let changed: Vec<u64> = []
-    for i in 0..out.files.len() {
-        let file = out.files[i].clone()
-        let new = hash(file.text)
-        let known = places.get_cloned(file.path)
+    for i in 0..paths.len() {
+        let new = hash_at(out, i)
+        let known = places.get_cloned(paths[i])
         if known is .Some(k) { if on_disk.files[k].written == new { continue } }
-        let now: Option<[u8; 32]> = match read_file(root, file.path)? { .Some(text) => .Some(hash(text)), .None => .None }
+        let now = held_now(root, paths[i])?
         let expected: Option<[u8; 32]> = match known { .Some(k) => .Some(on_disk.files[k].held), .None => .None }
         // An earlier try that failed half way can have written it already.
-        if now != expected && now != .Some(new) { fail problem(file.path, .ChangedOutside) }
+        if now != expected && now != .Some(new) { fail problem(paths[i], .ChangedOutside) }
         changed.push(i)
     }
     let gone: Vec<str> = []
     for version in on_disk.files {
         if wanted.contains(version.path) { continue }
-        if read_file(root, version.path)? is .Some(text) {
-            if hash(text) != version.held { fail problem(version.path, .ChangedOutside) }
-        }
+        if held_now(root, version.path)? is .Some(held) && held != version.held { fail problem(version.path, .ChangedOutside) }
         gone.push(version.path.clone())
     }
 
@@ -262,11 +280,11 @@ priv fn save_files(
     secrets.append_cloned(secrets_of_unread(root, path, wanted, places, on_disk)?)
     save_secrets(root, path, secrets, mut on_disk)?
     for i in changed {
-        let file = out.files[i].clone()
-        replace_file(root, file.path, file.text, .Shared)?
-        let new = hash(file.text)
-        let version = vectra.FileVersion { path: file.path.clone(), held: new, written: new }
-        match places.get_cloned(file.path) {
+        let count = out.bodies.len()
+        if i < count { replace_file(root, paths[i], out.bodies[i].bytes, .Shared)? } else { replace_file(root, paths[i], out.files[i - count].text, .Shared)? }
+        let new = hash_at(out, i)
+        let version = vectra.FileVersion { path: paths[i].clone(), held: new, written: new }
+        match places.get_cloned(paths[i]) {
             .Some(k) => { on_disk.files[k] = version }
             .None => on_disk.files.push(version)
         }
@@ -275,6 +293,16 @@ priv fn save_files(
     remove_empty_folders(root, gone)?
     let left = [g.owner.clone() for g in on_disk.secrets if g.owner != path]
     for owner in left { save_secrets(root, owner, [], mut on_disk)? }
+}
+
+/// The hash of what goes into the file at place `i`, counting the bodies first.
+priv fn hash_at(out: vectra.CollectionFiles, i: u64) -> [u8; 32] {
+    if i < out.bodies.len() { hash(out.bodies[i].bytes) } else { hash(out.files[i - out.bodies.len()].text) }
+}
+
+/// The hash of what the file at `path` holds, or nothing if there is no file.
+priv fn held_now(root: str, path: str) -> Option<[u8; 32]> needs { std.sys.Fs } fails { vectra.StoreError } {
+    match read_bytes(root, path, vectra.MAX_COLLECTION_FILE_BYTES)? { .Some(bytes) => .Some(hash(bytes)), .None => .None }
 }
 
 /// The secrets of files that are there but couldn't be read, such as after a merge. The files stay, so their secrets do too.
@@ -338,7 +366,7 @@ priv fn remove_empty_folders(root: str, files: Vec<str>) needs { std.sys.Fs } fa
 /// On macOS and Windows, `get.toml` and `Get.toml` are one file. When only the case of a name changed, this renames the file
 /// first. Otherwise the save would write the new name and then remove the same file under its old one.
 priv fn follow_case_changes(
-    root: str, files: Vec<vectra.CollectionFile>, wanted: std.BTreeSet<str>, mut on_disk: vectra.OnDisk,
+    root: str, paths: [str], wanted: std.BTreeSet<str>, mut on_disk: vectra.OnDisk,
 ) needs { std.sys.Fs } fails { vectra.StoreError } {
     let gone = std.BTreeMap.new<str, u64>()
     for i in 0..on_disk.files.len() {
@@ -348,13 +376,13 @@ priv fn follow_case_changes(
     if gone.is_empty() { return }
     let known = std.BTreeSet.new<str>()
     for version in on_disk.files { let _ = known.insert(version.path.clone()) }
-    for file in files {
-        if known.contains(file.path) { continue }
-        let i = gone.get_cloned(vectra.fold_case(file.path)) ?? continue
+    for path in paths {
+        if known.contains(path) { continue }
+        let i = gone.get_cloned(vectra.fold_case(path)) ?? continue
         let old = on_disk.files[i].path.clone()
-        if !is_same_file(root, old, file.path)? { continue }
-        rename_parts(root, old, file.path)?
-        on_disk.files[i].path = file.path.clone()
+        if !is_same_file(root, old, path)? { continue }
+        rename_parts(root, old, path)?
+        on_disk.files[i].path = path.clone()
     }
 }
 

@@ -99,3 +99,8 @@ fn Palette.method(p: Palette, method: str) -> ui.Color {
         _ => p.base.muted
     }
 }
+
+/// The colour of an HTTP status, by its first digit.
+fn Palette.status(p: Palette, status: str) -> ui.Color {
+    if status.starts_with("2") { p.success } else if status.starts_with("3") { p.info } else if status.starts_with("4") { p.warning } else if status.starts_with("5") { p.danger } else { p.base.muted }
+}

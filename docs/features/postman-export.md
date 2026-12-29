@@ -23,6 +23,7 @@ It passes when every step matches. Step 5 matters most: nobody has tried it with
 - A [client certificate](client-certificates.md) is written at each request that goes to its host, without its password. One without such a request is listed.
 - gRPC and WebSocket requests are left out, because the format can't hold them. So are time limits and HTTP versions other than 1.1 and 2.
 - Params that were typed in the URL join the list of params. One without a `=`, such as `?flag`, stays like that in Postman, but Vectra sends `?flag=` after importing it again.
+- [Examples](examples.md) are in it. The secrets that Vectra knows are looked for again, and what was replaced is listed. A body that isn't text can't be in the format, so it is listed and left out.
 - Paths of files are written as they are.
 
 ## Checked

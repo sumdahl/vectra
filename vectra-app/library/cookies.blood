@@ -46,8 +46,8 @@ fn save_cookies(file: str) -> Option<Trouble> needs { vectra.CookieControl, std.
 }
 
 /// Gives a job for cookies, the history or unsaved tabs. Unlike other disk jobs, it changes nothing in the workspace, so nothing waits for it.
-pub fn Library.give_quietly(mut l: Library, job: DiskJob) needs { Keeper } {
-    Keeper.give(job)
+pub fn Library.give_quietly(mut l: Library, move job: DiskJob) needs { Keeper } {
+    Keeper.give(move job)
     l.quiet_jobs += 1
 }
 

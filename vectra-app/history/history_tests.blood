@@ -32,7 +32,7 @@ test "a URL is kept without passwords, tokens and secret values" {
         ("http://a.test/hunter2/x?q=hunter2", "http://a.test/{{key}}/x?q={{key}}"), ("", ""), ("http://a.test?token", "http://a.test?token")
         ("localhost:3000/cb?access_token=abc&next=https://x.test/", "localhost:3000/cb?access_token=&next=https://x.test/"), ("sam:pw@a.test/?u=http://b.test", "a.test/?u=http://b.test")
         ("http:/sam:pw@a.test/", "http:/a.test/"), ("http:///sam:pw@a.test/", "http:///a.test/")
-    ] { assert kept_url(typed, mask) == kept }
+    ] { assert vectra.kept_url(typed, mask) == kept }
 }
 
 test "entries leave the history after 30 days" {

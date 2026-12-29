@@ -169,7 +169,7 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 | An address in a request that somebody else wrote | Collect the value of a secret variable | Asked for each secret, collection and host, unless the user typed the host. Kept outside the workspace |
 | A script | Read files, reach the network, or never end | No files or network of its own, time and memory limits |
 | A variable's value | Add a header or change the request | Line breaks refused in the method, URL and headers |
-| Someone reading the Git repository | Find secrets | Secret values kept outside the collection |
+| Someone reading the Git repository | Find secrets | Secret values kept outside the collection. A saved example is searched for them, and shown before it is written |
 | Text read by an AI agent | Give it instructions | Treated as data. Sending and changing need permission |
 
 ### What a response may cost
@@ -180,7 +180,7 @@ A few bytes can become a value that needs more than 100 times as much memory. So
 | What reads it | Memory at most, above the response itself |
 |---|---|
 | The viewer | 8 times the size of the response, and 256 MB for the formatted text. About 1 GB for 100 MB, which is the default limit of a response |
-| Values of JSON: MCP, OAuth and hiding secrets in events | 256 MB for each text, counted before it is read (`vectra/json_limit.blood`) |
+| Values of JSON: MCP, OAuth, hiding secrets in events, and looking for them in an example | 256 MB for each text, counted before it is read (`vectra/json_limit.blood`) |
 | A GraphQL schema | 500,000 names. About 80 MB and the text of its descriptions |
 | Looking for secrets that are spread over events | 500,000 values. About 300 MB with the values of the event that is read |
 | A gRPC message | 64 MB, 1,000,000 fields and 256 MB of JSON |

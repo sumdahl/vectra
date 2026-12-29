@@ -422,40 +422,92 @@ priv fn import_request(item: std.json.Value, mut im: Importing) -> SavedRequest 
     ])
     let variables = im.list_len(item, "variable")
     if variables > 0 { im.note("variables of a request: $variables") }
-    let examples = im.list_len(item, "response")
-    if examples > 0 { im.note("saved examples: $examples") }
     let saved = SavedRequest {
         name: im.text(item, "name")
         scripts: import_scripts(item, mut im)
         settings: import_settings(item, mut im)
+        examples: import_examples(item, mut im)
     }
     let .Some(request) = item.get_view("request") else {
         im.note("item without a request")
         return saved
     }
+    if !import_sent(request, "request", ["url", "auth", "method", "description", "header", "body", "certificate"], mut saved, mut im) { return saved }
+    import_certificate(request, mut im)
+    saved.description = im.description(request)
+    if saved.description.is_empty() { saved.description = im.description(item) }
+    saved.auth = import_auth(request, mut im)
+    saved
+}
+
+/// Reads the method, the URL, the headers and the body. Returns false for a request that is only a URL, or isn't one.
+priv fn import_sent(request: std.json.Value, what: str, known: Vec<str>, mut saved: SavedRequest, mut im: Importing) -> bool {
     if request.as_str() is .Some(url) {
         let (base, params) = split_url_query(url)
         saved.url = base
         saved.params = params
-        return saved
+        return false
     }
     if !request.is_object() {
-        im.note("request, which isn't an object")
-        return saved
+        im.note("$what, which isn't an object")
+        return false
     }
-    im.note_others(request, "request", ["url", "auth", "method", "description", "header", "body", "certificate"])
-    import_certificate(request, mut im)
+    im.note_others(request, what, known)
     if request.get_view("method").is_some() { saved.method = im.text(request, "method") }
-    saved.description = im.description(request)
-    if saved.description.is_empty() { saved.description = im.description(item) }
     import_url(request, mut saved, mut im)
-    saved.headers = match request.get_view("header") {
-        .Some(header) if header.is_str() => header_lines(header.as_str() ?? "", mut im)
-        _ => import_rows(request, "header", mut im)
-    }
-    saved.auth = import_auth(request, mut im)
+    saved.headers = import_headers(request, mut im)
     saved.body = import_body(request, mut im)
-    saved
+    true
+}
+
+/// Headers are a list, or text with one on each line.
+priv fn import_headers(object: std.json.Value, mut im: Importing) -> Vec<Row> {
+    match object.get_view("header") {
+        .Some(header) if header.is_str() => header_lines(header.as_str() ?? "", mut im)
+        _ => import_rows(object, "header", mut im)
+    }
+}
+
+/// Reads the answers that are saved with a request.
+priv fn import_examples(item: std.json.Value, mut im: Importing) -> Vec<Example> {
+    let examples: Vec<Example> = []
+    let count = im.list_len(item, "response")
+    if count > MAX_EXAMPLES { im.note("${count - MAX_EXAMPLES} of its $count examples") }
+    let depth = im.place.len()
+    for i in 0..std.num.min(count, MAX_EXAMPLES) {
+        let .Some(answer) = element(item, "response", i) else { break }
+        if !answer.is_object() {
+            im.note("example ${i + 1}, which isn't an object")
+            continue
+        }
+        let name = im.text(answer, "name")
+        im.place.push(short_name(name))
+        let e = import_example(answer, mut im)
+        e.name = name
+        if e.problem() is .Some(why) { im.note("the example, because $why") } else { examples.push(e) }
+        im.place.truncate(depth)
+    }
+    examples
+}
+
+priv fn import_example(answer: std.json.Value, mut im: Importing) -> Example {
+    im.note_others(answer, "example", [
+        "id", "uid", "_postman_id", "name", "originalRequest", "status", "code", "header", "cookie", "body", "responseTime", "timings", "_postman_previewlanguage"
+    ])
+    let cookies = im.list_len(answer, "cookie")
+    if cookies > 0 { im.note("its cookies: $cookies") }
+    let status = AnswerStatus(200)
+    if answer.get_view("code") is .Some(code) && !code.is_null() {
+        if AnswerStatus.check(std.num.min(std.num.max(code.as_i64() ?? 0, 0), 1000).to_u16()) is .Some(good) { status = good } else { im.note("its status, which isn't between 100 and 999") }
+    }
+    let reason = im.text(answer, "status")
+    if !reason.is_empty() && reason != reason_of(status.number()) { im.note("its reason ${short_name(reason)}") }
+    let sent = SavedRequest {}
+    if answer.get_view("originalRequest") is .Some(request) && !request.is_null() { let _ = import_sent(request, "original request", ["url", "method", "description", "header", "body"], mut sent, mut im) }
+    Example {
+        status, headers: [Header { name: r.name.clone(), value: r.value.clone() } for r in import_headers(answer, mut im) if r.enabled]
+        body: .Text { text: im.text(answer, "body") }, request: ExampleRequest.of(sent)
+    }
 }
 
 /// Reads a list of params, headers or form fields.

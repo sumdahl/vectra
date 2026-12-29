@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Imports Postman files with the real vectra-cli, and runs what it imported. scripts/test-network.sh runs this."""
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile, tomllib
 from pathlib import Path
 
 cli, http = sys.argv[1], json.loads(os.environ["VECTRA_TESTSERVER"])["http"]
@@ -22,7 +22,10 @@ with tempfile.TemporaryDirectory() as top:
     work = top / "work"
     work.mkdir()
     test = {"listen": "test", "script": {"exec": ["pm.test('has the token', () => pm.expect(pm.response.json().headers['X-Token'][0]).to.have.length(5))"]}}
-    get = {"name": "Get", "event": [test], "response": [{"name": "An example"}],
+    # The cookie is left out, and its value in the body too.
+    example = {"name": "An example", "code": 201, "header": [{"key": "Set-Cookie", "value": "sid=s3ssion-1; Path=/"}, {"key": "X-Kind", "value": "saved"}],
+               "body": '{"again": "s3ssion-1", "id": 7}', "originalRequest": {"method": "GET", "url": {"raw": "{{base}}/headers?page=2"}}}
+    get = {"name": "Get", "event": [test], "response": [example],
            "request": {"method": "GET", "url": {"raw": "{{base}}/headers"}, "header": [{"key": "X-Token", "value": "{{token}}"}]}}
     (top / "shop.json").write_text(json.dumps({"info": {"name": "Shop \x1b[31m", "schema": SCHEMA}, "item": [{"name": "Users", "item": [get]}]}))
     (top / "env.json").write_text(json.dumps({"name": "Local", "_postman_variable_scope": "environment", "values": [
@@ -34,6 +37,9 @@ with tempfile.TemporaryDirectory() as top:
     code, out, err = run("import", work, *[top / f"{n}.json" for n in ("bad", "shop", "old", "missing", "env")])
     assert code == 1 and "Imported the collection Shop" in out and "Imported the environment Local" in out, (out, err)
     assert "isn't valid JSON" in err and "v2.1" in err and "missing.json: it can't be read" in err and "left out: Users / Get" in err, err
+    assert not [p for p, text in files_in(work).items() if b"s3ssion-1" in text] and "s3ssion-1" not in out + err
+    kept = tomllib.loads(next(p for p in work.rglob("Get.toml")).read_text())["examples"]
+    assert [(e["name"], e["status"], e["body"]) for e in kept] == [("An example", 201, '{"again": "{{sid}}", "id": 7}')], kept
     assert "\x1b" not in out + err and "t0ken" not in out + err
     # A secret value is only in the private file, which Git ignores and other users can't read.
     held = [p.as_posix() for p, text in files_in(work).items() if b"t0ken" in text]
@@ -89,6 +95,9 @@ paths:
     code, out, err = run("export", work, "Shop \x1b[31m", "--output", out_file)
     assert code == 0 and out == "", (code, out, err)
     assert run("export", work, "Shop \x1b[31m", "--output", out_file)[0] == 1, "a file must not be replaced"
+    back = json.loads(out_file.read_text())["item"][0]["item"][0]["response"]
+    assert [(e["name"], e["code"], e["body"]) for e in back] == [("An example", 201, '{"again": "{{sid}}", "id": 7}')], back
+    assert back[0]["originalRequest"]["url"]["raw"] == "{{base}}/headers?page=2", back
     again = top / "again"
     again.mkdir()
     assert run("import", again, out_file)[0] == 0

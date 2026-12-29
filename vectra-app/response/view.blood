@@ -64,6 +64,7 @@ priv fn measures_and_actions(tab: Tab, response: Completed, look: Look, mut v: u
     let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: !tab.viewer.is_ready() }
     ui.kit.button(mut v, "copy", "Copy response", style, look.theme, .CopyAll)
     ui.kit.button(mut v, "save", "Save to file", style, look.theme, .OpenSave)
+    ui.kit.button(mut v, "example", "Save as example", style, look.theme, .KeepExample)
 }
 
 /// A value that is explained below it while the pointer is on it, or after it is pressed. The box has a fixed height, so that

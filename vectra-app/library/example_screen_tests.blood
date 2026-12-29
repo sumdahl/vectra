@@ -1,0 +1,199 @@
+namespace vectra_app
+
+/// Sends the demo's `Get` request, whose collection logs in with the bearer token `t0k`, and gets `response`.
+priv fn answer_get(mut d: Driver, response: vectra.Response) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.TransportControl } {
+    vectra.TransportControl.respond(response)
+    click(mut d, .Pick { id: named(d.state.library, "Shop"), folder: true })
+    click(mut d, .Pick { id: named(d.state.library, "Get"), folder: false })
+    tell(mut d, .Send)
+    settle_response(mut d)
+}
+
+priv fn login_answer() -> vectra.Response {
+    vectra.Response {
+        status: 201, tokens: ["fresh-t0ken-1"]
+        headers: [vectra.Header { name: "Content-Type", value: "application/json" }, vectra.Header { name: "Set-Cookie", value: "sid=s3ssion99; Path=/" }, vectra.Header { name: "Content-Length", value: "9" }]
+        body: b"{\"id\": 7, \"refresh_token\": \"abcdefgh123\", \"again\": \"fresh-t0ken-1\", \"sid\": \"s3ssion99\"}".to_vec()
+    }
+}
+
+/// Waits until the example was checked.
+priv fn settle_example(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    settle_cookies(mut d)
+    settle(mut d)
+}
+
+priv fn edit_name(mut d: Driver, name: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    let .Some(x) = d.state.library.example else { assert false; return }
+    click(mut d, .Example(.Name(typed_over(x.name, name))))
+}
+
+/// The examples of `Get` on the disk.
+priv fn written_examples() -> Vec<vectra.Example> needs { vectra.Collections } fails { vectra.StoreError } {
+    let loaded = vectra.Collections.load("/work")?
+    assert loaded.problems.is_empty()
+    for item in loaded.collections[0].collection.items { if item is .Request { request } && request.name == "Get" { return request.examples.clone() } }
+    []
+}
+
+test "an answer is shown without its secrets first, and written only by Save" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                answer_get(mut d, login_answer())
+                tell(mut d, .Response(.KeepExample))
+                let .Some(waiting) = d.state.library.example else { assert false; return }
+                assert waiting.state == .Checking { save: false } && waiting.body.text().is_empty() && waiting.headers.filled().is_empty()
+                settle_example(mut d)
+
+                let .Some(x) = d.state.library.example else { assert false; return }
+                assert x.state == .Editing && x.edited && x.name.value == "201 Created" && x.status.value == "201"
+                assert x.body.text() == "{\"id\": 7, \"refresh_token\": \"{{refresh_token}}\", \"again\": \"{{token}}\", \"sid\": \"{{sid}}\"}"
+                // The length was that of the original body.
+                assert [r.key.value.clone() for r in x.headers.filled()] == ["Content-Type", "Set-Cookie"]
+                assert x.headers.filled()[1].saved().value.is_empty()
+                assert x.removed.any({ line => line.contains("refresh_token") })
+                assert written_examples()?.is_empty()
+
+                edit_name(mut d, "Made")
+                press(mut d, .Char { ch: 's' }, ui.Mods { cmd: true })
+                settle_example(mut d)
+                let kept = written_examples()?
+                assert kept.len() == 1 && kept[0].name == "Made" && kept[0].status.number() == 201 && kept[0].request.url == "http://a.test/get"
+                let .Some(after) = d.state.library.example else { assert false; return }
+                assert !after.edited && after.node == .Some(named(d.state.library, "Made"))
+                // It is below its request, and the request isn't changed by it.
+                assert [r.name.clone() for r in d.state.library.rows()] == ["Shop", "Users", "Get", "Made"]
+                assert !d.state.tabs.current().edited
+                click(mut d, .CloseSettings)
+                assert d.state.library.example.is_none() && d.state.library.dialog.is_none()
+            }
+        }
+    }
+}
+
+test "a secret that is pasted into an example stops the save, and the next one writes its name" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                answer_get(mut d, login_answer())
+                tell(mut d, .Response(.KeepExample))
+                settle_example(mut d)
+                edit_name(mut d, "after fresh-t0ken-1")
+                click(mut d, .SaveSettings)
+                settle_example(mut d)
+                assert written_examples()?.is_empty()
+                let .Some(x) = d.state.library.example else { assert false; return }
+                assert x.name.value == "after {{token}}" && x.edited && x.removed.any({ line => line.starts_with("Nothing is written yet") })
+                click(mut d, .SaveSettings)
+                settle_example(mut d)
+                assert written_examples()?[0].name == "after {{token}}"
+                let text = std.sys.Fs.read_text("/work/Shop/Get.toml") ?? ""
+                for secret in ["fresh-t0ken-1", "abcdefgh123", "s3ssion99", "t0k"] { assert !text.contains("\"${secret}") && !text.contains("=${secret}") }
+            }
+        }
+    }
+}
+
+test "an example is renamed, edited, copied and deleted, and unsaved changes aren't lost by accident" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                answer_get(mut d, vectra.Response { status: 200, body: b"hello".to_vec() })
+                tell(mut d, .Response(.KeepExample))
+                settle_example(mut d)
+                // Not saved yet, so leaving asks.
+                click(mut d, .Pick { id: named(d.state.library, "Get"), folder: false })
+                assert d.state.library.dialog is .Some(asked) && asked.kind is .LeaveSettings
+                assert unsaved_count(d.state) == 1
+                click(mut d, .Dismiss)
+                click(mut d, .SaveSettings)
+                settle_example(mut d)
+
+                let id = named(d.state.library, "200 OK")
+                click(mut d, .Ask(.Rename { id }))
+                answer(mut d, "Hello")
+                settle(mut d)
+                assert d.state.library.example is .Some(x) && x.name.value == "Hello" && !x.edited
+
+                click(mut d, .Example(.Status(typed_over(ui.TextField {}, "20000"))))
+                click(mut d, .SaveSettings)
+                assert d.state.library.trouble is .Some(t) && t.reason.contains("100 to 999")
+                if d.state.library.example is .Some(y) { click(mut d, .Example(.Status(typed_over(y.status, "404")))) }
+                click(mut d, .Example(.Sent(.Url(typed_over(ui.TextField {}, "http://a.test/other")))))
+                click(mut d, .SaveSettings)
+                settle_example(mut d)
+                let kept = written_examples()?
+                assert kept.len() == 1 && kept[0].name == "Hello" && kept[0].status.number() == 404 && kept[0].request.url.contains("http://a.test/other")
+
+                click(mut d, .Duplicate { id })
+                settle(mut d)
+                assert [e.name.clone() for e in written_examples()?] == ["Hello", "Hello copy"]
+
+                // What was sent opens as a new request, and the saved one stays.
+                click(mut d, .Example(.OpenRequest))
+                assert d.state.library.example.is_none() && d.state.tabs.current().node.is_none()
+                assert d.state.tabs.current().request.url.value.contains("http://a.test/other")
+
+                click(mut d, .Pick { id: named(d.state.library, "Hello copy"), folder: false })
+                edit_name(mut d, "Lost")
+                click(mut d, .CloseSettings)
+                click(mut d, .Confirm)
+                assert d.state.library.example.is_none()
+
+                click(mut d, .Pick { id, folder: false })
+                click(mut d, .Ask(.Delete { id }))
+                click(mut d, .Confirm)
+                settle(mut d)
+                assert d.state.library.example.is_none()
+                assert [e.name.clone() for e in written_examples()?] == ["Hello copy"]
+            }
+        }
+    }
+}
+
+test "only an answer of a saved request that isn't too large becomes an example" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); keeping.join_ok(); sending.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                vectra.TransportControl.respond(vectra.Response { status: 200, body: b"hello".to_vec() })
+                tell(mut d, .Tabs(.Open))
+                send_to(mut d, "http://a.test/new")
+                settle_response(mut d)
+                tell(mut d, .Response(.KeepExample))
+                assert d.state.library.example.is_none() && d.state.library.trouble is .Some(t) && t.title == "Save the request first"
+                answer_get(mut d, vectra.Response { status: 200, body: Vec.filled<u8>(vectra.MAX_EXAMPLE_BODY + 1, 'x') })
+                tell(mut d, .Response(.KeepExample))
+                assert d.state.library.example.is_none() && d.state.library.trouble is .Some(u) && u.title.contains("too large")
+            }
+        }
+    }
+}
