@@ -1,0 +1,175 @@
+/// AWS signatures, JWT and OAuth 1.0 against the Go test server, which checks each with a Go library that others maintain.
+namespace vectra.curl
+
+priv const AWS: vectra.AwsKeys = vectra.AwsKeys { access_key: "AKIDVECTRA", secret_key: "aws/s3cret+key", region_code: "eu-central-1", service_code: "execute-api" }
+priv const OAUTH1: vectra.OAuth1Settings = vectra.OAuth1Settings { consumer_key: "vectra app", consumer_secret: "c&s%ret", token: "t0ken/1", token_secret: "t&s ü" }
+priv const JWT: vectra.JwtSettings = vectra.JwtSettings { secret: "jwt s3cret ü", payload: "{\"sub\": \"ann\"}" }
+
+/// The status and the text of the answer.
+priv fn asked(r: vectra.Request) -> (u16, str) needs { vectra.Transport } fails { vectra.SendError } {
+    let response = send(r)?
+    (response.status, std.text.from_utf8_lossy(response.body))
+}
+
+priv fn upload(path: str, folder: str) -> vectra.Request needs { std.sys.Fs } fails { vectra.SendError } {
+    let picked = pick_file(path, folder, "") catch { _ => fail .Other { message: "no file" } }
+    vectra.Request { method: "PUT", url: "", body: b"-- --".to_vec(), files: [vectra.BodyFile { path: path.clone(), at: 3 }], file_use: .Picked { folder: folder.clone(), home: "", files: [picked] } }
+}
+
+@tag("network")
+test "a real server accepts the AWS signature of what is really sent" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        std.sys.write_text("${dir.path()}/big", std.text.repeat("0123456789", 30_000))?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let s3 = vectra.AwsKeys { service_code: "s3", ..AWS.clone() }
+            for base in [at.http.clone(), at.https.clone()] {
+                let url = "${base}/vectra/signed/aws"
+                for r in [
+                    vectra.Request { url: url.clone() }
+                    vectra.Request { url: "${url}?b=2&a=1&a=%C3%BC&c&d=x%2Fy%20z&A=~#part" }
+                    vectra.Request { url: "${url}?plus=a+b&star=*'()&e==" }
+                    vectra.Request { url: url.replace("127.0.0.1", "LocalHost") }
+                    vectra.Request { method: "HEAD", url: url.clone() }
+                    vectra.Request { method: "POST", url: url.clone(), body: b"{\"a\":\x00 1}".to_vec(), headers: [vectra.Header { name: "Content-Type", value: "application/json" }, vectra.Header { name: "x-amz-meta-a", value: " one   two " }] }
+                    vectra.Request { method: "DELETE", url: "${base}/anything/.././vectra/signed/aws" }
+                    vectra.Request { url: url.clone(), headers: [vectra.Header { name: "X-Twice", value: "b" }, vectra.Header { name: "X-Twice", value: "a" }, vectra.Header { name: "X-Empty", value: "" }] }
+                    vectra.Request { url: url.clone(), ..upload("big", dir.path())? }
+                ] {
+                    for keys in [AWS.clone(), s3.clone(), vectra.AwsKeys { session_token: "session/t0ken+=", ..AWS.clone() }] {
+                        let (status, text) = asked(vectra.Request { login: .Aws { keys: keys.clone() }, ..r.clone() })?
+                        assert status == 200
+                        assert r.method == "HEAD" || (text.contains("\"ok\":true") && text.contains("\"session\":${!keys.session_token.is_empty()}"))
+                        assert r.files.is_empty() || text.contains("\"size\":300005")
+                    }
+                }
+                assert asked(vectra.Request { url, login: .Aws { keys: vectra.AwsKeys { secret_key: "x", ..AWS.clone() } } })?.0 == 401
+            }
+        } }
+    }
+}
+
+/// The suite's signature for the path `/`.
+priv const ROOT: str = "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+
+/// These come from the suite of `aws_signature_tests.blood`. Here libcurl takes the dots out of the path before it is signed.
+test "the path is signed as libcurl sends it" {
+    provide { std.sys.Host, Sys } {
+        let ready = start_libcurl()
+        defer stop_libcurl(ready)
+        let keys = vectra.AwsKeys { access_key: "AKIDEXAMPLE", secret_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", region_code: "us-east-1", service_code: "service" }
+        let login = vectra.Login.Aws { keys }
+        for (path, signature) in [("/example/..", ROOT), ("/example1/example2/../..", ROOT), ("/./", ROOT), ("/./example", "ef75d96142cf21edca26f06005da7988e4f8dc83a165a80865db7089db637ec5")] {
+            let nothing: Vec<u8> = []
+            let .Some(x) = Sys.open("GET", "http://example.amazonaws.com:80${path}", nothing, "", 1000, 1000, 1) else { assert false; return }
+            defer Sys.close(x)
+            let out = vectra.Outgoing {
+                method: "GET", host: std.text.from_utf8_lossy(part(x, HOST)), target: std.text.from_utf8_lossy(part(x, PATH)), body_hash: std.enc.hex_str(std.crypto.sha256(nothing)), now: 1_440_938_160
+            }
+            let .Some(signed) = login.sign(out)? else { assert false; return }
+            assert signed.proof == signature
+        }
+    }
+}
+
+@tag("network")
+test "a real server accepts a JWT in the header and the query, with each algorithm" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let url = "${at.https}/vectra/signed/jwt"
+            for algorithm in vectra.JWT_ALGORITHMS {
+                for place in [vectra.ApiKeyPlace.Header, .Query] {
+                    let (status, text) = asked(vectra.Request { url: "${url}?a=1", login: .Jwt { settings: vectra.JwtSettings { algorithm, place, header: "{\"kid\": \"k1\"}", ..JWT.clone() } } })?
+                    assert status == 200 && text.contains("\"alg\":\"${algorithm.name()}\"") && text.contains("\"kid\":\"k1\"") && text.contains("\"sub\":\"ann\"")
+                }
+            }
+            for bad in [vectra.JwtSettings { secret: "x", ..JWT.clone() }, vectra.JwtSettings { payload: "{\"exp\": 1}", ..JWT.clone() }] {
+                assert asked(vectra.Request { url: url.clone(), login: .Jwt { settings: bad.clone() } })?.0 == 401
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a real server accepts an OAuth 1.0 signature, also over a query and a form" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            let form = [vectra.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }]
+            for base in [at.http.clone(), at.https.clone()] {
+                let url = "${base}/vectra/signed/oauth1"
+                for r in [
+                    vectra.Request { url: "${url.replace("127.0.0.1", "LocalHost")}?b=2&a=x%20y+z&a=%C3%BC&c" }
+                    vectra.Request { method: "POST", url: "${url}?a=1", headers: form.to_vec(), body: b"a=0&c%40=%3D%25&d=a+b".to_vec() }
+                    vectra.Request { method: "POST", url: url.clone(), body: b"{\"not\":\"a form\"}".to_vec() }
+                ] {
+                    for settings in [OAUTH1.clone(), vectra.OAuth1Settings { hash: .Sha256, realm: "Photos", ..OAUTH1.clone() }, vectra.OAuth1Settings { token: "", token_secret: "", ..OAUTH1.clone() }] {
+                        let (status, text) = asked(vectra.Request { login: .OAuth1 { settings: settings.clone() }, ..r.clone() })?
+                        assert status == 200 && text.contains("\"method\":\"${settings.hash.name()}\"") && text.contains("\"realm\":\"${settings.realm}\"")
+                    }
+                }
+                assert asked(vectra.Request { url, login: .OAuth1 { settings: vectra.OAuth1Settings { token_secret: "x", ..OAUTH1.clone() } } })?.0 == 401
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a redirect is signed again on the same site, and never on another one" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            for (kind, login) in [("aws", vectra.Login.Aws { keys: vectra.AwsKeys { session_token: "session/t0ken+=", ..AWS.clone() } }), ("jwt", .Jwt { settings: JWT.clone() }), ("oauth1", .OAuth1 { settings: OAUTH1.clone() })] {
+                let r = vectra.Request { url: "${at.http}/redirect-to?url=/vectra/signed/${kind}?a=1", login: login.clone(), follow_redirects: true }
+                assert asked(r)?.0 == 200
+                for other in [at.http.replace("127.0.0.1", "localhost"), at.https.clone()] {
+                    r.url = "${at.http}/redirect-to?url=${other}/vectra/signed/${kind}"
+                    assert asked(r)?.0 == 401
+                    r.url = "${at.http}/redirect-to?url=${other}/headers"
+                    let (status, text) = asked(r)?
+                    assert status == 200 && !text.contains("Authorization") && !text.lower().contains("x-amz") && !text.contains("t0ken")
+                }
+            }
+            // The token was in the first URL only.
+            let in_url = vectra.Request { url: "${at.http}/redirect-to?url=${at.https}/get", login: .Jwt { settings: vectra.JwtSettings { place: .Query, ..JWT.clone() } }, follow_redirects: true }
+            let (status, text) = asked(in_url)?
+            assert status == 200 && !text.contains("eyJ")
+        } }
+    }
+}
+
+@tag("network")
+test "a signature and a token are given to the mask, because a server can send them back" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            for (kind, login) in [("aws", vectra.Login.Aws { keys: AWS.clone() }), ("jwt", .Jwt { settings: JWT.clone() }), ("oauth1", .OAuth1 { settings: OAUTH1.clone() })] {
+                let response = send(vectra.Request { url: "${at.http}/vectra/signed/${kind}", login: login.clone() })?
+                let mask = vectra.SecretMask.of(vectra.Workspace {})
+                mask.add([vectra.SecretValue { name: "token", value: t.clone() } for t in response.tokens])
+                let text = std.text.from_utf8_lossy(response.body)
+                assert response.tokens.len() == 1 && mask.hide(text) != text && mask.hide(text).contains("{{token}}")
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a WebSocket is opened with each of them" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        provide { Sys } { provide { Sockets.Curl(at.ca.clone()) } {
+            for base in [ws(at.http), ws(at.https)] {
+                for (kind, login) in [("aws", vectra.Login.Aws { keys: AWS.clone() }), ("jwt", .Jwt { settings: JWT.clone() }), ("jwt", .Jwt { settings: vectra.JwtSettings { place: .Query, ..JWT.clone() } }), ("oauth1", .OAuth1 { settings: OAUTH1.clone() })] {
+                    let socket = dial(vectra.Request { url: "${base}/vectra/signed/${kind}?a=1", login: login.clone() })?
+                    defer vectra.Sockets.close(move socket)
+                    assert listen(mut socket, 1).len() == 1
+                }
+                assert refusal(vectra.Request { url: "${base}/vectra/signed/aws", login: .Aws { keys: vectra.AwsKeys { secret_key: "x", ..AWS.clone() } } }).is_some()
+            }
+        } }
+    }
+}

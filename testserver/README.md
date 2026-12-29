@@ -48,6 +48,9 @@ Every address has all [`go-httpbin`](https://github.com/mccutchen/go-httpbin) en
 | `/vectra/oauth/authorize` | A login page where the user has already said yes, or no with `?deny=1` |
 | `/vectra/oauth/api` | Needs a token, and repeats it in its answer |
 | `/vectra/oauth/given?scope=x` | How many tokens were given for this scope |
+| `/vectra/signed/aws` | Checks an AWS signature with the AWS SDK for Go. The access key is `AKIDVECTRA`, the secret key `aws/s3cret+key`, and the session token `session/t0ken+=` if there is one. Any region and service. Also a WebSocket, as the next two |
+| `/vectra/signed/jwt` | Checks a JWT with HS256, HS384 or HS512 and the secret `jwt s3cret ü`, after `Bearer` or in `?token=`. gRPC's `UnaryCall` needs one too when it gets the metadata `needs: jwt` |
+| `/vectra/signed/oauth1` | Checks an OAuth 1.0 signature. The consumer is `vectra app` with `c&s%ret`, and the token `t0ken/1` with `t&s ü`, or none |
 | `/vectra/seen/{name}` | Asks for a digest login each time. With `?to=URL` it redirects those that log in. `/vectra/seen/{name}/all` tells every `Authorization` and body it got |
 
 Run the tests with `go test ./...`.

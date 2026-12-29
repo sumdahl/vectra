@@ -1,0 +1,56 @@
+/// OAuth 1.0 (RFC 5849): each request is signed with the secrets of the app and of the user's token. Neither is sent.
+namespace vectra
+
+/// `Sha256` isn't in the RFC, but newer servers have it.
+@derive(Copy, std.Eq, std.Show)
+pub enum OAuth1Hash { Sha1, Sha256 }
+
+@derive(std.Eq)
+pub struct OAuth1Settings {
+    pub hash: OAuth1Hash = .Sha1,
+    pub consumer_key: str = "",
+    pub consumer_secret: str = "",
+    /// Empty before the user gave the app a token.
+    pub token: str = "",
+    pub token_secret: str = "",
+    pub realm: str = "",
+}
+
+pub fn OAuth1Hash.name(h: OAuth1Hash) -> str { match h { .Sha1 => "HMAC-SHA1", .Sha256 => "HMAC-SHA256" } }
+
+priv fn sign_oauth1(s: OAuth1Settings, out: Outgoing) -> Signed fails { SendError } {
+    need_text(s.consumer_key, "The OAuth 1.0 consumer key")?
+    if has_control(s.realm) { fail .LoginFailed { message: "The realm has a control character in it" } }
+    let params: Vec<(str, str)> = [("oauth_consumer_key", s.consumer_key.clone())]
+    if !s.token.is_empty() { params.push(("oauth_token", s.token.clone())) }
+    params.append_cloned([("oauth_signature_method", s.hash.name()), ("oauth_timestamp", "${out.now}"), ("oauth_nonce", out.nonce.clone()), ("oauth_version", "1.0")])
+    let signature = oauth1_signature(s, params, out)
+    params.push(("oauth_signature", signature.clone()))
+    let fields: Vec<str> = if s.realm.is_empty() { [] } else { ["realm=${quoted(s.realm)}"] }
+    for (name, value) in params { fields.push("${name}=\"${strictly_encoded(std.bytes.of_str(value))}\"") }
+    let headers = out.headers.clone()
+    headers.push(Header { name: "Authorization", value: "OAuth ${std.text.join(fields, ", ")}" })
+    Signed { headers, proof: signature }
+}
+
+priv fn oauth1_signature(s: OAuth1Settings, params: [(str, str)], out: Outgoing) -> str {
+    let text = std.bytes.of_str(oauth1_base(params, out))
+    let key = std.bytes.of_str("${strictly_encoded(std.bytes.of_str(s.consumer_secret))}&${strictly_encoded(std.bytes.of_str(s.token_secret))}")
+    match s.hash {
+        .Sha1 => std.enc.base64_str(std.crypto.hmac_sha1(key, text), .Standard)
+        .Sha256 => std.enc.base64_str(std.crypto.hmac_sha256(key, text), .Standard)
+    }
+}
+
+/// The signature base string of RFC 5849, section 3.4.1.
+priv fn oauth1_base(params: [(str, str)], out: Outgoing) -> str {
+    let (path, query) = split_target(out.target)
+    let pairs = decoded_pairs(query)
+    for (name, value) in params { pairs.push((std.bytes.of_str(name), std.bytes.of_str(value))) }
+    pairs.append_cloned(decoded_pairs(out.form))
+    let host = (value_of_header(out.headers, "Host") ?? out.host).trim().lower()
+    let usual = if out.secure { ":443" } else { ":80" }
+    if host.ends_with(usual) { host = host[0..host.len() - usual.len()].clone() }
+    let address = "${if out.secure { "https" } else { "http" }}://${host}${if path.is_empty() { "/" } else { path }}"
+    std.text.join([strictly_encoded(std.bytes.of_str(part)) for part in [out.method.upper(), address, sorted_pairs(pairs)]], "&")
+}

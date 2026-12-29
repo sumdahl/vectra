@@ -150,6 +150,12 @@ fn Fields.take_auth(mut f: Fields) -> Auth fails { CollectionError } {
         }
         "digest" => .Digest { username: t.take_text("username")? ?? "", password: t.take_text("password")? ?? "" }
         "oauth2" => .OAuth2 { settings: take_oauth(mut t)? }
+        "aws" => .Aws { keys: AwsKeys {
+            access_key: t.take_text("access_key")? ?? "", secret_key: t.take_text("secret_key")? ?? "", session_token: t.take_text("session_token")? ?? ""
+            region_code: t.take_text("region")? ?? "", service_code: t.take_text("service")? ?? ""
+        } }
+        "jwt" => .Jwt { settings: take_jwt(mut t)? }
+        "oauth1" => .OAuth1 { settings: take_oauth1(mut t)? }
         _ => fail t.invalid("auth.type")
     }
     t.finish()?
@@ -173,6 +179,31 @@ priv fn take_oauth(mut t: Fields) -> OAuthSettings fails { CollectionError } {
         client_secret: t.take_text("client_secret")? ?? "", scope: t.take_text("scope")? ?? "", audience: t.take_text("audience")? ?? ""
         username: t.take_text("username")? ?? "", password: t.take_text("password")? ?? ""
         auth_url: t.take_text("auth_url")? ?? "", redirect_uri: t.take_text("redirect_uri")? ?? ""
+    }
+}
+
+priv fn take_jwt(mut t: Fields) -> JwtSettings fails { CollectionError } {
+    let algorithm = read_jwt_algorithm(t.take_text("algorithm")? ?? "") ?? fail t.invalid("auth.algorithm")
+    let place: ApiKeyPlace = match t.take_text("place")? ?? "header" {
+        "header" => .Header
+        "query" => .Query
+        _ => fail t.invalid("auth.place")
+    }
+    JwtSettings {
+        algorithm, place, secret: t.take_text("secret")? ?? "", secret_is_base64: t.take_bool("secret_is_base64")? ?? false
+        header: t.take_text("header")? ?? "", payload: t.take_text("payload")? ?? "", prefix: t.take_text("prefix")? ?? "Bearer", param: t.take_text("param")? ?? "token"
+    }
+}
+
+priv fn take_oauth1(mut t: Fields) -> OAuth1Settings fails { CollectionError } {
+    let hash: OAuth1Hash = match t.take_text("signature_method")? ?? "" {
+        "HMAC-SHA1" => .Sha1
+        "HMAC-SHA256" => .Sha256
+        _ => fail t.invalid("auth.signature_method")
+    }
+    OAuth1Settings {
+        hash, consumer_key: t.take_text("consumer_key")? ?? "", consumer_secret: t.take_text("consumer_secret")? ?? ""
+        token: t.take_text("token")? ?? "", token_secret: t.take_text("token_secret")? ?? "", realm: t.take_text("realm")? ?? ""
     }
 }
 
@@ -285,6 +316,34 @@ priv fn write_auth(mut out: str, auth: Auth) {
             write_optional_field(mut out, "password", s.password)
             write_optional_field(mut out, "scope", s.scope)
             write_optional_field(mut out, "audience", s.audience)
+        }
+        .Aws { keys: k } => {
+            write_field(mut out, "type", "aws")
+            write_optional_field(mut out, "access_key", k.access_key)
+            write_optional_field(mut out, "secret_key", k.secret_key)
+            write_optional_field(mut out, "session_token", k.session_token)
+            write_optional_field(mut out, "region", k.region_code)
+            write_optional_field(mut out, "service", k.service_code)
+        }
+        .Jwt { settings: s } => {
+            write_field(mut out, "type", "jwt")
+            write_field(mut out, "algorithm", s.algorithm.name())
+            write_optional_field(mut out, "secret", s.secret)
+            if s.secret_is_base64 { out.push("secret_is_base64 = true\n") }
+            write_optional_field(mut out, "header", s.header)
+            write_optional_field(mut out, "payload", s.payload)
+            if s.place is .Query { write_field(mut out, "place", "query") }
+            if s.prefix != "Bearer" { write_field(mut out, "prefix", s.prefix) }
+            if s.param != "token" { write_field(mut out, "param", s.param) }
+        }
+        .OAuth1 { settings: s } => {
+            write_field(mut out, "type", "oauth1")
+            write_field(mut out, "signature_method", s.hash.name())
+            write_optional_field(mut out, "consumer_key", s.consumer_key)
+            write_optional_field(mut out, "consumer_secret", s.consumer_secret)
+            write_optional_field(mut out, "token", s.token)
+            write_optional_field(mut out, "token_secret", s.token_secret)
+            write_optional_field(mut out, "realm", s.realm)
         }
     }
 }

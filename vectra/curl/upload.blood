@@ -86,6 +86,20 @@ priv fn upload_size(u: Upload) -> u64 {
     total
 }
 
+/// The SHA-256 of the whole body, in hex. A file that changes before it is sent stops the send, so it is also that of what is sent.
+priv fn hash_of(u: Upload, cancel: std.tasks.CancelSource) -> str needs { std.sys.Fs } fails { vectra.SendError } {
+    let hash = std.crypto.Sha256.new()
+    let total = upload_size(u)
+    let at: u64 = 0
+    while at < total {
+        if cancel.is_cancelled() { fail .Cancelled }
+        let piece = piece_of(u, at)?
+        hash.update(piece.view_of())
+        at += piece.len()
+    }
+    std.enc.hex_str(hash.finish())
+}
+
 /// The part of the whole body that starts at `at`. It is never empty before the end.
 priv fn piece_of(u: Upload, at: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { vectra.SendError } {
     let out = std.bytes.Bytes.new()

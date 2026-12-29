@@ -1,0 +1,89 @@
+/// A JSON Web Token (RFC 7519) that the user writes, signed with HMAC as RFC 7515 says. RS256 and ES256 aren't here, because Blood has no
+/// RSA and no ECDSA. Blood's own `jwt` package isn't used: it refuses the short secrets that test servers have, and other header fields.
+namespace vectra
+
+@derive(Copy, std.Eq, std.Show)
+pub enum JwtAlgorithm { Hs256, Hs384, Hs512 }
+
+pub const JWT_ALGORITHMS: [JwtAlgorithm; 3] = [.Hs256, .Hs384, .Hs512]
+
+pub fn JwtAlgorithm.name(a: JwtAlgorithm) -> str { match a { .Hs256 => "HS256", .Hs384 => "HS384", .Hs512 => "HS512" } }
+
+pub fn read_jwt_algorithm(name: str) -> Option<JwtAlgorithm> {
+    for a in JWT_ALGORITHMS { if a.name() == name { return .Some(a) } }
+    .None
+}
+
+@derive(std.Eq)
+pub struct JwtSettings {
+    pub algorithm: JwtAlgorithm = .Hs256,
+    pub secret: str = "",
+    /// Whether `secret` is the base64 of the real one.
+    pub secret_is_base64: bool = false,
+    /// A JSON object with more header fields. `alg` always comes from `algorithm`.
+    pub header: str = "",
+    /// The claims, as a JSON object.
+    pub payload: str = "",
+    pub place: ApiKeyPlace = .Header,
+    /// What comes before the token in the `Authorization` header.
+    pub prefix: str = "Bearer",
+    /// The name of the token in the query.
+    pub param: str = "token",
+}
+
+pub fn JwtSettings.token(s: JwtSettings) -> str fails { SendError } {
+    need_text(s.secret, "The JWT secret")?
+    let secret = std.bytes.of_str(s.secret)
+    if s.secret_is_base64 {
+        // Secrets are written with either alphabet, and with or without padding.
+        let plain = s.secret.trim().replace("-", "+").replace("_", "/").replace("=", "")
+        secret = std.enc.base64_decode_vec(std.bytes.of_str(plain), .StandardNoPad) catch { std.Malformed { .. } => fail .LoginFailed { message: "The JWT secret isn't base64" } }
+    }
+    let claims = s.payload.trim()
+    if !is_json_object(claims) { fail .LoginFailed { message: "The JWT payload has to be a JSON object, such as {\"sub\": \"ann\"}" } }
+    let signed = "${url_base64(jwt_header(s)?)}.${url_base64(claims)}"
+    let bytes = std.bytes.of_str(signed)
+    let signature = match s.algorithm {
+        .Hs256 => std.enc.base64_str(std.crypto.hmac_sha256(secret, bytes), .UrlNoPad)
+        .Hs384 => std.enc.base64_str(std.crypto.hmac_sha384(secret, bytes), .UrlNoPad)
+        .Hs512 => std.enc.base64_str(std.crypto.hmac_sha512(secret, bytes), .UrlNoPad)
+    }
+    "${signed}.${signature}"
+}
+
+/// Puts the token into a request with this login, and returns it. It can be in the URL, so it comes before that is opened.
+pub fn Request.add_jwt(mut r: Request) -> str fails { SendError } {
+    let .Jwt { settings } = r.login.clone() else { return "" }
+    let token = settings.token()?
+    r.login = .Nothing
+    match settings.place {
+        .Header => r.headers.push(Header { name: "Authorization", value: if settings.prefix.trim().is_empty() { token.clone() } else { "${settings.prefix.trim()} ${token}" } })
+        .Query => {
+            need_text(settings.param, "The name of the JWT in the query")?
+            let pair = "${encode_around_names(settings.param, { b => is_param_byte(b) && b != '=' })}=${token}"
+            // A redirect on the same site can have it already.
+            if !r.url.contains(pair) { r.url = add_query(r.url, pair) }
+        }
+    }
+    token
+}
+
+/// The header as the user wrote it, when that names the algorithm too. Otherwise `alg` comes first, and the rest follows.
+priv fn jwt_header(s: JwtSettings) -> str fails { SendError } {
+    let name = s.algorithm.name()
+    let own = s.header.trim()
+    if own.is_empty() { return "{\"alg\":\"${name}\",\"typ\":\"JWT\"}" }
+    let value = std.json.Value.parse(own) catch { std.json.Bad { .. } => fail bad_jwt_header() }
+    if value.get_view("alg") is .Some(alg) && alg.as_str() == .Some(name.clone()) { return own }
+    let .Object { keys, values } = value else { fail bad_jwt_header() }
+    let out = "{\"alg\":\"${name}\""
+    for i in 0..keys.len() { if keys[i] != "alg" { out.push(",${std.json.encode(keys[i])}:${values[i].encode()}") } }
+    out.push("}")
+    out
+}
+
+priv fn bad_jwt_header() -> SendError { .LoginFailed { message: "The JWT header has to be a JSON object, such as {\"kid\": \"key 1\"}" } }
+
+priv fn is_json_object(text: str) -> bool { text.starts_with("{") && (try check_json(text)).is_ok() }
+
+priv fn url_base64(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text), .UrlNoPad) }

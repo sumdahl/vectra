@@ -116,6 +116,23 @@ priv fn finish_preparing(saved: SavedRequest, move request: Request, inherited: 
             request.login = .Digest { username: preparing.fill(username), password: preparing.fill(password) }
         }
         .OAuth2 { settings } => if !has_header(request.headers, "Authorization") { request.login = .OAuth { settings: fill_login(settings, mut preparing) } }
+        .Aws { keys: k } => if !has_header(request.headers, "Authorization") {
+            request.login = .Aws { keys: AwsKeys {
+                access_key: preparing.fill(k.access_key).trim(), secret_key: preparing.fill(k.secret_key).trim(), session_token: preparing.fill(k.session_token).trim()
+                region_code: preparing.fill(k.region_code).trim(), service_code: preparing.fill(k.service_code).trim()
+            } }
+        }
+        .Jwt { settings: s } => if s.place is .Query || !has_header(request.headers, "Authorization") {
+            request.login = .Jwt { settings: JwtSettings {
+                secret: preparing.fill(s.secret), header: preparing.fill(s.header), payload: preparing.fill(s.payload), prefix: preparing.fill(s.prefix), param: preparing.fill(s.param), ..s.clone()
+            } }
+        }
+        .OAuth1 { settings: s } => if !has_header(request.headers, "Authorization") {
+            request.login = .OAuth1 { settings: OAuth1Settings {
+                hash: s.hash, consumer_key: preparing.fill(s.consumer_key).trim(), consumer_secret: preparing.fill(s.consumer_secret).trim()
+                token: preparing.fill(s.token).trim(), token_secret: preparing.fill(s.token_secret).trim(), realm: preparing.fill(s.realm)
+            } }
+        }
     }
     request.secrets = preparing.filling.secrets.clone()
     // What somebody typed into the login in full isn't in the request's file, so its next version could take it somewhere else.
@@ -123,6 +140,9 @@ priv fn finish_preparing(saved: SavedRequest, move request: Request, inherited: 
         .Nothing => []
         .Digest { password, .. } => [("password", password.clone())]
         .OAuth { settings } => [("client_secret", settings.client_secret.clone()), ("password", settings.password.clone())]
+        .Aws { keys } => [("secret_key", keys.secret_key.clone()), ("session_token", keys.session_token.clone())]
+        .Jwt { settings } => [("secret", settings.secret.clone())]
+        .OAuth1 { settings } => [("consumer_secret", settings.consumer_secret.clone()), ("token_secret", settings.token_secret.clone())]
     }
     for (name, value) in typed {
         if !value.is_empty() && !request.secrets.any({ s => s.value == value }) { request.secrets.push(SecretValue { name: name.clone(), value: value.clone() }) }

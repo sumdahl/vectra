@@ -55,6 +55,21 @@ test "all four kinds of method work against a real server, with metadata, a fail
                 call_method(mut d, "UnaryCall", "{}")
                 assert grpc_status(d) == 0 && d.state.tabs.current().call.metadata.raw.text.contains("x-grpc-test-echo-initial: hi ann")
 
+                // The server checks the token of a call with this metadata.
+                for (secret, status) in [("jwt s3cret ü", 0u64), ("wrong", 16)] {
+                    let login = vectra.Auth.Jwt { settings: vectra.JwtSettings { secret: secret.clone(), payload: "{}" } }
+                    d.state.tabs.open_request(vectra.SavedRequest { auth: login, headers: [vectra.Row { name: "needs", value: "jwt" }], ..grpc_request(servers.grpc, "${TEST_SERVICE}/UnaryCall", "{}") })
+                    tell(mut d, .Send)
+                    settle_calls(mut d)
+                    assert grpc_status(d) == status
+                }
+                let in_url = vectra.Auth.Jwt { settings: vectra.JwtSettings { secret: "x", payload: "{}", place: .Query } }
+                d.state.tabs.open_request(vectra.SavedRequest { auth: in_url, ..grpc_request(servers.grpc, "${TEST_SERVICE}/UnaryCall", "{}") })
+                tell(mut d, .Send)
+                settle_calls(mut d)
+                assert d.state.tabs.current().call.link is .Failed { problem } && problem.title.contains("URL")
+                d.state.tabs.open_request(grpc_request(servers.grpc, "${TEST_SERVICE}/UnaryCall", "{}"))
+
                 // A call that goes on for a minute ends at once.
                 let slow = "{\"responseParameters\": [{\"size\": 1, \"intervalUs\": 60000000}]}"
                 d.state.tabs.list[d.state.tabs.active].request.body.grpc.method.set("${TEST_SERVICE}/StreamingOutputCall")

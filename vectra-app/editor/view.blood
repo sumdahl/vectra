@@ -123,7 +123,12 @@ priv fn generated_headers(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg
         if !has_row(e.headers, "Content-Type") { lines.push("Content-Type, from the body") }
     }
     match e.auth.kind {
-        .Basic | .Bearer | .Digest | .OAuth2 => if !has_row(e.headers, "Authorization") { lines.push("Authorization, from the Authorization tab") }
+        .Aws => {
+            lines.push("Authorization and X-Amz-Date, from the Authorization tab. They replace yours")
+            if !e.auth.signing.session_token.value.is_empty() { lines.push("X-Amz-Security-Token, from the Authorization tab") }
+        }
+        .Jwt if e.auth.signing.place is .Query => ()
+        .Basic | .Bearer | .Digest | .OAuth2 | .Jwt | .OAuth1 => if !has_row(e.headers, "Authorization") { lines.push("Authorization, from the Authorization tab") }
         .ApiKey => {
             let name = std.text.trim(e.auth.key_name.value)
             if e.auth.place is .Header && !name.is_empty() && !has_row(e.headers, name) { lines.push("${name}, from the Authorization tab") }
@@ -144,9 +149,13 @@ fn draw_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
 
 priv fn pick_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
     let kinds: [AuthKind; 7] = [.Inherit, .NoAuth, .Basic, .Bearer, .ApiKey, .Digest, .OAuth2]
+    let signing: [AuthKind; 3] = [.Aws, .Jwt, .OAuth1]
     let labels = ["Inherit", "No auth", "Basic", "Bearer token", "API key", "Digest", "OAuth 2.0"]
-    // Each is as wide as its text, so that all of them fit in a narrow window.
-    v.row("kinds", ui.Box {}) { mut v => ui.kit.tabs(mut v, "kind", labels, kinds.find_index({ k => k == a.kind }) ?? 0, .Pill, look.theme, |i| .PickAuth(kinds[i])) }
+    // Each is as wide as its text, and they are in two rows, so that all of them fit in a narrow window.
+    v.col("kinds", ui.Box { gap: SPACING_1 }) { mut v =>
+        ui.kit.tabs(mut v, "kind", labels, kinds.find_index({ k => k == a.kind }) ?? kinds.len(), .Pill, look.theme, |i| .PickAuth(kinds[i]))
+        ui.kit.tabs(mut v, "signing", ["AWS Signature", "JWT", "OAuth 1.0"], signing.find_index({ k => k == a.kind }) ?? signing.len(), .Pill, look.theme, |i| .PickAuth(signing[i]))
+    }
 }
 
 priv fn draw_auth_fields(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
@@ -175,6 +184,9 @@ priv fn draw_auth_fields(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
             quiet(look, mut v, "help", "The server asks first, and gets a proof that you know the password, never the password. In a collection, a password that you type here goes to a private file.")
         }
         .OAuth2 => draw_oauth(a, look, mut v)
+        .Aws => draw_aws(a.signing, a.reveal, look, mut v)
+        .Jwt => draw_jwt(a.signing, a.reveal, look, mut v)
+        .OAuth1 => draw_oauth1(a.signing, a.reveal, look, mut v)
     }
 }
 
@@ -204,13 +216,18 @@ priv fn draw_oauth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
 }
 
 priv fn auth_line(label: str, text: ui.TextField, field: AuthField, secret: bool, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {
+    secret_line(label, text, secret, reveal, look, mut v, |move change| .Auth { field, change: move change })
+}
+
+/// A field with its name, which can be hidden when it is a secret.
+priv fn secret_line(label: str, text: ui.TextField, secret: bool, reveal: bool, look: Look, mut v: ui.View<EditorMsg>, send: |move ui.FieldChange| -> EditorMsg) {
     labelled(label, look, mut v) { mut v =>
         if secret && !reveal && !text.value.is_empty() {
             let p = Palette.of(look.theme)
             // Always the same length, so that it says nothing about the secret.
             v.text_box("hidden", "••••••••", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: body_font() }))
         } else {
-            text_input(mut v, "field", label, text, look.theme, |move change| .Auth { field, change: move change })
+            text_input(mut v, "field", label, text, look.theme, send)
         }
         if secret && !text.value.is_empty() {
             ui.kit.button(mut v, "reveal", if reveal { "Hide" } else { "Show" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
@@ -288,7 +305,7 @@ priv fn draw_settings(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
     }
 }
 
-priv fn labelled(label: str, look: Look, mut v: ui.View<EditorMsg>, body: |mut ui.View<EditorMsg>| -> ()) {
+fn labelled(label: str, look: Look, mut v: ui.View<EditorMsg>, body: |mut ui.View<EditorMsg>| -> ()) {
     let p = Palette.of(look.theme)
     v.row(label, ui.Box { gap: SPACING_2, align: .Center, max_w: 640.0 }) { mut v =>
         v.text_box("label", label, .Fixed { pt: LABEL_WIDTH }, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
