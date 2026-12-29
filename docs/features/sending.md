@@ -37,7 +37,7 @@ Not checked: the steps above by hand, proxies, HTTP/3, IPv6 servers, very slow n
 
 ## Known problems
 
-- Only GET, with no headers or body yet. The network layer already supports them.
+- Only GET, with headers but no body yet. The network layer already supports the rest.
 - The body is plain text without colours, and can't be selected or copied yet. #7 replaces it.
 - Every send opens a new connection, so repeated requests to one host aren't as fast as they could be.
 - A URL without `http://` or `https://` is sent as `http://`, which is libcurl's choice.

@@ -1,16 +1,7 @@
 /// The desktop program: opens the window and picks the real layers.
 namespace vectra_app
 
-const WIDTH: f32 = 1280.0
-const HEIGHT: f32 = 800.0
-
-/// `ui.run` returns this when it can't open a window.
-const NO_WINDOW: u8 = 2
-
-const NO_WINDOW_HELP: str = "Vectra couldn't open a window.
-Linux: install wgpu-native v29 and a Vulkan driver, then build Vectra again. Check that a desktop session is running.
-macOS and Windows: update the graphics driver and the system.
-"
+const TITLE: str = "Vectra"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, vectra.curl.Sys } {
@@ -20,7 +11,7 @@ pub fn main() -> u8 {
                 report_startup(started)
                 let status = scope {
                     let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
-                    let status = open_window()
+                    let status = run_window()
                     SendWorkers.stop()
                     Vec.drain_with(move workers) { move worker => worker.join_ok() }
                     status
@@ -32,8 +23,19 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn open_window() -> u8 needs { ui.WindowHost, Sender, std.sys.Clock } {
-    ui.app.run("Vectra", WIDTH, HEIGHT, State {}, draw, |mut s, move msg, mut cmds| { on(mut s, move msg, mut cmds) })
+/// Shows the window until it closes. The program's exit status.
+priv fn run_window() -> u8 needs { ui.WindowHost, Sender, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let state = State {}
+    let runner = open_window<Msg>(TITLE, mut state.look)
+    defer runner.close()
+    if !runner.is_open(ui.app.MAIN) { return NO_WINDOW }
+    while runner.next(
+        mut state,
+        { s, mut shell => declare_window(mut shell, TITLE, s.look.theme) },
+        { _, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
+    ) {}
+    0
 }
 
 /// Tells `scripts/budgets.py` how long the program took before opening its window.

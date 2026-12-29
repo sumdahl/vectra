@@ -1,0 +1,30 @@
+namespace vectra_app
+
+test "without a font file that opens, code uses the system's mono font" {
+    provide { ui.WindowHost } {
+        let window = ui.Window.headless(.Dark)
+        assert load_code_face(mut window, ["no-such-folder/font.ttf"]) == ui.FACE_MONO
+        assert load_code_face(mut window, []) == ui.FACE_MONO
+    }
+}
+
+test "the font is looked for next to the program first" {
+    provide { std.sys.Host } {
+        let paths = code_font_paths()
+        assert paths.len() == 2 && paths[0].ends_with(CODE_FONT) && paths[1] == "vectra-app/$CODE_FONT"
+        assert paths[0] != paths[1]
+    }
+}
+
+test "the shipped font loads, and has one width for every character" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let window = ui.Window.open(100.0, 100.0, "", .Dark, .Headless { scale: .Retina2x })
+        // A computer without a graphics driver can't open one, and has nothing to draw the font with.
+        if !window.is_open() { return }
+        defer window.close()
+        assert load_code_face(mut window, code_font_paths()) == CODE_FACE
+        assert window.measure_text("iiii", CODE_SIZE, CODE_FACE, "") == window.measure_text("WWWW", CODE_SIZE, CODE_FACE, "")
+        // An unopened file must not leave the window with the system's sans font for code.
+        assert load_code_face(mut window, ["vectra-app/package.blood"]) == ui.FACE_MONO
+    }
+}

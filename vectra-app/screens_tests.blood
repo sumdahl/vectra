@@ -2,13 +2,28 @@
 namespace vectra_app
 
 /// Draws `state` offscreen and writes it to `<VECTRA_SCREENS>/<name>.ppm`.
-priv fn save_screen(state: State, name: str, w: f32, h: f32) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let shell = ui.Window.open(w, h, "Vectra", .Dark, .Headless {})
+priv fn save_screen(move state: State, name: str, w: f32, h: f32) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let shell = open_screen(w, h, mut state.look)
     defer shell.close()
-    assert shell.is_open()
     let scene = ui.Scene.open<Msg>(512, w, h)
     scene.prefer(.Instant)
     let kind = scene.step_host_with(state, mut shell, draw)
+    save_picture(mut shell, mut scene, kind, name)?
+}
+
+/// An offscreen window with the code font.
+fn open_screen(w: f32, h: f32, mut look: Look) -> ui.Window needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let shell = ui.Window.open(w, h, "Vectra", look.theme, .Headless {})
+    assert shell.is_open()
+    look.code_face = load_code_face(mut shell, code_font_paths())
+    assert look.code_face == CODE_FACE
+    shell
+}
+
+/// Writes the frame that `scene` just drew.
+fn save_picture<Msg>(
+    mut shell: ui.Window, mut scene: ui.Scene<Msg>, kind: ui.engine.FrameKind, name: str,
+) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let _ = shell.present_offscreen(mut scene, kind, false)
     let size = shell.pixel_size()
     let bgra = Vec.filled<u8>(size.byte_len(), 0)
@@ -25,8 +40,19 @@ priv fn save_screen(state: State, name: str, w: f32, h: f32) needs { ui.WindowHo
 }
 
 priv fn with_url(url: str, move exchange: Exchange) -> State {
-    let state = State { exchange: move exchange }
-    state.url.set(url)
+    let state = State {}
+    state.tabs.open_request("GET", "https://api.example.com/users?page=2")
+    state.tabs.open_request("POST", url)
+    state.tabs.list[state.tabs.active].headers.add("Accept", "application/json", "What the server should send")
+    state.tabs.list[state.tabs.active].headers.add("X-Debug", "1", "", false)
+    state.tabs.list[state.tabs.active].exchange = move exchange
+    state.history.add("GET", "https://api.example.com/users?page=2")
+    state.history.add("POST", url)
+    state
+}
+
+priv fn in_light(move state: State) -> State {
+    state.look.theme = .Light
     state
 }
 
@@ -43,5 +69,27 @@ test "every state of a send is drawn" {
         save_screen(with_url(url, .Done { response: move broken }), "error-500", 1280.0, 800.0)?
         save_screen(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) }), "failed", 1280.0, 800.0)?
         save_screen(with_url(url, .Done { response: ok.clone() }), "narrow", 640.0, 480.0)?
+        save_screen(with_url(url, .Done { response: ok.clone() }), "middle", 900.0, 600.0)?
+        let many = with_url(url, .Done { response: ok.clone() })
+        for i in 0..17 { many.tabs.open_request("GET", "https://api.example.com/things/${i}") }
+        save_screen(move many, "many-tabs", 1280.0, 800.0)?
+        save_screen(in_light(with_url(url, .Done { response: ok.clone() })), "done-light", 1280.0, 800.0)?
+        save_screen(in_light(with_url("http://b.test", .Failed { problem: problem_of(.HostNotFound { host: "b.test" }) })), "failed-light", 1280.0, 800.0)?
+    }
+}
+
+@tag("screens")
+test "every control is drawn in both themes" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for name in ["controls-dark", "controls-light"] {
+            let state = vectra_app.gallery.State {}
+            if name.ends_with("light") { state.look.theme = .Light }
+            let shell = open_screen(760.0, 620.0, mut state.look)
+            defer shell.close()
+            let scene = ui.Scene.open<vectra_app.gallery.Msg>(256, 760.0, 620.0)
+            scene.prefer(.Instant)
+            let kind = scene.step_host_with(state, mut shell, vectra_app.gallery.draw)
+            save_picture(mut shell, mut scene, kind, name)?
+        }
     }
 }

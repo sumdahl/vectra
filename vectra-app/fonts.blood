@@ -1,0 +1,26 @@
+/// Finds and loads the code font that ships with Vectra. Everything else uses the system's fonts.
+namespace vectra_app
+
+/// The slot for Vectra's code font.
+const CODE_FACE: u8 = ui.FACE_USER
+
+/// JetBrains Mono without ligatures, so that code shows the characters that were sent.
+const CODE_FONT: str = "fonts/JetBrainsMonoNL-Regular.ttf"
+
+/// Where the font can be: next to the program, or in the source folder during development.
+fn code_font_paths() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let program = std.sys.Fs.read_link("/proc/self/exe") ?? std.sys.Env.arg(0) ?? ""
+    let folder = std.path.parent(program) ?? "."
+    [std.path.join(folder, CODE_FONT), std.path.join("vectra-app", CODE_FONT)]
+}
+
+/// Loads the first font in `paths` that opens, and returns the face to draw code with. That is the system's mono font
+/// when none of them opens.
+fn load_code_face(mut window: ui.Window, paths: [str]) -> u8 needs { ui.WindowHost } {
+    for path in paths {
+        // A name without a slash would be looked up as an installed font.
+        let file = if path.contains("/") { path.clone() } else { "./$path" }
+        if window.font(CODE_FACE, file, 0) { return CODE_FACE }
+    }
+    ui.FACE_MONO
+}

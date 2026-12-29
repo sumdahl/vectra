@@ -1,0 +1,19 @@
+/// The requests sent since Vectra started.
+namespace vectra_app
+
+/// How many sends are kept. The oldest go first.
+priv const KEPT: u64 = 200
+
+pub struct Sent { pub method: str, pub url: str }
+
+/// Newest first. It holds only the method and URL, so no header or body is remembered.
+pub struct History { priv sent: Vec<Sent> = [] }
+
+/// Adds a send. The same request sent twice in a row is listed once.
+pub fn History.add(mut h: History, method: str, url: str) {
+    if h.sent.len() > 0 && h.sent[0].method == method && h.sent[0].url == url { return }
+    h.sent.insert(0, Sent { method: method.clone(), url: url.clone() }) ?? ()
+    h.sent.truncate(KEPT)
+}
+
+pub fn History.all(h: History) -> [Sent] { h.sent.view_of() }

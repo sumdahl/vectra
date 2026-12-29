@@ -31,10 +31,8 @@ test "a new tab opens beside the active one, and stepping goes around" {
     assert t.active_index() == 0
     t.step(false)
     assert t.active_index() == 3
-    t.shift(false)
-    assert urls(t) == ["", "b", "c", "between"] && t.active_index() == 2
     t.show(99)
-    assert t.active_index() == 2
+    assert t.active_index() == 3
 }
 
 test "a tab is named after its path, then its host" {
@@ -100,4 +98,13 @@ test "closing a tab cancels its send, and the late result goes nowhere" {
         t.collect()
         assert t.all().len() == 1 && t.current().exchange is .Idle
     }
+}
+
+test "the active tab is always on the page that is shown" {
+    assert visible_tabs(3, 0, 1000.0) == (0, 3)
+    for active in 0..20 {
+        let (first, end) = visible_tabs(20, active, 900.0)
+        assert first <= active && active < end && end <= 20 && end - first == 6
+    }
+    assert visible_tabs(5, 4, 0.0) == (4, 5)
 }

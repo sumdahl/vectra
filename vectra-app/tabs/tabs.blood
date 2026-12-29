@@ -9,6 +9,7 @@ pub struct Tab {
     pub id: TabId,
     pub method: str = "GET",
     pub url: ui.TextField = ui.TextField {},
+    pub headers: Table = Table.new(),
     /// Whether there are changes that haven't been saved.
     pub edited: bool = false,
     pub exchange: Exchange = .Idle,
@@ -22,6 +23,12 @@ pub fn Tab.name(t: Tab) -> str {
     let address = rest[rest.len() - 1].split("?")[0].split("#")[0].clone()
     let slash = address.find("/") ?? address.len()
     if slash + 1 < address.len() { address[slash..address.len()].clone() } else { address[0..slash].clone() }
+}
+
+/// The headers to send: the rows that are switched on and have a name.
+pub fn Tab.sent_headers(t: Tab) -> Vec<vectra.Header> {
+    [vectra.Header { name: std.text.trim(row.key.value), value: row.value.value.clone() }
+        for row in t.headers.filled() if row.enabled && !std.text.trim(row.key.value).is_empty()]
 }
 
 /// Always has at least one tab.
@@ -57,22 +64,31 @@ pub fn Tabs.step(mut t: Tabs, forward: bool) {
     t.active = (t.active + (if forward { 1 } else { n - 1 })) % n
 }
 
-/// Moves the active tab one place.
-pub fn Tabs.shift(mut t: Tabs, right: bool) {
-    let to = if right { t.active + 1 } else { t.active.wrapping_sub(1) }
-    if to < t.list.len() {
-        t.list.swap(t.active, to)
-        t.active = to
-    }
-}
-
 /// Closes a tab and cancels its send. Closing the last one leaves an empty tab.
 pub fn Tabs.close(mut t: Tabs, id: TabId) needs { Sender } {
     let .Some(i) = index_of_tab(t, id) else { return }
-    if t.list[i].exchange is .Sending { id, .. } { Sender.cancel(id) }
+    if t.list[i].exchange is .Sending { id: send, .. } { Sender.cancel(send) }
     let _ = t.list.try_remove(i)
     if t.active > i || t.active == t.list.len() { t.active = t.active.saturating_sub(1) }
     if t.list.is_empty() { let _ = t.open() }
+}
+
+/// Opens a tab with a request in it.
+pub fn Tabs.open_request(mut t: Tabs, method: str, url: str) {
+    let _ = t.open()
+    t.list[t.active].method = method.clone()
+    t.set_url(url)
+}
+
+/// Replaces the active tab's URL.
+pub fn Tabs.set_url(mut t: Tabs, url: str) { t.list[t.active].url.set(url) }
+
+pub fn Tabs.edit_url(mut t: Tabs, change: ui.FieldChange) {
+    if edit_field(mut t.list[t.active].url, change) { t.list[t.active].edited = true }
+}
+
+pub fn Tabs.edit_headers(mut t: Tabs, move msg: TableMsg) {
+    if t.list[t.active].headers.apply(move msg) { t.list[t.active].edited = true }
 }
 
 /// Sends the active tab's request, unless it is empty or already being sent.
@@ -82,7 +98,7 @@ priv fn send_tab(mut tab: Tab) needs { Sender, std.sys.Clock } {
     let url = std.text.trim(tab.url.value)
     if url.is_empty() || tab.exchange is .Sending { .. } { return }
     let before = std.mem.replace(mut tab.exchange, .Idle)
-    tab.exchange = match Sender.start(vectra.Request { method: tab.method.clone(), url }) {
+    tab.exchange = match Sender.start(vectra.Request { method: tab.method.clone(), url, headers: tab.sent_headers() }) {
         .Some(id) => .Sending { id, started: std.sys.Clock.now(), previous: Exchange.into_completed(move before) }
         .None => .Failed { problem: Problem {
             title: "Too many requests are waiting", help: "Cancel one, or wait for it to finish.",

@@ -4,8 +4,8 @@ Opens a native window titled "Vectra". It is the base for every other screen. Is
 
 ## Try it
 
-1. Run `blood run vectra_app.main`. A dark window opens with "Vectra 0.1.0" in the middle.
-2. Resize it. The text stays centred.
+1. Run `blood run vectra_app.main`. A dark window opens with one empty tab.
+2. Resize it. The layout fills the window.
 3. Press Ctrl+Q, or Cmd+Q on macOS. The window closes.
 4. Run it again and close it from the desktop. `echo $?` prints 0.
 
@@ -17,9 +17,8 @@ Opens a native window titled "Vectra". It is the base for every other screen. Is
 
 ## Known problems
 
-- Always dark. Following the system theme comes with #5.
-- It can't send requests yet.
+- Always dark. The light theme works, but there is no setting for it yet. See [Theme and controls](theme.md).
 
 ## Where it lives
 
-`vectra-app/main.blood` opens the window. `vectra-app/shell.blood` has its state, messages and layout.
+`vectra-app/main.blood` starts the program and `vectra-app/window.blood` opens the window. `vectra-app/shell.blood` has its state, messages and layout.

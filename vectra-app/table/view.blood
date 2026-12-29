@@ -1,36 +1,36 @@
 namespace vectra_app
 
 /// Draws `t` with one line for each row. `name` says what a row is, such as "Param", for the empty row and screen readers.
-fn draw_table(t: Table, name: str, theme: ui.tokens.Theme, mut v: ui.View<TableMsg>) {
+fn draw_table(t: Table, name: str, look: Look, mut v: ui.View<TableMsg>) {
     v.col("rows", ui.Box { gap: 4.0 }) { mut v =>
-        for i in 0..t.rows.len() { draw_row(t.rows[i], name, i + 1 == t.rows.len(), theme, mut v) }
+        for i in 0..t.rows.len() { draw_row(t.rows[i], name, i + 1 == t.rows.len(), look, mut v) }
     }
 }
 
-priv fn draw_row(row: TableRow, name: str, is_last: bool, theme: ui.tokens.Theme, mut v: ui.View<TableMsg>) {
+priv fn draw_row(row: TableRow, name: str, is_last: bool, look: Look, mut v: ui.View<TableMsg>) {
     let id = row.id
     let dim = v.style(ui.Style { opacity: if row.enabled { 1.0 } else { 0.45 } })
     v.row_ix(id, ui.Box { gap: 4.0, align: .Center }) { mut v =>
         v.row("enabled", ui.Box { w: .Fixed(28.0) }) { mut v =>
-            if !is_last { ui.kit.checkbox(mut v, "box", "", if row.enabled { .Checked } else { .Unchecked }, .Toggle { row: id }, theme) }
+            if !is_last { tick_box(mut v, "box", "Use ${row.key.value}", row.enabled, look, .Toggle { row: id }) }
         }
         v.row("fields", ui.Box { gap: 4.0, style: dim }) { mut v =>
             v.row("key", ui.Box {}) { mut v =>
-                ui.kit.field(mut v, "field", if is_last { "Add ${name.lower()}" } else { "${name} name" }, row.key, theme,
+                text_input(mut v, "field", if is_last { "Add ${name.lower()}" } else { "${name} name" }, row.key, look.theme,
                     |move change| .Edit { row: id, column: .Key, change: move change })
             }
             v.row("value", ui.Box {}) { mut v =>
-                ui.kit.field(mut v, "field", "Value", row.value, theme,
+                text_input(mut v, "field", "Value", row.value, look.theme,
                     |move change| .Edit { row: id, column: .Value, change: move change })
             }
             v.row("note", ui.Box {}) { mut v =>
-                ui.kit.field(mut v, "field", "Description", row.note, theme,
+                text_input(mut v, "field", "Description", row.note, look.theme,
                     |move change| .Edit { row: id, column: .Note, change: move change })
             }
         }
         v.row("remove", ui.Box { w: .Fixed(28.0) }) { mut v =>
             if !is_last {
-                ui.kit.button(mut v, "button", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .Remove { row: id })
+                ui.kit.button(mut v, "button", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Remove { row: id })
             }
         }
         if !is_last {
