@@ -2,7 +2,7 @@
 namespace vectra.curl
 
 /// How long to wait for the network before checking whether the send was cancelled.
-priv const STEP_MS: i32 = 50
+priv const STEP_MS: i32 = 20
 
 priv const RUNNING: i32 = -1
 
@@ -28,7 +28,7 @@ priv struct Measured {
 
 /// Sends with libcurl. `ca_pem` replaces the system's trusted certificates when it isn't empty.
 // ponytail: a new connection for every send. Keep one multi handle per worker when repeated sends to one host matter.
-pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys } {
+pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock } {
     let ready: i32 = start_libcurl()
     defer stop_libcurl(ready)
 
@@ -37,8 +37,16 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys } {
         let next = request.clone()
         let left = std.num.max(request.timeout.ns / 1_000_000, 1)
         let spent = vectra.Timings {}
+        let kept = request.cookies && !has_header(request.headers, "Cookie")
         for _ in 0..MAX_REDIRECTS + 1 {
-            let (response, target) = exchange(next, ca_pem, left, cancel)?
+            // A login often sets its cookie in the answer that redirects, so this looks again for each request.
+            let sent = next.clone()
+            if kept {
+                let cookies = vectra.Cookies.header_for(next.url, unix_seconds())
+                if !cookies.is_empty() { sent.headers.push(vectra.Header { name: "Cookie", value: cookies }) }
+            }
+            let (response, target) = exchange(sent, ca_pem, left, cancel)?
+            if request.cookies { vectra.Cookies.store(next.url, response.headers, unix_seconds()) }
             left = std.num.max(left - length(response.timings).ns / 1_000_000, 1)
             spent = add_timings(spent, response.timings)
             if !request.follow_redirects || target.is_empty() || !is_redirect(response.status) {
@@ -50,6 +58,8 @@ pub layer Transport.Curl(ca_pem: str): vectra.Transport needs { Sys } {
         fail .Other { message: "the server redirected more than ${MAX_REDIRECTS} times" }
     }
 }
+
+priv fn unix_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
 /// One request and its response, with the URL that the response redirects to, or an empty text.
 priv fn exchange(request: vectra.Request, ca_pem: str, ms: i64, cancel: std.tasks.CancelSource) -> (vectra.Response, str) needs { Sys } fails { vectra.SendError } {

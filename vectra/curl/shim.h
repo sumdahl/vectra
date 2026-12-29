@@ -15,6 +15,10 @@ enum { VECTRA_STATUS, VECTRA_VERSION, VECTRA_DNS, VECTRA_CONNECT, VECTRA_TLS, VE
 int32_t vectra_curl_init(void);
 void vectra_curl_cleanup(void);
 
+/* The public suffix list, as publicsuffix.org writes it. `out` has room for vectra_curl_suffixes_len() bytes. */
+size_t vectra_curl_suffixes_len(void);
+void vectra_curl_suffixes_copy(uint8_t *out, size_t out_len);
+
 vectra_curl *vectra_curl_open(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len,
                               const uint8_t *body, size_t body_len, const uint8_t *ca, size_t ca_len,
                               int64_t timeout_ms, uint64_t max_body, int32_t verify_tls);

@@ -66,7 +66,12 @@ pub struct SendPolicy {
     pub keep_host: bool = false,
     /// Whether the user allows the scripts of saved requests to run.
     pub scripts: ScriptTrust = .NotTrusted,
+    /// Whether requests share cookies, if the program keeps any.
+    pub cookies: CookieUse = .Off,
 }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum CookieUse { Off, Keep }
 
 pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
     match c {
@@ -113,6 +118,7 @@ priv fn send_prepared(move prepared: Request, move notes: Vec<str>, policy: Send
         if escape_in(prepared) is .Some(what) { fail .NotAllowed { message: "with --allow-host, ${what} isn't allowed" } }
         prepared.follow_redirects = false
     }
+    prepared.cookies = prepared.cookies && policy.cookies == .Keep
     if !prepared.verify_tls { notes.push("the server's certificate isn't checked, because the request turns that off") }
     .Sent { response: (Transport.send(prepared, cancel) catch { error => fail .NoResponse { error } }), notes }
 }

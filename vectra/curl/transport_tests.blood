@@ -25,7 +25,7 @@ priv fn values(headers: Vec<vectra.Header>, name: str) -> Vec<str> {
 test "status, headers, body and version match what the server sent" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let twice = send(vectra.Request { url: "${at.http}/vectra/duplicate-headers" })?
             assert twice.status == 200
             assert twice.version == .Http1_1
@@ -47,7 +47,7 @@ test "status, headers, body and version match what the server sent" {
 test "the method, headers and body arrive as written, and nothing is added" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let headers: Vec<vectra.Header> = [
                 vectra.Header { name: "X-Api", value: "one two" },
                 vectra.Header { name: "X-Empty", value: "" },
@@ -72,7 +72,7 @@ test "the method, headers and body arrive as written, and nothing is added" {
 test "each kind of failure is told apart" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             assert (try send(vectra.Request { url: "http://no-such-host.invalid/" })) is .Err(.HostNotFound { .. })
             assert (try send(vectra.Request { url: "http://127.0.0.1:1/" })) is .Err(.ConnectionFailed { .. })
             assert (try send(vectra.Request { url: "http://[bad" })) is .Err(.InvalidUrl { .. })
@@ -91,7 +91,7 @@ test "each kind of failure is told apart" {
 test "a timeout names the phase, and a large body is stopped" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let short = std.time.millis(300)
             let headers = try send(vectra.Request { url: "${at.http}/vectra/stall/headers", timeout: short })
             assert headers is .Err(.TimedOut { phase: .Wait })
@@ -107,7 +107,7 @@ test "a timeout names the phase, and a large body is stopped" {
 test "a redirect is returned, not followed" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let response = send(vectra.Request { url: "${at.http}/redirect-to?url=file:///etc/hostname" })?
             assert response.status == 302
             assert values(response.headers, "Location") == ["file:///etc/hostname"]
@@ -119,7 +119,7 @@ test "a redirect is returned, not followed" {
 test "without the test certificate, the test server isn't trusted" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl("") } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl("") } {
             assert (try send(vectra.Request { url: at.https.clone() })) is .Err(.CertificateRejected { .. })
         } }
     }
@@ -129,7 +129,7 @@ test "without the test certificate, the test server isn't trusted" {
 test "cancelling a stalled send returns within 100 ms" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let cancel = std.tasks.CancelSource.new()
             defer std.tasks.CancelSource.close(move cancel)
             let request = vectra.Request { url: "${at.http}/vectra/stall/headers" }
@@ -151,7 +151,7 @@ test "cancelling a stalled send returns within 100 ms" {
 test "two sends at the same time don't affect each other" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let (big, small) = scope {
                 let big = fork { send(vectra.Request { url: "${at.https}/vectra/json?size=3000000" })? }
                 let small = fork { send(vectra.Request { url: "${at.http}/status/404" })? }
@@ -188,7 +188,7 @@ test "the host is found in a URL" {
 test "1,000 sends leave no open files behind" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let url = "${at.http}/status/204"
             let _ = send(vectra.Request { url: url.clone() })?
             let before = std.sys.Fs.list("/proc/self/fd")?.len()
@@ -202,7 +202,7 @@ test "1,000 sends leave no open files behind" {
 test "the received size is smaller than the body when the server compressed it" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let plain = send(vectra.Request { url: "${at.http}/vectra/json?size=5000" })?
             assert plain.received == 5000 && plain.body.len() == 5000
             assert plain.head_size > "HTTP/1.1 200 OK\r\n".len() && plain.head_size < 1000
@@ -217,7 +217,7 @@ test "the time limit and cancelling also work during a slow DNS lookup" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         // Only scripts/test-network.sh on Linux can make a lookup slow.
         if std.sys.Env.var("VECTRA_SLOW_DNS") is .None { return }
-        provide { Sys } { provide { Transport.Curl("") } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl("") } {
             let started = std.sys.Clock.now()
             let late = (try send(vectra.Request { url: "http://slow.test/", timeout: std.time.millis(300) })).err()
             assert late == .Some(.TimedOut { phase: .Dns })
@@ -244,7 +244,7 @@ test "the time limit and cancelling also work during a slow DNS lookup" {
 test "a header whose value is only spaces is sent as an empty one" {
     provide { std.sys.Host } {
         let at = addresses()?
-        provide { Sys } { provide { Transport.Curl(at.ca.clone()) } {
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
             let headers: Vec<vectra.Header> = [vectra.Header { name: "X-Blank", value: "  \t " }]
             assert std.text.from_utf8_lossy(send(vectra.Request { url: "${at.http}/headers", headers })?.body).contains("X-Blank")
         } }

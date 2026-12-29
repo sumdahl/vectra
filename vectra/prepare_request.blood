@@ -23,7 +23,7 @@ pub enum PrepareProblem {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum Setting { HttpVersion, Cookies }
+pub enum Setting { HttpVersion }
 
 /// Fills the variables, adds the rows that are switched on to the URL, headers and body, and applies the auth.
 /// `inherited` is the auth of the closest folder that has its own. It counts only when the request inherits.
@@ -44,7 +44,7 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     let method = if saved.body is .GraphQl { .. } { "POST" } else { preparing.fill(saved.method) }
     let request = Request {
         method, url, headers, body
-        follow_redirects: saved.settings.follow_redirects ?? true, verify_tls: saved.settings.verify_tls ?? true,
+        follow_redirects: saved.settings.follow_redirects ?? true, verify_tls: saved.settings.verify_tls ?? true, cookies: saved.settings.cookies ?? true,
     }
     if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
     finish_preparing(saved, move request, inherited, move preparing)
@@ -122,7 +122,6 @@ priv fn Preparing.fill(mut p: Preparing, text: str) -> str { fill_text(p.variabl
 priv fn unused_settings(settings: RequestSettings) -> Vec<Setting> {
     let unused: Vec<Setting> = []
     if settings.http_version.is_some() { unused.push(.HttpVersion) }
-    if settings.cookies.is_some() { unused.push(.Cookies) }
     unused
 }
 

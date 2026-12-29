@@ -22,6 +22,8 @@ pub struct Request {
     pub credentials: Vec<str> = [],
     /// Whether the server must prove who it is.
     pub verify_tls: bool = true,
+    /// Whether to send and keep cookies, if the program keeps any. A `Cookie` header in `headers` is sent instead of the kept ones.
+    pub cookies: bool = true,
 }
 
 @derive(Copy, std.Eq, std.Show)

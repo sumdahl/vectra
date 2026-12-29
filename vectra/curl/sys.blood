@@ -8,6 +8,8 @@ priv struct Handle { priv raw: u64 }
 
 pub shareable extern service Sys {
     priv fn init() -> i32 = "vectra_curl_init"
+    priv fn suffixes_len() -> u64 = "vectra_curl_suffixes_len"
+    priv fn suffixes_copy(mut out: [u8]) = "vectra_curl_suffixes_copy"
     priv fn cleanup() = "vectra_curl_cleanup"
     priv fn open(method: [u8], url: [u8], body: [u8], ca: [u8], timeout_ms: i64, max_body: u64, verify_tls: i32) -> Option<Handle> = "vectra_curl_open"
     priv fn close(x: Handle) = "vectra_curl_close"
@@ -21,4 +23,11 @@ pub shareable extern service Sys {
     priv fn result(x: Handle, mut out: [i64]) = "vectra_curl_result"
     priv fn len(x: Handle, part: i32) -> u64 = "vectra_curl_len"
     priv fn copy(x: Handle, part: i32, mut out: [u8]) = "vectra_curl_copy"
+}
+
+/// The public suffix list that is built into the program.
+pub fn public_suffixes() -> str needs { Sys } {
+    let out = Vec.filled<u8>(Sys.suffixes_len(), 0)
+    Sys.suffixes_copy(mut out)
+    std.text.from_utf8_lossy(out)
 }

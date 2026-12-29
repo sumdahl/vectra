@@ -83,6 +83,8 @@ pub enum Args {
         var: Vec<str>,
         @cli.Command(help: "Run the scripts of these requests. Read scripts from other people first")
         allow_scripts: bool,
+        @cli.Command(help: "Keep cookies during the run, so that a login works for the requests after it")
+        cookies: bool,
         @cli.Command(value_name: "N", help: "Repeat the whole run")
         repeat: Option<u32>,
         @cli.Command(help: "Stop after the first request that fails")
@@ -130,7 +132,7 @@ pub enum Args {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
-        provide { vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.Secrets.Files, vectra.Collections.Files } {
+        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()), vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.Secrets.Files, vectra.Collections.Files } {
             let args = try { cli.parse<Args>(std.os.args())? } catch {
                 cli.Usage { kind, message, .. } => {
                     if kind is .Error { .. } {
@@ -152,12 +154,12 @@ pub fn main() -> u8 {
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
                     show(vectra.Command.SendSaved { workspace: loaded, path: path.clone(), environment: env.clone(), variables }, json, fail)
                 }
-                .Run { workspace, path, env, var, allow_scripts, repeat, bail, delay, junit, json } => {
+                .Run { workspace, path, env, var, allow_scripts, cookies, repeat, bail, delay, junit, json } => {
                     let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
                     let options = vectra.RunOptions { iterations: repeat ?? 1, stop_at_failure: bail, delay: std.time.millis((delay ?? 0).to_i64()) }
                     let command = vectra.Command.Run { workspace: loaded, path: path.clone(), environment: env.clone(), variables, options }
-                    run_and_report(command, trust_from(allow_scripts), junit, json)
+                    run_and_report(command, vectra.SendPolicy { allowed: true, scripts: trust_from(allow_scripts), cookies: if cookies { .Keep } else { .Off } }, junit, json)
                 }
                 .Ask { question, provider, model, url, key_env, workspace, allow_send, allow_host, allow_scripts } => {
                     let policy = vectra.SendPolicy { allowed: allow_send, hosts: allow_host.clone(), keep_host: true, scripts: trust_from(allow_scripts) }

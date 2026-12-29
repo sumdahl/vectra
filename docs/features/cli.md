@@ -33,6 +33,7 @@ This sends every request of the collection `Shop` in order. For each one, the sc
 own, both before and after sending. What a script sets with `pm.environment.set` and the like counts for the rest of the run, and is never saved.
 
 - `--allow-scripts` lets scripts run. **Read scripts from other people first.** Without it, no test is checked, and the last line says so.
+- `--cookies` keeps [cookies](cookies.md) during the run, so that a login works for the requests after it.
 - `--bail` stops after the first failure, `--repeat N` repeats the run, and `--delay MS` waits between requests.
 - A 404 or 500 isn't a failure unless a test says so.
 
