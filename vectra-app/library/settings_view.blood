@@ -11,6 +11,7 @@ fn draw_environments(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         ui.kit.button(mut v, "new", "New", quiet, look.theme, .OpenSettings(.Environment { index: .None }))
         ui.kit.button(mut v, "import", "Import", quiet, look.theme, .Ask(.Import))
     }
+    row(mut v, "globals", "Globals", if l.settings is .Some(s) && s.target is .Globals { .Selected } else { .Normal }, look.theme, .OpenSettings(.Globals))
     if l.environments.is_empty() { side_note("No environments yet. Each one is a set of variables, such as the address and token of a test server.", look, mut v) }
     v.scroll("list", ui.Box { h: .Fill }) { mut v =>
         for i in 0..l.environments.len() {
@@ -48,7 +49,7 @@ fn draw_variables(l: Library, s: Settings, look: Look, mut v: ui.View<LibraryMsg
                     v.scope("auth", |move m| .Settings(.Auth(move m))) { mut v => draw_auth(s.auth.auth, look, mut v) }
                 }
                 ui.kit.section_heading(mut v, "variables_heading", "Variables", look.theme)
-                v.text_box("help", "Use one as {{name}}. A secret value stays in a private file that Git ignores.", .Fill, .Hug, words)
+                v.text_box("help", "${if s.target is .Globals { "Every request in this workspace has these. A variable of the same name in the environment, a collection or a folder counts instead. " } else { "" }}Use one as {{name}}. A secret value stays in a private file that Git ignores.", .Fill, .Hug, words)
                 v.scope("variables", |move m| .Settings(.Variables(move m))) { mut v => draw_table(s.variables, "Variable", look, mut v) }
             }
         }

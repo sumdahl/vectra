@@ -269,3 +269,25 @@ test "a workspace that isn't there is an error, not an empty workspace" {
         assert (try vectra.Collections.load("/nowhere")).err() is .Some(vectra.StoreError { path: "/nowhere", reason: .Refused { .. } })
     }
 }
+
+test "globals have a file of their own, which isn't there until they are saved" {
+    provide { vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let g = vectra.Collections.load(TOP)?.globals
+        assert g.environment.variables.is_empty() && files_in(TOP)?.is_empty()
+        g.environment.variables = [vectra.Variable { name: "a", value: "1" }, vectra.Variable { name: "t", value: "s3cret", secret: true }]
+        vectra.Collections.save_environment(TOP, mut g)?
+        assert files_in(TOP)? == ["globals.toml"] && !std.sys.Fs.read_text("$TOP/globals.toml")?.contains("s3cret")
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.globals == g && loaded.environments.is_empty() && loaded.problems.is_empty()
+        // Another program's change isn't lost, and a broken file is a problem that nothing can overwrite.
+        write("globals.toml", "name = \"Other\"\nvariables = [{ name = \"b\", value = \"2\" }]\n")?
+        g.environment.variables = []
+        assert (try vectra.Collections.save_environment(TOP, mut g)).err() == changed("globals.toml")
+        assert vectra.Collections.load(TOP)?.globals.environment.name == "Globals"
+        write("globals.toml", "nope")?
+        let broken = vectra.Collections.load(TOP)?
+        assert broken.problems.len() == 1 && broken.globals.environment.variables.is_empty()
+        assert (try vectra.Collections.save_environment(TOP, mut broken.globals)).err() == changed("globals.toml")
+    }
+}

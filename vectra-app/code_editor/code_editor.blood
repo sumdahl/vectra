@@ -47,6 +47,9 @@ pub fn CodeEditor.new(text: str, json: bool) -> CodeEditor {
 /// Replaces the text, for example with another request's. It can't be undone.
 pub fn CodeEditor.set_text(mut e: CodeEditor, text: str) { e = CodeEditor.new(text, e.doc.coloured) }
 
+/// How long the text is, in bytes.
+pub fn CodeEditor.len(e: CodeEditor) -> u64 { e.doc.text.len() }
+
 /// A copy of the text.
 pub fn CodeEditor.text(e: CodeEditor) -> str { e.doc.text.clone() }
 

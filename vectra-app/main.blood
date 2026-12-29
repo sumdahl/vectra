@@ -43,8 +43,11 @@ priv fn run_window() -> u8 needs { ui.WindowHost, Sender, Connector, Runner, Kee
     defer runner.close()
     if !runner.is_open(ui.app.MAIN) { return NO_WINDOW }
     let reporting = std.sys.Env.var("VECTRA_STARTUP").is_some()
-    state.library.give_cookies(.LoadCookies)
+    state.library.give_quietly(.LoadCookies)
+    state.library.give_quietly(.History(.Read))
     state.library.give(.Resume)
+    // It needs the workspace.
+    state.library.give_quietly(.Recover)
     let _ = runner.send(mut state, ui.app.MAIN, .Look, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
     while runner.next(
         mut state,

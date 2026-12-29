@@ -183,8 +183,7 @@ priv fn plan_run(s: State) -> RunPlan fails { BadRun } {
     }
     let data = std.text.trim(r.data.value)
     if !data.is_empty() { data = full_path(data, s.home) ?? fail BadRun { message: "Type the whole path of the data file. It starts with / or ~, or with a drive such as C:\\" } }
-    let variables = vectra.Variables {}
-    if s.library.active is .Some(e) && e < s.library.environments.len() { variables.environment = s.library.environments[e].environment.variables.clone() }
+    let (_, variables) = s.library.around(.Some(r.folder))
     let trust: vectra.ScriptTrust = if home.choice is .Trusted { .Trusted } else { .NotTrusted }
     let policy = vectra.SendPolicy {
         allowed: true, scripts: trust, cookies: if r.cookies { .Keep } else { .Off }

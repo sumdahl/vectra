@@ -44,26 +44,26 @@ fn Tabs.serve_clipboard_with(mut t: Tabs, read: || -> Option<str>, write: |str| 
             served = true
         }
         if tab.request.body.text.needs_clipboard() {
-            if tab.request.body.text.serve_clipboard_with(read, write) { tab.edited = true }
+            if tab.request.body.text.serve_clipboard_with(read, write) { tab.touch() }
             served = true
         }
         if tab.request.scripts.pre_request.needs_clipboard() {
-            if tab.request.scripts.pre_request.serve_clipboard_with(read, write) { tab.edited = true }
+            if tab.request.scripts.pre_request.serve_clipboard_with(read, write) { tab.touch() }
             served = true
         }
         if tab.request.scripts.post_response.needs_clipboard() {
-            if tab.request.scripts.post_response.serve_clipboard_with(read, write) { tab.edited = true }
+            if tab.request.scripts.post_response.serve_clipboard_with(read, write) { tab.touch() }
             served = true
         }
         if tab.request.body.graphql.query.needs_clipboard() {
             if tab.request.body.graphql.query.serve_clipboard_with(read, write) {
-                tab.edited = true
+                tab.touch()
                 tab.request.body.graphql.check()
             }
             served = true
         }
         if tab.request.body.graphql.variables.needs_clipboard() {
-            if tab.request.body.graphql.variables.serve_clipboard_with(read, write) { tab.edited = true }
+            if tab.request.body.graphql.variables.serve_clipboard_with(read, write) { tab.touch() }
             served = true
         }
     }

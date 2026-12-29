@@ -1,0 +1,93 @@
+# Globals, history and unsaved tabs
+
+Global variables, a history that survives a restart, and unsaved tabs that come back after a crash. Issue: #59.
+
+## Try it
+
+Start the [test server](../../testserver/README.md). Build Vectra with `blood build vectra_app.main --release -o build/vectra`, start `build/vectra`, and open a folder. `HTTP` is the server's `http` address.
+
+| Step | What you should see |
+|---|---|
+| 1. **Environments**, **Globals**: add `host` with the address behind `http://` in `HTTP`, and `token` with `abc123`, marked Secret. Save | `globals.toml` in the folder has `host` and `token`, but not `abc123` |
+| 2. In a new tab, send `http://{{host}}/anything/{{token}}` | `200 OK`, and the answer has `abc123` |
+| 3. Make an environment where `host` is `nowhere.test`, pick it, and send again | It can't find `nowhere.test`: the environment wins |
+| 4. Import Postman's exported globals | They join yours. Yours stay when a name is there already, and that is listed |
+| 5. `vectra-cli list FOLDER` | A line `globals: host, token (secret)` |
+| 6. Open **History** | The sends of today, with their times. The URL has `{{token}}`, not `abc123` |
+| 7. Send `http://me:pw@{{host}}/get?api_key=1&page=2` | History has it without `me:pw@` and without the `1` |
+| 8. Close Vectra and start it | The same history |
+| 9. Press **Turn off**, send something, and restart | Nothing was added, and it is still off |
+| 10. Press **Clear** and confirm | The list is empty, and `history.json` is gone |
+| 11. Type a URL in a new tab, change a saved request without saving, wait two seconds, and run `pkill -9 -x vectra` | Vectra is gone |
+| 12. Start it | "2 unsaved tabs are back". The saved request is still linked to its place, with a dot |
+| 13. Quit without saving, and start it again | No tabs come back, and `unsaved` has no `.json` file |
+| 14. Write a script in a new tab, wait, kill Vectra, start it, and press Send | It asks before the script runs |
+
+The files are in Vectra's settings folder: `~/.config/vectra`, or `%APPDATA%\vectra` on Windows.
+
+## Globals
+
+They belong to the workspace and count after the environment, the folders and the collection. The file is `globals.toml`, and secret values are in
+`.vectra/secrets.toml` as always. `vectra-cli send-saved` and `run` use them too, also for agents. They are the user's own values, so they may set a
+host, but a variable that an agent gives can't change it.
+
+What a script sets with `pm.globals.set` still isn't written down. Saving the globals brings the saved values back.
+
+## What history keeps
+
+The method, the URL as it was typed, and the time. **Never a header, a body, a response or an authorization**, so a header typed by hand isn't in it.
+From the URL it leaves out:
+
+- a name and password before the host, unless they are only `{{names}}`
+- the values of params that are called like a credential, such as `token`, `api_key`, `password`, `signature` or `session`
+- everything after `#`, where some logins put tokens
+- the saved secret values of the open workspace, which become `{{name}}`
+
+It has the last 1,000 sends of the last 30 days, and no URL above 8 KB. All windows share it.
+
+**What it can miss:** a secret in the path, such as a webhook address, or in a param with a harmless name, when it isn't a secret variable.
+Make it a secret variable, or turn history off. Turning it off keeps what is there. **Clear** removes that.
+
+## What is kept of unsaved tabs
+
+About a second after a change, all unsaved tabs go to `unsaved/1.json`, on a thread of its own. **The file has everything that you typed, also passwords
+and tokens, and it isn't encrypted.** Only your user can read it. It is removed once nothing is unsaved, and when you quit.
+
+- Each window has its own file and a lock beside it. A new window takes over the files of windows that are gone, never those of an open one.
+- A tab goes back to its saved request only if that request is still the same. Otherwise it comes back as a new one, so nothing is overwritten by accident.
+- Recovered scripts aren't trusted. Vectra asks again, unless they are exactly those of a collection that is trusted.
+- At most 100 tabs with 4 MB of bodies and scripts are kept, for 90 days. Vectra says when a tab doesn't fit.
+- A file that can't be read is renamed to `.damaged` and named. Vectra starts as usual.
+
+A folder that holds Vectra's settings can't be opened as a workspace, because these files could then get into Git.
+
+## Checked
+
+Automated tests on Linux cover each point above except the limit of 16 windows. They use a file system in memory, and a real folder for the locks
+and rights. The network tests use globals from a Postman file with the real `vectra-cli`.
+
+The real program was started with files of two gone windows and a damaged one, killed with `SIGKILL` together with a second window, and started again.
+Both tabs were still in its file each time. The pictures of the screens were looked at.
+
+`scripts/budgets.py unsaved` types in a 1 MB body while tabs are kept about every eighth key, and closes during a write.
+
+Not checked: the steps above by hand, a loss of power, a real export of globals from Postman, a screen reader, macOS and Windows.
+
+## Known problems
+
+- Up to about a second of typing is lost in a crash, and more while the disk is slow.
+- Changes to variables, and changes to a collection whose save failed, don't come back. Only tabs do.
+- A `.damaged` file stays until you delete it, and it can have passwords.
+- Signing out or shutting down can count as a crash. Then the tabs come back.
+- On Windows, the files have the rights of their folder.
+- More than 16 windows at once: the others can't keep their tabs, and say so.
+- History has no search or filter, doesn't show the status, and its limits can't be changed. DESIGN.md asks for all three.
+- WebSocket connections are in the history as `GET`.
+- Nothing shows which value of a variable wins.
+
+## Where it lives
+
+- Globals: `vectra/collections.blood`, `vectra/store/collections_files.blood`, `vectra-app/library/settings.blood`
+- History: `vectra-app/history/`. `kept_url` decides what is left out
+- Unsaved tabs: `vectra-app/tabs/unsaved.blood`
+- `vectra-app/library/keeper.blood` is the thread that uses the disk

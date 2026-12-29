@@ -47,6 +47,8 @@ pub enum DialogKind {
     LeftOut { lines: Vec<str> },
     /// Shows the kept cookies.
     Cookies,
+    /// Asks before the history is deleted.
+    ClearHistory,
     /// Asks whether the scripts around a request may run, and shows them in `code`. `send` is whether to send it after that.
     TrustScripts { tab: TabId, name: str, code: str, send: bool },
     /// The same before a run of `folder`.
@@ -62,6 +64,8 @@ pub struct Library {
     pub path: str = "",
     pub collections: Vec<OpenCollection> = [],
     pub environments: Vec<vectra.SavedEnvironment> = [],
+    /// They count after all others.
+    pub globals: vectra.SavedEnvironment = vectra.new_globals(),
     /// Which environment is used when sending.
     pub active: Option<u64> = .None,
     pub environments_open: bool = false,
@@ -81,8 +85,12 @@ pub struct Library {
     cookies: Vec<vectra.Cookie> = [],
     /// Whether the dialog shows their values.
     cookies_shown: bool = false,
-    /// How many cookie jobs haven't answered yet. Nothing else has to wait for them.
-    cookie_jobs: u64 = 0,
+    /// What the history's file has, until the window takes it.
+    history: Option<HistoryRead> = .None,
+    /// Tabs from before a crash, until the window opens them.
+    recovered: Vec<RecoveredTab> = [],
+    /// How many disk jobs that change nothing in the workspace haven't answered yet. Nothing else has to wait for them.
+    quiet_jobs: u64 = 0,
     /// How many disk jobs haven't answered yet.
     priv waiting: u64 = 0,
     priv ids: NodeIds = NodeIds {},
@@ -170,6 +178,33 @@ fn Library.save_environment(mut l: Library, environment: vectra.Environment, ind
     l.give(.SaveEnvironment { workspace: l.path.clone(), index, screen, saved: vectra.SavedEnvironment { environment: environment.clone(), on_disk } })
 }
 
+/// Saves the globals. Like an environment, it needs a quiet disk.
+fn Library.save_globals(mut l: Library, variables: Vec<vectra.Variable>) needs { Keeper } {
+    if l.is_waiting() {
+        l.busy()
+        return
+    }
+    let saved = l.globals.clone()
+    saved.environment.variables = variables.clone()
+    l.give(.SaveEnvironment { workspace: l.path.clone(), index: .None, screen: .None, saved })
+}
+
+/// Adds what an import brought to the globals. An open screen would overwrite them with its own.
+priv fn Library.import_globals(mut l: Library, variables: [vectra.Variable], left_out: [str]) needs { Keeper } {
+    if l.settings is .Some(s) && s.target is .Globals {
+        if s.edited {
+            l.trouble = .Some(Trouble { title: "The globals weren't imported", reason: "Save or close the globals first. Then import them again." })
+            return
+        }
+        l.settings = .None
+    }
+    let all = l.globals.environment.clone()
+    let lines = [x.clone() for x in left_out]
+    lines.append_cloned(all.add_missing(variables))
+    l.save_globals(all.variables)
+    l.tell_left_out(lines)
+}
+
 fn Library.delete_environment(mut l: Library, index: u64) needs { Keeper } {
     if l.is_waiting() || index >= l.environments.len() {
         l.busy()
@@ -220,7 +255,7 @@ pub fn Library.context(l: Library, node: Option<NodeId>) -> (vectra.Variables, v
 /// What applies to a request from its folders, and the other variables, both with what scripts set.
 fn Library.around(l: Library, node: Option<NodeId>) -> (vectra.FolderContext, vectra.Variables) {
     let around = vectra.FolderContext {}
-    let variables = vectra.Variables {}
+    let variables = vectra.Variables { global: l.globals.environment.variables.clone() }
     if l.active is .Some(i) && i < l.environments.len() { variables.environment = l.environments[i].environment.variables.clone() }
     if node is .Some(id) && l.home_of(id) is .Some(i) && l.collections[i].root.path_to(id) is .Some(path) {
         let zeros: Vec<u64> = [0 for _ in path]
@@ -350,8 +385,23 @@ fn Library.save(mut l: Library, i: u64) needs { Keeper } {
 pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
     let written = false
     while move Keeper.next_result() is .Some(result) {
+        if result.is_quiet() { l.quiet_jobs = l.quiet_jobs.saturating_sub(1) }
         if result is .Cookies { kept, trouble } {
             l.take_cookies(kept, trouble)
+            continue
+        }
+        if result is .HistoryRead { sent, on, trouble } {
+            if trouble.is_some() { l.trouble = trouble.clone() }
+            l.history = .Some(HistoryRead { sent: sent.clone(), on, trouble: .None })
+            continue
+        }
+        if result is .Recovered { tabs, trouble } {
+            if trouble.is_some() { l.trouble = trouble.clone() }
+            l.recovered.append_cloned(tabs)
+            continue
+        }
+        if result is .UnsavedKept { trouble } {
+            if trouble.is_some() { l.trouble = trouble.clone() }
             continue
         }
         l.waiting = l.waiting.saturating_sub(1)
@@ -364,7 +414,7 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
     // Nothing else runs while a workspace is being opened, so this is its answer.
     l.loading = false
     match result {
-        .NoWorkspace | .Deleted | .Cookies { .. } => ()
+        .NoWorkspace | .Deleted | .Cookies { .. } | .HistoryRead { .. } | .Recovered { .. } | .UnsavedKept { .. } => ()
         .Failed { title, reason } => l.trouble = .Some(Trouble { title: title.clone(), reason: reason.clone() })
         .Loaded { path, workspace, trusted } => l.show(path, workspace, trusted)
         .CollectionSaved { id, on_disk, error } => {
@@ -387,6 +437,15 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
             if l.collections[i].changed { l.save(i) }
             return true
         }
+        .EnvironmentSaved { saved, error, .. } if saved.on_disk.path == vectra.GLOBALS_FILE => {
+            l.globals.on_disk = saved.on_disk.clone()
+            if error is .Some(reason) {
+                l.trouble = .Some(Trouble { title: "Couldn't save the globals", reason: reason.clone() })
+            } else {
+                l.globals = saved.clone()
+                l.forget_changes(.Global)
+            }
+        }
         .EnvironmentSaved { index, screen, saved, error } => {
             if error is .Some(reason) {
                 l.trouble = .Some(Trouble { title: "Couldn't save ${saved.environment.name}", reason: reason.clone() })
@@ -408,6 +467,7 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
             let _ = l.add_collection(collection)
             l.tell_left_out(left_out)
         }
+        .GlobalsImported { variables, left_out } => l.import_globals(variables, left_out)
         .EnvironmentImported { environment, left_out } => {
             l.give(.SaveEnvironment { workspace: l.path.clone(), index: .None, screen: .None, saved: vectra.SavedEnvironment { environment: environment.clone() } })
             l.tell_left_out(left_out)
@@ -437,6 +497,7 @@ priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, tru
         l.collections.push(OpenCollection { root: Node.of_folder(saved.collection, mut l.ids), on_disk: saved.on_disk, choice: if trusted[i].scripts { .Trusted } else { .NotAsked }, picked: trusted[i].files.clone() })
     }
     l.environments = workspace.environments.clone()
+    l.globals = workspace.globals.clone()
     l.active = .None
     l.settings = .None
     l.trouble = if workspace.problems.is_empty() { cookie_trouble(l.trouble) } else {

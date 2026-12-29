@@ -19,7 +19,7 @@ priv fn import_files(workspace: str, files: [str], json: bool) -> u8 needs { std
     if json { print("${std.json.encode(ImportsJson { files: results })}\n") } else {
         for r in results {
             if r.error is .Some(why) { std.sys.Stdio.eprintln("vectra-cli: ${one_line(r.file)}: ${one_line(why)}") } else {
-                print("Imported the ${r.kind} ${one_line(r.name)}\n")
+                print(if r.kind == "globals" { "Imported the globals\n" } else { "Imported the ${r.kind} ${one_line(r.name)}\n" })
                 for item in r.left_out { std.sys.Stdio.eprintln("  left out: ${one_line(item)}") }
             }
         }
@@ -39,6 +39,13 @@ priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, 
             let added = vectra.SavedCollection { collection: found.collection.clone() }
             vectra.Collections.save_collection(workspace, mut added) catch { e => fail not_saved(e) }
             ImportJson { file: file.clone(), name, kind: "collection", left_out: vectra.left_out(found.notes, found.unlisted) }
+        }
+        .Environment { found } if found.is_globals => {
+            let globals = saved.globals.clone()
+            let left = vectra.left_out(found.notes, found.unlisted)
+            left.append_cloned(globals.environment.add_missing(found.environment.variables))
+            vectra.Collections.save_environment(workspace, mut globals) catch { e => fail not_saved(e) }
+            ImportJson { file: file.clone(), name: globals.environment.name.clone(), kind: "globals", left_out: left }
         }
         .Environment { found } => {
             let name = found.environment.name.clone()

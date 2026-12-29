@@ -46,6 +46,8 @@ pub struct CollectionImport {
 @derive(std.Eq)
 pub struct EnvironmentImport {
     pub environment: Environment,
+    /// Whether these are Postman's globals. Then the name means nothing.
+    pub is_globals: bool = false,
     pub notes: Vec<ImportNote> = [],
     /// How many more things were left out than `notes` lists.
     pub unlisted: u64 = 0,
@@ -108,7 +110,8 @@ pub fn import_postman_environment(text: str) -> EnvironmentImport fails { Postma
         "id", "name", "values", "_postman_variable_scope", "_postman_exported_at", "_postman_exported_using", "color"
     ])
     let environment = Environment { name: im.text(root, "name"), variables: import_variables(root, "values", mut im) }
-    EnvironmentImport { environment, notes: im.notes, unlisted: im.unlisted }
+    let is_globals = root.get_view("_postman_variable_scope") is .Some(scope) && scope.as_str() == .Some("globals")
+    EnvironmentImport { environment, is_globals, notes: im.notes, unlisted: im.unlisted }
 }
 
 priv fn parse_export(text: str) -> std.json.Value fails { PostmanError } {

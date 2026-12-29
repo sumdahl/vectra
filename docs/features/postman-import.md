@@ -1,7 +1,7 @@
 # Postman import
 
-Reads collections and environments that Postman exported as v2.1, and lists whatever it leaves out by name and place. Nothing is
-sent or run, and imported scripts aren't trusted. Issues: #16, and #65 for the command line.
+Reads collections, environments and globals that Postman exported as v2.1, and lists whatever it leaves out by name and place. Nothing is
+sent or run, and imported scripts aren't trusted. Issues: #16, #65 for the command line, and #59 for globals.
 
 ## Try it
 
@@ -15,6 +15,8 @@ In Postman, export a collection as **Collection v2.1**, and an environment. Then
 | 4. `vectra-cli run work "Shop" --env Local` | The same status for each request as in Postman. Scripts don't run |
 | 5. Read the scripts, then add `--allow-scripts` | The same tests pass as in Postman's own runner |
 | 6. In the window, open the folder `work` | The same collection. "Import" in the sidebar does the same as step 1 |
+
+Globals join those of the workspace. One that is there with another value stays, and is listed.
 
 It passes when every step matches. Step 5 matters most: nobody has tried it with a real collection yet.
 

@@ -11,7 +11,7 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
 - **Duplicate** copies a request, folder or collection beside itself. **Move** puts one in another folder or collection. Between collections, the new
   place is saved before the old one, so a failure leaves two copies and never none.
 - **Ctrl+S** saves the tab. A request that was never saved asks for a name and a folder. "•" on a tab means unsaved changes, and closing such a tab asks first.
-- **Import** reads a Postman collection (v2.1) or environment, saves it, and lists what was left out.
+- **Import** reads a Postman collection (v2.1), environment or globals, saves it, and lists what was left out.
 - The menu beside the tabs picks the environment. A request uses its variables, those of the folders around it, and their auth.
 - **Environments** in the rail lists the environments. A new or existing one opens as a table of variables, with a name, a value, "Secret" and a description.
 - **Variables**, in a folder's or collection's actions, opens the same table and the authorization for requests that inherit it.
@@ -51,8 +51,8 @@ Start with an empty folder. Run `cd testserver && go run .` in another terminal.
 
 ## Known problems
 
-- Tabs aren't opened again at the next start.
-- There are no global variables, and nothing shows which value of a variable wins.
+- Only unsaved tabs are opened again, and only [after a crash](keep-work.md).
+- Nothing shows which value of a variable wins.
 - Making a saved value secret doesn't remove it from Git's history.
 - An environment can't be saved while another save is running. Vectra says so, and keeps the changes.
 - A save that fails after Vectra was told to stop waiting isn't reported.
