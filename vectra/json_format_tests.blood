@@ -65,6 +65,7 @@ test "formatting changes only whitespace" (seed: u64, mut t: std.Tape) {
         let pretty = format(text)?
         assert tokens_only(pretty) == tokens_only(text)
         assert format(pretty)? == pretty
+        check_json(text)?
         assert pretty == std.json.format_pretty(text)?
     }
 }
@@ -88,6 +89,7 @@ test "what isn't JSON is refused, as the standard library refuses it" {
     ] {
         assert (try std.json.format_pretty(text)) is .Err(_)
         assert (try format(text)) is .Err(.Invalid { .. })
+        assert (try check_json(text)) is .Err(.Invalid { .. })
     }
 }
 
