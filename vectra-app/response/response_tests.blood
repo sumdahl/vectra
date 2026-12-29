@@ -55,7 +55,11 @@ test "a folder that can't be used is explained" {
     provide { std.sys.Host } {
         assert (try save_file("Downloads", "a", b"")) is .Err(.NotAFullPath)
         assert (try save_file("/no/such/folder", "a", b"")) is .Err(.NoFolder { .. })
-        assert (try save_file("/proc", "a", b"")) is .Err(.Refused { .. })
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let locked = "${dir.path()}/locked"
+        std.sys.Fs.create_dir_mode(locked, 0o555)?
+        assert (try save_file(locked, "a", b"")) is .Err(.Refused { .. })
     }
 }
 
