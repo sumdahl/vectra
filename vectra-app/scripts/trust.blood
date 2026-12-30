@@ -232,7 +232,9 @@ fn ask_trust(mut s: State, send: bool) {
     }
     let written = tab.request.saved_scripts()
     let all: Vec<PlacedScripts> = []
-    if !written.is_empty() { all.push(PlacedScripts { place: "This request, as it is in its tab", scripts: written }) }
+    // The collection's copy is listed below. The tab's is only left out when both are the same.
+    let same = tab.node is .Some(id) && s.library.request(id) is .Some(saved) && saved.scripts == written
+    if !written.is_empty() && !same { all.push(PlacedScripts { place: "This request, as it is in its tab", scripts: written }) }
     for p in scripts_in(folder) { all.push(PlacedScripts { place: "${name}${p.place}", scripts: p.scripts.clone() }) }
     ask(mut s, .TrustScripts { tab: tab.id, name, code: review_text(all), send })
 }

@@ -360,6 +360,18 @@ test "the URL gets the focus in a new tab and with Ctrl+L" {
     }
 }
 
+test "the URL gets the focus in a request that the tree adds" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.library.path = "/work"
+        let shop = d.state.library.add_collection(vectra.Folder { name: "Shop" })
+        give(mut d, .Focus { id: focused_by(mut d, .Library(.AddRequest { parent: shop })) })
+        give(mut d, .Commit { text: "http://a.test/" })
+        assert d.state.tabs.current().node.is_some() && d.state.tabs.current().request.url.value == "http://a.test/"
+    }
+}
+
 test "a method of your own can be typed right after Custom... is picked" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         defer SendWorkers.stop()

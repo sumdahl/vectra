@@ -122,6 +122,8 @@ test "scripts that nobody allowed don't run: Send asks first, and can send witho
                 tell(mut d, .Send)
                 assert asks(d) && d.state.tabs.current().exchange is .Idle
                 assert d.state.library.dialog is .Some(dialog) && dialog.kind is .TrustScripts { code, name, .. } && name == "Shop" && code.contains("shop before") && code.contains("users after") && code.contains("me before")
+                // The same code isn't listed twice.
+                assert d.state.library.dialog is .Some(once) && once.kind is .TrustScripts { code: listed, .. } && !listed.contains("as it is in its tab")
                 // Enter doesn't allow them by itself. The window gives the focus to Cancel.
                 d.scene.invalidate()
                 let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
@@ -143,6 +145,10 @@ test "scripts that nobody allowed don't run: Send asks first, and can send witho
                 assert !asks(d)
                 settle_response(mut d)
                 assert vectra.ScriptEngineControl.ran().is_empty() && !trusted_later("/work", "Me")
+                // A script that was changed in the tab is listed beside the saved one.
+                write_script(mut d, .PreRequest, "changed ")
+                tell(mut d, .Editor(.ReviewScripts))
+                assert d.state.library.dialog is .Some(both) && both.kind is .TrustScripts { code: listed, .. } && listed.contains("as it is in its tab, before sending\nchanged ") && listed.contains("Me, before sending\nme before")
             }
         }
     }
