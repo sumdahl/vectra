@@ -5,19 +5,38 @@ priv const TICK_SIZE: f32 = 16.0
 const FIELD_HEIGHT: f32 = 32.0
 
 /// A text field like `ui.kit.field`, but with a muted hint while it is empty. `ui.kit` draws the hint like typed text.
-fn text_input<Msg>(mut v: ui.View<Msg>, key: str, hint: str, field: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg) {
+fn text_input<Msg>(mut v: ui.View<Msg>, key: str, hint: str, field: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg, hidden: bool = false) {
     let p = Palette.of(theme)
     let style = v.style(ui.Style {
         pad: ui.Insets.xy(SPACING_2, SPACING_1)
         radius: RADIUS
         focus_for: v.scope_id().child(key)
         bg: .Some(p.base.bg)
-        color: .Some(if field.value.is_empty() { p.base.muted } else { p.base.text })
+        color: .Some(if field.value.is_empty() { p.base.muted } else if hidden { ui.Color.clear() } else { p.base.text })
+        caret_ink: .Some(p.base.text)
         border_w: 1.0
         border: .Some(p.base.border)
     })
     v.text_field(key, hint, field, ui.FieldSpec { h: .Fixed { pt: FIELD_HEIGHT }, style }, |move change| send(move change))
+    // Blood only places the caret. The first click already did that.
+    v.on_input { move event =>
+        if event.kind is .Down { button: .Left, clicks } && clicks % 3 != 1 && !event.mods.shift {
+            .Send(send(ui.FieldChange { operation: .Select, selection: if clicks % 3 == 2 { word_at_caret(field) } else { ui.doc.Selection { anchor: 0, caret: field.value.len() } } }))
+        } else { .Pass }
+    }
 }
+
+/// The word at the caret of `field`. After a click on the right half of its last character the caret is behind the word.
+priv fn word_at_caret(field: ui.TextField) -> ui.doc.Selection {
+    let text = field.value
+    let at = field.selection.caret
+    if at > 0 && (at >= text.len() || !is_word_byte(text.byte(at))) && is_word_byte(text.byte(at - 1)) { at = std.text.prev_grapheme(text, at) }
+    let (from, to) = ui.edit_run(text, 0, text.len(), at)
+    ui.doc.Selection { anchor: from, caret: to }
+}
+
+/// Letters of other alphabets have only bytes from 128 on.
+priv fn is_word_byte(b: u8) -> bool { b >= 128 || b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
 
 /// A box to tick, without visible text. `label` is for screen readers. The tick comes from Vectra's own font, because
 /// `ui.kit.checkbox` needs a system font that has one.

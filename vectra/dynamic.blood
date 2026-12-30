@@ -55,6 +55,12 @@ fn Dice.value(mut d: Dice, name: str) -> Option<str> {
     if d.add_choice(name, mut out, 0) { .Some(out) } else { .None }
 }
 
+/// Whether `name` gets a new value for each send.
+pub fn is_dynamic_name(name: str) -> bool {
+    let dice = Dice { a: 1, b: 2, ms: 0 }
+    dice.value(name).is_some()
+}
+
 /// Adds one choice of the list `name`. `false` when there is no such list.
 priv fn Dice.add_choice(mut d: Dice, name: str, mut out: str, depth: u64) -> bool {
     let start = "\n${name}: "

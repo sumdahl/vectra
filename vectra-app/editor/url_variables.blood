@@ -1,0 +1,105 @@
+/// Shows which parts of the address are variables, and what they stand for.
+namespace vectra_app
+
+/// A variable that the address uses. `about` is its value and where it comes from, without anything secret.
+@derive(Eq)
+struct UsedVariable { start: u64, end: u64, found: bool, about: str }
+
+/// Longer values are cut in the card.
+priv const LONGEST_VALUE: u64 = 120
+
+/// The variables in `text`, a request's address, for a request at `node`.
+fn Library.used_variables(l: Library, node: Option<NodeId>, text: str) -> Vec<UsedVariable> {
+    let used: Vec<UsedVariable> = []
+    let names = vectra.references(text)
+    if names.is_empty() { return used }
+    let (variables, _) = l.context(node)
+    for at in names {
+        let name = text[at.start + 2..at.end - 2].clone()
+        if variables.find(name) is .Some(found) {
+            used.push(UsedVariable { start: at.start, end: at.end, found: true, about: "${name}: ${value_to_show(variables, found.variable)}\n${l.home_of_variable(node, found)}" })
+        } else if vectra.is_dynamic_name(name) {
+            used.push(UsedVariable { start: at.start, end: at.end, found: true, about: "${name}: a new value for each send" })
+        } else {
+            used.push(UsedVariable { start: at.start, end: at.end, found: false, about: "${name}: no value. Add it to the environment or the collection." })
+        }
+    }
+    used
+}
+
+priv fn value_to_show(variables: vectra.Variables, v: vectra.Variable) -> str {
+    let filled = variables.fill(v.value)
+    if v.secret || filled.has_secret || v.looks_secret() { return "a secret value" }
+    if filled.text.is_empty() { return "empty" }
+    if filled.text.len() <= LONGEST_VALUE { return filled.text }
+    let end = LONGEST_VALUE
+    while !filled.text.is_char_boundary(end) { end -= 1 }
+    "${filled.text[0..end]}..."
+}
+
+/// Where somebody can change it.
+priv fn Library.home_of_variable(l: Library, node: Option<NodeId>, found: vectra.FoundVariable) -> str {
+    match found.scope {
+        .Local => "Set by a script"
+        .Data => "From the data file"
+        .Environment => if l.active is .Some(i) && i < l.environments.len() { "Environment: ${l.environments[i].environment.name}" } else { "Environment" }
+        .Global => "Globals"
+        .Collection => {
+            let .Some(id) = node else { return "Collection" }
+            let .Some(i) = l.home_of(id) else { return "Collection" }
+            let home = "Collection: ${l.collections[i].root.name()}"
+            let .Some(path) = l.collections[i].root.path_to(id) else { return home }
+            // The closest folder wins.
+            let folder = l.collections[i].root.only(path)
+            while folder.items.get_view(0) is .Some(.Folder(inner)) {
+                folder = inner.clone()
+                if folder.variables.any({ v => v.enabled && v.name == found.variable.name }) { home = "Folder: ${folder.name}" }
+            }
+            home
+        }
+    }
+}
+
+/// What each variable stands for, under the address.
+fn draw_variables_card<Msg>(mut v: ui.View<Msg>, used: [UsedVariable], theme: ui.tokens.Theme) {
+    let p = Palette.of(theme)
+    let card = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.base.surface), border_w: 1.0, border: .Some(p.base.border), radius: RADIUS, pad: ui.Insets.all(SPACING_2) })
+    v.col("variables", ui.Box { w: .Fixed { pt: 420.0 }, gap: SPACING_2, style: card }) { mut v =>
+        let shown: Vec<str> = []
+        for i in 0..used.len {
+            if shown.contains(used[i].about) { continue }
+            shown.push(used[i].about.clone())
+            v.text("about${i}", used[i].about, v.style(ui.Style { color: .Some(if used[i].found { p.base.text } else { p.danger }), font: body_font() }))
+        }
+    }
+}
+
+/// Draws `text` over its field, with its variables in colour. The field keeps the caret and the selection.
+fn draw_coloured_url<Msg>(mut v: ui.View<Msg>, text: str, used: [UsedVariable], theme: ui.tokens.Theme) {
+    let p = Palette.of(theme)
+    v.row("colours", ui.Box { h: .Fixed { pt: FIELD_HEIGHT }, align: .Center, pad: ui.Insets.xy(SPACING_2, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.decorative()
+        let from: u64 = 0
+        for i in 0..used.len + 1 {
+            let (start, end) = if i < used.len { (used[i].start, used[i].end) } else { (text.len(), text.len()) }
+            if start > from { url_part(mut v, "plain${i}", text[from..start], p.base.text, false) }
+            if end > start { url_part(mut v, "name${i}", text[start..end], if used[i].found { p.info } else { p.danger }, true) }
+            from = end
+        }
+    }
+}
+
+priv fn url_part<Msg>(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color, underlined: bool) {
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 20.0 } }) { mut v =>
+        v.row("middle", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+            v.text("text", text, v.style(ui.Style { color: .Some(ink), font: ui.Font.body() }))
+            v.decorative()
+        }
+        if underlined {
+            v.col("under", ui.Box { h: .Fill }) { mut v =>
+                v.col("space", ui.Box { h: .Fill }) { mut v => v.decorative() }
+                v.col("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ink) }) }) { mut v => v.decorative() }
+            }
+        }
+    }
+}

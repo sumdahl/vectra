@@ -260,6 +260,30 @@ priv fn with_library() -> State {
 }
 
 @tag("screens")
+test "the variables of an address are coloured, and explained under the pointer" {
+    provide { std.sys.Host, ui.WindowHost } {
+        for name in ["dark", "light"] {
+            let state = with_library()
+            state.library.menu = .None
+            if name == "light" { state.look.theme = .Light }
+            state.library.environments[0].environment.variables = [vectra.Variable { name: "baseUrl", value: "https://staging.example.com" }, vectra.Variable { name: "token", value: "x", secret: true }]
+            state.tabs.edit(.Url(typed_over(state.tabs.current().request.url, "{{baseUrl}}/items/{{id}}?key={{token}}&page=1")))
+            let shell = open_screen(1280.0, 800.0, mut state.look)
+            defer shell.close()
+            let scene = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+            scene.prefer(.Instant)
+            let _ = scene.step_host_with(state, mut shell, draw)
+            let .Some(at) = scene.rect_of(url_box_id(state).child("url")) else { assert false; return }
+            let pressed = Pressed { state: move state }
+            scene.input_with(mut pressed, .Move { x: at.x + 60.0, y: at.y + 10.0 }, show_pressed, collect_message)
+            scene.invalidate()
+            let kind = scene.step_host_with(pressed.state, mut shell, draw)
+            save_picture(mut shell, mut scene, kind, "url-variables-${name}")?
+        }
+    }
+}
+
+@tag("screens")
 test "the sidebar, its dialogs and its problems are drawn" {
     provide { std.sys.Host, ui.WindowHost } {
         save_screen(with_library(), "library", 1280.0, 800.0)?

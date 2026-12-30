@@ -193,7 +193,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 let request_height = std.f32.min(std.f32.max(s.request_height, tab.request.least_height()), tallest)
                 v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
                     v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
-                        request_line(tab, s.look, mut v)
+                        request_line(tab, s.look, mut v, s.library.used_variables(tab.node, tab.request.url.value), workspace - 440.0)
                         v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v, s.choice_of(tab), s.login) }
                     }
                     divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
@@ -284,9 +284,10 @@ priv fn divider(mut v: ui.View<Msg>, key: str, upright: bool, size: f32, theme: 
     v.on_key(more, ui.Mods {}, send(.None, size + NUDGE))
 }
 
-priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>) {
+/// `width` is about what the address gets.
+priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>, used: [UsedVariable], width: f32) {
     v.row("request", ui.Box { gap: SPACING_2, align: .Center, pad: ui.Insets.all(SPACING_3) }) { mut v =>
-        v.scope("line", |move m| .Editor(move m)) { mut v => draw_method_and_url(tab.request, look, mut v) }
+        v.scope("line", |move m| .Editor(move m)) { mut v => draw_method_and_url(tab.request, look, mut v, used, width) }
         if !tab.request.verify_tls { ui.kit.badge(mut v, "tls", "TLS not verified", .Warn, look.theme) }
         // Send and Cancel share one place and width, so the button doesn't move under the pointer.
         v.row("action", ui.Box { w: .Fixed(88.0) }) { mut v =>

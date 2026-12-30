@@ -175,8 +175,19 @@ priv fn fill_text(variables: Variables, mut filling: Filling, text: str) -> str 
 }
 
 /// Where a `{{name}}` starts and ends, braces included.
-@derive(Copy)
-priv struct Reference { start: u64, end: u64 }
+@derive(Copy, std.Eq, std.Show)
+pub struct Reference { pub start: u64, pub end: u64 }
+
+/// Each `{{name}}` in `text`, in order.
+pub fn references(text: str) -> Vec<Reference> {
+    let found: Vec<Reference> = []
+    let from: u64 = 0
+    while next_reference(text, from) is .Some(at) {
+        found.push(at)
+        from = at.end
+    }
+    found
+}
 
 /// The next `{{name}}` in `text`. A name has no braces, so in `{{{a}}}` the name is `a`.
 priv fn next_reference(text: str, from: u64) -> Option<Reference> {
