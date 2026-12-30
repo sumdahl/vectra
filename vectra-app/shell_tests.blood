@@ -407,6 +407,28 @@ test "a question about scripts, a load test or other computers starts at Cancel"
     assert first_focus(.Settings) != dialog_field()
 }
 
+test "a question that takes the place of an open dialog gets the focus too" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/")))
+        // The button that closes the settings has the focus, and is where the one that quits comes.
+        give(mut d, .Focus { id: focused_by(mut d, .Library(.Ask(.Settings))) })
+        // The window's own close button works while a dialog is open.
+        let to = focused_by(mut d, .Quit)
+        assert to == dialog_cancel()
+        give(mut d, .Focus { id: to })
+        press(mut d, .Enter, ui.Mods {})
+        assert d.state.library.dialog is .None && !d.state.quitting
+        // Giving up what couldn't be saved leads to the next question, which starts in its text.
+        let _ = focused_by(mut d, .Library(.Ask(.AbandonFailed)))
+        assert focused_by(mut d, .Library(.Confirm)) == dialog_field()
+        // Another language in the same dialog leaves the focus where it is.
+        let _ = focused_by(mut d, .Library(.ShowCode(.Curl)))
+        assert focused_by(mut d, .Library(.ShowCode(.Curl))) == ui.Id.none()
+    }
+}
+
 test "Enter in the text of a dialog confirms it" {
     provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
         defer SendWorkers.stop()

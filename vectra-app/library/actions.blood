@@ -203,7 +203,7 @@ fn ask(mut s: State, kind: DialogKind) {
     }
     // So that typing or pasting replaces it.
     d.text.select_all()
-    s.library.dialog = .Some(move d)
+    s.library.show_dialog(move d)
 }
 
 /// Whether the dialog has what it needs.
@@ -303,7 +303,9 @@ priv fn show_code(mut s: State, language: vectra.CodeLanguage) {
     let prepared = saved.prepare(variables, around.auth)
     let made = prepared.to_code(language) catch { vectra.CodeError { message } => vectra.RequestCode { text: "", notes: ["There is no code, because ${message}."] } }
     if !saved.scripts.is_empty() || around.scripts.any({ x => !x.is_empty() }) { made.notes.push("Its scripts aren't in the code") }
-    ask(mut s, .Code { language, code: made.text, notes: made.notes })
+    let kind = DialogKind.Code { language, code: made.text, notes: made.notes }
+    // Another language changes the open dialog, and the focus stays on its button.
+    if s.library.dialog is .Some(d) && d.kind is .Code { .. } { s.library.dialog = .Some(Dialog { kind }) } else { ask(mut s, kind) }
 }
 
 priv fn choose_and_run(mut s: State, folder: NodeId, choice: ScriptChoice) needs { Keeper } {

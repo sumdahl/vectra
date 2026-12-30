@@ -385,11 +385,11 @@ fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
 }
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
-    let asked = s.library.dialog.is_some()
+    let before = s.library.dialogs
     let uncovers = shows_workspace(msg)
     apply(mut s, move msg, mut cmds)
     if uncovers { s.covered = false }
-    if !asked && s.library.dialog is .Some(d) { cmds.focus(first_focus(d.kind)) }
+    if s.library.dialogs != before && s.library.dialog is .Some(d) { cmds.focus(first_focus(d.kind)) }
     if s.note_results() { look_again(mut s, mut cmds) }
     keep_unsaved(mut s, mut cmds)
     follow_desktop(mut s, mut cmds)

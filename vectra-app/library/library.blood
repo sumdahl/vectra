@@ -137,6 +137,8 @@ pub struct Library {
     quiet_jobs: u64 = 0,
     /// How many disk jobs haven't answered yet.
     priv waiting: u64 = 0,
+    /// How many dialogs were shown, so that the window knows when to move the focus to a new one.
+    dialogs: u64 = 0,
     /// Whether a file is being imported.
     priv importing: bool = false,
     priv ids: NodeIds = NodeIds {},
@@ -156,6 +158,12 @@ pub fn Library.failed_count(l: Library) -> u64 {
     let count: u64 = 0
     for c in l.collections { if c.changed && !c.saving { count += 1 } }
     count
+}
+
+/// Shows a new dialog, also in place of an open one.
+fn Library.show_dialog(mut l: Library, move d: Dialog) {
+    l.dialog = .Some(move d)
+    l.dialogs += 1
 }
 
 /// Says why something can't be done now.
@@ -577,7 +585,7 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
                 }
             }
         }
-        .Exported { path, left_out } => l.dialog = .Some(Dialog { kind: .Exported { path: path.clone(), lines: left_out.clone() } })
+        .Exported { path, left_out } => l.show_dialog(Dialog { kind: .Exported { path: path.clone(), lines: left_out.clone() } })
         .GlobalsImported { variables, left_out } => l.import_globals(variables, left_out)
         .EnvironmentImported { environment, left_out } => {
             let screen = l.ids.take()
@@ -616,7 +624,7 @@ priv fn adopt_environment(mut settings: Option<Settings>, screen: NodeId, index:
 priv fn Library.tell_left_out(mut l: Library, lines: [str], place: SettingsTarget, variables: [vectra.Variable], screen: Option<NodeId> = .None) {
     let names = [v.name.clone() for v in variables if v.looks_secret()]
     let offer: Option<SecretOffer> = if names.is_empty() { .None } else { .Some(SecretOffer { place, names, screen }) }
-    if !lines.is_empty() { l.dialog = .Some(Dialog { kind: .LeftOut { lines: [x.clone() for x in lines], offer } }) }
+    if !lines.is_empty() { l.show_dialog(Dialog { kind: .LeftOut { lines: [x.clone() for x in lines], offer } }) }
 }
 
 /// Makes the variables secret that the open dialog names, so that the next save takes their values out of the files that Git sees.
