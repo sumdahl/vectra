@@ -59,6 +59,7 @@ pub struct RunScreen {
     pub time_ms: i64 = 0,
     pub scripts_skipped: bool = false,
     pub files_refused: bool = false,
+    pub unchecked: bool = false,
     pub secrets_refused: bool = false,
     priv lines: Vec<RunLine> = [],
     /// Which of the lines failed.
@@ -92,6 +93,7 @@ fn RunScreen.add(mut r: RunScreen, move line: RunLine) {
     if !line.passed { r.failed += 1 }
     if line.scripts_skipped { r.scripts_skipped = true }
     if line.files_refused { r.files_refused = true }
+    if line.unchecked { r.unchecked = true }
     if line.secrets_refused { r.secrets_refused = true }
     if r.lines.len() >= MAX_LINES { return }
     if r.text_size + line.detail.len() > MAX_LINES_TEXT { line.detail = "There are too many results to keep the details of this one." } else { r.text_size += line.detail.len() }
@@ -339,12 +341,13 @@ fn draw_runner(r: RunScreen, look: Look, width: f32, mut v: ui.View<RunMsg>) {
             return
         }
         draw_run_totals(r, look, mut v)
+        if r.unchecked { v.text_box("unchecked", "Some requests didn't check the server's certificate. That is off in their settings.", .Fill, .Hug, v.style(ui.Style { color: .Some(p.warning), font: small_font() })) }
         if r.scripts_skipped { v.text_box("skipped", "Some scripts didn't run, because you don't trust them. Tests are a part of scripts.", .Fill, .Hug, quiet) }
         if r.files_refused { v.text_box("refused", "Some requests weren't sent, because they have files that you didn't allow. Send each one by itself first.", .Fill, .Hug, quiet) }
         if r.secrets_refused { v.text_box("secrets", "Some requests weren't sent, because a secret would go to a host that you didn't allow. Send each one by itself first.", .Fill, .Hug, quiet) }
         let half = std.f32.floor((width - SPACING_3 * 3.0) / 2.0)
         v.row("results", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
-            v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_run_lines(r, look, mut v) }
+            v.col("list", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_run_lines(r, look, half >= WIDE_ROW, mut v) }
             v.col("picked", ui.Box { w: .Fixed { pt: half }, h: .Fill }) { mut v => draw_run_detail(r, look, mut v) }
         }
     }
@@ -399,15 +402,18 @@ priv fn draw_run_totals(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
     }
 }
 
+/// From this width of the list on, a row has room for a warning beside the name.
+priv const WIDE_ROW: f32 = 400.0
+
 /// Only the rows that can be on the screen are drawn.
-priv fn draw_run_lines(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
+priv fn draw_run_lines(r: RunScreen, look: Look, wide: bool, mut v: ui.View<RunMsg>) {
     let p = Palette.of(look.theme)
     let id = v.scope_id().child("rows")
     let shown = std.f32.ceil(v.height() / ROW_HEIGHT).to_u64()
     v.col("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(p.base.bg), focus_for: id }) }) { mut v =>
         for row in r.top..std.num.min(r.top + shown, r.count()) {
             let i = r.line_at(row)
-            draw_run_line(i, r.lines[i], r.iterations_shown(), r.picked == .Some(i), look, mut v)
+            draw_run_line(i, r.lines[i], r.iterations_shown(), wide, r.picked == .Some(i), look, mut v)
         }
     }
     v.describe_label("Results. Use the arrow keys to pick one.")
@@ -417,7 +423,8 @@ priv fn draw_run_lines(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
 
 priv fn RunScreen.iterations_shown(r: RunScreen) -> bool { !r.lines.is_empty() && r.lines[r.lines.len() - 1].iteration > 1 }
 
-priv fn draw_run_line(i: u64, line: RunLine, iterations: bool, picked: bool, look: Look, mut v: ui.View<RunMsg>) {
+/// `wide` is whether there is room for more than the name and the numbers.
+priv fn draw_run_line(i: u64, line: RunLine, iterations: bool, wide: bool, picked: bool, look: Look, mut v: ui.View<RunMsg>) {
     let p = Palette.of(look.theme)
     let style = v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true, bg: if picked { .Some(p.hover) } else { .None } })
     v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style }) { mut v =>
@@ -426,7 +433,7 @@ priv fn draw_run_line(i: u64, line: RunLine, iterations: bool, picked: bool, loo
         v.text_box("mark", word, .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(11.0, look.code_face) }))
         if iterations { v.text("iteration", "${line.iteration}", quiet) }
         v.text_box("name", one_line(line.path), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
-        if line.unchecked { v.text("tls", "TLS not verified", v.style(ui.Style { color: .Some(p.warning), font: small_font() })) }
+        if line.unchecked && wide { v.text("tls", "TLS not verified", v.style(ui.Style { color: .Some(p.warning), font: small_font() })) }
         if line.tests > 0 { v.text("tests", "${line.tests - line.failed_tests}/${line.tests}", quiet) }
         if line.status is .Some(status) { v.text("status", "${status}", quiet) }
         v.text("time", "${line.time_ms} ms", quiet)
@@ -445,7 +452,7 @@ priv fn draw_run_detail(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
         v.col_ix(i, ui.Box { gap: SPACING_2 }) { mut v =>
             v.text_box("name", one_line(line.path), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: strong_font() }))
             let answer = if line.status is .Some(status) { "Status ${status}, ${line.time_ms} ms, ${size_text(line.size)}" } else { "No response" }
-            v.text_box("answer", "Iteration ${line.iteration}. ${answer}", .Fill, .Hug, quiet)
+            v.text_box("answer", "Iteration ${line.iteration}. ${answer}${if line.unchecked { ". The server's certificate wasn't checked" } else { "" }}", .Fill, .Hug, quiet)
             v.text_box("text", if line.detail.is_empty() { "It has no tests." } else { safe_lines(line.detail) }, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
         }
     }

@@ -65,6 +65,16 @@ test "a load test asks each time, names the hosts and the users, and keeps to it
     }
 }
 
+test "the question shows a long address to its end, with the words about its certificate" {
+    let d = open_driver()
+    ask(mut d.state, .StartLoad { shape: LoadShape { users: 5, seconds: 10, ramp_up: 0 }, sites: ["https://staging.example.com, without checking its certificate"] })
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+    let sites = ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("sites")
+    let (Option.Some(box), Option.Some(text)) = (d.scene.rect_of(sites), d.scene.rect_of(sites.child("text"))) else { assert false; return }
+    assert text.h > 30.0 && box.h >= text.h
+}
+
 test "a host that isn't known is said before anything starts" {
     provide { std.sys.Clock.Live, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, Keeper.Idle } {
         provide { Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {

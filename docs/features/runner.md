@@ -26,7 +26,7 @@ It passes when every step matches.
 - It uses the saved requests, the picked environment, and what scripts set since the start of Vectra. What scripts set during a run ends with it.
 - One run goes on at a time, on its own thread. Closing the window ends it.
 - Scripts run only when you trust the collection. A request with a file is sent only if you allowed that file for that host: send it once by itself first.
-- A result says "TLS not verified" when its request doesn't check the server's certificate. Before a load test, the question says it beside the address.
+- When a request doesn't check the server's certificate, the run says so above the results, and in the details of that result. In a wide window its line also says "TLS not verified". Before a load test, the question says it beside the address.
 - **Cancel** also ends a run that still reads its data file. After a very large file, the next run can need a moment before it starts.
 - Response bodies aren't kept. The list has at most 10,000 lines and 32 MB of text, and the totals count everything.
 

@@ -141,7 +141,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
             .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .Move { .. } | .ClearHistory | .ServeOthers { .. } => ()
-            .StartLoad { sites, .. } => v.scroll("sites", ui.Box { h: .Fixed { pt: std.num.min(sites.len(), 8).to_f32() * 20.0 + 4.0 } }) { mut v =>
+            .StartLoad { sites, .. } => v.scroll("sites", ui.Box { h: .Fixed { pt: std.num.min(site_lines(sites), 8).to_f32() * 20.0 + 4.0 } }) { mut v =>
                 v.text_box("text", safe_lines(std.text.join(sites, "\n")), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
             }
             .LeftOut { lines, .. } | .Exported { lines, .. } => if !lines.is_empty() { v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
@@ -257,6 +257,13 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
 
 /// Where the text of a dialog is typed, to give it the focus.
 fn dialog_field() -> ui.Id { ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("text") }
+
+/// How many lines `sites` take in a dialog, or a few more. One line has room for about 48 characters, and a word that doesn't fit goes to the next.
+priv fn site_lines(sites: [str]) -> u64 {
+    let lines: u64 = 0
+    for s in sites { lines += 1 + s.len() / 40 }
+    lines
+}
 
 /// The button that closes a dialog and does nothing else.
 fn dialog_cancel() -> ui.Id { dialog_button("cancel") }

@@ -104,6 +104,21 @@ test "a result says when the server's certificate wasn't checked, also without t
     }
 }
 
+test "a small window has room for each request's name, and still says that a certificate wasn't checked" {
+    for (width, in_row) in [(1280.0f32, true), (640.0f32, false)] {
+        let r = RunScreen { folder: NodeId { n: 0 }, name: "Shop", phase: .Ended { cancelled: false, left: 0 }, total: 1, scripts_skipped: false, files_refused: false }
+        r.add(RunLine { path: "Users/Log in", iteration: 1, status: .Some(200), time_ms: 20, size: 1, passed: true, tests: 2, failed_tests: 0, scripts_skipped: false, files_refused: false, unchecked: true, detail: "" })
+        let d = Driver { state: State {}, scene: ui.Scene.open<Msg>(128, width, 480.0), shell: ui.Window.headless(.Dark) }
+        d.state.runner = .Some(move r)
+        d.state.runner_shown = true
+        let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+        let screen = ui.key("window").child("root").child("workspace").child("run").child("runner")
+        let row = screen.child("results").child("list").child("rows").index(0)
+        let .Some(name) = d.scene.rect_of(row.child("name")) else { assert false; return }
+        assert name.w >= 60.0 && d.scene.rect_of(row.child("tls")).is_some() == in_row && d.scene.rect_of(screen.child("unchecked")).is_some()
+    }
+}
+
 test "a folder runs alone, once for each row, without scripts that aren't trusted" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
         provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
