@@ -51,7 +51,8 @@ Not tested: macOS and Windows, and a comparison with a real Postman. The names a
 - The history has names, not the values that were sent. It does that for every variable, because a value could be a secret.
 - With one in the settings of an OAuth 2.0 login, no token is used twice.
 - With one in the address of a gRPC server, the list of methods is loaded again for each call.
-- When a secret variable has one in its value, such as `key-{{$guid}}`, answers for AI agents don't hide the fixed part.
+- When a secret variable has one in its value, such as `hunter2-{{$guid}}`, answers for AI agents hide the text around it, but not the made-up value,
+  and not a part with fewer than 6 characters.
 - Nothing offers the names while you type, as for all variables.
 - At most 10,000 values in one request.
 
