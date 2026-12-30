@@ -310,6 +310,24 @@ test "the screens for variables are drawn" {
 }
 
 @tag("screens")
+test "the scripts of a folder, trusted and not, are drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let scripts = vectra.Scripts { pre_request: "pm.variables.set(\"id\", pm.variables.replaceIn(\"{{$$guid}}\"))", post_response: "pm.test(\"is JSON\", () => pm.response.to.be.json)" }
+        for (theme, end) in [(ui.tokens.Theme.Dark, "dark"), (ui.tokens.Theme.Light, "light")] {
+            for (name, w, trusted) in [("folder-scripts", 1280.0f32, true), ("folder-scripts-narrow", 640.0f32, false)] {
+                let state = with_library()
+                state.look.theme = theme
+                if trusted { state.library.collections[0].choice = .Trusted }
+                let shown = Settings.of_folder(vectra.Folder { name: "Shop API", scripts: scripts.clone() }, state.library.collections[0].root.id)
+                shown.part = .Scripts
+                state.library.settings = .Some(move shown)
+                save_screen(move state, "${name}-${end}", w, 800.0)?
+            }
+        }
+    }
+}
+
+@tag("screens")
 test "client certificates in the settings, and the question before they are used, are drawn" {
     provide { std.sys.Host, ui.WindowHost } {
         let list: Vec<vectra.ClientCertificate> = [

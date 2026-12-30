@@ -1,4 +1,4 @@
-/// The screen for the variables of an environment, a collection or a folder, for the globals, and for the auth of the last two.
+/// The screen for the variables of an environment, a collection or a folder, for the globals, and for the auth and scripts of a collection or folder.
 namespace vectra_app
 
 @derive(Copy)
@@ -20,14 +20,19 @@ pub struct Settings {
     /// The name of an environment. Folders are renamed in the tree.
     pub name: ui.TextField = ui.TextField {},
     pub variables: Table = Table.new(),
-    /// Only its auth is used.
+    /// Only its auth and its scripts are used.
     pub auth: RequestEditor = RequestEditor.new(),
     pub certificates: CertificateList = CertificateList {},
+    /// What is shown of a folder.
+    pub part: SettingsPart = .Values,
     pub edited: bool = false,
     priv opened: Vec<Opened> = [],
 }
 
-pub enum SettingsMsg { Name(ui.FieldChange), Variables(TableMsg), Auth(EditorMsg), Certificates(CertificateMsg) }
+@derive(Copy, Eq)
+pub enum SettingsPart { Values, Scripts }
+
+pub enum SettingsMsg { Show(SettingsPart), Name(ui.FieldChange), Variables(TableMsg), Auth(EditorMsg), Certificates(CertificateMsg) }
 
 pub fn Settings.of_environment(e: vectra.Environment, index: Option<u64>) -> Settings {
     let s = Settings { target: .Environment { index } }
@@ -37,7 +42,7 @@ pub fn Settings.of_environment(e: vectra.Environment, index: Option<u64>) -> Set
 }
 
 pub fn Settings.of_folder(f: vectra.Folder, id: NodeId) -> Settings {
-    let s = Settings { target: .Folder { id }, auth: RequestEditor.open(vectra.SavedRequest { auth: f.auth.clone() }) }
+    let s = Settings { target: .Folder { id }, auth: RequestEditor.open(vectra.SavedRequest { auth: f.auth.clone(), scripts: f.scripts.clone() }) }
     s.name.set(f.name)
     for c in f.certificates { s.certificates.add(c) }
     s.fill(f.variables)
@@ -73,12 +78,18 @@ pub fn Settings.saved_variables(s: Settings) -> Vec<vectra.Variable> {
 
 pub fn Settings.saved_auth(s: Settings) -> vectra.Auth { s.auth.saved().auth }
 
+pub fn Settings.saved_scripts(s: Settings) -> vectra.Scripts { s.auth.saved_scripts() }
+
 pub fn Settings.environment(s: Settings) -> vectra.Environment {
     vectra.Environment { name: std.text.trim(s.name.value), variables: s.saved_variables() }
 }
 
 pub fn Settings.apply(mut s: Settings, move msg: SettingsMsg) {
     let changed = match move msg {
+        .Show(part) => {
+            s.part = part
+            false
+        }
         .Name(change) => edit_field(mut s.name, change)
         .Variables(m) => s.variables.apply(move m)
         .Auth(m) => s.auth.apply(move m)
@@ -131,7 +142,7 @@ fn discard_settings(mut s: State) needs { Keeper } {
 }
 
 /// Whether the screen has nothing else than the folder.
-priv fn is_shown_in(f: vectra.Folder, s: Settings) -> bool { f.variables == s.saved_variables() && f.auth == s.saved_auth() && f.certificates == s.certificates.saved() }
+priv fn is_shown_in(f: vectra.Folder, s: Settings) -> bool { f.variables == s.saved_variables() && f.auth == s.saved_auth() && f.certificates == s.certificates.saved() && f.scripts == s.saved_scripts() }
 
 fn save_settings(mut s: State) needs { Keeper } {
     if s.library.example.is_some() {
@@ -146,7 +157,7 @@ fn save_settings(mut s: State) needs { Keeper } {
                 s.library.learn_typed(f.variables, settings.saved_variables())
                 s.library.learn_typed(login_rows(f.auth), login_rows(settings.saved_auth()))
             }
-            let change = NodeChange.Settings { variables: settings.saved_variables(), auth: settings.saved_auth(), certificates: settings.certificates.saved() }
+            let change = NodeChange.Settings { variables: settings.saved_variables(), auth: settings.saved_auth(), certificates: settings.certificates.saved(), scripts: settings.saved_scripts() }
             s.library.change(id, change)
             if s.library.collection_of(.Some(id)) is .Some(collection) { s.library.forget_changes(.Collection { id: collection }) }
         }
@@ -199,6 +210,23 @@ priv fn shorten_certificates(mut settings: Option<Settings>, workspace: str, hom
         s.certificates.shorten_paths(workspace, home)
         settings = .Some(move s)
     }
+}
+
+/// Copies and pastes in the scripts. Returns whether there was something to do.
+fn serve_settings(mut settings: Option<Settings>, read: || -> Option<str>, write: |str| -> bool) -> bool {
+    let served = false
+    if move std.mem.replace(mut settings, .None) is .Some(s) {
+        if s.auth.scripts.pre_request.needs_clipboard() {
+            if s.auth.scripts.pre_request.serve_clipboard_with(read, write) { s.edited = true }
+            served = true
+        }
+        if s.auth.scripts.post_response.needs_clipboard() {
+            if s.auth.scripts.post_response.serve_clipboard_with(read, write) { s.edited = true }
+            served = true
+        }
+        settings = .Some(move s)
+    }
+    served
 }
 
 fn edit_settings(mut settings: Option<Settings>, move msg: SettingsMsg) {

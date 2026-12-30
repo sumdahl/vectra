@@ -131,6 +131,9 @@ fn draw_environment(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     }
 }
 
+/// Whether Enter must not say yes.
+fn DialogKind.is_careful(kind: DialogKind) -> bool { kind is .TrustScripts { .. } || kind is .TrustRun { .. } || kind is .TrustCollection { .. } || kind is .StartLoad { .. } || kind is .ServeOthers { .. } }
+
 /// The open dialog, over the whole window.
 fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     let .Some(d) = l.dialog else { return }
@@ -138,8 +141,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     ui.kit.dialog(mut v, "dialog", true, title, look.theme, .Dismiss) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
         // Enter must not allow scripts, start a load test or let other computers in by accident.
-        let careful = d.kind is .TrustScripts { .. } || d.kind is .TrustRun { .. } || d.kind is .StartLoad { .. } || d.kind is .ServeOthers { .. }
-        if !careful { v.key(.Enter, ui.Mods {}, .Confirm) }
+        if !d.kind.is_careful() { v.key(.Enter, ui.Mods {}, .Confirm) }
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
@@ -152,7 +154,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             } }
             .Cookies => draw_cookies(l, look, mut v)
             .Code { language, code, notes } => draw_code(language, code, notes, look, mut v)
-            .TrustScripts { code, .. } | .TrustRun { code, .. } => v.scroll("code", ui.Box { h: .Fixed { pt: 220.0 } }) { mut v =>
+            .TrustScripts { code, .. } | .TrustRun { code, .. } | .TrustCollection { code, .. } => v.scroll("code", ui.Box { h: .Fixed { pt: 220.0 } }) { mut v =>
                 v.text_box("text", code, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
             }
             _ => text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
@@ -248,6 +250,7 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
         )
         .ServeOthers { secrets } => ("Let other computers use it?", "Everybody in your network can then read the examples of this collection${if secrets { ", with your secret variables filled in" } else { "" }}. There is no password.", "Start for others")
         .TrustRun { name, .. } => ("Run the scripts of ${name}?", SCRIPTS_CAN, "Trust and run")
+        .TrustCollection { name, .. } => ("Run the scripts of ${name}?", SCRIPTS_CAN, "Trust")
     }
 }
 

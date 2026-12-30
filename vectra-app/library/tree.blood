@@ -32,7 +32,7 @@ fn Node.shift(mut n: Node, by: u64) {
     for child in mut n.children { child.shift(by) }
 }
 
-pub enum NodeChange { Toggle, Open, Rename { name: str }, Replace { request: vectra.SavedRequest }, ReplaceExample { example: vectra.Example }, Settings { variables: Vec<vectra.Variable>, auth: vectra.Auth, certificates: Vec<vectra.ClientCertificate> }, Add { node: Node }, Remove }
+pub enum NodeChange { Toggle, Open, Rename { name: str }, Replace { request: vectra.SavedRequest }, ReplaceExample { example: vectra.Example }, Settings { variables: Vec<vectra.Variable>, auth: vectra.Auth, certificates: Vec<vectra.ClientCertificate>, scripts: vectra.Scripts }, Add { node: Node }, Remove }
 
 pub fn Node.of_folder(folder: vectra.Folder, mut ids: NodeIds) -> Node {
     let node = Node { id: ids.take(), kind: .Folder { folder: vectra.Folder { items: [], ..folder.clone() } } }
@@ -222,7 +222,7 @@ pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
             .Rename { name } => rename_node(mut n.kind, name)
             .Replace { request } => n.kind = .Request { request: request.clone() }
             .ReplaceExample { example } => n.kind = .Example { example: example.clone() }
-            .Settings { variables, auth, certificates } => set_folder(mut n.kind, variables, auth, certificates)
+            .Settings { variables, auth, certificates, scripts } => set_folder(mut n.kind, variables, auth, certificates, scripts)
             .Add { node } => {
                 n.children.push(node.clone())
                 n.open = true
@@ -236,12 +236,13 @@ pub fn Node.change(mut n: Node, id: NodeId, change: NodeChange) -> bool {
     false
 }
 
-priv fn set_folder(mut kind: NodeKind, variables: [vectra.Variable], auth: vectra.Auth, certificates: [vectra.ClientCertificate]) {
+priv fn set_folder(mut kind: NodeKind, variables: [vectra.Variable], auth: vectra.Auth, certificates: [vectra.ClientCertificate], scripts: vectra.Scripts) {
     let .Folder { folder } = kind else { return }
     let whole = folder.clone()
     whole.variables = [v.clone() for v in variables]
     whole.auth = auth.clone()
     whole.certificates = [c.clone() for c in certificates]
+    whole.scripts = scripts.clone()
     kind = .Folder { folder: whole }
 }
 

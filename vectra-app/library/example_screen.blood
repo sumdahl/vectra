@@ -269,7 +269,7 @@ fn Library.serve_window(mut l: Library, mut window: ui.Window) -> bool needs { u
 }
 
 fn Library.serve_clipboard_with(mut l: Library, read: || -> Option<str>, write: |str| -> bool) -> bool {
-    let served = false
+    let served = serve_settings(mut l.settings, read, write)
     with_example(mut l.example) { mut x =>
         if x.body.needs_clipboard() {
             if x.body.serve_clipboard_with(read, write) {

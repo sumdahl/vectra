@@ -119,7 +119,9 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         }
         .HideTrouble => s.library.trouble = .None
         .OpenSettings(target) => if leave_settings(mut s) { open_settings(mut s, target) }
-        .Settings(m) => edit_settings(mut s.library.settings, move m)
+        .Settings(m) => if m is .Auth(.ReviewScripts) { ask_folder_trust(mut s) } else if m is .Auth(.StopTrusting) {
+            if s.library.settings is .Some(open) && open.target is .Folder { id } && s.library.home_of(id) is .Some(i) { s.library.choose(i, .NotAsked) }
+        } else { edit_settings(mut s.library.settings, move m) }
         .Example(m) => on_example(mut s, move m)
         .SaveSettings => save_settings(mut s)
         .RevealCookies => s.library.cookies_shown = !s.library.cookies_shown
@@ -204,7 +206,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .Exported { .. } | .TrustScripts { .. } | .TrustRun { .. } | .StartLoad { .. } | .ServeOthers { .. } | .Cookies | .Code { .. } | .ClearHistory => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .Exported { .. } | .TrustScripts { .. } | .TrustRun { .. } | .TrustCollection { .. } | .StartLoad { .. } | .ServeOthers { .. } | .Cookies | .Code { .. } | .ClearHistory => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -276,6 +278,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .ClearHistory => s.library.give_quietly(.History(.Clear))
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
         .TrustRun { folder, .. } => choose_and_run(mut s, folder, .Trusted)
+        .TrustCollection { folder, .. } => if s.library.home_of(folder) is .Some(i) { s.library.choose(i, .Trusted) }
         .StartLoad { .. } => start_asked_load(mut s)
         .ServeOthers { .. } => start_mock(mut s)
     }

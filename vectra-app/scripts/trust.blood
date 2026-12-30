@@ -237,6 +237,18 @@ fn ask_trust(mut s: State, send: bool) {
     ask(mut s, .TrustScripts { tab: tab.id, name, code: review_text(all), send })
 }
 
+/// Asks whether the scripts of the collection may run, whose settings or those of a folder in it are open.
+fn ask_folder_trust(mut s: State) {
+    let .Some(settings) = s.library.settings else { return }
+    let .Folder { id } = settings.target else { return }
+    let .Some(i) = s.library.home_of(id) else { return }
+    let name = s.library.collections[i].root.name()
+    let all: Vec<PlacedScripts> = []
+    if settings.edited && !settings.saved_scripts().is_empty() { all.push(PlacedScripts { place: "${settings.name.value}, as it is on this screen", scripts: settings.saved_scripts() }) }
+    for p in scripts_in(s.library.collections[i].root.to_folder()) { all.push(PlacedScripts { place: "${name}${p.place}", scripts: p.scripts.clone() }) }
+    ask(mut s, .TrustCollection { folder: id, name, code: review_text(all) })
+}
+
 /// How much code the dialog shows.
 priv const MAX_REVIEW: u64 = 20_000
 

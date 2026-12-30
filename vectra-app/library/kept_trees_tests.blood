@@ -22,7 +22,7 @@ priv fn any_change(mut l: Library, mut dice: Dice, step: u64) needs { Keeper } {
     match dice.roll(8) {
         0 => l.change(id, .Rename { name: "Name ${step}" })
         1 => if node.kind is .Request { .. } { l.change(id, .Replace { request: vectra.SavedRequest { name: "R${step}", url: "http://a.test/${step}" } }) }
-        2 => if node.kind is .Folder { .. } { l.change(id, .Settings { variables: [vectra.Variable { name: "v", value: "${step}" }], auth: .NoAuth, certificates: [] }) }
+        2 => if node.kind is .Folder { .. } { l.change(id, .Settings { variables: [vectra.Variable { name: "v", value: "${step}" }], auth: .NoAuth, certificates: [], scripts: vectra.Scripts { pre_request: "${step}" } }) }
         3 => if node.kind is .Folder { .. } { let _ = l.add_item(id, .Request { request: vectra.SavedRequest { name: "New ${step}" } }) }
         4 => if node.kind is .Request { .. } { let _ = l.add_item(id, .Example { example: vectra.Example { name: "E${step}", body: .Text { text: "${step}" } } }) }
         // A whole collection too, while there are few.

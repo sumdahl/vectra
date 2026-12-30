@@ -61,6 +61,8 @@ pub enum DialogKind {
     TrustScripts { tab: TabId, name: str, code: str, send: bool },
     /// The same before a run of `folder`.
     TrustRun { folder: NodeId, name: str, code: str },
+    /// The same for the collection of `folder`, whose scripts are being written.
+    TrustCollection { folder: NodeId, name: str, code: str },
     /// Asks before each load test. `sites` are the addresses that get it.
     StartLoad { shape: LoadShape, sites: Vec<str> },
     /// Asks before a mock server listens to other computers. `secrets` is whether it fills in secret variables.
@@ -205,8 +207,8 @@ priv fn Library.back_to_disk(l: Library, id: NodeId) -> Option<NodeChange> {
                 .Example { example } => if l.example_of(id) == .Some(example.clone()) { .None } else { .Some(.ReplaceExample { example: example.clone() }) }
                 .Folder { folder: old } => {
                     let now = l.folder(id)?
-                    if old.variables == now.variables && old.auth == now.auth && old.certificates == now.certificates { return .None }
-                    .Some(.Settings { variables: old.variables.clone(), auth: old.auth.clone(), certificates: old.certificates.clone() })
+                    if old.variables == now.variables && old.auth == now.auth && old.certificates == now.certificates && old.scripts == now.scripts { return .None }
+                    .Some(.Settings { variables: old.variables.clone(), auth: old.auth.clone(), certificates: old.certificates.clone(), scripts: old.scripts.clone() })
                 }
             }
         }
@@ -625,7 +627,7 @@ fn Library.make_secret(mut l: Library) needs { Keeper } {
             for row in l.collections[i].root.folders() {
                 let .Some(f) = l.folder(row.id) else { continue }
                 let made = o.mark(mut f.variables)
-                if made > 0 { l.change(row.id, .Settings { variables: f.variables, auth: f.auth, certificates: f.certificates }) }
+                if made > 0 { l.change(row.id, .Settings { variables: f.variables, auth: f.auth, certificates: f.certificates, scripts: f.scripts }) }
                 count += made
             }
         }

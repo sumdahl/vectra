@@ -22,8 +22,8 @@ fn draw_environments(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     }
 }
 
-/// The screen, in place of the tabs.
-fn draw_variables(l: Library, s: Settings, look: Look, mut v: ui.View<LibraryMsg>) {
+/// The screen, in place of the tabs, `width` points wide.
+fn draw_variables(l: Library, s: Settings, look: Look, width: f32, mut v: ui.View<LibraryMsg>) {
     v.key(.Escape, ui.Mods {}, .CloseSettings)
     let p = Palette.of(look.theme)
     let words = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
@@ -43,6 +43,19 @@ fn draw_variables(l: Library, s: Settings, look: Look, mut v: ui.View<LibraryMsg
             }
             ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary, disabled: !s.edited }, look.theme, .SaveSettings)
             ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .CloseSettings)
+        }
+        if s.target is .Folder { id } {
+            let scripts = if s.saved_scripts().is_empty() { "Scripts" } else { "Scripts •" }
+            v.row("part", ui.Box {}) { mut v => ui.kit.tabs(mut v, "shown", ["Variables and login", scripts], if s.part is .Scripts { 1 } else { 0 }, .Pill, look.theme, |i| .Settings(.Show(if i == 1 { .Scripts } else { .Values }))) }
+            if s.part is .Scripts {
+                v.text_box("scripts_help", "They run for every request in here, before the scripts of folders inside it and of the request itself. A change counts when it is saved.", .Fill, .Hug, words)
+                // The code editor scrolls by itself.
+                v.col("folder_scripts", ui.Box { h: .Fill }) { mut v =>
+                    let choice: ScriptChoice = if l.home_of(id) is .Some(i) { l.collections[i].choice } else { .NotAsked }
+                    v.scope("scripts", |move m| .Settings(.Auth(move m))) { mut v => draw_scripts(s.auth.scripts, choice, look, width - 4.0 * SPACING_3, mut v) }
+                }
+                return
+            }
         }
         v.scroll("parts", ui.Box { h: .Fill }) { mut v =>
             v.col("all", ui.Box { gap: SPACING_3 }) { mut v =>

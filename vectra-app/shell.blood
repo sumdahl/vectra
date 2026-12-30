@@ -144,7 +144,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.col("workspace", ui.Box { h: .Fill }) { mut v =>
                 if s.library.settings is .Some(settings) {
                     if s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
-                    v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, mut v) }
+                    v.scope("library", |move m| .Library(move m)) { mut v => draw_variables(s.library, settings, s.look, workspace, mut v) }
                     return
                 }
                 if s.library.example is .Some(x) {
@@ -380,7 +380,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
             if s.quitting { cmds.quit() }
             if std.mem.replace(mut s.library.walked, .None) is .Some(id) { cmds.focus(tree_row(id)) }
             s.tabs.stop_closed()
-            if !asked && s.library.dialog.is_some() { cmds.focus(dialog_field()) }
+            if !asked && s.library.dialog is .Some(d) { cmds.focus(if d.kind.is_careful() { dialog_cancel() } else { dialog_field() }) }
             if s.send_now {
                 s.send_now = false
                 send(mut s, mut cmds)

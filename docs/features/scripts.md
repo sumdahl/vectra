@@ -1,7 +1,7 @@
 # Scripts
 
 Runs Postman-style scripts with the common `pm.*` API before and after a request, in the window and with [`run`](cli.md) on the command line.
-Issues: #49, #64, #66, #83.
+Issues: #49, #64, #66, #83, #133.
 
 ## Try it
 
@@ -23,17 +23,25 @@ Start the [test server](../../testserver/README.md) and Vectra. `SERVER` below i
 | 12. Write `nope()` before the request, and send | **The request wasn't sent**, with the line and the reason |
 | 13. Write ``Array(4294967295).join('x')`` before the request, and send | After 5 seconds: the script was stopped |
 | 14. Send it again, and `pkill -9` Vectra before it ends | `pgrep -f vectra-script-process` finds nothing. On Windows, end Vectra in the Task Manager: no second Vectra stays in its list |
+| 15. Press **…** beside a collection or folder, then **Variables** and **Scripts**. Write `console.log("from the folder")` | A dot beside Scripts and Pre-request. **Save** can be pressed |
+| 16. Press **Close** | It asks first. **Cancel** keeps what you wrote |
+| 17. Press **Save**, then **Close**, and send a request of that folder | **Test Results** has `from the folder` before the output of the request's own script |
 
 ## Trust in the window
 
 - Trust is for a whole collection. It is kept in `trusted-scripts.json` in Vectra's settings folder (`~/.config/vectra` on Linux), with a hash of all
   scripts in the collection and where they are. When it can't be read, nothing is trusted.
-- A script that you edit in Vectra stays trusted. A change by another program ends the trust when Vectra opens the workspace the next time.
+- A script that you edit in Vectra stays trusted, also one of a collection or folder. In a collection that isn't trusted, writing one doesn't allow the others. A change by another program ends the trust when Vectra opens the workspace the next time.
   Until then, Vectra runs the scripts that it loaded.
 - Moving a request with scripts out of a collection that isn't trusted ends the trust of the collection that it comes into.
 - A copy of the folder isn't trusted. A list inside the open workspace isn't used.
 - Scripts that you write in a new tab run without a question. After its request was deleted, or another workspace was opened, a tab asks again.
 - **Send without scripts** counts for the collection until Vectra closes.
+
+## Scripts of a collection or folder
+
+They are beside its variables, in the same editor as those of a request. They run for every request inside, from the collection inwards. A change
+counts when it is saved. An unsaved one is lost when Vectra crashes, unlike one in a tab.
 
 ## Variables in the window
 
@@ -122,7 +130,6 @@ the window's program, which loads more libraries.
 - On Windows a script that takes over its process could read the user's files and use the network, see the table above.
 - On Windows, if Vectra is killed in the moment between creating a script's process and putting it in its job, an empty process stays. It never
   started, so it has no script and no data, and runs nothing.
-- In the window, a script of a collection or folder can only be read, in the dialog, and not edited. Edit its `folder.toml` or `collection.toml`.
 - The dialog shows the first 20,000 bytes of code, and says how many scripts are missing.
 - Fetching a GraphQL schema and opening a WebSocket connection run no scripts.
 - The variables screen shows the saved values, not those that a script set.
