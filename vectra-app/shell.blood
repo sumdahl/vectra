@@ -18,7 +18,7 @@ priv const DIVIDER: f32 = 5.0
 priv const NUDGE: f32 = 16.0
 /// Without this much room, the assistant covers the tabs.
 priv const LEAST_WORKSPACE: f32 = 400.0
-/// Below this window width the sidebar is hidden.
+/// Below this window width the sidebar is hidden, and opens over the workspace.
 priv const WIDE: f32 = 900.0
 
 pub enum Msg {
@@ -73,6 +73,8 @@ pub enum Msg {
     Response(ResponseMsg),
     ToggleSidebar,
     ShowArea(Area),
+    /// Shows or hides an area over the workspace, in a window without room for both.
+    CoverWith(Area),
     SidebarWidth(f32),
     RequestHeight(f32),
     Quit,
@@ -110,6 +112,8 @@ pub struct State {
     /// The user's home folder.
     pub home: str = "",
     pub sidebar: bool = true,
+    /// Whether the sidebar covers the workspace in a narrow window.
+    pub covered: bool = false,
     pub sidebar_width: f32 = 260.0,
     pub request_height: f32 = 320.0,
     /// The folder to suggest for saving a response.
@@ -126,7 +130,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'q' }, cmd, .Quit)
-    v.key(.Char { ch: 'b' }, cmd, .ToggleSidebar)
+    let narrow = is_narrow(s, v.width())
+    v.key(.Char { ch: 'b' }, cmd, if narrow { .CoverWith(s.area) } else { .ToggleSidebar })
     // With a connection open, there is nothing else to send.
     v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.mock_shown { .Mock(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else if s.tabs.current().call.speaking is .Open { .Call(.Say) } else { .Send })
     v.key(.Char { ch: 's' }, cmd, .Save)
@@ -138,9 +143,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let workspace = workspace_width(s, v.width())
     v.stack("window", ui.Box.fill()) { mut v =>
         v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
-            rail(s, mut v)
+            rail(s, narrow, mut v)
+            if narrow && s.covered {
+                sidebar(s, true, mut v)
+                return
+            }
             if sidebar_shown {
-                sidebar(s, mut v)
+                sidebar(s, false, mut v)
                 divider(mut v, "sidebar_edge", true, s.sidebar_width, s.look.theme, |x, at| .SidebarWidth(if x is .Some(e) { e.x - RAIL_WIDTH } else { at }))
             }
             if s.assistant.shown && workspace < LEAST_WORKSPACE {
@@ -195,7 +204,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 /// Whether the tabs can be seen, and not a screen that lies over them.
 priv fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && s.library.example.is_none() && !s.runner_shown && !s.mock_shown }
 
-priv fn shows_sidebar(s: State, window: f32) -> bool { s.sidebar && window >= WIDE + (if s.assistant.shown { ASSISTANT_WIDTH } else { 0.0 }) }
+/// Whether there is no room for the sidebar beside the workspace.
+priv fn is_narrow(s: State, window: f32) -> bool { window < WIDE + (if s.assistant.shown { ASSISTANT_WIDTH } else { 0.0 }) }
+
+priv fn shows_sidebar(s: State, window: f32) -> bool { s.sidebar && !is_narrow(s, window) }
 
 /// The width beside the rail and the sidebar.
 priv fn workspace_width(s: State, window: f32) -> f32 {
@@ -203,12 +215,12 @@ priv fn workspace_width(s: State, window: f32) -> f32 {
 }
 
 /// The areas that work today. Each has a word, because Blood's symbols differ between platforms.
-priv fn rail(s: State, mut v: ui.View<Msg>) {
+priv fn rail(s: State, narrow: bool, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
     v.col("rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Fill, pad: ui.Insets.all(SPACING_1), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
         for (area, name) in [(Area.Collections, "Collections"), (Area.Environments, "Environments"), (Area.History, "History")] {
-            let kind: ui.kit.ButtonKind = if s.sidebar && s.area == area { .Secondary } else { .Ghost }
-            ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ShowArea(area))
+            let kind: ui.kit.ButtonKind = if (if narrow { s.covered } else { s.sidebar }) && s.area == area { .Secondary } else { .Ghost }
+            ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, if narrow { .CoverWith(area) } else { .ShowArea(area) })
         }
         let asks = s.assistant.asked.is_some()
         ui.kit.button(mut v, "assistant", if asks { "Allow?" } else { "Assistant" }, ui.kit.ButtonStyle { kind: if s.assistant.shown { .Secondary } else { .Ghost }, size: .Sm, fill: true }, s.look.theme, .ToggleAssistant)
@@ -225,9 +237,12 @@ priv fn rail(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn sidebar(s: State, mut v: ui.View<Msg>) {
+/// The sidebar. `covers` is whether it takes the place of the workspace, which then can't show what went wrong.
+priv fn sidebar(s: State, covers: bool, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
-    v.col("sidebar", ui.Box { w: .Fixed { pt: s.sidebar_width }, h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_2), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+    let w: ui.Sizing = if covers { .Fill } else { .Fixed { pt: s.sidebar_width } }
+    v.col("sidebar", ui.Box { w, h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_2), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+        if covers && s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
         match s.area {
             .Collections => {
                 ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
@@ -371,11 +386,22 @@ fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     let asked = s.library.dialog.is_some()
+    let uncovers = shows_workspace(msg)
     apply(mut s, move msg, mut cmds)
+    if uncovers { s.covered = false }
     if !asked && s.library.dialog is .Some(d) { cmds.focus(first_focus(d.kind)) }
     if s.note_results() { look_again(mut s, mut cmds) }
     keep_unsaved(mut s, mut cmds)
     follow_desktop(mut s, mut cmds)
+}
+
+/// Whether `msg` shows something in the workspace, so that a sidebar that covers it goes away.
+priv fn shows_workspace(msg: Msg) -> bool {
+    match msg {
+        .Tabs(_) | .Send | .FocusUrl | .Reopen { .. } | .ToggleAssistant | .ToggleRunner | .ToggleMock => true
+        .Library(m) => m is .Pick { folder: false, .. } || m is .AddRequest { .. } || m is .OpenSettings(_) || m is .OpenRunner { .. } || m is .OpenMock { .. }
+        _ => false
+    }
 }
 
 priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
@@ -503,18 +529,18 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
             on_run(mut s, m)
             look_again(mut s, mut cmds)
         }
-        .ToggleRunner => if s.runner_shown { s.runner_shown = false } else if s.runner.is_some() && leave_settings(mut s) { s.runner_shown = true }
+        .ToggleRunner => if s.runner_shown && !s.covered { s.runner_shown = false } else if s.runner.is_some() && leave_settings(mut s) { s.runner_shown = true }
         .Mock(m) => {
             on_mock(mut s, m)
             look_again(mut s, mut cmds)
         }
-        .ToggleMock => if s.mock_shown { s.mock_shown = false } else if s.mock.is_some() && leave_settings(mut s) { s.mock_shown = true }
+        .ToggleMock => if s.mock_shown && !s.covered { s.mock_shown = false } else if s.mock.is_some() && leave_settings(mut s) { s.mock_shown = true }
         .Assist(m) => {
             on_assist(mut s, move m, mut cmds)
             look_again(mut s, mut cmds)
         }
         .ToggleAssistant => {
-            s.assistant.toggle()
+            if !s.covered || !s.assistant.shown { s.assistant.toggle() }
             if s.assistant.shown { cmds.focus(question_field()) }
             look_again(mut s, mut cmds)
         }
@@ -581,6 +607,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
         .ToggleSidebar => s.sidebar = !s.sidebar
         .ShowArea(area) => {
             s.sidebar = !s.sidebar || s.area != area
+            s.area = area
+        }
+        .CoverWith(area) => {
+            s.covered = !s.covered || s.area != area
             s.area = area
         }
         .SidebarWidth(width) => s.sidebar_width = std.f32.clamp(width, SIDEBAR_MIN, SIDEBAR_MAX)
