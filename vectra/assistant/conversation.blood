@@ -44,7 +44,7 @@ pub struct ToolAnswer { pub id: str, pub text: str, pub failed: bool = false }
 @derive(std.Eq, std.Show)
 pub struct Turn { pub text: str = "", pub calls: Vec<ToolCall> = [] }
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum AssistantError {
     /// The address can't be used safely.
     BadAddress { message: str },

@@ -41,7 +41,7 @@ test "a server that needs a client certificate gets it from each kind of file" {
             }
             // Without one, the server says no, and with one for another port too.
             // Each TLS library says it in its own words, so a failure shows them.
-            let said = "${(try send(vectra.Request { url: url.clone() })).err()}"
+            let said = match try send(vectra.Request { url: url.clone() }) { .Ok(_) => "it was sent", .Err(e) => vectra.send_error_text(e) }
             assert (if said.contains("needs one") || said.contains("needs a client certificate for") { "" } else { said.clone() }) == ""
             let other = with_client(url, dir.path(), "client.pem", "client.key", "")?
             other.certificates.list[0].host = "127.0.0.1:1"

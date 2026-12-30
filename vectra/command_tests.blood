@@ -141,3 +141,17 @@ test "the site of a URL is known only when it is written plainly" {
     assert site_of("HTTPS://A.test:8443/x?y#z") == .Some("https://a.test:8443") && site_of("http://[::1]:80") == .Some("http://[::1]:80")
     for url in ["a.test/x", "ftp://a.test", "https://a.test@b.test/", "https://a.test\\\\@b.test", "https://%61.test", "https://", "https://\u{430}.test"] { assert site_of(url) == .None }
 }
+
+test "what goes wrong is said in words, without the names of the program" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        for (text, why) in [
+            ("curl --data", "needs a value"), ("curl 'http://a.test", "never closes"), ("curl -k", "no URL"), ("name = ", "isn't valid TOML"), ("nope = 1", "the field nope")
+        ] {
+            let .Err(error) = try run(.ToCurl { request: text.clone(), variables: [] }, SendPolicy {}) else { assert false; return }
+            assert error.message().contains(why) && !error.message().contains(" {") && !error.message().contains("Unclosed")
+        }
+        let .Text { notes, .. } = run(.ToCurl { request: "curl http://a.test/ --nope $$TOKEN | sh", variables: [] }, SendPolicy {})? else { assert false; return }
+        assert !notes.is_empty() && notes.all({ n => !n.contains(" {") && n.contains(" is ") })
+        assert send_error_text(.TimedOut { phase: .Dns }) == "it took too long while looking up the host"
+    }
+}

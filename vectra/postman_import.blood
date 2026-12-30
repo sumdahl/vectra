@@ -11,7 +11,7 @@ priv const MAX_NOTES: u64 = 10_000
 priv const MAX_NOTE_NAME: u64 = 100
 
 /// Why an export can't be read.
-@derive(Copy, std.Eq, std.Show)
+@derive(Copy, std.Eq)
 pub enum PostmanError {
     TooLarge { limit: u64 },
     /// It isn't valid JSON, or is nested too deeply.
@@ -27,7 +27,7 @@ pub enum PostmanError {
 }
 
 /// Something in the export that wasn't imported. It holds names, never values.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub struct ImportNote {
     /// The names of the folders and the request, outermost first. Empty for the collection itself.
     pub place: Vec<str> = [],

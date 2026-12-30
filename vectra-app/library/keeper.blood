@@ -141,7 +141,7 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>, trees
             if path.is_empty() { .NoWorkspace } else { load(path, remembered) }
         }
         .Load { path } => {
-            std.sys.Fs.make_dir_all(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: "${e}" } }
+            std.sys.Fs.make_dir_all(path) catch { e => return .Failed { title: "Couldn't open ${path}", reason: "${e.kind.message()}" } }
             let result = load(path, remembered)
             if result is .Loaded { .. } { remember(remembered, path) }
             result
@@ -249,16 +249,7 @@ priv fn holds_settings(path: str, remembered: str) -> bool needs { std.sys.Fs } 
 priv fn store_reason(error: Option<vectra.StoreError>) -> Option<str> { if error is .Some(e) { .Some(store_text(e)) } else { .None } }
 
 /// A problem with a file, in words.
-fn store_text(e: vectra.StoreError) -> str {
-    let why = match e.reason {
-        .Broken { error } => "it isn't a valid Vectra file: ${error}"
-        .NotText => "it isn't text"
-        .Link => "it is a symbolic link, and Vectra doesn't follow those"
-        .ChangedOutside => "another program changed it. Open the workspace again to see its version"
-        .Refused { message } => message.clone()
-    }
-    "${e.path}: ${why}"
-}
+fn store_text(e: vectra.StoreError) -> str { "${e.path}: ${e.reason.message()}" }
 
 priv fn mask_of(secrets: [vectra.SecretValue]) -> vectra.SecretMask {
     let mask = vectra.SecretMask.of(vectra.Workspace {})
@@ -267,7 +258,7 @@ priv fn mask_of(secrets: [vectra.SecretValue]) -> vectra.SecretMask {
 }
 
 priv fn import_file(path: str, mask: vectra.SecretMask) -> DiskResult needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read(path) catch { e => return .Failed { title: "Couldn't read ${path}", reason: "${e}" } }
+    let bytes = std.sys.Fs.read(path) catch { e => return .Failed { title: "Couldn't read ${path}", reason: "${e.kind.message()}" } }
     if bytes.len() > MAX_IMPORT { return .Failed { title: "The file is too large", reason: "Vectra imports files up to 64 MB." } }
     let text = bytes.to_str() catch { std.Malformed {} => return .Failed { title: "Couldn't read ${path}", reason: "It isn't text." } }
     match (vectra.import_file(text, mask) catch { e => return .Failed { title: "Couldn't import ${path}", reason: "${e.message}." } }) {

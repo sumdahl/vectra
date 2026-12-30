@@ -23,7 +23,7 @@ pub fn schema_of(files: [ProtoFile]) -> Schema fails { InputError } {
     let built = proto.gen.build_schema(sources)
     let .Some(found) = built.schema else { fail InputError { at: "", problem: proto.gen.render_diagnostics(built.diagnostics) } }
     let schema = Schema {}
-    schema.add_set(proto.gen.encode_descriptor_set(found, proto.gen.EmitProtoOptions {})) catch { e => fail InputError { at: "", problem: "The schema can't be read: ${e}" } }
+    schema.add_set(proto.gen.encode_descriptor_set(found, proto.gen.EmitProtoOptions {})) catch { e => fail InputError { at: "", problem: "The schema can't be read: ${damage_text(e)}" } }
     schema
 }
 

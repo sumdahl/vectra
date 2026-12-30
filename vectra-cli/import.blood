@@ -59,7 +59,7 @@ priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, 
 
 priv fn taken(kind: str, name: str) -> vectra.agent.Refused { vectra.agent.Refused { message: "the workspace already has the ${kind} ${name}. Rename or delete that one first" } }
 
-priv fn not_saved(e: vectra.StoreError) -> vectra.agent.Refused { vectra.agent.Refused { message: "${e.path} can't be saved: ${e.reason}" } }
+priv fn not_saved(e: vectra.StoreError) -> vectra.agent.Refused { vectra.agent.Refused { message: "${e.path} can't be saved: ${e.reason.message()}" } }
 
 /// Writes one collection or environment. What isn't in the file goes to standard error, so that the output stays a file of its kind.
 priv fn export_file(workspace: str, name: str, environment: bool, docs: Option<str>, output: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Collections } {

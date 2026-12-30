@@ -8,7 +8,7 @@ pub const MAX_FORMATTED: u64 = 268_435_456
 priv const CHECK_EVERY: u64 = 4096
 
 /// Why a text wasn't formatted.
-@derive(Eq, Show)
+@derive(Eq)
 pub enum FormatError {
     /// The text isn't JSON. `line` and `column` count from 1, and `column` counts characters.
     Invalid { line: u64, column: u64, reason: str },

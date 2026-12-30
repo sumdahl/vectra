@@ -114,7 +114,7 @@ test "whatever isn't in the request is reported by name and without its value" {
         .InvalidValue { option: "-u" }, .Unsupported { option: "-%" }, .InvalidValue { option: "-H" }
         .Unsupported { option: "--next" }, .RestNotRead
     ]
-    assert !"${import.notes}".contains("s3cret")
+    assert !import.notes.any({ n => n.message().contains("s3cret") })
     assert import.request.url == "a.test"
 }
 

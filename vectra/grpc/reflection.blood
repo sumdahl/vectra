@@ -4,7 +4,7 @@ namespace vectra.grpc
 /// The most files to ask for, and the most services.
 priv const MAX_FILES: u64 = 2_000
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum ReflectionError {
     Call { error: CallError },
     /// The server doesn't tell its schema.
@@ -78,7 +78,7 @@ priv fn Server.ask(server: Server, version: str, move questions: Vec<Vec<u8>>, m
     answer.messages.clone()
 }
 
-priv fn broken(error: proto.Error) -> ReflectionError { .Broken { reason: "The server's schema can't be read: ${error}" } }
+priv fn broken(error: proto.Error) -> ReflectionError { .Broken { reason: "The server's schema can't be read: ${damage_text(error)}" } }
 
 /// The pieces of field `number` in a message.
 priv fn pieces(bytes: [u8], number: u32) -> Vec<Vec<u8>> fails { proto.Error } {

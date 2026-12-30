@@ -9,7 +9,7 @@ priv const VALUE_MEMORY: u64 = 64
 priv const LIST_MEMORY: u64 = 256
 priv const TEXT_MEMORY: u64 = 32
 
-@derive(Eq, Show)
+@derive(Eq)
 pub enum JsonError { Bad { error: std.json.Bad }, TooManyValues }
 
 /// The words for a server's text that can't be read, after its name.

@@ -53,7 +53,7 @@ pub struct Variables {
 pub struct FoundVariable { pub scope: Scope, pub variable: Variable }
 
 /// Why `{{name}}` was left as written. It holds names, never values.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum VariableProblem {
     Unknown { name: str },
     /// Each name uses the next one, and the last uses the first.
@@ -61,6 +61,16 @@ pub enum VariableProblem {
     TooDeep { name: str },
     /// Using this variable would make the result too large.
     TooLarge { name: str },
+}
+
+/// For people.
+pub fn VariableProblem.message(p: VariableProblem) -> str {
+    match p {
+        .Unknown { name } => if name.starts_with("$$") { "there is no dynamic variable {{${name}}}" } else { "the variable {{${name}}} has no value" }
+        .Cycle { names } => "these variables use each other: ${std.text.join(names, ", ")}"
+        .TooDeep { name } => "too many variables are inside each other at {{${name}}}"
+        .TooLarge { name } => "the variable {{${name}}} makes it too large"
+    }
 }
 
 /// Text after its variables were filled in.

@@ -5,7 +5,7 @@ namespace vectra_app
 priv const MAX_ENDING: u64 = 12
 
 /// Why a response wasn't saved.
-@derive(Eq, Show)
+@derive(Eq)
 pub enum SaveProblem {
     NotAFullPath,
     NoFolder { reason: str },

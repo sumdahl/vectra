@@ -8,8 +8,21 @@ priv const MAX_JSON: u64 = 268_435_456
 priv const MAX_FIELDS: u64 = 5_000_000
 
 /// Why bytes can't be shown as a message.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum ShowError { Broken { error: proto.Error }, UnknownType { name: str }, TooDeep, TooLarge }
+
+/// For people.
+pub fn ShowError.message(e: ShowError) -> str {
+    match e {
+        .Broken { error } => damage_text(error)
+        .UnknownType { name } => "the schema doesn't have the type ${name}"
+        .TooDeep => "it is nested too deep"
+        .TooLarge => "it is too large"
+    }
+}
+
+/// What `proto` couldn't read. Its own text has the names of a program.
+fn damage_text(e: proto.Error) -> str { "it is damaged at byte ${e.at}" }
 
 /// The JSON that is written so far, and how many fields were read for it.
 priv struct Page { text: str = "", fields: u64 = 0 }

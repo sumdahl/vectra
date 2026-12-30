@@ -5,7 +5,7 @@ namespace vectra
 pub const MAX_CURL_BYTES: u64 = 16_777_216
 
 /// Why a command can't become a request.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum CurlError {
     /// The first word isn't `curl`.
     NotCurl,
@@ -19,8 +19,20 @@ pub enum CurlError {
     MissingValue { option: str },
 }
 
+/// For people.
+pub fn CurlError.message(e: CurlError) -> str {
+    match e {
+        .NotCurl => "it doesn't start with curl"
+        .NoUrl => "it has no URL"
+        .TooLong { limit } => "it is longer than ${limit} bytes"
+        .Unclosed { at } => "the quote or bracket at byte ${at} never closes"
+        .WindowsQuoting => "it was copied for the Windows command prompt. Copy it as cURL (bash) instead"
+        .MissingValue { option } => "the option ${option} needs a value"
+    }
+}
+
 /// Something in a cURL command that isn't in the request. It holds names, never values, because a value may be a secret.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum CurlNote {
     Unsupported { option: str },
     /// The value of this option couldn't be read.
@@ -35,6 +47,19 @@ pub enum CurlNote {
     ExtraArgument,
     /// The text after the end of the command, such as a pipe or a second command.
     RestNotRead,
+}
+
+/// For people.
+pub fn CurlNote.message(n: CurlNote) -> str {
+    match n {
+        .Unsupported { option } => "Vectra doesn't know the option ${option}, so it is left out"
+        .InvalidValue { option } => "the value of ${option} can't be read, so it is left out"
+        .FileNotRead { option } => "the file of ${option} is left out"
+        .LineBreaksKept { option } => "cURL would take the line breaks out of the file of ${option}. Vectra sends it as it is"
+        .NotReplaced { text } => "${text} is sent as written. A shell would have replaced it"
+        .ExtraArgument => "an argument that is neither an option nor the first URL is left out"
+        .RestNotRead => "the text after the end of the command is left out"
+    }
 }
 
 /// A request read from a cURL command.
@@ -69,7 +94,7 @@ pub fn files_in_curl(text: str) -> Vec<str> {
 }
 
 /// Why a request can't be written as a cURL command.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum CurlExportError {
     InvalidMethod,
     InvalidHeader { name: str },
@@ -79,6 +104,17 @@ pub enum CurlExportError {
     ZeroByte,
     /// It would need one option for each field, and only a body that is one file is written so far.
     FormWithFiles,
+}
+
+/// For people.
+pub fn CurlExportError.message(e: CurlExportError) -> str {
+    match e {
+        .InvalidMethod => "the method isn't valid"
+        .InvalidHeader { name } => "the header ${name} isn't valid"
+        .InvalidTimeout => "the timeout isn't above zero"
+        .ZeroByte => "the URL or body has a zero byte, which no command can hold"
+        .FormWithFiles => "it is a form with files"
+    }
 }
 
 /// Reads a cURL command, such as one copied from a browser or Postman.

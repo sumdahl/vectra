@@ -56,7 +56,7 @@ pub struct VariableChange { pub scope: Scope, pub name: str, pub value: Option<s
 pub struct ScriptError { pub message: str, pub line: u32 }
 
 /// Why there is no outcome at all.
-@derive(Copy, std.Eq, std.Show)
+@derive(Copy, std.Eq)
 pub enum ScriptFailure {
     NotTrusted,
     Cancelled,

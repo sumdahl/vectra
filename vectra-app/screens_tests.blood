@@ -524,7 +524,7 @@ test "a load test is drawn before, during and after it, with its question" {
         let bad: Vec<vectra.load.Errors> = [vectra.load.Errors { kind: "Status 503", count: 41 }, vectra.load.Errors { kind: "Time limit", count: 2 }]
         let now = vectra.load.LoadReport {
             users: 50, elapsed_ms: 12_400, requests: 23_518, answered: 23_516, per_second: 1_896.6, per_second_now: 1_902.4, middle_us: 24_300, p95_us: 61_200, p99_us: 118_900, max_us: 402_000
-            errors: bad, example: "Shop/Get: it took too long, while in the phase Wait", unfinished: 50, own_percent: 14
+            errors: bad, example: "Shop/Get: it took too long while waiting for the server", unfinished: 50, own_percent: 14
         }
         for theme in [ui.tokens.Theme.Dark, .Light] {
             let end = if theme is .Dark { "dark" } else { "light" }

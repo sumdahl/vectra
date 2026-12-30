@@ -86,7 +86,7 @@ test "a response that isn't followed is the same from converse as from send" {
                     }
                     (.Err(a), .Err(b)) => {
                         // libcurl says after how many ms a connection was refused.
-                        assert without_digits("${a}") == without_digits("${b}")
+                        assert without_digits(vectra.send_error_text(a)) == without_digits(vectra.send_error_text(b))
                     }
                     _ => { assert r.url == "the same kind of result" }
                 }

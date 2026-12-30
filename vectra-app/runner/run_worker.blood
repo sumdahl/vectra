@@ -166,8 +166,8 @@ priv fn run_plan(n: u64, plan: RunPlan, news: std.sync.Channel<(u64, RunNews)>, 
 }
 
 priv fn read_data(path: str, cancel: std.tasks.CancelSource) -> Vec<Vec<vectra.Variable>> needs { std.sys.Fs } fails { vectra.DataError } {
-    let real = std.sys.Fs.resolve(path) catch { e => fail vectra.DataError { message: "${path} can't be read: ${e}" } }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(real, MAX_RUN_DATA) catch { e => fail vectra.DataError { message: "${path} can't be read, or is larger than 64 MB: ${e}" } }
+    let real = std.sys.Fs.resolve(path) catch { e => fail vectra.DataError { message: "${path} can't be read: ${e.kind.message()}" } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(real, MAX_RUN_DATA) catch { e => fail vectra.DataError { message: "${path} can't be read, or is larger than 64 MB: ${e.kind.message()}" } }
     let text = bytes.into_str() catch { _ => fail vectra.DataError { message: "${path} isn't text" } }
     vectra.read_run_data_until(text, { => cancel.is_cancelled() })?
 }

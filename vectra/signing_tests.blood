@@ -26,7 +26,7 @@ test "a JWT that can't be made says why, without the secret" {
         (JwtSettings { secret: "to*p", payload: "[1]" }, "payload"), (JwtSettings { secret: "to*p", payload: "{\"a\":}" }, "payload"), (JwtSettings { secret: "to*p" }, "payload")
         (JwtSettings { secret: "to*p", payload: "{}", header: "[]" }, "header"), (JwtSettings { secret: "to*p", payload: "{}", header: "{" }, "header")
     ] {
-        let message = "${(try s.token()).err()}"
+        let message = match try s.token() { .Ok(_) => "", .Err(e) => send_error_text(e) }
         assert message.contains(why) && !message.contains("to*p")
     }
 }

@@ -91,7 +91,7 @@ priv fn run_process(input: vectra.ScriptInput, ms: i64, memory: u64, cancel: std
     let size = json_size(input.request.body) + (if input.response is .Some(r) { json_size(r.body) } else { 0 })
     if size > MAX_INPUT { return .Broken { why: "the response is too large for a script: as JSON it has more than ${MAX_INPUT / 1_048_576} MB" } }
     let budget = std.time.Duration { ns: ms * 1_000_000 + SPARE_TIME.ns }
-    let child = start_process(budget) catch { e => return .Broken { why: "its process couldn't be started: ${e}" } }
+    let child = start_process(budget) catch { e => return .Broken { why: "its process couldn't be started: ${e.kind.message()}" } }
     let given = std.json.encode(input_json(input))
     let head = "${ms} ${memory} ${input.code.len()} ${given.len()}\n"
     // Joining them would need the memory of a large response twice.

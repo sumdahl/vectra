@@ -15,7 +15,7 @@ pub fn SocketMessage.len(m: SocketMessage) -> u64 {
 }
 
 /// Why an open connection ended.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum SocketEnd {
     /// The server said goodbye, or answered ours. Without a code when it gave none.
     Closed { code: Option<u16>, reason: str },
@@ -27,7 +27,7 @@ pub enum SocketEnd {
 }
 
 /// Why a connection didn't open.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum SocketError {
     Failed { error: SendError },
     /// The server answered with a normal HTTP status. A redirect counts too: following it could take credentials to another host.

@@ -35,7 +35,7 @@ pub struct Answer {
     pub timings: vectra.Timings,
 }
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum CallError {
     Send { error: vectra.SendError },
     /// Something answered, but not with gRPC.

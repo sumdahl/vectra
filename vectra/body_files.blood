@@ -27,7 +27,7 @@ pub struct AskedFile { pub path: str, pub file: PickedFile, pub changed: bool }
 impl std.Show for PickedFile { fn show(f: PickedFile, mut out: str) { out.push(f.real) } }
 
 /// Why a file can't be sent.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum BodyFileProblem {
     NotAllowed,
     NotFound,

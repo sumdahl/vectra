@@ -118,7 +118,7 @@ test "no problem contains the value of a secret" {
     }
     let filled = variables.fill("{{a}}{{b}}")
     assert filled.problems.len() == 2
-    assert !"${filled.problems}".contains("s3cret")
+    assert !filled.problems.any({ p => p.message().contains("s3cret") })
 }
 
 test "values that grow without end, or nest too deeply, are stopped" {

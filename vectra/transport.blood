@@ -96,11 +96,23 @@ pub struct Response {
 }
 
 /// What a send was doing.
-@derive(Copy, std.Eq, std.Show)
+@derive(Copy, std.Eq)
 pub enum Phase { Dns, Connect, Tls, Upload, Wait, Download }
 
+/// For people, after "while".
+pub fn Phase.doing(p: Phase) -> str {
+    match p {
+        .Dns => "looking up the host"
+        .Connect => "connecting"
+        .Tls => "setting up a secure connection"
+        .Upload => "sending the body"
+        .Wait => "waiting for the server"
+        .Download => "downloading the response"
+    }
+}
+
 /// Why there is no response.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum SendError {
     InvalidUrl { url: str },
     HostNotFound { host: str },

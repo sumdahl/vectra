@@ -11,7 +11,7 @@ pub struct PreparedRequest {
 }
 
 /// Something that isn't in the prepared request. It holds names, never values.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum PrepareProblem {
     Variable { problem: VariableProblem },
     /// No file was picked for this field of a form, or for the whole body when it is empty.
@@ -24,6 +24,18 @@ pub enum PrepareProblem {
     McpRequest,
     /// `Request` can't carry this setting yet.
     SettingNotUsed { setting: Setting },
+}
+
+/// For people.
+pub fn PrepareProblem.message(p: PrepareProblem) -> str {
+    match p {
+        .Variable { problem } => problem.message()
+        .NoFile { field } => if field.is_empty() { "the body has no file" } else { "the field ${field} has no file" }
+        .InvalidGraphQlVariables => "the GraphQL variables aren't a JSON object"
+        .GrpcRequest => "it is a gRPC request"
+        .McpRequest => "it is an MCP request"
+        .SettingNotUsed { setting: .HttpVersion } => "the setting for the HTTP version isn't used"
+    }
 }
 
 @derive(Copy, std.Eq, std.Show)

@@ -9,7 +9,7 @@ pub fn InputError.message(e: InputError) -> str { if e.at.is_empty() { e.problem
 
 /// The bytes of the message `type_name` that `json` describes.
 pub fn Schema.from_json(s: Schema, type_name: str, json: str) -> Vec<u8> fails { InputError } {
-    let value = std.json.Value.parse(json) catch { e => fail InputError { at: "", problem: "This isn't JSON: ${e}" } }
+    let value = std.json.Value.parse(json) catch { e => fail InputError { at: "", problem: "This isn't JSON: ${e.format()}" } }
     let w = proto.Writer.new()
     s.put_message(mut w, type_name, value, "", 0)?
     w.finish()

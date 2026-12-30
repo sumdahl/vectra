@@ -42,7 +42,7 @@ pub enum Outcome {
     Ran { report: RunReport },
 }
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum CommandError {
     /// The command can't be understood or prepared.
     BadInput { message: str },
@@ -59,8 +59,7 @@ pub fn CommandError.message(e: CommandError) -> str {
         .BadInput { message } | .NotAllowed { message } => message.clone()
         .Incomplete { problem: .GrpcRequest } => GRPC_REFUSED.clone()
         .Incomplete { problem: .McpRequest } => "this is an MCP request, which only Vectra's window can send"
-        .Incomplete { problem: .Variable { problem: .Unknown { name } } } => if name.starts_with("$$") { "the request isn't complete: there is no dynamic variable {{${name}}}" } else { "the request isn't complete: the variable {{${name}}} has no value" }
-        .Incomplete { problem } => "the request isn't complete: ${problem}"
+        .Incomplete { problem } => "the request isn't complete: ${problem.message()}"
         .NoResponse { error } => send_error_text(error)
     }
 }
@@ -107,7 +106,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
                 for name in prepared.credentials { notes.push("cURL sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }
             }
             note_login(mut prepared, mut notes)
-            .Text { text: (prepared.to_curl() catch { e => fail .BadInput { message: "it can't be written as cURL: ${e}" } }), notes }
+            .Text { text: (prepared.to_curl() catch { e => fail .BadInput { message: "it can't be written as cURL: ${e.message()}" } }), notes }
         }
         .ToCode { request, variables, language } => {
             let chosen = read_code_language(language) ?? fail .BadInput { message: "the language is one of ${std.text.join([l.key() for l in CODE_LANGUAGES], ", ")}" }
@@ -188,10 +187,10 @@ priv const LOGIN_CHANGED: str = "these variables or a script would change how th
 priv const HOST_MOVED: str = "these variables would change the host that this request goes to"
 
 priv fn read_curl(command: str) -> CurlImport fails { CommandError } {
-    parse_curl(command) catch { e => fail .BadInput { message: "the cURL command can't be read: ${e}" } }
+    parse_curl(command) catch { e => fail .BadInput { message: "the cURL command can't be read: ${e.message()}" } }
 }
 
-priv fn note_texts(notes: [CurlNote]) -> Vec<str> { ["${n}" for n in notes] }
+priv fn note_texts(notes: [CurlNote]) -> Vec<str> { [n.message() for n in notes] }
 
 /// The request that `text` describes, ready to send.
 priv fn prepare_text(text: str, variables: Variables) -> (Request, Vec<str>) fails { CommandError } {
@@ -216,7 +215,7 @@ pub fn read_request_text(text: str) -> (SavedRequest, Vec<str>) fails { CommandE
     } else if !trimmed.contains("\n") && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         SavedRequest { url: trimmed.clone() }
     } else {
-        read_request("request.toml", text) catch { e => fail .BadInput { message: "the request can't be read: ${e}" } }
+        read_request("request.toml", text) catch { e => fail .BadInput { message: "the request can't be read: ${e.message()}" } }
     }
     (saved, notes)
 }
@@ -225,7 +224,7 @@ pub fn read_request_text(text: str) -> (SavedRequest, Vec<str>) fails { CommandE
 fn problem_notes(problems: [PrepareProblem]) -> Vec<str> fails { CommandError } {
     let notes: Vec<str> = []
     for problem in problems {
-        if problem is .SettingNotUsed { .. } { notes.push("${problem}") } else { fail .Incomplete { problem: problem.clone() } }
+        if problem is .SettingNotUsed { .. } { notes.push(problem.message()) } else { fail .Incomplete { problem: problem.clone() } }
     }
     notes
 }
@@ -272,7 +271,7 @@ pub fn send_error_text(error: SendError) -> str {
         .CertificateRejected { message } => "the server's certificate isn't trusted: ${message}"
         .TlsFailed { message } => "the secure connection failed: ${message}"
         .BadCertificate { host, message } => "the client certificate for ${host}: ${message}"
-        .TimedOut { phase } => "it took too long, while in the phase ${phase}"
+        .TimedOut { phase } => "it took too long while ${phase.doing()}"
         .BodyTooLarge { limit } => "the response is larger than ${limit} bytes"
         .Cancelled => "it was cancelled"
         .FilesNotPicked { files } => {

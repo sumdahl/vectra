@@ -6,7 +6,7 @@ namespace vectra
 pub const MAX_COLLECTION_FILE_BYTES: u64 = 33_554_432
 
 /// Why a collection's files can't be read or written. It holds paths and field names, never values.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum CollectionError {
     /// There is no `collection.toml` at the top.
     NotACollection,
@@ -20,6 +20,19 @@ pub enum CollectionError {
     InvalidField { path: str, field: str },
     /// Vectra doesn't know this field. Saving would lose it, so the file isn't read.
     UnknownField { path: str, field: str },
+}
+
+/// For people. The caller says which file it is about.
+pub fn CollectionError.message(e: CollectionError) -> str {
+    match e {
+        .NotACollection => "there is no collection.toml in it"
+        .TooLarge { limit, .. } => "it is larger than ${limit} bytes"
+        .TooDeep { .. } => "its folders are nested too deep"
+        .InvalidPath { path } => "the path ${path} can't be used"
+        .InvalidToml { line, column, .. } => "line ${line}, column ${column} isn't valid TOML"
+        .InvalidField { field, .. } => "the field ${field} is missing, or isn't what it should be"
+        .UnknownField { field, .. } => "Vectra doesn't know the field ${field}, and saving would lose it"
+    }
 }
 
 /// The fields of one table that haven't been read yet.

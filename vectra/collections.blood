@@ -65,14 +65,14 @@ pub struct FileVersion {
 }
 
 /// Why something in a workspace couldn't be read or written.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub struct StoreError {
     /// The file or folder, from the top of the workspace. For a problem with the workspace itself, its own path.
     pub path: str,
     pub reason: StoreFailure,
 }
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum StoreFailure {
     /// The file isn't what it should be.
     Broken { error: CollectionError },
@@ -84,6 +84,17 @@ pub enum StoreFailure {
     ChangedOutside,
     /// The system refused. `message` is its reason, such as `No space left on device`.
     Refused { message: str },
+}
+
+/// For people. `StoreError.path` says which file it is about.
+pub fn StoreFailure.message(f: StoreFailure) -> str {
+    match f {
+        .Broken { error } => "it isn't a valid Vectra file: ${error.message()}"
+        .NotText => "it isn't text"
+        .Link => "it is a symbolic link, and Vectra doesn't follow those"
+        .ChangedOutside => "another program changed it. Open the workspace again to see its version"
+        .Refused { message } => message.clone()
+    }
 }
 
 /// Loads and saves collections and environments, with their secret values. `workspace` is the path of the folder.

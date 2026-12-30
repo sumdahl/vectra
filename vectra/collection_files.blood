@@ -39,7 +39,7 @@ pub fn write_collection(collection: Folder) -> CollectionFiles fails { Collectio
 }
 
 /// A file that couldn't be read. `path` is relative to the collection's folder.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub struct FileProblem { pub path: str, pub error: CollectionError }
 
 /// What could be read of a collection.

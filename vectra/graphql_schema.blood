@@ -81,7 +81,7 @@ pub struct GraphQlSchema {
     priv places: std.Map<str, u64> = std.Map.new<str, u64>(),
 }
 
-@derive(Eq, Show)
+@derive(Eq)
 pub enum GraphQlSchemaError {
     /// The server answered with an error, often because it hides its schema.
     Refused { message: str },

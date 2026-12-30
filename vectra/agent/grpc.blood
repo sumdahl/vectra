@@ -44,7 +44,7 @@ pub fn call_grpc(server: vectra.grpc.Server, schema: vectra.grpc.Schema, m: vect
     let result = try vectra.grpc.Call { server: server.clone(), path: "${m.service}/${m.name}", messages }.follow(false, cancel) { news =>
         let .Message { bytes } = news else { return .Go }
         match try schema.to_json(m.output, bytes) {
-            .Err(e) => problem = .Some(if e is .TooLarge { too_large() } else { Refused { message: "the answer doesn't fit ${m.output}: ${e}" } })
+            .Err(e) => problem = .Some(if e is .TooLarge { too_large() } else { Refused { message: "the answer doesn't fit ${m.output}: ${e.message()}" } })
             .Ok(text) => {
                 size += text.len()
                 if size > MAX_SHOWN { problem = .Some(too_large()) } else { shown.push(text.clone()) }
@@ -135,7 +135,7 @@ pub fn methods_json(schema: vectra.grpc.Schema) -> Vec<MethodJson> {
 priv fn read_messages(schema: vectra.grpc.Schema, m: vectra.grpc.Method, text: str) -> Vec<Vec<u8>> fails { Refused } {
     let parts: Vec<str> = [if text.trim().is_empty() { "{}" } else { text.clone() }]
     if m.sends_stream && text.trim().starts_with("[") {
-        let value = std.json.Value.parse(text) catch { e => fail Refused { message: "the messages aren't JSON: ${e}" } }
+        let value = std.json.Value.parse(text) catch { e => fail Refused { message: "the messages aren't JSON: ${e.format()}" } }
         parts.clear()
         if value is .List { items } { for i in 0..items.len() { parts.push(std.json.encode(items[i])) } }
     }

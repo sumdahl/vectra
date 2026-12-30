@@ -32,7 +32,7 @@ pub fn PreparedRequest.to_code(prepared: PreparedRequest, language: CodeLanguage
     if prepared.problems.any({ p => p is .GrpcRequest }) { fail CodeError { message: "a gRPC call can't be written as code yet" } }
     if prepared.problems.any({ p => p is .McpRequest }) { fail CodeError { message: "an MCP request can't be written as code yet" } }
     let r = prepared.request.clone()
-    let notes = ["${p}" for p in prepared.problems]
+    let notes = [p.message() for p in prepared.problems]
     if r.method == "HEAD" && !(r.body.is_empty() && r.files.is_empty()) {
         r.body = []
         r.files = []
@@ -42,7 +42,7 @@ pub fn PreparedRequest.to_code(prepared: PreparedRequest, language: CodeLanguage
     note_login(mut r, mut notes)
     if language is .JavaScript | .Python | .Go { r = portable(r, language)? }
     let text = if language is .Curl {
-        r.to_curl() catch { e => fail CodeError { message: "it can't be written as cURL: ${e}" } }
+        r.to_curl() catch { e => fail CodeError { message: "it can't be written as cURL: ${e.message()}" } }
     } else { write_code(r, language, mut notes)? }
     if r.follow_redirects && !(language is .Http) {
         for name in r.credentials { notes.push("This code sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }

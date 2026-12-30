@@ -192,7 +192,7 @@ test "broken or hostile files give an error that says where" {
         let found = read_error([("collection.toml", ""), ("a.toml", text.clone())])
         if error is .InvalidToml { .. } { assert found is .Some(.InvalidToml { path: "a.toml", line: 1, .. }) }
         else { assert found == .Some(error.clone()) }
-        assert !"$found".contains("s3cret")
+        assert found is .Some(e) && !e.message().contains("s3cret")
     }
     let nested = "params = ${std.text.repeat("[", 100_000)}"
     assert read_error([("collection.toml", ""), ("a.toml", nested)]) is .Some(.InvalidToml { .. })

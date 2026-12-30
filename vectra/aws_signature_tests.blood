@@ -42,7 +42,7 @@ priv fn lines_as_headers(text: str) -> Vec<Header> { [Header { name: line[0..lin
 
 priv fn signature_of(keys: AwsKeys, out: Outgoing) -> str {
     let login = Login.Aws { keys: keys.clone() }
-    match try login.sign(out) { .Ok(.Some(s)) => s.proof.clone(), .Ok(.None) => "not signed", .Err(e) => "${e}" }
+    match try login.sign(out) { .Ok(.Some(s)) => s.proof.clone(), .Ok(.None) => "not signed", .Err(e) => send_error_text(e) }
 }
 
 test "the signatures are those of AWS' signing test suite" {

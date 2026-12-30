@@ -138,7 +138,7 @@ impl std.Eq for StreamLimit {
 }
 
 /// Why an event stream is over.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum StreamEnd {
     ByServer,
     /// `StreamLimit.events` arrived.

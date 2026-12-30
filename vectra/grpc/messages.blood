@@ -13,7 +13,7 @@ pub fn service_of(method: str) -> str {
 pub fn Schema.messages_from_json(s: Schema, m: Method, text: str) -> Vec<Vec<u8>> fails { InputError } {
     let trimmed = text.trim()
     if !m.sends_stream || !trimmed.starts_with("[") { return [s.from_json(m.input, if trimmed.is_empty() { "{}" } else { text })?] }
-    let value = std.json.Value.parse(text) catch { e => fail InputError { at: "", problem: "This isn't JSON: ${e}" } }
+    let value = std.json.Value.parse(text) catch { e => fail InputError { at: "", problem: "This isn't JSON: ${e.format()}" } }
     let out: Vec<Vec<u8>> = []
     if value is .List { items } {
         for i in 0..items.len() {

@@ -40,7 +40,7 @@ pub struct Link {
 
 pub fn Link.has_session(l: Link) -> bool { !l.session.is_empty() }
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub enum CallError {
     Send { error: vectra.SendError },
     /// Something answered, but not with MCP.

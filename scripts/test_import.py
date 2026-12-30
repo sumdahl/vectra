@@ -72,6 +72,18 @@ with tempfile.TemporaryDirectory() as top:
     assert code == 0 and "t0ken" in out and "gl0bal" not in out, (out, err)
     assert run("run", work, path)[0] == 0
 
+    # A file that can't be saved says why, in words.
+    full = top / "full"
+    full.mkdir()
+    (full / "collections").write_text("in the way")
+    code, out, err = run("import", full, top / "shop.json")
+    assert code == 1 and "can't be saved: " in err and "{" not in err and "Refused" not in err, err
+    broken = top / "broken"
+    (broken / "environments").mkdir(parents=True)
+    (broken / "environments/Local.toml").write_text("name = ")
+    code, out, err = run("list", broken)
+    assert "{" not in out + err and "InvalidToml" not in out + err, (out, err)
+
     assert run("import", work)[0] != 0
     assert run("import", top / "nowhere", top / "env.json")[0] == 1
 

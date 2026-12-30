@@ -77,7 +77,7 @@ priv fn problem_of(error: vectra.SendError, written: str) -> Problem {
         }
         .BadCertificate { host, message } => Problem { title: "There is a problem with the client certificate", help: "For ${shown_path(host)}: ${shown_path(message)}. Certificates are in the collection's settings." }
         .TimedOut { phase } => Problem {
-            title: "The request timed out while ${doing(phase)}", help: "Try again, or raise the timeout.",
+            title: "The request timed out while ${phase.doing()}", help: "Try again, or raise the timeout.",
         }
         .BodyTooLarge { limit } => Problem {
             title: "The response is larger than ${size_text(limit)}", help: "Vectra stopped the download.",
@@ -97,17 +97,6 @@ fn broken_off(error: vectra.SendError, written: str) -> Problem {
     match error {
         .ConnectionFailed { message } | .Other { message } => Problem { title: "The answer broke off", help: "What arrived before is kept.", detail: message.clone() }
         _ => problem_of(error, written)
-    }
-}
-
-priv fn doing(phase: vectra.Phase) -> str {
-    match phase {
-        .Dns => "looking up the host"
-        .Connect => "connecting"
-        .Tls => "setting up a secure connection"
-        .Upload => "sending the body"
-        .Wait => "waiting for the server"
-        .Download => "downloading the response"
     }
 }
 
