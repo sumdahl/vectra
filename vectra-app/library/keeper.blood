@@ -44,13 +44,15 @@ pub enum DiskJob {
     Recover,
     /// Keeps these unsaved tabs and this screen, instead of those of the last time. `waiting` has screens from before a crash that aren't open yet.
     KeepUnsaved { tabs: Vec<OpenTab>, screen: Option<OpenScreen> = .None, waiting: Vec<RecoveredScreen> = [] },
+    /// Remembers which environment of this workspace is picked. `path` is its file, or empty for none.
+    KeepEnvironment { workspace: str, path: str },
     KeepTheme { choice: ThemeChoice, theme: ui.tokens.Theme },
 }
 
 pub enum DiskResult {
     NoWorkspace,
-    /// The contents of the collections are in `roots`, numbered by `ids`. `trusted` is what each may do.
-    Loaded { path: str, workspace: vectra.Workspace, roots: Vec<Node>, ids: NodeIds, trusted: Vec<Trusted>, typed: Vec<str> },
+    /// The contents of the collections are in `roots`, numbered by `ids`. `trusted` is what each may do. `environment` is the file of the one that was picked.
+    Loaded { path: str, workspace: vectra.Workspace, roots: Vec<Node>, ids: NodeIds, trusted: Vec<Trusted>, typed: Vec<str>, environment: str },
     CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
     EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
@@ -64,7 +66,7 @@ pub enum DiskResult {
     Cookies { kept: Vec<vectra.Cookie>, trouble: Option<Trouble> },
     HistoryRead { sent: Vec<Sent>, on: bool, trouble: Option<Trouble> },
     Recovered { tabs: Vec<RecoveredTab>, screens: Vec<RecoveredScreen> = [], trouble: Option<Trouble> },
-    /// A file of its own was written, for unsaved tabs or the theme.
+    /// A file of its own was written, for unsaved tabs, the environment or the theme.
     Kept { trouble: Option<Trouble> },
     ExampleChecked(CheckedExample),
 }
@@ -197,6 +199,7 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>, trees
             .Some(n) => keep_tabs(unsaved_file(unsaved_folder(remembered), n), tabs, screen, waiting)
             .None => if tabs.is_empty() && screen.is_none() { .None } else { .Some(Trouble { title: "Unsaved tabs can't be kept", reason: "The settings folder can't be written, or too many windows are open. A crash would lose what isn't saved." }) }
         } }
+        .KeepEnvironment { workspace, path } => .Kept { trouble: keep_environment(environment_file(remembered), workspace, path) }
         .KeepTheme { choice, theme } => .Kept { trouble: keep_look(theme_file(remembered), choice, theme) }
         .ListCookies => cookies_result(.None)
         .DeleteCookie { domain, path, name } => {
@@ -220,7 +223,7 @@ priv fn load(path: str, remembered: str) -> DiskResult needs { vectra.Collection
     let ids = NodeIds {}
     let roots: Vec<Node> = []
     for c in mut workspace.collections { roots.push(Node.of_folder(std.mem.replace(mut c.collection, vectra.Folder {}), mut ids)) }
-    .Loaded { path: path.clone(), workspace, roots, ids, trusted, typed: typed_in(trust_file(remembered), path) }
+    .Loaded { path: path.clone(), workspace, roots, ids, trusted, typed: typed_in(trust_file(remembered), path), environment: read_environment(environment_file(remembered), path) }
 }
 
 /// Whether the folder of the settings is `path` or inside it.
@@ -233,16 +236,7 @@ priv fn holds_settings(path: str, remembered: str) -> bool needs { std.sys.Fs } 
 priv fn store_reason(error: Option<vectra.StoreError>) -> Option<str> { if error is .Some(e) { .Some(store_text(e)) } else { .None } }
 
 /// A problem with a file, in words.
-fn store_text(e: vectra.StoreError) -> str {
-    let why = match e.reason {
-        .Broken { error } => "it isn't a valid Vectra file: ${error}"
-        .NotText => "it isn't text"
-        .Link => "it is a symbolic link, and Vectra doesn't follow those"
-        .ChangedOutside => "another program changed it. Open the workspace again to see its version"
-        .Refused { message } => message.clone()
-    }
-    "${e.path}: ${why}"
-}
+fn store_text(e: vectra.StoreError) -> str { "${e.path}: ${e.reason.message()}" }
 
 priv fn mask_of(secrets: [vectra.SecretValue]) -> vectra.SecretMask {
     let mask = vectra.SecretMask.of(vectra.Workspace {})

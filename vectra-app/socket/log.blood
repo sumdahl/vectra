@@ -64,7 +64,7 @@ fn SocketLog.add(mut l: SocketLog, move entries: Vec<LogEntry>) {
     }
     l.entries.drop_front(old)
     l.dropped += old
-    l.top = std.num.min(l.top, l.entries.len().saturating_sub(1))
+    l.top = std.num.min(l.top, l.entries.len().saturating_sub(l.rows))
 }
 
 /// Scrolls, or picks an entry. Returns whether another one is picked.

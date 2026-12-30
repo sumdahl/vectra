@@ -275,3 +275,13 @@ test "the caret stays visible while typing at the end of a long text" {
     let last = e.doc.line_of(e.pane.cursor)
     assert last == 505 && last - e.doc.line_of(e.pane.top) < e.pane.rows()
 }
+
+test "a long mistake below a narrow editor can be read to its end" {
+    let b = bench("{\"a\": }", true)
+    b.scene = ui.Scene.open<Heard>(256, 190.0, HEIGHT)
+    frame(mut b)
+    let footer = ui.key("root").child("body").child("code").child("footer")
+    let .Some(line) = b.scene.rect_of(footer) else { assert false; return }
+    let .Some(note) = b.scene.rect_of(footer.child("note")) else { assert false; return }
+    assert line.h > 40.0 && note.y >= line.y && note.y + note.h <= line.y + line.h
+}

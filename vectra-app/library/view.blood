@@ -94,7 +94,7 @@ priv fn draw_actions(r: TreeRow, look: Look, mut v: ui.View<LibraryMsg>) {
             }
         }
         v.row("change", ui.Box { gap: SPACING_1 }) { mut v =>
-            if is_folder { ui.kit.button(mut v, "settings", "Variables", small, look.theme, .OpenSettings(.Folder { id })) }
+            if is_folder { ui.kit.button(mut v, "settings", "Settings", small, look.theme, .OpenSettings(.Folder { id })) }
             ui.kit.button(mut v, "rename", "Rename", small, look.theme, .Ask(.Rename { id }))
             ui.kit.button(mut v, "delete", "Delete", small, look.theme, .Ask(.Delete { id }))
         }
@@ -231,7 +231,7 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
         .SaveAs { .. } => ("Save request", if l.collections.is_empty() { "Its name. It goes in a new collection, My collection." } else { "Its name, and where to keep it." }, "Save")
         .CloseTab { .. } => ("Close without saving?", "The changes in this tab will be lost.", "Close without saving")
         .DeleteEnvironment { index } => ("Delete ${if index < l.environments.len() { l.environments[index].environment.name.clone() } else { "this" }}?", "Its variables and secret values are deleted.", "Delete")
-        .LeaveSettings => ("Close without saving?", if l.example.is_some() { "The changes to this example will be lost." } else { "The changes to these variables will be lost." }, "Close without saving")
+        .LeaveSettings => ("Close without saving?", if l.example.is_some() { "The changes to this example will be lost." } else if l.settings is .Some(open) && open.target is .Folder { .. } { "The changes to these settings will be lost." } else { "The changes to these variables will be lost." }, "Close without saving")
         .AbandonFailed => ("Leave without saving?", "This workspace has changes that couldn't be saved. Opening another one loses them.", "Leave without saving")
         .Quit { unsaved } => ("Quit without saving?", if unsaved == 1 { "One tab or screen has changes that aren't saved." } else { "${unsaved} tabs or screens have changes that aren't saved." }, "Quit without saving")
         .LeftOut { .. } => ("Imported. Look at these", "They were left out or changed, unless it says that they were kept.", "OK")

@@ -4,20 +4,23 @@ namespace vectra_app
 priv const EXPLAIN_WIDTH: f32 = 230.0
 /// From this width on, everything fits on one line.
 priv const ONE_LINE: f32 = 800.0
+/// The same when a badge tells about errors.
+priv const ONE_LINE_WITH_ERRORS: f32 = 1_040.0
 /// What the lines above an image take.
 priv const ABOVE_IMAGE: f32 = 150.0
 
 /// `width` and `height` are the space for the response.
 fn show_response(tab: Tab, response: Completed, look: Look, width: f32, height: f32, mut v: ui.View<Msg>) {
+    let one_line = width >= if tab.viewer.errors > 0 || !tab.response.report.badge.is_empty() { ONE_LINE_WITH_ERRORS } else { ONE_LINE }
     v.scope("about", |move m| .Response(move m)) { mut v =>
         v.row("summary", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
             part_tabs(tab.response, response, look, mut v)
             ui.kit.badge(mut v, "status", status_text(response), tone_of(response.status), look.theme)
             let errors = tab.viewer.errors
             if errors > 0 { ui.kit.badge(mut v, "errors", if errors == 1 { "1 GraphQL error" } else { "${errors} GraphQL errors" }, .Danger, look.theme) }
-            if width >= ONE_LINE { measures_and_actions(tab, response, look, mut v) }
+            if one_line { measures_and_actions(tab, response, look, mut v) }
         }
-        if width < ONE_LINE { v.row("more", ui.Box { gap: SPACING_2, align: .Center }) { mut v => measures_and_actions(tab, response, look, mut v) } }
+        if !one_line { v.row("more", ui.Box { gap: SPACING_2, align: .Center }) { mut v => measures_and_actions(tab, response, look, mut v) } }
     }
     if tab.response.save.open {
         v.scope("save_form", |move m| .Response(move m)) { mut v =>

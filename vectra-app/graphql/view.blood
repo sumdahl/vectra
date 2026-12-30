@@ -25,16 +25,16 @@ fn draw_graphql(g: GraphQlEditor, look: Look, width: f32, mut v: ui.View<GraphQl
         let room = width - (if shown { SCHEMA_WIDTH + SPACING_3 } else { 0.0 }) - SPACING_3
         let query = std.f32.floor(room * 0.6)
         v.row("parts", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
-            v.col("query_part", ui.Box { w: .Fixed { pt: query }, h: .Fill }) { mut v => draw_query(g, look, query, mut v) }
-            v.col("variables_part", ui.Box { w: .Fixed { pt: room - query }, h: .Fill }) { mut v => draw_graphql_variables(g, look, room - query, mut v) }
+            v.col("query_part", ui.Box { w: .Fixed { pt: query }, h: .Fill, gap: SPACING_1 }) { mut v => draw_query(g, look, query, mut v) }
+            v.col("variables_part", ui.Box { w: .Fixed { pt: room - query }, h: .Fill, gap: SPACING_1 }) { mut v => draw_graphql_variables(g, look, room - query, mut v) }
             if shown { v.col("schema", ui.Box { w: .Fixed { pt: SCHEMA_WIDTH }, h: .Fill, gap: SPACING_1 }) { mut v => draw_schema(g, look, mut v) } }
         }
     } else if shown {
         // There isn't room for both. The line above says how to go back.
         v.col("schema", ui.Box { h: .Fill, gap: SPACING_1 }) { mut v => draw_schema(g, look, mut v) }
     } else {
-        v.col("query_part", ui.Box { h: .Fill }) { mut v => draw_query(g, look, width, mut v) }
-        v.col("variables_part", ui.Box { h: .Fill }) { mut v => draw_graphql_variables(g, look, width, mut v) }
+        v.col("query_part", ui.Box { h: .Fill, gap: SPACING_1 }) { mut v => draw_query(g, look, width, mut v) }
+        v.col("variables_part", ui.Box { h: .Fill, gap: SPACING_1 }) { mut v => draw_graphql_variables(g, look, width, mut v) }
     }
 }
 
