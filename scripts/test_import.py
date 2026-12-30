@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Imports Postman files with the real vectra-cli, and runs what it imported. scripts/test-network.sh runs this."""
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+
+cli, http = sys.argv[1], json.loads(os.environ["VECTRA_TESTSERVER"])["http"]
+SCHEMA = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+
+
+def run(*args):
+    done = subprocess.run([cli, *map(str, args)], capture_output=True, text=True, timeout=30)
+    return done.returncode, done.stdout, done.stderr
+
+
+def files_in(folder):
+    return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+with tempfile.TemporaryDirectory() as top:
+    top = Path(top)
+    os.environ["HOME"] = os.environ["XDG_CONFIG_HOME"] = os.environ["XDG_DATA_HOME"] = str(top / "home")
+    work = top / "work"
+    work.mkdir()
+    test = {"listen": "test", "script": {"exec": ["pm.test('has the token', () => pm.expect(pm.response.json().headers['X-Token'][0]).to.have.length(5))"]}}
+    get = {"name": "Get", "event": [test], "response": [{"name": "An example"}],
+           "request": {"method": "GET", "url": {"raw": "{{base}}/headers"}, "header": [{"key": "X-Token", "value": "{{token}}"}]}}
+    (top / "shop.json").write_text(json.dumps({"info": {"name": "Shop \x1b[31m", "schema": SCHEMA}, "item": [{"name": "Users", "item": [get]}]}))
+    (top / "env.json").write_text(json.dumps({"name": "Local", "_postman_variable_scope": "environment", "values": [
+        {"key": "base", "value": http, "enabled": True}, {"key": "token", "value": "t0ken", "type": "secret", "enabled": True}]}))
+    (top / "old.json").write_text(json.dumps({"info": {"name": "Old", "schema": SCHEMA.replace("v2.1.0", "v2.0.0")}, "item": []}))
+    (top / "bad.json").write_text("{ nope")
+
+    # The bad files don't stop the good ones.
+    code, out, err = run("import", work, *[top / f"{n}.json" for n in ("bad", "shop", "old", "missing", "env")])
+    assert code == 1 and "Imported the collection Shop" in out and "Imported the environment Local" in out, (out, err)
+    assert "isn't valid JSON" in err and "v2.1" in err and "missing.json: it can't be read" in err and "left out: Users / Get" in err, err
+    assert "\x1b" not in out + err and "t0ken" not in out + err
+    # A secret value is only in the private file, which Git ignores and other users can't read.
+    held = [str(p) for p, text in files_in(work).items() if b"t0ken" in text]
+    assert held == [".vectra/secrets.toml"] and (work / ".vectra/.gitignore").read_text() == "*\n", held
+    assert (work / held[0]).stat().st_mode & 0o77 == 0
+
+    # A second import changes nothing.
+    before = files_in(work)
+    code, out, err = run("import", work, top / "shop.json", top / "env.json", "--json")
+    assert code == 1 and all("already has" in f["error"] for f in json.loads(out)["files"]) and files_in(work) == before, out
+
+    path = "Shop \x1b[31m/Users"
+    code, out, err = run("run", work, path, "--env", "Local", "--json")
+    assert code == 0 and json.loads(out)["without_scripts"] == 1 and json.loads(out)["tests"] == 0, (out, err)
+    code, out, err = run("run", work, path, "--env", "Local", "--allow-scripts", "--json")
+    assert code == 0 and json.loads(out)["tests"] == 1 and json.loads(out)["failed_tests"] == 0, (out, err)
+    assert run("import", work)[0] != 0
+    assert run("import", top / "nowhere", top / "env.json")[0] == 1
+print("ok: files from Postman are imported and run")

@@ -1,16 +1,30 @@
 # Postman import
 
 Reads collections and environments that Postman exported as v2.1, and lists whatever it leaves out by name and place. Nothing is
-sent or run, and imported scripts aren't trusted. Issue: #16.
+sent or run, and imported scripts aren't trusted. Issues: #16, and #65 for the command line.
 
 ## Try it
 
-There is nothing to see yet. Run `blood test vectra/postman_import_tests.blood`: every test passes.
+In Postman, export a collection as **Collection v2.1**, and an environment. Then:
+
+| Step | What you should see |
+|---|---|
+| 1. `mkdir work`, then `vectra-cli import work shop.json local.json` | "Imported the collection ..." and "Imported the environment ...", and a line for everything that was left out |
+| 2. `vectra-cli list work` | The same folders and requests as in Postman, in the same order |
+| 3. Do step 1 again | "the workspace already has ...", and nothing changes |
+| 4. `vectra-cli run work "Shop" --env Local` | The same status for each request as in Postman. Scripts don't run |
+| 5. Read the scripts, then add `--allow-scripts` | The same tests pass as in Postman's own runner |
+| 6. In the window, open the folder `work` | The same collection. "Import" in the sidebar does the same as step 1 |
+
+It passes when every step matches. Step 5 matters most: nobody has tried it with a real collection yet.
+
+`import` takes several files. A bad one doesn't stop the others, and the exit code is then 1. `--json` prints the result for each file.
 
 ## Checked
 
 - Automated tests, with small samples written by hand from Postman's schema: folders, params, path variables, headers, bodies,
   auth, variables, scripts, settings, every kind of note, wrong versions, size and depth limits, and 2,000 random JSON files.
+- `scripts/test_import.py` uses the real program: good and bad files together, a second import, where a secret value is kept, and running what was imported.
 - Not tested: a collection exported from Postman itself, and the memory used by one near the size limit.
 
 ## Known problems
@@ -27,4 +41,4 @@ There is nothing to see yet. Run `blood test vectra/postman_import_tests.blood`:
 
 ## Where it lives
 
-`vectra/postman_import.blood`
+`vectra/postman_import.blood` reads the files. `vectra-cli/import.blood` and `vectra-app/library/keeper.blood` save them

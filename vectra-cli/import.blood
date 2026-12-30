@@ -1,0 +1,55 @@
+/// Brings files from Postman into a workspace.
+namespace vectra_cli
+
+/// What happened to one file. `name` is empty when it wasn't imported, and then `error` says why.
+@derive(std.Json)
+priv struct ImportJson { file: str, name: str = "", kind: str = "", left_out: Vec<str> = [], error: Option<str> = .None }
+
+@derive(std.Json)
+priv struct ImportsJson { files: Vec<ImportJson> }
+
+/// Imports each file on its own, so that a bad one doesn't stop the others.
+priv fn import_files(workspace: str, files: [str], json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Collections } {
+    if files.is_empty() { return refuse("name at least one file to import", json) }
+    let results: Vec<ImportJson> = []
+    for file in files {
+        results.push(import_one(workspace, file) catch { Refused { message } => ImportJson { file: file.clone(), error: .Some(message) } })
+    }
+    let failed = results.any({ r => r.error.is_some() })
+    if json { print("${std.json.encode(ImportsJson { files: results })}\n") } else {
+        for r in results {
+            if r.error is .Some(why) { std.sys.Stdio.eprintln("vectra-cli: ${one_line(r.file)}: ${one_line(why)}") } else {
+                print("Imported the ${r.kind} ${one_line(r.name)}\n")
+                for item in r.left_out { std.sys.Stdio.eprintln("  left out: ${one_line(item)}") }
+            }
+        }
+    }
+    if failed { FAILED } else { SENT }
+}
+
+priv fn import_one(workspace: str, file: str) -> ImportJson needs { std.sys.Fs, vectra.Collections } fails { Refused } {
+    let text = std.sys.Fs.read_text(file) catch { _ => fail Refused { message: "it can't be read as text" } }
+    let found = vectra.import_postman(text) catch { e => fail Refused { message: e.message() } }
+    // Read again for each file, so that two files with the same name are noticed too.
+    let saved = load_workspace(workspace)?
+    match found {
+        .Collection { found } => {
+            let name = found.collection.name.clone()
+            if saved.collections.any({ c => c.collection.name == name }) { fail taken("collection", name) }
+            let added = vectra.SavedCollection { collection: found.collection.clone() }
+            vectra.Collections.save_collection(workspace, mut added) catch { e => fail not_saved(e) }
+            ImportJson { file: file.clone(), name, kind: "collection", left_out: vectra.left_out(found.notes, found.unlisted) }
+        }
+        .Environment { found } => {
+            let name = found.environment.name.clone()
+            if saved.environments.any({ e => e.environment.name == name }) { fail taken("environment", name) }
+            let added = vectra.SavedEnvironment { environment: found.environment.clone() }
+            vectra.Collections.save_environment(workspace, mut added) catch { e => fail not_saved(e) }
+            ImportJson { file: file.clone(), name, kind: "environment", left_out: vectra.left_out(found.notes, found.unlisted) }
+        }
+    }
+}
+
+priv fn taken(kind: str, name: str) -> Refused { Refused { message: "the workspace already has the ${kind} ${name}. Rename or delete that one first" } }
+
+priv fn not_saved(e: vectra.StoreError) -> Refused { Refused { message: "${e.path} can't be saved: ${e.reason}" } }

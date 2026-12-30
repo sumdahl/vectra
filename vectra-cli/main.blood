@@ -47,6 +47,15 @@ pub enum Args {
         @cli.Command(help: "Print JSON")
         json: bool,
     },
+    @cli.Command(help: "Bring Postman collections and environments into a workspace")
+    Import {
+        @cli.Command(positional: true, help: "The folder of the workspace")
+        workspace: str,
+        @cli.Command(positional: true, help: "Files that Postman exported. Collections need the format v2.1")
+        files: Vec<str>,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
     @cli.Command(help: "Send a saved request, with its environment, folder variables and authorization")
     SendSaved {
         @cli.Command(positional: true, help: "The folder of the workspace")
@@ -137,6 +146,7 @@ pub fn main() -> u8 {
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
                     show(vectra.Command.List { workspace: loaded }, json, false)
                 }
+                .Import { workspace, files, json } => import_files(workspace, files, json)
                 .SendSaved { workspace, path, env, var, json, fail } => {
                     let variables = read_variables(var) catch { Refused { message } => return refuse(message, json) }
                     let loaded = load_workspace(workspace) catch { Refused { message } => return refuse(message, json) }
