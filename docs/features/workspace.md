@@ -15,8 +15,9 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
 - **Ctrl+S** saves the tab. A request that was never saved asks for a name and a folder. "•" on a tab means unsaved changes, and closing such a tab asks first.
 - **Import** reads a Postman collection (v2.1), environment or globals, saves it, and lists what was left out.
   A new or renamed collection is prepared in the private folder and moved to its place at once, so after a crash all of it is there or nothing. 5,000 requests took
-  0.3 s on a laptop with btrfs, and 6 s before (Issue: #130). Windows can refuse that move while another program reads the new files. Then they are written one after another,
-  which is slow, and a crash can leave a part. The sidebar says "Importing..." and "Saving..." while it runs.
+  0.3 s on a laptop with btrfs, and 6 s before (Issue: #130). It took 4.5 s on GitHub's macOS computer and 35 to 54 s on its Windows computer.
+  There, making sure of one file takes about 6 ms, and more threads only wait for each other. The virus scanner makes no difference. It is done once for each import, so there is no second, faster
+  way with a journal, which could lose data. Windows can refuse the move while another program reads the new files. Then they are written one after another, and a crash can leave a part. The sidebar says "Importing..." and "Saving..." while it runs.
 - The menu beside the tabs picks the environment. A request uses its variables, those of the folders around it, and their auth.
 - **Environments** in the rail lists the environments. A new or existing one opens as a table of variables, with a name, a value, "Secret" and a description.
 - **Variables**, in a folder's or collection's actions, opens the same table and the authorization for requests that inherit it.
@@ -24,7 +25,8 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
 - Closing a changed table, or quitting with unsaved changes, asks first. Quitting waits for saves that are running. Quit again to stop waiting.
   If an import left something out meanwhile, or something failed, the window stays open and says so.
 - **Closing without saving** goes back to what the disk holds. A save that is still running when a newer change is given up isn't undone.
-- While a workspace opens, nothing in the sidebar can be changed.
+- While a workspace opens, nothing in the sidebar can be changed. From 32 files on, a collection is read by several threads. With 1,000 requests of 6 KB on a laptop with btrfs, that took 75 ms
+  instead of 138 ms after the files had left the memory, and as long as before (about 22 ms) when they were still in it. Problems are listed in the same order as with one thread.
 - The disk is used on its own thread, so the window doesn't wait. A problem appears under the tabs, and the tab keeps its changes.
 
 ## Test it by hand

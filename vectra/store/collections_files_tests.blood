@@ -139,7 +139,54 @@ test "1,000 requests load in less than 200 ms" {
         let loaded = vectra.Collections.load(top)?
         let ended = std.sys.Clock.now()
         assert loaded.collections[0].collection == saved.collection
+        // CI prints it for each system, to compare them. Finding and reading the files is timed a second time by itself.
+        let found = find_files(std.sys.Fs.resolve(top)?, "collections/Large")
+        let again = std.sys.Clock.now()
+        assert found.files.len() == 1_011
+        std.sys.Stdio.eprintln("loading 1,000 requests: ${(ended - written) / 100_000} tenths of a ms, of which finding and reading them: ${(again - ended) / 100_000}")
         assert ended - written < 200_000_000
+    }
+}
+
+test "many files are read in the same order as few, and each one that is broken is named" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
+        std.sys.Fs.make_dir_all("/work/collections/Shop/B/In")?
+        std.sys.Fs.write("/work/outside.toml", std.bytes.of_str("name = \"Outside\""))?
+        std.sys.Fs.write("/work/collections/Shop/collection.toml", std.bytes.of_str("name = \"Shop\""))?
+        for folder in ["A", "B", "B/In", "C"] {
+            std.sys.Fs.make_dir_all("/work/collections/Shop/$folder")?
+            for n in 10..60 { std.sys.Fs.write("/work/collections/Shop/$folder/$n.toml", std.bytes.of_str("name = \"$folder $n\""))? }
+        }
+        std.sys.Fs.write("/work/collections/Shop/A/15.toml", [0xff, 0xfe])?
+        std.sys.Fs.write("/work/collections/Shop/A/16.toml", std.bytes.of_str("name = "))?
+        std.sys.Fs.write("/work/collections/Shop/B/20.toml", std.bytes.of_str(" ".repeat(vectra.MAX_COLLECTION_FILE_BYTES + 1)))?
+        std.sys.Fs.remove("/work/collections/Shop/B/In/30.toml")?
+        std.sys.Fs.symlink("/work/outside.toml", "/work/collections/Shop/B/In/30.toml")?
+        std.sys.Fs.write("/work/collections/Shop/C/folder.toml", [0xff])?
+        for round in 0..5 {
+            let loaded = vectra.Collections.load("/work")?
+            // First those that can't be read, by place, and then those that can't be understood.
+            assert [p.path.clone() for p in loaded.problems] == [
+                "collections/Shop/A/15.toml", "collections/Shop/B/20.toml", "collections/Shop/B/In/30.toml", "collections/Shop/C/folder.toml", "collections/Shop/A/16.toml"
+            ]
+            assert loaded.problems[0].reason is .NotText && loaded.problems[1].reason is .Broken { error: .TooLarge { .. } } && loaded.problems[2].reason is .Link && loaded.problems[3].reason is .NotText
+            let names: Vec<str> = []
+            add_names(loaded.collections[0].collection, mut names)
+            let wanted: Vec<str> = []
+            for (folder, skipped) in [("A", [15u64, 16]), ("B", [20, 20]), ("B/In", [30, 30]), ("C", [0, 0])] {
+                for n in 10..60 { if !skipped.any({ s => s == n }) { wanted.push("$folder $n") } }
+            }
+            assert names == wanted
+        }
+    }
+}
+
+priv fn add_names(folder: vectra.Folder, mut names: Vec<str>) {
+    for item in folder.items {
+        match item {
+            .Request(request) => names.push(request.name.clone())
+            .Folder(inner) => add_names(inner, mut names)
+        }
     }
 }
 

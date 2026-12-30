@@ -3,6 +3,6 @@ Package {
     name: "vectra.store"
     version: "0.1.0"
     caps: [.Fs]
-    test_caps: [.Clock, .Env, .Scheduler]
+    test_caps: [.Clock, .Env, .Scheduler, .Stdio]
     deps: [Dep { name: "vectra", caps: [] }]
 }

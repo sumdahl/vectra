@@ -100,31 +100,57 @@ priv fn list_folder(
 /// The files of one collection. Paths are relative to its folder.
 priv struct Found { files: Vec<vectra.CollectionFile> = [], unread: Vec<str> = [], problems: Vec<vectra.StoreError> = [] }
 
-priv fn find_files(root: str, top: str, inside: str, depth: u64, mut found: Found) needs { std.sys.Fs } {
-    for entry in list_folder(root, "$top$inside", mut found.problems) {
-        let path = "$top$inside/${entry.name}"
-        let relative = path[top.len() + 1..path.len()].clone()
-        if entry.kind is .Dir {
-            if depth == vectra.MAX_FOLDER_DEPTH {
-                found.problems.push(problem(path, .Broken { error: .TooDeep { path: relative } }))
-            } else {
-                find_files(root, top, "$inside/${entry.name}", depth + 1, mut found)
-            }
-        } else if entry.kind is .File && entry.name.ends_with(".toml") {
-            match try read_listed_file(root, path) {
-                .Ok(text) => found.files.push(vectra.CollectionFile { path: relative, text })
-                .Err(error) => {
-                    found.unread.push(relative)
-                    found.problems.push(error)
+/// What the folders of a collection list, in the order in which its files and problems are reported.
+priv enum Listed { File { relative: str }, Problem { error: vectra.StoreError } }
+
+/// The files of the collection at `top`. Many are read by several threads, because most of the time goes into waiting for the system.
+priv fn find_files(root: str, top: str) -> Found needs { std.sys.Fs, std.tasks.Tasks } {
+    let listed: Vec<Listed> = []
+    list_files(root, top, "", 0, mut listed)
+    let paths = [relative.clone() for l in listed if l is .File { relative }]
+    let texts = if paths.len() < MANY_FILES { [try read_listed_file(root, "$top/$p") for p in paths] } else {
+        std.tasks.par_map(paths, { p => try read_listed_file(root, "$top/$p") })
+    }
+    // The last one is taken first.
+    texts.reverse()
+    let found = Found {}
+    for l in listed {
+        match l {
+            .Problem { error } => found.problems.push(error.clone())
+            .File { relative } => {
+                match move try texts.pop() {
+                    .Ok(.Ok(text)) => found.files.push(vectra.CollectionFile { path: relative.clone(), text: move text })
+                    .Ok(.Err(error)) => {
+                        found.unread.push(relative.clone())
+                        found.problems.push(move error)
+                    }
+                    .Err(_) => ()
                 }
             }
         }
     }
+    found
 }
 
-priv fn load_collection(root: str, path: str, groups: Vec<vectra.SecretGroup>, mut workspace: vectra.Workspace) needs { std.sys.Fs } {
-    let found = Found {}
-    find_files(root, path, "", 0, mut found)
+priv fn list_files(root: str, top: str, inside: str, depth: u64, mut listed: Vec<Listed>) needs { std.sys.Fs } {
+    let problems: Vec<vectra.StoreError> = []
+    let entries = list_folder(root, "$top$inside", mut problems)
+    for error in problems { listed.push(.Problem { error: error.clone() }) }
+    for entry in entries {
+        let path = "$top$inside/${entry.name}"
+        let relative = path[top.len() + 1..path.len()].clone()
+        if entry.kind is .Dir {
+            if depth == vectra.MAX_FOLDER_DEPTH {
+                listed.push(.Problem { error: problem(path, .Broken { error: .TooDeep { path: relative } }) })
+            } else {
+                list_files(root, top, "$inside/${entry.name}", depth + 1, mut listed)
+            }
+        } else if entry.kind is .File && entry.name.ends_with(".toml") { listed.push(.File { relative }) }
+    }
+}
+
+priv fn load_collection(root: str, path: str, groups: Vec<vectra.SecretGroup>, mut workspace: vectra.Workspace) needs { std.sys.Fs, std.tasks.Tasks } {
+    let found = find_files(root, path)
     // `folder.toml` and `collection.toml` can be links too. Then their fields aren't known either.
     for p in found.problems {
         if p.reason is .Link && p.path.starts_with("$path/") { found.unread.push(p.path[path.len() + 1..p.path.len()].clone()) }
