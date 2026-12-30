@@ -324,8 +324,8 @@ priv fn proto_schema(t: CallTarget, typed_file: str, typed_root: str, cancel: st
     // Both as whole paths, because one of them can be saved relative to the workspace, and the other not.
     let file = t.whole(typed_file)
     let root = if typed_root.is_empty() { "" } else { t.whole(typed_root) }
-    let folder = if root.is_empty() { std.path.parent(file) ?? "" } else { root.clone() }
-    let first = if root.is_empty() { std.path.file_name(file) ?? file.clone() } else {
+    let folder = if root.is_empty() { std.path.parent_in(std.path.host_flavor(), file) ?? "" } else { root.clone() }
+    let first = if root.is_empty() { std.path.file_name_in(std.path.host_flavor(), file) ?? file.clone() } else {
         name_below(file, folder) ?? fail trouble("The .proto file isn't in the folder where imports start", "Leave that folder empty, or type one that has the file in it.")
     }
     let files: Vec<vectra.grpc.ProtoFile> = []

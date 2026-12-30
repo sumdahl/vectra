@@ -145,6 +145,11 @@ test "a secret isn't written into a file that Git already has" {
             for v in mut changed.environment.variables { if v.secret { v.value = "n3w" } }
             assert (try vectra.Collections.save_environment("$top$workspace", mut changed)).err() is .Some(e) && e.path == ".vectra/secrets.toml" && e.reason is .Refused { message } && message.contains("git rm --cached")
             assert !std.sys.Fs.read_text("$top$workspace/.vectra/secrets.toml")?.contains("n3w")
+            // When the list can't be read, nobody knows, so nothing is written.
+            std.sys.Fs.remove("$folder/index")?
+            std.sys.Fs.make_dir_all("$folder/index")?
+            assert (try vectra.Collections.save_environment("$top$workspace", mut changed)).err() is .Some(e) && e.path == ".vectra/secrets.toml" && e.reason is .Refused { message } && message.contains("couldn't find out")
+            assert !std.sys.Fs.read_text("$top$workspace/.vectra/secrets.toml")?.contains("n3w")
         }
     }
 }
