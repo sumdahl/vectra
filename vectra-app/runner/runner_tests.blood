@@ -70,7 +70,7 @@ test "a run asks about scripts, shows each result, and is seen again after worki
                 show_named(mut d, "Get")
                 assert !d.state.runner_shown && d.state.tabs.current().name() == "Get"
                 wait_for_run(mut d)
-                tell(mut d, .ToggleRunner)
+                tell(mut d, .ToggleRunner { covered: false })
                 let r = screen(d)
                 // The upload names a file that nobody allowed.
                 assert d.state.runner_shown && r.phase is .Ended { cancelled: false, left: 0 } && r.total == 6 && r.done == 6 && r.failed == 4 && r.files_refused

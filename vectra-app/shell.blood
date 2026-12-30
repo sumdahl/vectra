@@ -39,11 +39,12 @@ pub enum Msg {
     Mock(MockMsg),
     /// Something in the assistant's panel.
     Assist(AssistMsg),
-    /// Shows or hides the assistant.
-    ToggleAssistant,
-    /// Shows or hides the runner.
-    ToggleRunner,
-    ToggleMock,
+    /// Shows or hides the assistant, as the next two do for the runner and the mock server.
+    ///
+    /// `covered` is whether the sidebar covered the workspace when this was pressed. Then it shows what it stands for, and doesn't hide it.
+    ToggleAssistant { covered: bool },
+    ToggleRunner { covered: bool },
+    ToggleMock { covered: bool },
     /// Something in the log or the message of a WebSocket connection.
     Socket(SocketMsg),
     /// Something in the list of an event stream.
@@ -136,7 +137,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.mock_shown { .Mock(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else if s.tabs.current().call.speaking is .Open { .Call(.Say) } else { .Send })
     v.key(.Char { ch: 's' }, cmd, .Save)
     v.key(.Char { ch: 'l' }, cmd, .FocusUrl)
-    v.key(.Char { ch: 'i' }, cmd, .ToggleAssistant)
+    v.key(.Char { ch: 'i' }, cmd, .ToggleAssistant { covered: narrow && s.covered })
     v.key(.Char { ch: '.' }, cmd, if s.runner_shown { .Run(.Cancel) } else if s.mock_shown { .Mock(.Stop) } else { .Cancel })
     v.key(.Char { ch: 'f' }, cmd, .Viewer(.Find))
     let sidebar_shown = shows_sidebar(s, v.width())
@@ -217,20 +218,22 @@ priv fn workspace_width(s: State, window: f32) -> f32 {
 /// The areas that work today. Each has a word, because Blood's symbols differ between platforms.
 priv fn rail(s: State, narrow: bool, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
+    // It stays set when the window is made wide, where nothing is covered.
+    let covered = narrow && s.covered
     v.col("rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Fill, pad: ui.Insets.all(SPACING_1), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
         for (area, name) in [(Area.Collections, "Collections"), (Area.Environments, "Environments"), (Area.History, "History")] {
             let kind: ui.kit.ButtonKind = if (if narrow { s.covered } else { s.sidebar }) && s.area == area { .Secondary } else { .Ghost }
             ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, if narrow { .CoverWith(area) } else { .ShowArea(area) })
         }
         let asks = s.assistant.asked.is_some()
-        ui.kit.button(mut v, "assistant", if asks { "Allow?" } else { "Assistant" }, ui.kit.ButtonStyle { kind: if s.assistant.shown { .Secondary } else { .Ghost }, size: .Sm, fill: true }, s.look.theme, .ToggleAssistant)
+        ui.kit.button(mut v, "assistant", if asks { "Allow?" } else { "Assistant" }, ui.kit.ButtonStyle { kind: if s.assistant.shown { .Secondary } else { .Ghost }, size: .Sm, fill: true }, s.look.theme, .ToggleAssistant { covered })
         if s.runner is .Some(r) {
             let kind: ui.kit.ButtonKind = if s.runner_shown { .Secondary } else { .Ghost }
-            ui.kit.button(mut v, "runner", if r.is_running() { "Running" } else { "Runner" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleRunner)
+            ui.kit.button(mut v, "runner", if r.is_running() { "Running" } else { "Runner" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleRunner { covered })
         }
         if s.mock is .Some(m) {
             let kind: ui.kit.ButtonKind = if s.mock_shown { .Secondary } else { .Ghost }
-            ui.kit.button(mut v, "mock", if m.is_on() { "Mock on" } else { "Mock" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleMock)
+            ui.kit.button(mut v, "mock", if m.is_on() { "Mock on" } else { "Mock" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleMock { covered })
         }
         v.col("space", ui.Box { h: .Fill }) { mut _ => }
         ui.kit.button(mut v, "settings", "Settings", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, s.look.theme, .Library(.Ask(.Settings)))
@@ -398,7 +401,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.Dynami
 /// Whether `msg` shows something in the workspace, so that a sidebar that covers it goes away.
 priv fn shows_workspace(msg: Msg) -> bool {
     match msg {
-        .Tabs(_) | .Send | .Viewer(.Find) | .Run(.Start) | .Mock(.Start) | .FocusUrl | .Reopen { .. } | .ToggleAssistant | .ToggleRunner | .ToggleMock => true
+        .Tabs(_) | .Send | .Viewer(.Find) | .Run(.Start) | .Mock(.Start) | .FocusUrl | .Reopen { .. } | .ToggleAssistant { .. } | .ToggleRunner { .. } | .ToggleMock { .. } => true
         .Library(m) => m is .Pick { folder: false, .. } || m is .AddRequest { .. } || m is .OpenSettings(_) || m is .OpenRunner { .. } || m is .OpenMock { .. }
         _ => false
     }
@@ -529,18 +532,18 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
             on_run(mut s, m)
             look_again(mut s, mut cmds)
         }
-        .ToggleRunner => if s.runner_shown && !s.covered { s.runner_shown = false } else if s.runner.is_some() && leave_settings(mut s) { s.runner_shown = true }
+        .ToggleRunner { covered } => if s.runner_shown && !covered { s.runner_shown = false } else if s.runner.is_some() && leave_settings(mut s) { s.runner_shown = true }
         .Mock(m) => {
             on_mock(mut s, m)
             look_again(mut s, mut cmds)
         }
-        .ToggleMock => if s.mock_shown && !s.covered { s.mock_shown = false } else if s.mock.is_some() && leave_settings(mut s) { s.mock_shown = true }
+        .ToggleMock { covered } => if s.mock_shown && !covered { s.mock_shown = false } else if s.mock.is_some() && leave_settings(mut s) { s.mock_shown = true }
         .Assist(m) => {
             on_assist(mut s, move m, mut cmds)
             look_again(mut s, mut cmds)
         }
-        .ToggleAssistant => {
-            if !s.covered || !s.assistant.shown { s.assistant.toggle() }
+        .ToggleAssistant { covered } => {
+            if !covered || !s.assistant.shown { s.assistant.toggle() }
             if s.assistant.shown { cmds.focus(question_field()) }
             look_again(mut s, mut cmds)
         }

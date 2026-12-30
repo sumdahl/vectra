@@ -236,6 +236,31 @@ test "the sidebar of a narrow window opens over the workspace, and goes away whe
     }
 }
 
+test "one press on a button of the rail is enough after a covered narrow window was made wide" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let rail = ui.key("window").child("root").child("rail")
+        for name in ["runner", "mock", "assistant", "keys"] {
+            let d = Driver { state: State {}, scene: ui.Scene.open<Msg>(128, 749.0, 600.0), shell: ui.Window.headless(.Dark) }
+            d.scene.prefer(.Instant)
+            let shop = d.state.library.add_collection(vectra.Folder { name: "Shop" })
+            match name {
+                "runner" => open_runner(mut d.state, shop)
+                "mock" => open_mock(mut d.state, shop)
+                _ => d.state.assistant.toggle()
+            }
+            press_id(mut d, rail.child("Collections"))
+            assert shows(mut d) == (true, false)
+            d.scene = ui.Scene.open<Msg>(128, 1600.0, 900.0)
+            d.scene.prefer(.Instant)
+            // What the button stands for can be seen, so a press hides it.
+            assert shows(mut d) == (true, true)
+            if name == "keys" { press(mut d, .Char { ch: 'i' }, ui.Mods { cmd: true }) } else { press_id(mut d, rail.child(name)) }
+            assert !d.state.runner_shown && !d.state.mock_shown && !d.state.assistant.shown
+        }
+    }
+}
+
 /// Clicks in the middle of a control.
 priv fn press_id(mut d: Driver, id: ui.Id) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     let _ = shows(mut d)

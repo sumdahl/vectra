@@ -90,7 +90,7 @@ test "nothing is sent until the user allows it, a site stays allowed for the cha
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
                 let d = open_driver()
-                tell(mut d, .ToggleAssistant)
+                tell(mut d, .ToggleAssistant { covered: false })
                 wait_for_model(mut d)
                 assert d.state.assistant.provider.is_none() && vectra.TransportControl.sent().is_empty()
                 add_provider(mut d, "https://ai.test/v1", "k3y")
@@ -154,7 +154,7 @@ test "the provider never gets a secret, from a question, a response or a tool" {
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
                 let d = open_driver()
-                tell(mut d, .ToggleAssistant)
+                tell(mut d, .ToggleAssistant { covered: false })
                 wait_for_model(mut d)
                 std.sys.Fs.make_dir_all("/work")?
                 let shop = vectra.Folder { name: "Shop", items: [.Request { request: vectra.SavedRequest { name: "Get", url: "https://a.test/get", headers: [vectra.Row { name: "X-Token", value: "{{token}}" }] } }] }
@@ -200,7 +200,7 @@ test "a secret stays hidden after another folder was opened, when a script set i
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
                 let d = open_driver()
-                tell(mut d, .ToggleAssistant)
+                tell(mut d, .ToggleAssistant { covered: false })
                 wait_for_model(mut d)
                 std.sys.Fs.make_dir_all("/work")?
                 std.sys.Fs.make_dir_all("/other")?
@@ -240,7 +240,7 @@ test "the permission box shows the name of a secret, not its value" {
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
                 let d = open_driver()
-                tell(mut d, .ToggleAssistant)
+                tell(mut d, .ToggleAssistant { covered: false })
                 wait_for_model(mut d)
                 std.sys.Fs.make_dir_all("/work")?
                 let shop = vectra.Folder { name: "Shop", items: [.Request { request: vectra.SavedRequest { name: "Get", url: "https://a.test/get?t={{token}}", headers: [vectra.Row { name: "X-Token", value: "{{token}}" }] } }] }
@@ -272,7 +272,7 @@ test "the assistant can use a client certificate that the user allowed, and the 
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
                 let d = open_driver()
-                tell(mut d, .ToggleAssistant)
+                tell(mut d, .ToggleAssistant { covered: false })
                 wait_for_model(mut d)
                 std.sys.Fs.make_dir_all("/work")?
                 let shop = vectra.Folder { name: "Shop", certificates: [vectra.ClientCertificate { host: "a.test", certificate: "me.pem", password: "pa55word" }], items: [.Request { request: vectra.SavedRequest { name: "Get", url: "https://a.test/get" } }] }
@@ -307,7 +307,7 @@ test "the key is private, and never goes to an address that it was not given for
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
                 let d = open_driver()
-                tell(mut d, .ToggleAssistant)
+                tell(mut d, .ToggleAssistant { covered: false })
                 wait_for_model(mut d)
                 add_provider(mut d, "http://ai.test/v1", "k3y")
                 assert d.state.assistant.provider.is_none() && d.state.assistant.problem.contains("https://")
@@ -339,7 +339,7 @@ test "a request that the model wrote opens in a new tab, and its scripts are not
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
                 let d = open_driver()
-                tell(mut d, .ToggleAssistant)
+                tell(mut d, .ToggleAssistant { covered: false })
                 wait_for_model(mut d)
                 add_provider(mut d, "https://ai.test/v1", "")
                 let file = "name = \"Check\"\nmethod = \"PUT\"\nurl = \"https://a.test/{{id}}\"\n[scripts]\npost_response = \"pm.test('x')\"\n"
@@ -370,7 +370,7 @@ test "Cancel ends the wait for the provider and for the user at once, and the ch
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
                 defer { KeeperWork.finish(); SendWorkers.stop(); AssistantWork.stop(); vectra_app.viewer.PrepareWorkers.stop(); preparing.join_ok(); keeping.join_ok(); sending.join_ok(); assisting.join_ok() }
                 let d = open_driver()
-                tell(mut d, .ToggleAssistant)
+                tell(mut d, .ToggleAssistant { covered: false })
                 wait_for_model(mut d)
                 add_provider(mut d, "https://ai.test/v1", "")
                 vectra.TransportControl.delay(std.time.seconds(20))

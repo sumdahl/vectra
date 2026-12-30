@@ -70,7 +70,7 @@ test "a collection is served from the window until Stop, or until it is deleted"
                 assert mock_of(d).phase is .Off && (try ask_mock(port)).is_err()
 
                 // The same port again, with the secret this time.
-                tell(mut d, .ToggleMock)
+                tell(mut d, .ToggleMock { covered: false })
                 tell(mut d, .Mock(.Port(typed_over(mock_of(d).port, "$port"))))
                 tell(mut d, .Mock(.ToggleSecrets))
                 tell(mut d, .Mock(.Start))
