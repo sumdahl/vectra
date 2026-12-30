@@ -54,6 +54,18 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     finish_preparing(saved, move request, inherited, move preparing)
 }
 
+/// The request without the comments that aren't sent. A `Content-Type` that still has a `{{name}}` counts as plain JSON, because a comment
+/// that is lost here does less harm than an old password that is kept.
+pub fn SavedRequest.as_sent(saved: SavedRequest) -> SavedRequest {
+    let headers: Vec<Header> = []
+    for row in saved.headers {
+        if row.enabled && !row.value.contains("{{") { headers.push(Header { name: row.name.clone(), value: row.value.clone() }) }
+    }
+    let sent = saved.clone()
+    sent.body = saved.body_to_send(headers)
+    sent
+}
+
 /// The body without what is only a note in it. `headers` are the ones that are sent.
 priv fn SavedRequest.body_to_send(saved: SavedRequest, headers: Vec<Header>) -> Body {
     if saved.body is .Raw { format: .Json, text } && headers.all({ h => !std.text.eq_ignore_ascii_case(h.name, "Content-Type") || is_strict_json(h.value) }) && without_comments(text) is .Some(left) {
@@ -97,6 +109,11 @@ pub fn SavedRequest.prepare_changed(saved: SavedRequest, changed: Request, varia
         request.body = body
         request.files = files
         request.form_boundary = form_boundary
+        return finish_preparing(saved, move request, inherited, move preparing)
+    }
+    if saved.body is .Raw { format: .Json, .. } && changed.body == saved.for_script().body {
+        let (_, body, _, _) = prepare_body(saved.body_to_send(request.headers), mut preparing)
+        request.body = body
         return finish_preparing(saved, move request, inherited, move preparing)
     }
     // The script replaced the body, and the files with it.

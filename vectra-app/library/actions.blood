@@ -61,6 +61,8 @@ fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
     }
     let rows = if row.is_some() { s.library.rows() } else { [] }
     apply_library(mut s, move msg)
+    // Saving can go on, or has to stop, without waiting for the disk.
+    go_on_saving(mut s)
     s.library.forget_cookies()
     if row is .Some(id) && s.library.dialog.is_none() && rows.find_index({ r => r.id == id }) is .Some(i) {
         let left = s.library.rows()
@@ -438,7 +440,10 @@ fn go_on_saving(mut s: State) needs { Sender, Keeper } {
                 return
             }
             // It was written, and is still not what the tab has.
-            if tried && s.tabs.list[i].node.is_some() { return }
+            if tried && s.tabs.list[i].node.is_some() {
+                s.library.trouble = .Some(changed_meanwhile())
+                return
+            }
             s.after_save = .CloseTab { tab, tried: s.tabs.list[i].node.is_some() }
             save_or_ask(mut s, i)
         }
@@ -464,14 +469,24 @@ fn go_on_saving(mut s: State) needs { Sender, Keeper } {
                 s.after_save = .Nothing
                 if s.library.trouble.is_some() { return }
             }
-            if has_unsaved_screen(s) { return }
-            let .Some(i) = s.tabs.all().find_index({ t => t.would_lose() && t.node.is_none() }) else { return }
+            if has_unsaved_screen(s) {
+                s.library.trouble = .Some(changed_meanwhile())
+                return
+            }
+            let .Some(i) = s.tabs.all().find_index({ t => t.would_lose() && t.node.is_none() }) else {
+                s.library.trouble = .Some(changed_meanwhile())
+                return
+            }
             s.after_save = .Quit { tried: true }
             // So that the user sees what gets a name.
             let _ = leave_settings(mut s)
             save_or_ask(mut s, i)
         }
     }
+}
+
+priv fn changed_meanwhile() -> Trouble {
+    Trouble { title: "Not everything is saved", reason: "Something changed while Vectra saved it, or needs another look. It is still open here. Save it again." }
 }
 
 /// Saves a tab, after asking for a workspace when none is open.

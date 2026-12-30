@@ -1,7 +1,8 @@
 /// Comments in JSON, which Postman allows in a request's body. A server never gets them.
 namespace vectra
 
-/// `text` without its `//` and `/* */` comments, or nothing when it has none, or one that never ends. Text in strings stays.
+/// `text` without its `//` and `/* */` comments, or nothing when it has none, one that never ends, or a
+/// string that isn't closed on its line, because then nothing says what is a comment. Text in strings stays.
 pub fn without_comments(text: str) -> Option<str> {
     let out = take_comments(text, false)?
     .Some(std.text.trim(out).clone())
@@ -34,6 +35,7 @@ priv fn take_comments(text: str, blank: bool) -> Option<str> {
             at = end
             continue
         }
+        if in_string && b == '\n' { return .None }
         if b == '"' { in_string = !in_string }
         out.push_byte(b)
         at += 1

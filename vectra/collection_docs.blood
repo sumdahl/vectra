@@ -282,7 +282,7 @@ priv fn Docs.request(mut d: Docs, r: SavedRequest, level: u64) {
     d.line("Login", "${login_words(auth)}${if owner.is_empty() { "" } else { ", from ${owner}" }}")
     d.parts(r)
     if r.examples.is_empty() { return }
-    let usual = d.mask.clean(Example { request: ExampleRequest.of(r) }, true).example.request.clone()
+    let usual = d.mask.clean(Example { request: ExampleRequest.of(r.as_sent()) }, true).example.request.clone()
     for e in r.examples { d.example(e, usual, level + 1) }
 }
 
@@ -304,10 +304,12 @@ priv fn Docs.parts(mut d: Docs, r: SavedRequest) {
     d.table("Path", columns, rows_of(d.shown_rows("path value", r.path_variables)))
     d.table("Params", columns, rows_of(d.shown_rows("param", r.params)))
     d.table(if r.body is .Grpc { .. } { "Metadata" } else { "Headers" }, columns, rows_of(d.shown_rows("header", r.headers)))
-    match d.shown_body(r.body) {
+    // What was commented out isn't sent, and can be an old password. It goes first, because secrets are only found in JSON that can be read.
+    let body = r.body.clone()
+    if r.body is .Raw { format: .Json, text } && without_comments(text) is .Some(left) { body = .Raw { format: .Json, text: left } }
+    match d.shown_body(body) {
         .Empty => ()
-        // What was commented out isn't sent, and can be an old password.
-        .Raw { format, text } => d.code("Body, ${raw_format_words(format)}", if format is .Json { without_comments(text) ?? text } else { text })
+        .Raw { format, text } => d.code("Body, ${raw_format_words(format)}", text)
         .UrlEncoded { fields } => d.table("Body, a form", columns, rows_of(fields))
         .Form { fields } => d.table("Body, a multipart form", ["Name", "Value", "Type", "Description"], [form_row(f) for f in fields])
         .File { path } => d.line("Body, a file", path)

@@ -138,7 +138,7 @@ fn keep_example(mut s: State) needs { Keeper } {
     let example = vectra.Example {
         name: std.text.trim("${response.status} ${response.reason}"), status: vectra.AnswerStatus.check(response.status) ?? vectra.AnswerStatus(200)
         headers: [h.clone() for h in response.headers if !TRANSFER_HEADERS.any({ t => std.text.eq_ignore_ascii_case(t, h.name) })]
-        body: vectra.ExampleBody.of(tab.viewer.body()), request: vectra.ExampleRequest.of(sent)
+        body: vectra.ExampleBody.of(tab.viewer.body()), request: vectra.ExampleRequest.of(sent.as_sent())
     }
     let logins = tab.sent_logins.clone()
     s.learn_secrets()

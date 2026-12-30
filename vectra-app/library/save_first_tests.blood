@@ -171,3 +171,96 @@ test "closing a tab or a screen can save it first" {
         }
     }
 }
+
+test "a screen that couldn't be saved doesn't close later by itself" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .OpenSettings(.Environment { index: .Some(0) }))
+                let .Some(open) = d.state.library.settings else { assert false; return }
+                let name = open.name.clone()
+                click(mut d, .Settings(.Name(typed_over(name, " "))))
+                click(mut d, .CloseSettings)
+                click(mut d, .SaveFirst)
+                settle(mut d)
+                assert d.state.library.trouble.is_some() && d.state.library.settings.is_some() && d.state.after_save is .Nothing
+                click(mut d, .HideTrouble)
+                click(mut d, .Settings(.Name(typed_over(ui.TextField {}, "Local"))))
+                tell(mut d, .Save)
+                settle(mut d)
+                assert d.state.library.settings is .Some(saved) && !saved.edited
+            }
+        }
+    }
+}
+
+test "news that takes the place of a question doesn't leave a quit behind" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/new")))
+                tell(mut d, .Quit)
+                click(mut d, .SaveFirst)
+                d.state.library.show_dialog(Dialog { kind: .LeftOut { lines: ["x"], offer: .None } })
+                click(mut d, .Confirm)
+                // It goes on at once, where the user sees it.
+                assert !d.state.quitting && d.state.library.dialog is .Some(again) && again.kind is .SaveAs { .. }
+                click(mut d, .Dismiss)
+                tell(mut d, .Save)
+                answer(mut d, "First")
+                settle(mut d)
+                assert !d.state.quitting && !d.state.tabs.current().would_lose()
+            }
+        }
+    }
+}
+
+test "what is typed while it saves stays, and Vectra says so" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                click(mut d, .Pick { id: named(d.state.library, "Get"), folder: false })
+                let tab = d.state.tabs.current().id
+                for (ask, n) in [(Msg.Quit, 1u64), (Msg.Tabs(.CloseActive), 3u64)] {
+                    d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/${n}")))
+                    tell(mut d, ask.clone())
+                    click(mut d, .SaveFirst)
+                    d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/${n + 1}")))
+                    settle(mut d)
+                    assert !d.state.quitting && d.state.library.trouble.is_some() && d.state.after_save is .Nothing
+                    assert d.state.tabs.current().id == tab && d.state.tabs.current().would_lose() && d.state.tabs.current().request.url.value == "http://a.test/${n + 1}"
+                    click(mut d, .HideTrouble)
+                }
+                // A second Quit while it saves waits for the disk too, and asks about what is new.
+                tell(mut d, .Quit)
+                click(mut d, .SaveFirst)
+                tell(mut d, .Quit)
+                d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/5")))
+                settle(mut d)
+                assert !d.state.quitting && d.state.library.dialog is .Some(dialog) && dialog.kind is .Quit { unsaved: 1 }
+                click(mut d, .SaveFirst)
+                tell(mut d, .Quit)
+                settle(mut d)
+                assert d.state.quitting && saved_requests(vectra.Collections.load("/work")?.collections[0].collection).any({ r => r.url == "http://a.test/5" })
+            }
+        }
+    }
+}
