@@ -165,6 +165,8 @@ priv fn run_assistant_job(
             if chat.workspace != workspace {
                 chat.workspace = workspace.clone()
                 chat.tools.start_over(workspace)
+                // A secret of the same name is another one here, and the request that has it can be somebody else's.
+                Approvals.forget()
             }
             chat.tools.learn(secrets)
             chat.tools.allow_certificates(certificates)

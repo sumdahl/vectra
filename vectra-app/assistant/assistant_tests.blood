@@ -230,6 +230,53 @@ test "a secret stays hidden after another folder was opened, when a script set i
     }
 }
 
+test "a site that was allowed asks again after another folder was opened, because its secrets are others" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+        provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let assisting = fork { AssistantWork.work() }
+                defer { KeeperWork.finish(); AssistantWork.stop(); keeping.join_ok(); assisting.join_ok() }
+                // A folder from somebody else can use the same names.
+                for (folder, value) in [("/work", "of-the-first"), ("/other", "of-the-second")] { save_token_request(folder, value)? }
+                let d = open_driver()
+                tell(mut d, .ToggleAssistant { covered: false })
+                wait_for_model(mut d)
+                add_provider(mut d, "https://ai.test/v1", "k3y")
+                open_folder(mut d, "/work")
+                calls_tool("send-saved", GET_SAVED)
+                ask_model(mut d, "Send it")
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                calls_tool("send-saved", GET_SAVED)
+                vectra.TransportControl.respond(vectra.Response { status: 200 })
+                says("Done")
+                decide_now(mut d, .Site)
+                // The second one went by itself.
+                assert d.state.assistant.asked.is_none() && sent_urls().count({ u => u == "https://a.test/get" }) == 2
+
+                open_folder(mut d, "/other")
+                calls_tool("send-saved", GET_SAVED)
+                ask_model(mut d, "Send it")
+                assert d.state.assistant.asked is .Some((_, send)) && send.secrets == ["token"] && sent_urls().count({ u => u == "https://a.test/get" }) == 2
+                says("Fine")
+                decide_now(mut d, .Refuse)
+            }
+        } } }
+    }
+}
+
+priv const GET_SAVED: str = "{\"path\":\"Shop/Get\",\"environment\":\"Local\"}"
+
+/// A workspace whose request sends the secret `token` to a.test.
+priv fn save_token_request(folder: str, value: str) needs { vectra.Collections, std.sys.Fs } fails { vectra.StoreError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let shop = vectra.Folder { name: "Shop", items: [.Request { request: vectra.SavedRequest { name: "Get", url: "https://a.test/get", headers: [vectra.Row { name: "X-Token", value: "{{token}}" }] } }] }
+    let saved = vectra.SavedCollection { collection: shop }
+    vectra.Collections.save_collection(folder, mut saved)?
+    let environment = vectra.SavedEnvironment { environment: vectra.Environment { name: "Local", variables: [vectra.Variable { name: "token", value: value.clone(), secret: true }] } }
+    vectra.Collections.save_environment(folder, mut environment)?
+}
+
 test "the permission box shows the name of a secret, not its value" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
         provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads, Model.Direct, Approvals.Shared } { provide { Transport.Asking } { provide { Assistant.Thread(HOME_FILE) } {

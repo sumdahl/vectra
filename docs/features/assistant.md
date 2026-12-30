@@ -14,7 +14,7 @@ You need a key of Anthropic, OpenAI or a similar service, or a model on this com
 | 3. Ask "Which requests do I have?" and press Enter | **Show list**, then an answer. **Show list** opens what the model got |
 | 4. Ask it to send one of them | A box with the method, address, headers and body. Nothing is sent yet, and **Allow?** is at the left |
 | 5. Press **Don't send** | The model says that you didn't allow it |
-| 6. Ask again, and press **Allow this site**. Then ask for another request to the same site | The second one is sent without a question |
+| 6. Ask again, and press **Allow this site**. Then ask for another request to the same site | The second one is sent without a question. After you open another folder, it asks again |
 | 7. Ask it to send a DELETE to that site | It asks, and doesn't offer to allow the site |
 | 8. Send a request yourself, tick **Attach the response**, and ask what it means | The question says what went with it, and the answer is about that response |
 | 9. Ask for a request with a test in it, and press **Open in a new tab**. Press **Send** there | A new tab. Vectra asks about the script before it runs |

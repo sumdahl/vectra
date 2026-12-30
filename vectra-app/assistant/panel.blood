@@ -427,7 +427,7 @@ priv fn draw_asked_send(n: u64, send: AskedSend, look: Look, mut v: ui.View<Assi
             ui.kit.button(mut v, "once", "Send once", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, look.theme, .Decide { n, decision: .Once })
             if send.can_allow_site { ui.kit.button(mut v, "site", "Allow this site", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Decide { n, decision: .Site }) }
         }
-        if send.can_allow_site { v.text_box("means", "Allowing the site lasts until you start a new chat. Deleting still asks each time.", .Fill, .Hug, quiet) }
+        if send.can_allow_site { v.text_box("means", "Allowing the site lasts until you start a new chat or open another folder. Deleting still asks each time.", .Fill, .Hug, quiet) }
     }
 }
 
