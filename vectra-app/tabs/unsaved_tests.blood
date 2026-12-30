@@ -164,7 +164,7 @@ priv fn recovered(found: DiskResult) -> (Vec<str>, bool) {
 }
 
 test "damaged, huge, new and old files never stop a start, and one bad tab doesn't lose the others" {
-    provide { std.sys.Clock.Live, vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all(UNSAVED)?
         let file = unsaved_file(UNSAVED, 1)
         for text in ["", "{", "[]", "{\"version\":2,\"saved\":0,\"tabs\":[]}", " ".repeat(MAX_UNSAVED_FILE + 1)] {

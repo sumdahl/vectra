@@ -53,7 +53,7 @@ priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError
 priv fn changed(path: str) -> Option<vectra.StoreError> { .Some(problem(path, .ChangedOutside)) }
 
 test "a saved workspace loads back the same, with its secret values" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         assert vectra.Collections.load(TOP)? == (vectra.Workspace {})
         let collection = shop()
@@ -73,7 +73,7 @@ test "a saved workspace loads back the same, with its secret values" {
 }
 
 test "secret values are only in the secrets file" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let collection = shop()
         let environment = staging()
@@ -89,7 +89,7 @@ test "secret values are only in the secrets file" {
 }
 
 test "secrets aren't written if the ignore rule was changed" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("$TOP/.vectra")?
         write(".vectra/.gitignore", "!secrets.toml\n")?
         let collection = shop()
@@ -99,7 +99,7 @@ test "secrets aren't written if the ignore rule was changed" {
 }
 
 test "saving one request writes only its file" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let saved = shop()
         vectra.Collections.save_collection(TOP, mut saved)?
@@ -113,7 +113,7 @@ test "saving one request writes only its file" {
 }
 
 test "a deleted request loses its file, and an emptied folder goes" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let saved = shop()
         vectra.Collections.save_collection(TOP, mut saved)?
@@ -126,7 +126,7 @@ test "a deleted request loses its file, and an emptied folder goes" {
 }
 
 test "a rename moves the files and the secret values, and leaves other files alone" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let saved = shop()
         vectra.Collections.save_collection(TOP, mut saved)?
@@ -146,7 +146,7 @@ test "a rename moves the files and the secret values, and leaves other files alo
 }
 
 test "deleting removes the files and secret values, and leaves other files alone" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let collection = shop()
         let environment = staging()
@@ -163,7 +163,7 @@ test "deleting removes the files and secret values, and leaves other files alone
 }
 
 test "two collections with one name get two folders" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let first = vectra.SavedCollection { collection: vectra.Folder { name: "Shop" } }
         let second = vectra.SavedCollection { collection: vectra.Folder { name: "shop" } }
@@ -175,7 +175,7 @@ test "two collections with one name get two folders" {
 }
 
 test "a broken file is a problem with its name, and the rest loads" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let collection = shop()
         vectra.Collections.save_collection(TOP, mut collection)?
@@ -194,7 +194,7 @@ test "a broken file is a problem with its name, and the rest loads" {
 }
 
 test "a save never replaces or removes a file that couldn't be loaded" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let collection = shop()
         vectra.Collections.save_collection(TOP, mut collection)?
@@ -210,7 +210,7 @@ test "a save never replaces or removes a file that couldn't be loaded" {
 }
 
 test "a password of a request whose file can't be read is kept until the file is good again" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let login = vectra.SavedRequest { name: "Login", auth: .Digest { username: "u", password: "hunter2" } }
         let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Shop", items: [.Request { request: login }] } }
@@ -227,7 +227,7 @@ test "a password of a request whose file can't be read is kept until the file is
 }
 
 test "broken secrets are a problem, and a save doesn't replace them" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let collection = shop()
         vectra.Collections.save_collection(TOP, mut collection)?
@@ -245,7 +245,7 @@ test "broken secrets are a problem, and a save doesn't replace them" {
 }
 
 test "a file that another program changed, removed or added isn't overwritten" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let saved = shop()
         vectra.Collections.save_collection(TOP, mut saved)?
@@ -267,7 +267,7 @@ test "a file that another program changed, removed or added isn't overwritten" {
 }
 
 test "a file edited by hand is only rewritten when it is changed here" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("$TOP/collections/api")?
         write("collections/api/collection.toml", "# Mine\nname = \"Shop\"\norder = [\"Get.toml\"]\n")?
         write("collections/api/Get.toml", "# Keep this\nname = \"Get\"\n")?
@@ -282,13 +282,13 @@ test "a file edited by hand is only rewritten when it is changed here" {
 }
 
 test "a workspace that isn't there is an error, not an empty workspace" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         assert (try vectra.Collections.load("/nowhere")).err() is .Some(vectra.StoreError { path: "/nowhere", reason: .Refused { .. } })
     }
 }
 
 test "globals have a file of their own, which isn't there until they are saved" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let g = vectra.Collections.load(TOP)?.globals
         assert g.environment.variables.is_empty() && files_in(TOP)?.is_empty()
@@ -318,7 +318,7 @@ priv fn pictured(byte: u8, name: str = "Logo") -> vectra.SavedCollection {
 }
 
 test "an example's body has a file of its own, which follows its name and goes with it" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let saved = pictured(1)
         vectra.Collections.save_collection(TOP, mut saved)?
@@ -336,7 +336,7 @@ test "an example's body has a file of its own, which follows its name and goes w
 }
 
 test "a body that another program changed isn't overwritten or removed" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let saved = pictured(1)
         vectra.Collections.save_collection(TOP, mut saved)?
@@ -349,7 +349,7 @@ test "a body that another program changed isn't overwritten or removed" {
 }
 
 test "a body that is missing or too large is a problem, and a save keeps what the request's file says" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         for large in [false, true] {
             let saved = pictured(1)
@@ -370,7 +370,7 @@ test "a body that is missing or too large is a problem, and a save keeps what th
 }
 
 test "a request's file that somebody wrote by hand keeps its example when Vectra renames the body" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("$TOP/collections/api")?
         write("collections/api/collection.toml", "name = \"api\"\n")?
         write("collections/api/Get.toml", "# Mine\nname = \"Get\"\n[[examples]]\nname = \"One\"\nbody_file = \"mine.example.bin\"\n")?
@@ -387,7 +387,7 @@ test "a request's file that somebody wrote by hand keeps its example when Vectra
 }
 
 test "the body of a request whose file is broken stays where it is" {
-    provide { vectra.Collections.Memory } {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
         let saved = pictured(1)
         vectra.Collections.save_collection(TOP, mut saved)?

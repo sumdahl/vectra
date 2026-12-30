@@ -118,3 +118,134 @@ test "a change that is taken back leaves nothing to save" {
     log.written()
     assert !log.is_undone(root)
 }
+
+/// The thread's own copy of each collection has to be what the window shows.
+priv fn check_copies(mut d: Driver) needs { Keeper } {
+    for i in 0..d.state.library.collections.len() {
+        let id = d.state.library.collections[i].root.id
+        let shown = d.state.library.collections[i].root.to_folder()
+        d.state.library.for_mock = .None
+        d.state.library.give(.CopyForMock { id })
+        while d.state.library.for_mock.is_none() { let _ = d.state.library.collect() }
+        assert d.state.library.for_mock is .Some(copy) && copy.id == id && copy.collection == .Some(shown)
+    }
+}
+
+/// What the window calls saved is on the disk as it shows it.
+priv fn check_disk(l: Library) needs { vectra.Collections } fails { vectra.StoreError } {
+    let loaded = vectra.Collections.load(l.path)?
+    for c in l.collections {
+        if c.saving || c.changed { continue }
+        let shown = c.root.to_folder()
+        assert loaded.collections.any({ k => k.on_disk.path == c.on_disk.path && k.collection == shown })
+    }
+}
+
+/// Returns how often a save had failed.
+priv fn random_work(seed: u64) -> u64 needs { Sender, Keeper, vectra_app.viewer.Preparer, vectra.Collections, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { vectra.StoreError, std.sys.IoError } {
+    let d = open_driver()
+    open_demo(mut d)?
+    let _ = d.state.library.add_collection(vectra.Folder { name: "Second", ..demo() })
+    settle(mut d)
+    let dice = Dice { state: seed }
+    // A file that another program changed, so that saves of it fail, and what it had.
+    let broken: Option<(str, Vec<u8>)> = .None
+    let failures: u64 = 0
+    for step in 0..250u64 {
+        match dice.roll(12) {
+            0 => if broken.is_none() {
+                let c = dice.roll(d.state.library.collections.len())
+                let files = d.state.library.collections[c].on_disk.files.clone()
+                if !files.is_empty() && !d.state.library.is_waiting() {
+                    let path = "${d.state.library.path}/${files[dice.roll(files.len())].path}"
+                    broken = .Some((path.clone(), std.sys.Fs.read(path)?))
+                    std.sys.Fs.write(path, b"# changed outside".to_vec())?
+                }
+            }
+            1 | 2 => if broken is .Some((path, had)) {
+                std.sys.Fs.write(path, had)?
+                broken = .None
+            }
+            // Closing a tab or a screen without saving.
+            3 | 4 => { let c = dice.roll(d.state.library.collections.len()); let id = any_node(d.state.library.collections[c].root, mut dice).id; d.state.library.discard(id, dice.roll(2) == 0) }
+            5 => if dice.roll(3) == 0 && d.state.library.collections.len() < 5 {
+                std.sys.Fs.write("/in.json", std.bytes.of_str("{\"info\":{\"name\":\"In ${step}\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"item\":[{\"name\":\"F\",\"item\":[{\"name\":\"R\",\"request\":{\"url\":\"http://a.test/${step}\"}}]}]}"))?
+                d.state.library.give(.Import { path: "/in.json", secrets: [] })
+            }
+            6 => if dice.roll(3) == 0 && d.state.library.collections.len() > 2 { d.state.library.delete(d.state.library.collections[dice.roll(d.state.library.collections.len())].root.id) }
+            7 => if dice.roll(4) == 0 && broken.is_none() {
+                settle(mut d)
+                if d.state.library.failed_count() == 0 {
+                    let to = if d.state.library.path == "/work" { "/other" } else { "/work" }
+                    d.state.library.give(.Load { path: to.clone() })
+                    settle(mut d)
+                    assert d.state.library.path == to
+                    if d.state.library.collections.is_empty() { let _ = d.state.library.add_collection(demo()) }
+                }
+            }
+            _ => any_change(mut d.state.library, mut dice, step)
+        }
+        if dice.roll(2) == 0 { check_copies(mut d) } else { let _ = d.state.library.collect() }
+        if dice.roll(3) == 0 {
+            settle(mut d)
+            if d.state.library.failed_count() > 0 { failures += 1 }
+            if broken.is_none() { check_disk(d.state.library)? }
+        }
+    }
+    if broken is .Some((path, had)) { std.sys.Fs.write(path, had)? }
+    settle(mut d)
+    for i in 0..d.state.library.collections.len() { if d.state.library.collections[i].changed { d.state.library.save(i) } }
+    settle(mut d)
+    assert d.state.library.failed_count() == 0
+    check_copies(mut d)
+    check_disk(d.state.library)?
+    failures
+}
+
+test "the thread's copy stays what the window shows, through failed saves, giving up, imports, deletes and other workspaces" {
+    let failures: u64 = 0
+    for seed in 1..20u64 {
+        provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+            std.sys.Fs.make_dir_all("/work")?
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    failures += random_work(seed)?
+                }
+            }
+        }
+    }
+    assert failures > 0
+}
+
+test "giving up a change of a request that moved keeps what was saved in its new collection" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                open_demo(mut d)?
+                let other = d.state.library.add_collection(vectra.Folder { name: "Other" })
+                settle(mut d)
+                // The old collection can't be saved, so its file of the request stays.
+                std.sys.Fs.write("/work/collections/Shop/Get.toml", b"# changed outside".to_vec())?
+                let get = named(d.state.library, "Get")
+                click(mut d, .Pick { id: get, folder: false })
+                d.state.library.move_node(get, other)
+                settle(mut d)
+                assert d.state.library.failed_count() == 1
+                tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/saved"))))
+                tell(mut d, .Save)
+                settle(mut d)
+                assert std.sys.Fs.read_text("/work/collections/Other/Get.toml")?.contains("a.test/saved")
+                tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/given-up"))))
+                press(mut d, .Char { ch: 'w' }, ui.Mods { cmd: true })
+                click(mut d, .Confirm)
+                assert d.state.library.request(get) is .Some(shown) && shown.url == "http://a.test/saved"
+            }
+        }
+    }
+}

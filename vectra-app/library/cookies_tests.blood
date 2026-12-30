@@ -106,7 +106,7 @@ test "a damaged file means no cookies, and the window says so" {
 }
 
 test "a file that can't be written is reported, and the next save tries again" {
-    provide { std.sys.Clock.Live, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
         std.sys.Fs.make_dir_all("/config")?
         std.sys.Fs.write("/config/vectra", [1])?
         set_cookies(["a=1; Max-Age=1000"])

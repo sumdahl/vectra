@@ -125,6 +125,94 @@ fn replace_file(root: str, path: str, bytes: [u8], access: Access) needs { std.s
     }
 }
 
+/// Where a new folder is prepared. Git ignores it, and it is on the same disk as the workspace.
+priv const PREPARED: str = ".vectra/new"
+/// How many files are written at the same time. A disk can make sure of many together, but only when it is asked for them together.
+priv const WRITERS: u64 = 16
+/// Starting threads for fewer files takes longer than it saves.
+priv const MANY_FILES: u64 = 32
+
+struct NewFile { path: str, bytes: Vec<u8> }
+
+/// Makes the folder at `path`, which isn't there yet, with `files` in it. After a crash or an error, all of it is there or nothing. The caller holds the
+/// lock of the workspace. It returns `false`, with nothing done, when the system doesn't let the finished folder move to its place: some programs on
+/// Windows hold on to new files.
+fn create_folder_with(root: str, path: str, files: [NewFile]) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { vectra.StoreError } {
+    make_private_folder(root)?
+    if parent_of(path) is .Some(parent) { make_folder(root, parent, .Shared)? }
+    // A crash can have left one.
+    clear_prepared(root)?
+    errdefer { clear_prepared(root) ?? () }
+    make_folder(root, PREPARED, .Shared)?
+    let folders = std.BTreeSet.new<str>()
+    for file in files {
+        let at = file.path.clone()
+        while parent_of(at) is .Some(parent) {
+            if parent == path || !folders.insert(parent.clone()) { break }
+            at = parent
+        }
+    }
+    let inside: Vec<str> = [PREPARED.clone()]
+    // A folder sorts before what is in it.
+    folders.for_each({ folder => inside.push("$PREPARED${folder[path.len()..folder.len()]}") })
+    for folder in inside[1..] { std.sys.Fs.create_dir_mode("$root/$folder", SHARED_FOLDER) catch { e => fail refused(path, e) } }
+    if files.len() < MANY_FILES {
+        for file in files { write_prepared(root, path, file)? }
+    } else {
+        let next = std.sync.Atomic.new<u64>(0)
+        let failed = std.sync.Mutex.new(Option<vectra.StoreError>.None)
+        std.tasks.parallel_for(WRITERS, { _ =>
+            while failed.with({ f => f.is_none() }) {
+                let i = next.fetch_add(1, .Relaxed)
+                if i >= files.len() { break }
+                if (try write_prepared(root, path, files[i])).err() is .Some(error) { failed.with { mut f => f = .Some(error.clone()) } }
+            }
+        })
+        if std.sync.Mutex.into_inner(move failed) is .Some(error) { fail error.clone() }
+    }
+    for folder in inside { sync_folder(root, folder)? }
+    if (try std.sys.Fs.rename("$root/$PREPARED", "$root/$path")).is_err() {
+        clear_prepared(root)?
+        return false
+    }
+    // Both the name in the new place and the folder around it.
+    let around = parent_of(path)
+    while around is .Some(folder) {
+        sync_folder(root, folder)?
+        around = parent_of(folder)
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root)) catch { e => fail refused(path, e) }
+    true
+}
+
+/// Writes a new file and makes sure of what is in it. `path` is the folder that it will be in.
+priv fn write_prepared(root: str, path: str, file: NewFile) needs { std.sys.Fs } fails { vectra.StoreError } {
+    try {
+        let at = std.path.OsPath.from_str("$root/$PREPARED${file.path[path.len()..file.path.len()]}")
+        let fd = std.sys.Fs.open_mode_os(at, .CreateNew, SHARED_FILE)?
+        let wrote = try {
+            std.sys.Fs.write_all(fd, file.bytes)?
+            std.sys.Fs.sync(fd, .Ordered)?
+        }
+        std.sys.Fs.close(move fd)?
+        wrote?
+    } catch {
+        e => fail refused(file.path, e)
+    }
+}
+
+priv fn clear_prepared(root: str) needs { std.sys.Fs } fails { vectra.StoreError } {
+    match kind_at(root, PREPARED)? {
+        .None => ()
+        .Some(.Dir) => std.sys.Fs.remove_tree("$root/$PREPARED") catch { e => fail refused(PREPARED, e) }
+        .Some(_) => fail problem(PREPARED, .Link)
+    }
+}
+
+priv fn sync_folder(root: str, path: str) needs { std.sys.Fs } fails { vectra.StoreError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$root/$path")) catch { e => fail refused(path, e) }
+}
+
 fn parent_of(path: str) -> Option<str> {
     let parts = path.split("/")
     if parts.len() < 2 { return .None }

@@ -61,7 +61,7 @@ A variable without a value, such as `{{id}}`, fits any part of a path, and can b
 - **Only this computer** can connect, unless you allow more. There is no password then, and Vectra warns.
 - **Every program and every user of this computer** can use it, because it has no password. Don't fill in secrets on a computer that you share.
 - **Web pages can't read it.** A `Host` other than `127.0.0.1` or `localhost` gets 421, so a page can't let its own name point to your computer. A request that a browser marks as coming from another site gets 403, before its body is read. With **Let web pages use it**, every open page can read the examples.
-- A saved page that you open runs as a site of its own, so it can't reach the cookies of other programs on this computer.
+- A saved page that you open runs as a site of its own, so it can't reach the cookies of other programs on this computer. `Clear-Site-Data` in an example isn't sent, because it would clear them.
 - **Nothing starts by itself.** A collection can't ask for a server. Scripts and the tools of AI agents have no way to start one. An agent that can run any command on your computer can run `vectra-cli mock` too.
 
 | Limit | Value |

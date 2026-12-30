@@ -13,10 +13,11 @@ fn draw_collections(l: Library, active: Option<NodeId>, look: Look, mut v: ui.Vi
         ui.kit.button(mut v, "open", "Open a folder", quiet, look.theme, .Ask(.Workspace))
         return
     }
-    v.row("actions", ui.Box { gap: SPACING_1 }) { mut v =>
+    v.row("actions", ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
         ui.kit.button(mut v, "new", "New", quiet, look.theme, .Ask(.NewCollection))
         ui.kit.button(mut v, "import", "Import", quiet, look.theme, .Ask(.Import))
         ui.kit.button(mut v, "folder", "Folder", quiet, look.theme, .Ask(.Workspace))
+        draw_work(l, look, mut v)
     }
     if l.collections.is_empty() { side_note("No collections yet. Make one, or import one from Postman or OpenAPI.", look, mut v) }
     let query = std.text.trim(l.search.value)
@@ -37,6 +38,9 @@ fn draw_collections(l: Library, active: Option<NodeId>, look: Look, mut v: ui.Vi
     }
     v.on_input { move event => if event.kind is .Wheel { dy, .. } { .Send(.ScrollTree { by: dy, room }) } else { .Pass } }
 }
+
+/// Beside the buttons, because a line of its own would move the tree each time.
+fn draw_work(l: Library, look: Look, mut v: ui.View<LibraryMsg>) { if l.at_work() is .Some(text) { side_note(text, look, mut v) } }
 
 priv fn side_note(text: str, look: Look, mut v: ui.View<LibraryMsg>) {
     v.text_box("note", text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))

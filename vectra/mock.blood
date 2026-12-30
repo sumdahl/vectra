@@ -89,7 +89,8 @@ priv const CLOSEST: u64 = 3
 
 /// Headers that belong to the connection or to how the body was sent, which Vectra doesn't keep. Those for other web pages are the user's choice for
 /// this server, and not the example's.
-priv const NEVER_ANSWERED: [str; 14] = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "content-length", "content-encoding", "trailer", "upgrade", "te", "date", "alt-svc", "strict-transport-security", "content-range", "cross-origin-resource-policy"]
+/// `Clear-Site-Data` would clear the cookies of all programs on this computer.
+priv const NEVER_ANSWERED: [str; 15] = ["clear-site-data", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "content-length", "content-encoding", "trailer", "upgrade", "te", "date", "alt-svc", "strict-transport-security", "content-range", "cross-origin-resource-policy"]
 
 /// `variables` has everything but the collection's own.
 pub fn MockBook.new(collection: Folder, variables: Variables, rules: MockRules) -> MockBook {
