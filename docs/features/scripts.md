@@ -23,7 +23,7 @@ Start the [test server](../../testserver/README.md) and Vectra. `SERVER` below i
 | 12. Write `nope()` before the request, and send | **The request wasn't sent**, with the line and the reason |
 | 13. Write ``Array(4294967295).join('x')`` before the request, and send | After 5 seconds: the script was stopped |
 | 14. Send it again, and `pkill -9` Vectra before it ends | `pgrep -f vectra-script-process` finds nothing. On Windows, end Vectra in the Task Manager: no second Vectra stays in its list |
-| 15. Press **…** beside a collection or folder, then **Variables** and **Scripts**. Write `console.log("from the folder")` | A dot beside Scripts and Pre-request. **Save** can be pressed |
+| 15. Press **…** beside a collection or folder, then **Settings** and **Scripts**. Write `console.log("from the folder")` | A dot beside Scripts and Pre-request. **Save** can be pressed |
 | 16. Press **Close** | It asks first. **Cancel** keeps what you wrote |
 | 17. Press **Save**, then **Close**, and send a request of that folder | **Test Results** has `from the folder` before the output of the request's own script |
 
@@ -120,7 +120,7 @@ the window's program, which loads more libraries.
 - In the window, tests cover the order of the scripts, the question, sending without scripts, trust after an edit here, after a change on disk, after a copy
   and with a damaged list, variables that stay out of every file, and an endless script that is cancelled while the user types. One test uses a real server.
 
-**Not checked:** the steps above by hand, macOS and Windows by hand, what the process costs on Windows, real scripts from exported Postman collections, and an outside security review.
+**Not checked:** the steps above by a person (a script did them in the installed program), macOS and Windows by hand, what the process costs on Windows, real scripts from exported Postman collections, and an outside security review.
 
 ## Known problems
 

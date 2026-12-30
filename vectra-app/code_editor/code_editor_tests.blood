@@ -291,3 +291,13 @@ test "comments are allowed where they are taken out before sending, and other mi
     // The variables of GraphQL and a gRPC message are used as they are.
     assert CodeEditor.new("{} // x", true).error.is_some()
 }
+
+test "a long mistake below a narrow editor can be read to its end" {
+    let b = bench("{\"a\": }", true)
+    b.scene = ui.Scene.open<Heard>(256, 190.0, HEIGHT)
+    frame(mut b)
+    let footer = ui.key("root").child("body").child("code").child("footer")
+    let .Some(line) = b.scene.rect_of(footer) else { assert false; return }
+    let .Some(note) = b.scene.rect_of(footer.child("note")) else { assert false; return }
+    assert line.h > 40.0 && note.y >= line.y && note.y + note.h <= line.y + line.h
+}

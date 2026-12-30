@@ -16,6 +16,8 @@ pub struct Tab {
     edits: u64 = 0,
     /// Whether the scripts came back after a crash and differ from the saved ones, so that the trust in the collection isn't about them.
     ask_scripts: bool = false,
+    /// Whether **+ Request** made it and nobody named it yet. The first save asks.
+    unnamed: bool = false,
     pub exchange: Exchange = .Idle,
     /// The URL of the latest send, to suggest a file name.
     priv sent_url: str = "",
@@ -175,7 +177,12 @@ pub fn Tabs.open_saved(mut t: Tabs, saved: vectra.SavedRequest, node: NodeId) {
 
 /// Gives the tab of a saved request its new name.
 pub fn Tabs.rename_node(mut t: Tabs, node: NodeId, name: str) {
-    for i in 0..t.list.len() { if t.list[i].node == .Some(node) { t.list[i].request.rename(name) } }
+    for i in 0..t.list.len() {
+        if t.list[i].node == .Some(node) {
+            t.list[i].request.rename(name)
+            t.list[i].unnamed = false
+        }
+    }
 }
 
 pub fn Tabs.edit(mut t: Tabs, move msg: EditorMsg) { edit_tab(mut t.list[t.active], move msg) }

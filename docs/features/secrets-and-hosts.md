@@ -75,7 +75,7 @@ empty workspace folder `WORK`. Make an environment `E` with the secret variable 
 |---|---|
 | 1. Make a request in a new collection, type `HTTP/anything?t={{token}}`, save and send it | `200`, without a question |
 | 2. Close Vectra. In the request's file, change `127.0.0.1` to `localhost`. Open Vectra and send it | It asks about `token` and `AWAY` |
-| 3. Send it again without allowing | It asks again, and the test server's output has no new request |
+| 3. Send it again without allowing | It asks again, and nothing was sent. The history has no new line with an answer |
 | 4. Press "Allow and send", then send it once more | `200` twice, with one question |
 | 5. Look for `localhost` in `trusted-scripts.json` beside the settings, and in `WORK` | The answer is only in the first, and the token is in neither |
 | 6. Add a variable `base` with the value `HTTP` to `E`, and send a new request to `{{base}}/anything?t={{token}}` | No question, also after a restart |
@@ -86,7 +86,7 @@ empty workspace folder `WORK`. Make an environment `E` with the secret variable 
 | 11. Run its collection from the runner | The request isn't sent, and the line says why |
 | 12. Send a WebSocket message with `{{token}}` from a pasted or pulled request | It asks below the message |
 | 13. During a gRPC call to a method with many messages, press Send message with a secret that the first message didn't have | It asks. The call goes on, and nothing is sent until you allow it |
-| 13. Run `vectra-cli send-saved WORK "COLLECTION/REQUEST" --env E --allow-secret-host other.test` | It names the secret, the host and the flag |
+| 14. Run `vectra-cli send-saved WORK "COLLECTION/REQUEST" --env E --allow-secret-host other.test` | It names the secret, the host and the flag |
 
 It passes when every step matches.
 
@@ -103,7 +103,7 @@ On Linux:
 - The real `vectra-cli` as a shell and as an agent: a redirect, a named host, a host that isn't named, a run, and OAuth 2.0.
 - The question was drawn with the real renderer in both themes, also in a small window and under a WebSocket message, and looked at.
 
-Not checked: the steps above by hand, macOS and Windows, a screen reader, and a real server on the internet.
+Not checked: the steps above by a person (a script did them in the installed program), macOS and Windows, a screen reader, and a real server on the internet.
 
 ## Known problems
 

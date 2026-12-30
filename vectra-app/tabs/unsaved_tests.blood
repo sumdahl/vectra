@@ -12,6 +12,8 @@ priv fn start_again(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper,
 
 /// Lets the second pass after which changes are kept.
 priv fn keep_now(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    // While another answer is on its way, the app would wait for the next second.
+    settle_cookies(mut d)
     tell(mut d, .KeepUnsaved)
     settle_cookies(mut d)
 }

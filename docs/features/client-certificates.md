@@ -93,7 +93,7 @@ On Linux with OpenSSL, with automatic tests:
 - The settings and the questions in the window, with a prepared network. Collections written and read, and Postman's format in both directions.
 - Pictures of the settings, the question and a problem: wide and narrow, dark and light.
 
-**Not checked:** the steps above by hand, macOS, Windows and each TLS library other than OpenSSL, certificates of a real company, a P12 file with old encryption, Postman itself, and a screen reader.
+**Not checked:** the steps above by a person (a script did them in the installed program), macOS, Windows and each TLS library other than OpenSSL, certificates of a real company, a P12 file with old encryption, Postman itself, and a screen reader.
 
 ## Known problems
 

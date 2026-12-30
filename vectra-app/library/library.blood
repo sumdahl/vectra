@@ -98,6 +98,8 @@ pub struct Library {
     pub globals: vectra.SavedEnvironment = vectra.new_globals(),
     /// Which environment is used when sending.
     pub active: Option<u64> = .None,
+    /// The file of the environment that the disk knows as picked.
+    kept_choice: str = "",
     pub environments_open: bool = false,
     /// The screen for variables, when it is open.
     pub settings: Option<Settings> = .None,
@@ -292,6 +294,7 @@ fn Library.delete_environment(mut l: Library, index: u64) needs { Keeper } {
     let _ = l.environments.try_remove(index)
     l.settings = .None
     if l.active is .Some(a) { l.active = if a == index { .None } else if a > index { .Some(a - 1) } else { .Some(a) } }
+    l.keep_choice()
     if !on_disk.path.is_empty() { l.give(.Delete { workspace: l.path.clone(), on_disk }) }
 }
 
@@ -364,6 +367,18 @@ pub fn Library.add_item(mut l: Library, parent: NodeId, kind: NodeKind) -> NodeI
     let id = l.ids.take()
     l.change(parent, .Add { node: Node { id, kind: kind.clone() } })
     id
+}
+
+/// `base`, or `base 2` and so on when something in `parent` already has that name. The command line finds a request by its name.
+fn Library.free_name(l: Library, parent: NodeId, base: str) -> str {
+    let taken: Vec<str> = []
+    if l.home_of(parent) is .Some(i) && l.collections[i].root.find(parent) is .Some(node) { for c in node.children { taken.push(c.name()) } }
+    let (name, n) = (base.clone(), 1u64)
+    while taken.contains(name) {
+        n += 1
+        name = "${base} ${n}"
+    }
+    name
 }
 
 pub fn Library.add_collection(mut l: Library, move folder: vectra.Folder) -> NodeId needs { Keeper } {
@@ -508,10 +523,12 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
         l.waiting = l.waiting.saturating_sub(1)
         if result is .Failed { .. } || result is .CollectionImported { .. } || result is .EnvironmentImported { .. } || result is .GlobalsImported { .. } { l.importing = false }
         match move result {
-            .Loaded { path, workspace, roots, ids, trusted, typed } => {
+            .Loaded { path, workspace, roots, ids, trusted, typed, environment } => {
                 l.loading = false
                 l.show(path, workspace, move roots, ids, trusted)
                 l.typed = move typed
+                l.active = if environment.is_empty() { .None } else { l.environments.find_index({ e => e.on_disk.path == environment }) }
+                l.kept_choice = environment
             }
             .CollectionImported { collection, left_out } => {
                 l.loading = false
@@ -525,6 +542,7 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
             other => if l.take_result(other) { written = true }
         }
     }
+    l.keep_choice()
     written
 }
 

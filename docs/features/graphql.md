@@ -50,7 +50,7 @@ Automated tests on Linux:
 | Typing in the search, 7 keys | 6.2 ms | 7.7 ms | 16 ms |
 | Taking a new schema in the place of this one, once | 4.2 ms | 4.2 ms | 16 ms |
 
-Not checked: the steps above by hand, other GraphQL servers, a screen reader, macOS and Windows.
+Not checked: the steps above by a person (a script did them in the installed program), other GraphQL servers, a screen reader, macOS and Windows.
 
 ## Known problems
 

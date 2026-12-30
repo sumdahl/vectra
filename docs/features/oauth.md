@@ -27,7 +27,7 @@ Start the [test server](../../testserver/README.md) and Vectra. `HTTP` is the `h
 | 15. Press Code | `Bearer YOUR_ACCESS_TOKEN`, and a note |
 | 16. Pick Digest with `sam` and `pw`, and send `HTTP/digest-auth/auth/sam/pw/SHA-256`. Then the same with `MD5` | `200 OK`. With a wrong password, `401` |
 | 17. Run `vectra-cli send-saved WORK "COLLECTION/REQUEST"` for a request with client credentials | The answer. It needs no window |
-| 18. Do steps 1 to 5 with only the keyboard | Everything can be reached |
+| 18. Do steps 1 to 5 with only the keyboard. In a low window, give the request more room first: go to the line above the answer with Tab, and move it with the arrow keys | Everything can be reached. Tab passes over fields that are scrolled out of sight, because Blood 0.0.26 doesn't scroll to them |
 
 ## How it works
 
@@ -85,7 +85,7 @@ On Linux, with automatic tests:
 - `vectra-cli` with `send`, `send-saved`, `run`, `to-curl` and `mcp`. No output for an agent had the token or the secret.
 - Pictures of the form in both themes and in a narrow window.
 
-**Not checked:** the steps above by hand, opening a real browser (the program that opens it was run with a stand-in, and got the address as one argument), a real provider such as Google, Microsoft, Auth0 or Keycloak, a screen reader, macOS and Windows.
+**Not checked:** the steps above by a person (a script did them in the installed program), opening a real browser (the program that opens it was run with a stand-in, and got the address as one argument), a real provider such as Google, Microsoft, Auth0 or Keycloak, a screen reader, macOS and Windows.
 
 ## Known problems
 

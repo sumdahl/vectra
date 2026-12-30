@@ -83,7 +83,7 @@ On Linux:
 - With Chromium, by hand: a page on another port, also one whose name points to this computer, couldn't read an answer with `fetch`, a picture or a frame. With web pages allowed, it could.
 - The window: starting, the copied address, stopping, stopping before it started, a deleted collection, and the warning.
 
-**Not checked:** Windows and macOS, other browsers, Postman's own answers to the same requests, a real second computer, and the steps above by hand.
+**Not checked:** Windows and macOS, other browsers, Postman's own answers to the same requests, a real second computer, and the steps above by a person (a script did them in the installed program).
 
 ## Known problems
 

@@ -37,7 +37,7 @@ The choice is in the file `theme` in Vectra's settings folder, with the theme th
 - The choice, late answers, a silent desktop and a damaged file: automated tests with a desktop that the test controls.
 - On Linux, the real program: it took the theme of a real desktop, followed a stand-in for `busctl` from light to dark and back within 6 seconds,
   and was dark without D-Bus. Following it took no measurable processor time in 20 seconds.
-- Not checked: the steps above by hand, a real change of the desktop's theme, macOS, Windows, and a screen reader.
+- Not checked: the steps above by a person (a script did them in the installed program, with a stand-in for the desktop in step 8), a real change of the desktop's theme, macOS, Windows, and a screen reader.
 
 ## Known problems
 

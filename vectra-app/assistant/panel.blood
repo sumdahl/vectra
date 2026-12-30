@@ -74,6 +74,8 @@ pub struct AssistantPanel {
     /// What `serve` has to do, because only the main loop can reach the thread.
     priv to_give: Vec<AssistantJob> = [],
     priv to_cancel: bool = false,
+    /// Whether a provider was just saved, so that a question can be typed next.
+    to_question: bool = false,
     priv to_decide: Option<(u64, Decision)> = .None,
     /// The name of each secret value that a request could use since the window opened, by the value. A response can repeat one long after it
     /// changed or its folder was closed.
@@ -304,7 +306,10 @@ priv fn AssistantPanel.take(mut a: AssistantPanel, n: u64, news: AssistantNews) 
         a.problem = problem.clone()
         if problem.is_empty() {
             // A new provider doesn't know the old conversation. The key isn't kept here either.
-            if a.form.is_some() { a.turns = [] }
+            if a.form.is_some() {
+                a.turns = []
+                a.to_question = true
+            }
             a.form = .None
         }
         a.provider = provider.clone()

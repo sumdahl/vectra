@@ -1547,3 +1547,80 @@ test "a collection, an environment and the globals are exported to new files, wi
         }
     }
 }
+
+test "a broken file, a missing value and unsaved scripts are explained in plain words" {
+    let unknown = store_text(vectra.StoreError { path: "collections/Shop/b.toml", reason: .Broken { error: .UnknownField { path: "b.toml", field: "language" } } })
+    assert unknown == "collections/Shop/b.toml: it has the field language, which this version of Vectra doesn't know. Remove it, or get a newer Vectra"
+    let broken = store_text(vectra.StoreError { path: "c/b.toml", reason: .Broken { error: .InvalidToml { path: "b.toml", line: 3, column: 5 } } })
+    assert broken == "c/b.toml: it isn't valid TOML. Look at line 3, column 5"
+    let missing = variable_problem(.Unknown { name: "host" })
+    assert missing.title == "The variable host has no value" && missing.help.contains("environment") && missing.help.contains("top right")
+    let l = Library { settings: .Some(Settings.of_folder(vectra.Folder { name: "Shop" }, NodeId { n: 1 })) }
+    let (_, lost, _) = dialog_words(l, .LeaveSettings)
+    assert lost == "The changes to these settings aren't saved."
+}
+
+test "the environment is picked again after a restart, also after it got another name" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        for name in ["Local", "Staging"] {
+            let saved = vectra.SavedEnvironment { environment: vectra.Environment { name: name.clone() } }
+            vectra.Collections.save_environment("/work", mut saved)?
+        }
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                open_folder(mut d, "/work")
+                assert picked_name(d).is_empty()
+                click(mut d, .PickEnvironment { index: 2 })
+                assert picked_name(d) == "Staging" && picked_name(started_again()) == "Staging"
+
+                click(mut d, .OpenSettings(.Environment { index: .Some(1) }))
+                if d.state.library.settings is .Some(open) { click(mut d, .Settings(.Name(typed_over(open.name, "Live")))) }
+                tell(mut d, .Save)
+                settle(mut d)
+                assert picked_name(started_again()) == "Live"
+
+                click(mut d, .CloseSettings)
+                click(mut d, .PickEnvironment { index: 0 })
+                assert picked_name(started_again()).is_empty()
+
+                // The choice belongs to one workspace.
+                click(mut d, .PickEnvironment { index: 1 })
+                let other = open_driver()
+                open_folder(mut other, "/other")
+                assert picked_name(other).is_empty()
+            }
+        }
+    }
+}
+
+priv fn picked_name(d: Driver) -> str { if d.state.library.active is .Some(i) { d.state.library.environments[i].environment.name.clone() } else { "" } }
+
+priv fn started_again() -> Driver needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    let next = open_driver()
+    next.state.library.give(.Resume)
+    settle(mut next)
+    next
+}
+
+test "a new request asks for its name when it is saved first, and has one of its own until then" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.library.path = "/work"
+        let shop = d.state.library.add_collection(vectra.Folder { name: "Shop" })
+        click(mut d, .AddRequest { parent: shop })
+        click(mut d, .AddRequest { parent: shop })
+        assert d.state.tabs.current().name() == "New request 2"
+        tell(mut d, .Save)
+        assert d.state.library.dialog is .Some(asked) && asked.kind is .Rename { .. } && asked.text.value == "New request 2"
+        answer(mut d, "Get user")
+        assert d.state.tabs.current().name() == "Get user"
+        tell(mut d, .Save)
+        assert d.state.library.dialog.is_none()
+    }
+}

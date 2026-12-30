@@ -292,3 +292,11 @@ test "a time of day has two digits everywhere, also west of UTC" {
     assert clock_text(3 * 3600 + 4 * 60 + 5) == "03:04:05"
     assert clock_text(-3600) == "23:00:00"
 }
+
+test "a full log that is scrolled to its end stays full of rows when the oldest go" {
+    let l = SocketLog { rows: 10 }
+    l.add([received_entry("${i}") for i in 0..MAX_LOG_COUNT])
+    l.top = MAX_LOG_COUNT - 10
+    l.add([received_entry("new") for _ in 0..50u64])
+    assert l.top == MAX_LOG_COUNT - 10
+}

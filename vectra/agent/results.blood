@@ -93,5 +93,5 @@ pub fn plain(text: str) -> str {
 }
 
 pub fn load_workspace(path: str) -> vectra.Workspace needs { vectra.Collections } fails { Refused } {
-    vectra.Collections.load(path) catch { e => fail Refused { message: "the workspace ${path} can't be read: ${e.reason}" } }
+    vectra.Collections.load(path) catch { e => fail Refused { message: "the workspace ${path} can't be read: ${e.reason.message()}" } }
 }

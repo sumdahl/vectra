@@ -236,3 +236,12 @@ test "answers that cost too much don't take an operation away" {
     assert found.collection.items.len() == 300
     assert left_out(found.notes, found.unlisted).any({ n => n.contains("the rest of the examples of answers") })
 }
+
+test "a login that a description can't set up is named with what to do" {
+    let text = "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"T\"},\"components\":{\"securitySchemes\":{\"cert\":{\"type\":\"mutualTLS\"}}},\"paths\":{\"/a\":{\"get\":{\"security\":[{\"cert\":[]}]}},\"/b\":{\"get\":{\"security\":[{\"gone\":[]}]}}}}"
+    let notes = left_out(imported(text)?.notes, 0)
+    assert notes == [
+        "GET /a: the login cert (mutualTLS), which Vectra can't set up from a description. No login is set now. Pick one under Authorization"
+        "GET /b: the login gone, which isn't described. No login is set now. Pick one under Authorization"
+    ]
+}

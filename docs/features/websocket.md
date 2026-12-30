@@ -59,7 +59,7 @@ On Linux with libcurl 8.23.0:
 - The C code with AddressSanitizer, on libcurl 8.23.0 and 8.5.0. The 8.5.0 was built without TLS and WebSocket support.
 - Pictures of an open, closed, lost and refused connection, in the dark theme, and an open one in the light theme.
 
-Not checked: the steps above by hand, macOS, Windows, a proxy, a screen reader, a server on the internet, and how much
+Not checked: the steps above by a person (a script did them in the installed program), macOS, Windows, a proxy, a screen reader, a server on the internet, and how much
 processor time an open connection uses while nothing happens.
 
 ## Known problems

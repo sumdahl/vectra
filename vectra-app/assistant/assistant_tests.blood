@@ -94,6 +94,7 @@ test "nothing is sent until the user allows it, a site stays allowed for the cha
                 wait_for_model(mut d)
                 assert d.state.assistant.provider.is_none() && vectra.TransportControl.sent().is_empty()
                 add_provider(mut d, "https://ai.test/v1", "k3y")
+                assert focused_by(mut d, .Look) == question_field()
                 assert d.state.assistant.provider is .Some(p) && p.has_key && d.state.assistant.form.is_none()
                 calls_tool("send", "{\"request\":\"curl -X POST -H 'Authorization: Bearer x' -L https://a.test/one -d hi\"}")
                 ask_model(mut d, "Is it up?")

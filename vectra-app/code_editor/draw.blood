@@ -17,7 +17,7 @@ pub fn draw(e: CodeEditor, look: vectra_app.Look, width: f32, mut v: ui.View<Msg
 
 priv fn footer(e: CodeEditor, look: vectra_app.Look, mut v: ui.View<Msg>) {
     let p = vectra_app.Palette.of(look.theme)
-    v.row("footer", ui.Box { h: .Fixed { pt: 28.0 }, gap: vectra_app.SPACING_3, align: .Center }) { mut v =>
+    v.row("footer", ui.Box { h: .Hug, min_h: 28.0, gap: vectra_app.SPACING_3, align: .Center }) { mut v =>
         let (note, color) = if e.clipboard_failed { ("The system didn't take the text. Select less: Linux takes up to 4 MB.", p.warning) }
             else if e.leaving { ("Press Tab to leave the editor", p.base.muted) }
             else if e.error is .Some(error) { (words_for(error), p.warning) }

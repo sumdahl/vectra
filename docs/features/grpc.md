@@ -128,7 +128,7 @@ By a second agent, once and not in the automated tests: 6,000 random messages of
 JSON as Google's Go library and went back to the same message. Of 20,000 damaged messages, all that both could read gave the same JSON. 37,000 pieces of JSON,
 right and wrong, gave the same value or an error in both, except as listed below. Servers with hostile schemas and answers were called, up to 90 MB.
 
-**Not checked:** the steps above by hand, a screen reader, descriptor sets in the window, macOS, Windows, servers in other languages, a certificate from a public authority, and schemas of real companies.
+**Not checked:** the steps above by a person (a script did them in the installed program), a screen reader, descriptor sets in the window, macOS, Windows, servers in other languages, a certificate from a public authority, and schemas of real companies.
 
 ## Known problems
 

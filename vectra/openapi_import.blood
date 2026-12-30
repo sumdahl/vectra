@@ -180,7 +180,7 @@ priv fn first_security(object: std.json.Value) -> Option<str> {
 priv fn auth_of(root: std.json.Value, name: str, mut w: Work) -> Auth {
     if name.is_empty() { return .NoAuth }
     let .Some(scheme) = value_at_path(root, ["components", "securitySchemes", name.clone()], 0, mut w) else {
-        w.note("auth ${short_name(name)}, which isn't described")
+        w.note(no_login("the login ${short_name(name)}, which isn't described"))
         return .NoAuth
     }
     let kind = text_at(scheme, "type")
@@ -199,7 +199,7 @@ priv fn auth_of(root: std.json.Value, name: str, mut w: Work) -> Auth {
         w.variable("token", "", true)
         return .Bearer { token: "{{token}}" }
     }
-    w.note("auth ${short_name(name)}, of the kind ${short_name("${kind} ${http}")}")
+    w.note(no_login("the login ${short_name(name)} (${short_name("${kind} ${http}".trim())}), which Vectra can't set up from a description"))
     .NoAuth
 }
 

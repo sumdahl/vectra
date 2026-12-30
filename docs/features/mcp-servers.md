@@ -69,7 +69,7 @@ arguments = '''
 - Tests over the network call every tool, a prompt and a resource of servers made with the official Go SDK 1.9.1, from the window's code, for all
   three paths of the test server. Another one connects to a server that wants a client certificate, after the question. They cancel an endless tool and check that the server stopped it.
 - The pictures were looked at in the dark and light theme and at 640 points wide.
-- Not checked: a server that somebody else runs, macOS, Windows, a screen reader, and using it by hand.
+- Not checked: a server that somebody else runs, macOS, Windows, a screen reader, and the steps above by a person (a script did them in the installed program).
 
 ## Known problems
 

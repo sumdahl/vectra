@@ -126,11 +126,11 @@ test "each kind of auth is imported, and one that isn't supported never falls ba
     ]
     for (json, auth) in cases { assert import_one(auth_of.replace("AUTH", json))?.auth == auth }
     let notes = notes_of("[{\"name\":\"R\",\"request\":{\"auth\":{\"type\":\"hawk\",\"hawk\":[{\"key\":\"authKey\",\"value\":\"s3cret\"}]}}}]")?
-    assert notes == ["R: auth hawk"]
+    assert notes == ["R: the hawk login, which Vectra doesn't have. No login is set now. Pick one under Authorization"]
     let oauth = notes_of(r#"[{"name":"R","request":{"auth":{"type":"oauth2","oauth2":[{"key":"accessToken","value":"s3cret"},{"key":"addTokenTo","value":"queryParams"},{"key":"redirect_uri","value":"https://oauth.pstmn.io/v1/callback"}]}}}]"#)?
-    assert oauth == ["R: auth oauth2 accessToken", "R: auth oauth2 token in the URL. It goes into a header", "R: auth oauth2 redirect_uri, which isn't on this computer"]
+    assert oauth == ["R: the token of the oauth2 login. Get a new one under Authorization", "R: the place of the oauth2 token. It goes into a header now, not into the URL", "R: the redirect URI of the oauth2 login, which isn't on this computer. Vectra uses its own, and the login server has to allow that"]
     let others = notes_of(r#"[{"request":{"auth":{"type":"bearer","basic":[],"bearer":[{"key":"token","value":"t"},{"key":"new","value":"s3cret"},5]}}}]"#)?
-    assert others == [": auth field basic", ": auth bearer new", ": auth bearer 3, which isn't an object", ": the token of the authorization looks like a secret, and was kept. Look at it before you share the collection"]
+    assert others == [": authorization field basic", ": the field new of the bearer login, which Vectra doesn't use", ": field 3 of the bearer login, which isn't an object", ": the token of the authorization looks like a secret, and was kept. Look at it before you share the collection"]
 }
 
 test "whatever isn't imported is listed by name and place, without its value" {
@@ -150,13 +150,13 @@ test "whatever isn't imported is listed by name and place, without its value" {
   { "name": "P", "request": { "body": { "mode": "file", "file": { "content": "s3cret" } } } }
 ]"#)?
     assert notes == [
-        "F: settings of a folder", "F/R: request field x", "F/R: variables of a request: 1"
-        "F/R: disabled script test", "F/R: script other", "F/R: script of type text/python", "F/R: script field src"
+        "F: the settings of a folder. Set them in its requests", "F/R: request field x", "F/R: variables of a request: 1"
+        "F/R: the test script, which is turned off there", "F/R: the script other. Vectra runs only prerequest and test", "F/R: the script of the type text/python. Vectra runs only JavaScript", "F/R: script field src"
         "F/R: script packages", "F/R: script line 1, which isn't text", "F/R: setting field maxRedirects"
         "F/R: HTTP version http3", "F/R: request field proxy"
         "F/R: method, which isn't text", "F/R: header 1, which isn't an object", "F/R: header field z"
-        "F/R: body field urlencoded", "F/R: body language yaml", "F/R: client certificate without a file or a host"
-        ": item 2, which isn't an object", "N: item without a request", "B: url field auth", "B: body new", "D: disabled body", "G: graphql field operationName", "P: body file field content"
+        "F/R: body field urlencoded", "F/R: the body's language yaml. It is plain text now", "F/R: client certificate without a file or a host"
+        ": item 2, which isn't an object", "N: item without a request", "B: url field auth", "B: the body of the kind new, which Vectra doesn't have. The request has no body now", "D: the body, which is turned off there", "G: graphql field operationName", "P: body file field content"
     ]
 }
 

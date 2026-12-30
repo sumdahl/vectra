@@ -84,6 +84,17 @@ pub enum StoreFailure {
     Refused { message: str },
 }
 
+/// The reason in words.
+pub fn StoreFailure.message(f: StoreFailure) -> str {
+    match f {
+        .Broken { error } => error.message()
+        .NotText => "it isn't text"
+        .Link => "it is a symbolic link, and Vectra doesn't follow those"
+        .ChangedOutside => "another program changed it. Open the workspace again to see its version"
+        .Refused { message } => message.clone()
+    }
+}
+
 /// Loads and saves collections and environments, with their secret values. `workspace` is the path of the folder.
 /// Every call can wait for the disk, so never call one from the window's thread.
 pub shareable service Collections {

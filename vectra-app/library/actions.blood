@@ -113,8 +113,9 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         }
         .ShowCode(language) => show_code(mut s, language)
         .AddRequest { parent } => if leave_settings(mut s) {
-            let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: "New request" } })
+            let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: s.library.free_name(parent, "New request") } })
             show_request(mut s, id)
+            s.tabs.list[s.tabs.active].unnamed = true
         }
         .Duplicate { id } => { let _ = s.library.duplicate(id) }
         .Search(change) => { let _ = edit_field(mut s.library.search, change) }
@@ -123,6 +124,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .PickEnvironment { index } => {
             s.library.environments_open = false
             s.library.active = if index == 0 { .None } else { .Some(index - 1) }
+            s.library.keep_choice()
         }
         .HideTrouble => s.library.trouble = .None
         .OpenSettings(target) => if leave_settings(mut s) { open_settings(mut s, target) }
@@ -382,6 +384,10 @@ priv fn save_tab_at(mut s: State, tab: u64) needs { Keeper } {
         }
         if s.tabs.list[tab].by_user && s.library.home_of(id) is .Some(home) { s.library.remember_written(home, request) }
         s.library.change(id, .Replace { request })
+        if s.tabs.list[tab].unnamed {
+            s.tabs.list[tab].unnamed = false
+            ask(mut s, .Rename { id })
+        }
     } else {
         ask(mut s, .SaveAs { tab: s.tabs.list[tab].id })
     }

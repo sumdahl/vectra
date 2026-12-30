@@ -74,7 +74,7 @@ An import can't show each example, so it cleans them in the same way, but only l
 - `scripts/test_import.py` imports and exports an example with the real program, and looks for its cookie in every file.
 - `scripts/budgets/library.py`: 5,000 requests with two examples each, of 2 KB, on Linux. The numbers are in [Budgets](budgets.md).
 - Pictures of every state in both themes, and 640 wide, on Linux.
-- **Not checked:** the steps above by hand, a collection from Postman's own program, a screen reader, macOS and Windows.
+- **Not checked:** the steps above by a person (a script did them in the installed program), a collection from Postman's own program, a screen reader, macOS and Windows.
 
 ## Known problems
 

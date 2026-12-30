@@ -88,7 +88,7 @@ On Linux, with automatic tests:
 - `vectra-cli` with `send`, `to-curl` and `mcp`. No output for an agent had a secret or a signature.
 - Pictures of the forms: dark and wide, light and narrow.
 
-**Not checked:** the steps above by hand, real AWS, a real OAuth 1.0 provider, Postman itself, gRPC with AWS or OAuth 1.0, a screen reader, macOS and Windows.
+**Not checked:** the steps above by a person (a script did them in the installed program), real AWS, a real OAuth 1.0 provider, Postman itself, gRPC with AWS or OAuth 1.0, a screen reader, macOS and Windows.
 
 ## Known problems
 

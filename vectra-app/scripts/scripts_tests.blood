@@ -190,6 +190,13 @@ test "trusted scripts run in the order of the command line, and the results have
                 d.scene.invalidate()
                 let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
                 assert d.scene.rect_of(response_id(d.state.tabs.current()).child("body").child("viewer")).is_some()
+                // All of "Test Results (1/2)" can be read beside "Script error".
+                let results = response_id(d.state.tabs.current()).child("about").child("summary").child("parts").child("tabs").child("items").index(3).child("tab")
+                let .Some(at_first) = d.scene.rect_of(results) else { assert false; return }
+                let wide = ui.Scene.open<Msg>(128, 2_400.0, HEIGHT)
+                let _ = wide.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
+                let .Some(with_room) = wide.rect_of(results) else { assert false; return }
+                assert at_first.w >= with_room.w
                 // A request without scripts has no results, and nobody is asked.
                 vectra.TransportControl.respond(vectra.Response { status: 200 })
                 send_to(mut d, "http://a.test/next")
