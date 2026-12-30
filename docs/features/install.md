@@ -27,4 +27,4 @@ It passes when every step matches.
 - Installing into a folder with a space, a refused install over another program, and removing. CI installs and removes it too.
 - `scripts/test_install.sh`: files of somebody else in each place, a file beside the programs, a build that fails, and a new version. It uses a stand-in for the compiler.
 - The installed program ran from another folder for four seconds, with settings of its own.
-- **Not checked:** the application menu itself, and the steps by hand.
+- **Not checked:** the application menu itself, and the steps by a person.

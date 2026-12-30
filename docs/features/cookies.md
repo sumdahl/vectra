@@ -49,7 +49,7 @@ The jar is in memory, and the requests that run at the same time share it. The d
 
 Unit tests: about 90 cases for where a cookie goes, public suffixes, URLs written to confuse, the prefixes, dates and limits. Network tests: a login that redirects, another host, and
 turning it off. `scripts/test_run.py` does it with the real program. In the window, tests cover the dialog, the file, a new start, a damaged file, a disk that refuses, and a login on the test server with and without scripts.
-Not checked: the steps in the window by hand, a real site, a screen reader, macOS and Windows.
+Not checked: the steps in the window by a person, a real site, a screen reader, macOS and Windows.
 
 ## Known problems
 

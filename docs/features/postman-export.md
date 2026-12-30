@@ -32,4 +32,4 @@ It passes when every step matches. Step 5 matters most: nobody has tried it with
 - 500 random collections are the same after an export and an import.
 - Postman's own library, `postman-collection` 5.3.1, read an exported collection the same as its original. This was done once, and isn't a permanent test.
 - `scripts/test_import.py` exports with the real program and imports the file again.
-- **Not checked:** Postman's program, the steps by hand, macOS and Windows.
+- **Not checked:** Postman's program, the steps by a person, macOS and Windows.

@@ -58,7 +58,7 @@ On Linux, against the Go test server, which reports the size and SHA-256 of what
 - The form, the binary body and the question were drawn with the real renderer in both themes and looked at.
 - A memory checker found no error in the C code during uploads.
 
-Not checked: the steps above by hand, macOS and Windows, a screen reader, a folder on a network, servers on the internet, and files above 100 MB.
+Not checked: the steps above by a person, macOS and Windows, a screen reader, a folder on a network, servers on the internet, and files above 100 MB.
 
 ## Known problems
 

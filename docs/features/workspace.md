@@ -66,7 +66,7 @@ Start with an empty folder. Run `cd testserver && go run .` in another terminal.
 - Deleting has no Undo, and nothing can be dragged.
 - **A password or token typed in a collection's Authorization goes into a file that Git sees.** The screen says so. Use a secret variable.
 - After a change by another program, opening the workspace again shows its version. There is no comparison yet.
-- The sidebar is hidden in a window narrower than 900 points.
+- In a window narrower than 900 points, the sidebar and the request can't be seen at the same time.
 - After another workspace is opened, tabs of the old one stay open as requests that were never saved.
 - The tree draws every open row. Collections with more than about 1,000 visible requests haven't been measured.
 

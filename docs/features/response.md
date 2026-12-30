@@ -50,7 +50,7 @@ Automated tests on Linux:
 
 Handing the largest image, 2048 by 2048 pixels, to the window took 3.7 to 14.0 ms in four runs.
 
-Not checked: the steps above by hand, the system's clipboard, a screen reader, macOS and Windows.
+Not checked: the steps above by a person, the system's clipboard, a screen reader, macOS and Windows.
 
 ## Known problems
 

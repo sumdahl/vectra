@@ -47,7 +47,7 @@ Automated tests on Linux:
 
 Frames were drawn into memory. The time the screen takes to show them isn't included, and neither is downloading the body.
 
-Not checked: the steps above by hand, the system's clipboard, a screen reader, macOS and Windows.
+Not checked: the steps above by a person, the system's clipboard, a screen reader, macOS and Windows.
 
 ## Known problems
 

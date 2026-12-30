@@ -13,11 +13,11 @@ Opens a native window titled "Vectra". It is the base for every other screen. Is
 
 - Headless tests: the layout fills the window, Ctrl+Q quits, and Q alone doesn't.
 - Linux with Hyprland: a native Wayland window opened, and closing it from the desktop exited with status 0. Without a desktop session, the program printed help and exited with status 2.
-- Not checked: steps 2 and 3 by hand, macOS, Windows, and a computer without a graphics driver.
+- Not checked: the steps by a person, macOS, Windows, and a computer without a graphics driver.
 
 ## Known problems
 
-- Always dark. The light theme works, but there is no setting for it yet. See [Theme and controls](theme.md).
+- The window asks for at least 640 x 480. A tiling desktop can make it smaller, and then parts don't fit.
 
 ## Where it lives
 

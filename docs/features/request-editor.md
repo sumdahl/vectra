@@ -66,7 +66,7 @@ Automated tests on Linux:
   clipboard was replaced for this test.
 - Every section was drawn with the real renderer and looked at.
 
-Not checked: the steps above by hand, using it with only the keyboard, a screen reader, macOS and Windows.
+Not checked: the steps above by a person, using it with only the keyboard, a screen reader, macOS and Windows.
 
 ## Known problems
 

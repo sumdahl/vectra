@@ -119,7 +119,7 @@ A relative path in a saved request starts at the workspace's folder. The path af
 | 6. Ask it for another host | It is refused |
 | 7. Run `vectra-cli list FOLDER` on a workspace made in the window | Its requests and environments, and no values |
 | 8. Run `vectra-cli send-saved FOLDER "Shop/Get" --env Local` | The same answer as in the window |
-| 9. Connect an agent with `--workspace FOLDER --allow-send` and ask it to send a saved request | It lists the requests and sends the right one |
+| 9. Connect an agent with `--workspace FOLDER --allow-send` and ask it to send a saved request | It lists the requests and sends the right one. If that one uses a secret or a login, it is refused until you add `--allow-secret-host` with its host |
 | 10. Give a saved request the script `pm.test("ok", () => pm.response.to.have.status(200))` in its file, and use `run` with `--allow-scripts` | `ok   ok`, and exit code 0 |
 | 11. Change 200 to 201 and run it again | `FAIL`, with both numbers, and exit code 4 |
 | 12. Run it without `--allow-scripts` | The last line says that the scripts didn't run |
@@ -141,7 +141,7 @@ Not checked: a real AI agent, macOS and Windows.
 ## Known problems
 
 - `send-saved` never runs scripts. Use `run` with the path of the request.
-- `run` prints everything at the end, not while it goes on. Requests are sent one after another. There are no data files yet.
+- `run` prints everything at the end, not while it goes on. Requests are sent one after another.
 - When a script changes the request, a value that is then filled into the URL is encoded only where a URL can't hold it. A `&` in it stays.
 - An agent gets at most 20,000 bytes of a run: failures first, and the counts of the whole run.
 - Two requests with the same path can't be told apart. Vectra says so.

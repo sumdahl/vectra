@@ -20,7 +20,7 @@ Start the [test server](../../testserver/README.md). Build Vectra with `blood bu
 | 8. Close Vectra and start it | The same history |
 | 9. Press **Turn off**, send something, and restart | Nothing was added, and it is still off |
 | 10. Press **Clear** and confirm | The list is empty, and `history.json` is gone |
-| 11. Type a URL in a new tab, change a saved request without saving, wait two seconds, and run `pkill -9 -x vectra` | Vectra is gone |
+| 11. Type a URL in a new tab, change a saved request without saving, wait two seconds, and run `pkill -9 -x vectra`. This ends every Vectra window | Vectra is gone |
 | 12. Start it | "2 unsaved tabs are back". The saved request is still linked to its place, with a dot |
 | 13. Quit without saving, and start it again | No tabs come back, and `unsaved` has no `.json` file |
 | 14. Write a script in a new tab, wait, kill Vectra, start it, and press Send | It asks before the script runs |
@@ -77,7 +77,7 @@ Both tabs were still in its file each time. The pictures of the screens were loo
 
 `scripts/budgets.py unsaved` types in a 1 MB body while tabs are kept about every eighth key, and closes during a write.
 
-Not checked: the steps above by hand, a loss of power, a real export of globals from Postman, a screen reader, macOS and Windows.
+Not checked: the steps above by a person, a loss of power, a real export of globals from Postman, a screen reader, macOS and Windows.
 
 ## Known problems
 
