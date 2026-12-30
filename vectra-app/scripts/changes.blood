@@ -15,11 +15,16 @@ pub enum ChangePlace {
 }
 
 @derive(Eq)
-pub struct KeptChange { pub place: ChangePlace, pub change: vectra.VariableChange }
+pub struct KeptChange {
+    pub place: ChangePlace,
+    pub change: vectra.VariableChange,
+    /// The folder of the workspace that the request was sent from.
+    pub workspace: str = "",
+}
 
-/// The environment and the collection that a request was sent with.
+/// The workspace, the environment and the collection that a request was sent with.
 @derive(Eq)
-pub struct SentWith { pub environment: str = "", pub collection: Option<NodeId> = .None }
+pub struct SentWith { pub workspace: str = "", pub environment: str = "", pub collection: Option<NodeId> = .None }
 
 /// What to keep after a send. A local variable ends with the send, and one of a collection needs a collection.
 fn changes_to_keep(changes: [vectra.VariableChange], sent: SentWith) -> Vec<KeptChange> {
@@ -31,7 +36,7 @@ fn changes_to_keep(changes: [vectra.VariableChange], sent: SentWith) -> Vec<Kept
             .Environment => .Environment { path: sent.environment.clone() }
             .Collection => match sent.collection { .Some(id) => .Collection { id }, .None => continue }
         }
-        kept.push(KeptChange { place, change: c.clone() })
+        kept.push(KeptChange { place, change: c.clone(), workspace: sent.workspace.clone() })
     }
     kept
 }
@@ -39,6 +44,8 @@ fn changes_to_keep(changes: [vectra.VariableChange], sent: SentWith) -> Vec<Kept
 /// Keeps newer changes instead of older ones of the same variables.
 fn Library.keep(mut l: Library, changes: [KeptChange]) {
     for new in changes {
+        // Another workspace was opened while this was sent. Its requests can be somebody else's.
+        if new.workspace != l.path { continue }
         l.kept.retain({ old => old.place != new.place || old.change.name != new.change.name })
         let size: u64 = 0
         for k in l.kept { size += size_of_change(k) }

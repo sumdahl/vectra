@@ -221,7 +221,7 @@ test "a secret stays hidden after another folder was opened, when a script set i
                 assert first.contains("{{token}} xxx") && first.contains("left out") && !first.contains("s3c")
 
                 d.state.library.globals.environment.variables = [vectra.Variable { name: "login", secret: true }]
-                d.state.library.keep([KeptChange { place: .Global, change: vectra.VariableChange { scope: .Global, name: "login", value: .Some("fr0m-script") } }])
+                d.state.library.keep([KeptChange { workspace: "/other", place: .Global, change: vectra.VariableChange { scope: .Global, name: "login", value: .Some("fr0m-script") } }])
                 says("Hello")
                 ask_model(mut d, "Is fr0m-script fine?")
                 assert sent_text(2).contains("Is {{login}} fine?") && !sent_text(2).contains("fr0m")

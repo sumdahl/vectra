@@ -166,7 +166,7 @@ fn Library.collection_of(l: Library, node: Option<NodeId>) -> Option<NodeId> { .
 
 fn Library.sent_with(l: Library, node: Option<NodeId>) -> SentWith {
     let environment = if l.active is .Some(i) && i < l.environments.len() { l.environments[i].on_disk.path.clone() } else { "" }
-    SentWith { environment, collection: l.collection_of(node) }
+    SentWith { workspace: l.path.clone(), environment, collection: l.collection_of(node) }
 }
 
 /// Scripts that the user didn't allow came into collection `i`, so all of them have to be allowed again.

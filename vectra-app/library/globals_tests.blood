@@ -18,7 +18,7 @@ test "globals are edited, saved, and count after every other scope" {
                 click(mut d, .Settings(.Variables(.ToggleSecret { row: settings_of(d).rows[2].id })))
                 assert d.state.library.is_unsaved()
                 // A script's value counts until the user saves.
-                d.state.library.keep([KeptChange { place: .Global, change: vectra.VariableChange { scope: .Global, name: "host", value: .Some("script.test") } }])
+                d.state.library.keep([KeptChange { workspace: "/work", place: .Global, change: vectra.VariableChange { scope: .Global, name: "host", value: .Some("script.test") } }])
                 press(mut d, .Char { ch: 's' }, ui.Mods { cmd: true })
                 settle(mut d)
                 assert !d.state.library.is_unsaved() && d.state.library.environments.len() == 1 && d.state.library.active.is_none()

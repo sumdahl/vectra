@@ -510,6 +510,19 @@ test "the question starts with the scripts that run next: the request's, then th
     }
 }
 
+test "what a script set doesn't come into a workspace that was opened before the send ended" {
+    let l = Library { path: "/work" }
+    // Another folder can have an environment with the same file name, and its requests can go anywhere.
+    let sent = SentWith { workspace: "/work", environment: "environments/local.toml" }
+    let set: Vec<vectra.VariableChange> = [vectra.VariableChange { scope: s, name: "session", value: .Some("mine") } for s in [vectra.Scope.Global, .Environment]]
+    l.path = "/other"
+    l.keep(changes_to_keep(set, sent))
+    assert l.kept_for(SentWith { workspace: "/other", ..sent.clone() }).is_empty()
+    l.path = "/work"
+    l.keep(changes_to_keep(set, sent))
+    assert l.kept_for(sent).len() == 2
+}
+
 test "the hash of the scripts changes when one changes or moves, and not with anything else" {
     let shop = scripted_shop()
     let hash = scripts_hash(shop)
