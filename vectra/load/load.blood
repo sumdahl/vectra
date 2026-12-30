@@ -55,6 +55,10 @@ pub struct LoadReport {
     pub example: str = "",
     /// The requests that still waited when the test ended. Except for the times, they count nowhere else.
     pub unfinished: u64 = 0,
+    /// How long nothing had come from the server when this was written, if that isn't normal for it. Otherwise 0.
+    pub silent_ms: u64 = 0,
+    /// The first request that somebody waited for, and that nobody ever got an answer to. Otherwise empty.
+    pub never_answered: str = "",
     /// How much of their time the users waited for Vectra and its scripts, not for the server, in percent.
     pub own_percent: u64 = 0,
     /// How much of all processors this program needed, in percent. When it is a lot, an answer that is there already waits for one, and that
@@ -88,13 +92,13 @@ pub layer LoadTest.Curl(ca_pem: str): LoadTest needs { vectra.curl.Sys, vectra.S
 priv struct Start { clock: u64, used_ms: i64 }
 
 /// Everything that the users count together. `ended` is when the time was up, and `waited` how long each unfinished request had waited then.
-struct Board { times: Histogram, requests: u64 = 0, errors: Vec<Errors> = [], example: str = "", ended: u64 = 0, waited: Vec<u64> = [], mask: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {}), own_us: u64 = 0, answer_us: u64 = 0 }
+struct Board { times: Histogram, silence: Silence = Silence.new(0, 0), paths: Vec<str> = [], requests: u64 = 0, errors: Vec<Errors> = [], example: str = "", ended: u64 = 0, waited: Vec<u64> = [], mask: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {}), own_us: u64 = 0, answer_us: u64 = 0 }
 
 priv fn run_users(plan: LoadPlan, ca_pem: str, cancel: std.tasks.CancelSource, tell: |LoadReport| -> ()) -> LoadReport
     needs { vectra.curl.Sys, vectra.ScriptEngine, vectra.oauth.Tokens, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll, std.tasks.Tasks } {
     if plan.policy.sites.is_none() { return LoadReport { example: "nobody confirmed the hosts" } }
     let users = vectra.curl.waits_at_once(std.num.clamp(plan.users, 1, MAX_USERS).to_u64()).to_u32()
-    let board = new_board(vectra.secrets_in(plan.items, plan.changes))
+    let board = new_board(plan, users)
     let stop = std.tasks.CancelSource.new()
     let last = all_together(plan, users, ca_pem, board, stop, cancel, tell)
     std.tasks.CancelSource.close(move stop)
@@ -120,9 +124,9 @@ priv fn all_together(plan: LoadPlan, users: u32, ca_pem: str, board: std.sync.Mu
         let cancelled = watch(board, users, started, ends, cancel, tell)
         let now = std.sys.Clock.now()
         board.with { mut b => b.ended = now }
-        stop.cancel()
-        // What the users still do while they end isn't a part of the rate.
+        // Before the users end, because then none of them waits any more, and what they still do isn't a part of the rate.
         let last = report(board, LoadReport { users }, started)
+        stop.cancel()
         crowd.join_ok()
         LoadReport { cancelled, ..last }
     }
@@ -131,7 +135,7 @@ priv fn all_together(plan: LoadPlan, users: u32, ca_pem: str, board: std.sync.Mu
 priv fn be_users(plan: LoadPlan, users: u32, suffixes: str, ca_pem: str, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource)
     needs { vectra.curl.Sys, vectra.ScriptEngine, vectra.oauth.Tokens, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll, std.tasks.Tasks } {
     scope {
-        let all = [fork { be_user(plan, users, i.to_u64() * plan.ramp_up.to_u64() * 1_000_000_000 / users.to_u64(), suffixes, ca_pem, board, stop) } for i in 0..users]
+        let all = [fork { be_user(plan, users, i.to_u64(), i.to_u64() * plan.ramp_up.to_u64() * 1_000_000_000 / users.to_u64(), suffixes, ca_pem, board, stop) } for i in 0..users]
         Vec.drain_with(move all) { move user => user.join_ok() }
     }
 }
@@ -150,17 +154,20 @@ priv fn watch(board: std.sync.Mutex<Board>, users: u32, started: Start, ends: u6
 }
 
 /// One user: its own cookies and its own connections, and the same requests again and again.
-priv fn be_user(plan: LoadPlan, users: u32, wait_ns: u64, suffixes: str, ca_pem: str, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource)
+priv fn be_user(plan: LoadPlan, users: u32, user: u64, wait_ns: u64, suffixes: str, ca_pem: str, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource)
     needs { vectra.curl.Sys, vectra.ScriptEngine, vectra.oauth.Tokens, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll, std.tasks.Tasks } {
     if stop.token().wait_timeout(wait_ns) { return }
     let bodies = bodies_of(plan, users)
-    provide { vectra.Cookies.InMemory(suffixes), vectra.curl.Transport.Keeping(ca_pem) } { provide { Transport.Lighter(bodies) } { provide { vectra.oauth.Transport.SignedIn } { keep_sending(plan, board, stop) } } }
+    provide { vectra.Cookies.InMemory(suffixes), vectra.curl.Transport.Keeping(ca_pem) } { provide { Transport.Watched(board, user) } { provide { Transport.Lighter(bodies) } { provide { vectra.oauth.Transport.SignedIn } { keep_sending(plan, user, board, stop) } } } }
 }
 
-priv fn keep_sending(plan: LoadPlan, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource) needs { vectra.Transport, vectra.ScriptEngine, std.sys.Clock, std.tasks.Tasks } {
+priv fn keep_sending(plan: LoadPlan, user: u64, board: std.sync.Mutex<Board>, stop: std.tasks.CancelSource) needs { vectra.Transport, vectra.ScriptEngine, std.sys.Clock, std.tasks.Tasks } {
     let run = vectra.Run.new("", plan.items, plan.changes, vectra.RunOptions { iterations: .Some(4_294_967_295), delay: plan.delay })
     let delay: u64 = 0
+    let sent: u64 = 0
     while !stop.is_cancelled() {
+        board.with { mut b => b.silence.seats[user].item = sent % b.paths.len() }
+        sent += 1
         let since = std.sys.Clock.now()
         let step = match try run.next(plan.policy, stop) {
             .Ok(.Some(step)) => step.clone()
@@ -223,7 +230,8 @@ priv fn error_of(step: vectra.RunStep) -> str {
 }
 
 priv fn report(board: std.sync.Mutex<Board>, before: LoadReport, started: Start) -> LoadReport needs { vectra.curl.Sys, std.sys.Clock, std.tasks.Tasks } {
-    let ms = std.num.max((std.sys.Clock.now() - started.clock) / 1_000_000, 1)
+    let now = std.sys.Clock.now()
+    let ms = std.num.max((now - started.clock) / 1_000_000, 1)
     let used = std.num.max(vectra.curl.Sys.used_ms() - started.used_ms, 0).to_u64()
     let busy_percent = used * 100 / (ms * std.num.max(std.tasks.Tasks.width(), 1))
     board.with { mut b =>
@@ -233,12 +241,16 @@ priv fn report(board: std.sync.Mutex<Board>, before: LoadReport, started: Start)
             users: before.users, busy_percent, elapsed_ms: ms, requests: b.requests, per_second: b.requests.to_f64() * 1000.0 / ms.to_f64()
             per_second_now: (b.requests - before.requests).to_f64() * 1000.0 / std.num.max(ms - before.elapsed_ms, 1).to_f64()
             middle_us: b.times.at(50), p95_us: b.times.at(95), p99_us: b.times.at(99), max_us: b.times.max, answered: b.times.count
-            errors, example: b.example.clone(), own_percent: b.own_us * 100 / std.num.max(b.own_us + b.answer_us, 1)
+            errors, example: b.example.clone(), silent_ms: b.silence.silent_ms(now), never_answered: if b.silence.never_done(now) is .Some(i) { b.paths[i].clone() } else { "" }, own_percent: b.own_us * 100 / std.num.max(b.own_us + b.answer_us, 1)
         }
     }
 }
 
-priv fn new_board(mask: vectra.SecretMask) -> std.sync.Mutex<Board> { std.sync.Mutex.new<Board>(Board { times: Histogram.new(), mask: mask.clone() }) }
+priv fn new_board(plan: LoadPlan, users: u32) -> std.sync.Mutex<Board> {
+    std.sync.Mutex.new<Board>(Board {
+        times: Histogram.new(), silence: Silence.new(users.to_u64(), plan.items.len()), paths: [i.path.clone() for i in plan.items], mask: vectra.secrets_in(plan.items, plan.changes)
+    })
+}
 
 /// Says that this system can't have as many users as the plan asked for.
 pub fn fewer_users(users: u32) -> str { "On Windows, Vectra can only send ${users} requests at the same time on this computer, so there were ${users} users." }
@@ -247,6 +259,14 @@ pub fn fewer_users(users: u32) -> str { "On Windows, Vectra can only send ${user
 pub fn held_back_text(r: LoadReport) -> str {
     let why = if r.own_percent >= MOST_OWN { "Vectra itself needed ${r.own_percent} % of the users' time, for example for scripts" } else { "Sending needed ${r.busy_percent} % of this computer's processors" }
     "${why}. So the server got fewer requests than this many users could send, and the times can be longer than the server's. Try fewer users, or requests without scripts."
+}
+
+/// Says that the server stopped answering, or never answered one of the requests. `.None` when neither is so. Then the times say nothing
+/// about the server, whatever they are.
+pub fn silence_text(r: LoadReport, running: bool) -> Option<str> {
+    if r.silent_ms > 0 { return .Some("The server stopped answering ${short(r.silent_ms.to_f64() / 1000.0)} s ${if running { "ago" } else { "before the end" }}") }
+    if r.answered > 0 && !r.never_answered.is_empty() { return .Some("No answer to ${r.never_answered} came") }
+    .None
 }
 
 /// With one place after the point.

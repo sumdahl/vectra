@@ -491,8 +491,9 @@ test "a load test is drawn before, during and after it, with its question" {
         }
         for theme in [ui.tokens.Theme.Dark, .Light] {
             let end = if theme is .Dark { "dark" } else { "light" }
-            for (name, phase, w, h) in [("ready", RunPhase.Ready, 1280.0f32, 800.0f32), ("ask", .Ready, 1280.0f32, 800.0f32), ("running", .Running, 1280.0f32, 800.0f32), ("ended", .Ended { cancelled: false, left: 0 }, 1280.0f32, 800.0f32), ("narrow", .Ended { cancelled: true, left: 0 }, 640.0f32, 480.0f32)] {
+            for (name, phase, w, h) in [("ready", RunPhase.Ready, 1280.0f32, 800.0f32), ("ask", .Ready, 1280.0f32, 800.0f32), ("running", .Running, 1280.0f32, 800.0f32), ("ended", .Ended { cancelled: false, left: 0 }, 1280.0f32, 800.0f32), ("narrow", .Ended { cancelled: true, left: 0 }, 640.0f32, 480.0f32), ("silent", .Running, 1280.0f32, 800.0f32)] {
                 let state = with_run(phase)
+                now.silent_ms = if name == "silent" { 2_200 } else { 0 }
                 with_runner(mut state.runner) { mut r =>
                     r.kind = .Performance
                     r.users.set("50")

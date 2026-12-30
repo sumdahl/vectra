@@ -27,6 +27,7 @@ func addFaults(mux *http.ServeMux) {
 	mux.HandleFunc("GET /vectra/close", sendRaw(""))
 	mux.HandleFunc("/vectra/close/second", closeSecond())
 	mux.HandleFunc("/vectra/close/idle", closeIdle)
+	mux.HandleFunc("GET /vectra/hang", hangAfter())
 	mux.HandleFunc("GET /vectra/cut", sendRaw("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial"))
 	mux.HandleFunc("GET /vectra/malformed", sendRaw("this is not HTTP\r\n\r\n"))
 	mux.HandleFunc("GET /vectra/duplicate-headers", func(w http.ResponseWriter, _ *http.Request) {
@@ -72,6 +73,26 @@ func closeSecond() http.HandlerFunc {
 			closeNow(w, r)
 			return
 		}
+		fmt.Fprint(w, count)
+	}
+}
+
+// hangAfter answers the first ?after= requests for ?name= after 5 ms, and no later one.
+func hangAfter() http.HandlerFunc {
+	var lock sync.Mutex
+	counts := map[string]int{}
+	return func(w http.ResponseWriter, r *http.Request) {
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		name := r.URL.Query().Get("name")
+		lock.Lock()
+		counts[name]++
+		count := counts[name]
+		lock.Unlock()
+		if count > after {
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 		fmt.Fprint(w, count)
 	}
 }

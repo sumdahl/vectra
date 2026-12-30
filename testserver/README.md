@@ -31,6 +31,7 @@ Every other address has all [`go-httpbin`](https://github.com/mccutchen/go-httpb
 | `/vectra/close` | Closes without answering. HTTP/1.1 only |
 | `/vectra/close/second?name=a` | How many requests came for that name. Closes without answering at the second request on a connection. HTTP/1.1 only |
 | `/vectra/close/idle` | Answers `ok`, and closes the connection 20 ms later without having said so. HTTP/1.1 only |
+| `/vectra/hang?name=a&after=200` | Answers that many requests for the name after 5 ms each, and never answers a later one |
 | `/vectra/cut` | Closes in the middle of the body. HTTP/1.1 only |
 | `/vectra/malformed` | Sends something that isn't HTTP. HTTP/1.1 only |
 | `/vectra/client` | Who the client's certificate is for. Empty without one. It also returns the address that the request came from |

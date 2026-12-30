@@ -50,6 +50,11 @@ with tempfile.TemporaryDirectory() as top:
         code, out, err = load("--allow-host", host, f"--max-errors={wrong}", path="Shop/Broken")
         assert code == 1 and "from 0 to 100" in err, (wrong, code, out, err)
 
+    request("Hangs", http + "/vectra/hang?name=cli&after=200")
+    code, out, err = load("--allow-host", host, "--json", "--max-p95", "300", path="Shop/Hangs", users=10, seconds=3)
+    r = json.loads(out)
+    assert code == 4 and r["p95_ms"] < 300 and r["silent_ms"] > 1500 and any("The server stopped answering" in m for m in r["missed"]), r
+
     code, out, err = load("--allow-host", host, "--allow-scripts", "--json", path="Shop/Script")
     assert code == 0 and json.loads(out)["failed"] == 0, (code, out, err)
 print("ok: a load test, its limits, and the hosts that it needs")

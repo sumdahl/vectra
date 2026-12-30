@@ -1,0 +1,86 @@
+namespace vectra.load
+
+/// Milliseconds as the clock's nanoseconds.
+priv fn at(ms: u64) -> u64 { ms * 1_000_000 }
+
+/// One request and its whole answer.
+priv fn answer(mut s: Silence, user: u64, item: u64, from: u64, to: u64) {
+    s.sent(user, item, at(from))
+    s.ended(user, true, at(to))
+}
+
+test "a server that stops answering is found, however many answers came before" {
+    let s = Silence.new(3, 1)
+    for i in 0..10_000u64 { answer(mut s, i % 3, 0, 1 + i, 21 + i) }
+    for user in 0..3u64 { s.sent(user, 0, at(10_020)) }
+    assert s.silent_ms(at(10_900)) == 0
+    assert s.silent_ms(at(12_220)) == 2_200
+    // One user who gets an answer is enough.
+    s.ended(1, true, at(12_300))
+    s.sent(1, 0, at(12_301))
+    assert s.silent_ms(at(12_400)) == 0
+    assert s.silent_ms(at(20_000)) == 7_700
+}
+
+test "a slow server that answers isn't called silent" {
+    let s = Silence.new(1, 1)
+    answer(mut s, 0, 0, 1, 3_001)
+    s.sent(0, 0, at(3_001))
+    // Slower than ever, but not by far.
+    assert s.silent_ms(at(8_900)) == 0
+    assert s.silent_ms(at(9_001)) == 6_000
+}
+
+test "in a mixed collection the slow request has its own measure, and nobody can tell before its first answer" {
+    let s = Silence.new(2, 2)
+    for user in 0..2u64 {
+        answer(mut s, user, 0, 1, 10)
+        s.sent(user, 1, at(10))
+    }
+    assert s.silent_ms(at(5_000)) == 0 && s.never_done(at(900)).is_none() && s.never_done(at(5_000)) == .Some(1)
+    for user in 0..2u64 { s.ended(user, true, at(5_010)) }
+    assert s.never_done(at(5_010)).is_none()
+    for user in 0..2u64 { s.sent(user, 0, at(5_010)) }
+    assert s.silent_ms(at(6_100)) == 1_090
+    s.sent(0, 1, at(5_010))
+    assert s.silent_ms(at(6_100)) == 0
+}
+
+test "users who pause or run scripts don't count, and nothing is silent when all do" {
+    let s = Silence.new(3, 1)
+    for user in 0..3u64 { answer(mut s, user, 0, 1, 10) }
+    assert s.silent_ms(at(60_000)) == 0
+    s.sent(0, 0, at(60_000))
+    // The pause before wasn't the server's.
+    assert s.silent_ms(at(60_500)) == 0
+    assert s.silent_ms(at(61_500)) == 1_500
+    s.streams(0)
+    assert s.silent_ms(at(90_000)) == 0
+}
+
+test "failures without an answer don't end a silence, and parts of an answer do" {
+    let s = Silence.new(1, 1)
+    answer(mut s, 0, 0, 1, 10)
+    for i in 0..5u64 {
+        s.sent(0, 0, at(10 + i * 600))
+        s.ended(0, false, at(500 + i * 600))
+    }
+    s.sent(0, 0, at(3_010))
+    assert s.silent_ms(at(3_100)) == 3_090
+    s.news(0, at(3_200))
+    assert s.silent_ms(at(3_900)) == 0
+}
+
+test "a server that refuses every connection is silent, also while the users pause after a failure" {
+    let s = Silence.new(1, 1)
+    answer(mut s, 0, 0, 1, 10)
+    s.sent(0, 0, at(10))
+    s.ended(0, false, at(11))
+    // One failure before a long pause says nothing.
+    assert s.silent_ms(at(5_000)) == 0
+    s.sent(0, 0, at(5_000))
+    s.ended(0, false, at(5_001))
+    assert s.silent_ms(at(5_100)) == 5_090
+    answer(mut s, 0, 0, 5_200, 5_210)
+    assert s.silent_ms(at(9_000)) == 0
+}

@@ -13,7 +13,7 @@ priv struct ErrorsJson { kind: str, count: u64 }
 priv struct LoadJson {
     users: u32, asked_users: u32, seconds: f64, requests: u64, per_second: f64, answered: u64
     middle_ms: f64, p95_ms: f64, p99_ms: f64, max_ms: f64, failed: u64, errors: Vec<ErrorsJson>, example: str, unfinished: u64
-    own_percent: u64, busy_percent: u64, held_back: bool, missed: Vec<str>, passed: bool, notes: Vec<str>
+    silent_ms: u64, never_answered: str, own_percent: u64, busy_percent: u64, held_back: bool, missed: Vec<str>, passed: bool, notes: Vec<str>
 }
 
 /// Runs the test when every host that gets requests is in `hosts`.
@@ -38,10 +38,10 @@ priv fn names_site(host: str, site: str) -> bool {
 priv fn ms(us: u64) -> f64 { us.to_f64() / 1000.0 }
 
 priv fn line_of(r: vectra.load.LoadReport) -> str {
-    "${r.elapsed_ms / 1000} s: ${vectra.load.short(r.per_second_now)} requests/s, middle ${vectra.load.ms_text(r.middle_us)}, 95 % ${vectra.load.ms_text(r.p95_us)}, 99 % ${vectra.load.ms_text(r.p99_us)}, ${r.failed()} errors"
+    "${r.elapsed_ms / 1000} s: ${vectra.load.short(r.per_second_now)} requests/s, middle ${vectra.load.ms_text(r.middle_us)}, 95 % ${vectra.load.ms_text(r.p95_us)}, 99 % ${vectra.load.ms_text(r.p99_us)}, ${r.failed()} errors${if vectra.load.silence_text(r, true) is .Some(text) { ". ${vectra.agent.one_line(text)}" } else { "" }}"
 }
 
-/// The limits that weren't kept. Without any answer, no time is.
+/// The limits that weren't kept. Without any answer, no time is, and none after the server stopped answering.
 priv fn missed_by(r: vectra.load.LoadReport, limits: LoadLimits) -> Vec<str> {
     let missed: Vec<str> = []
     for (name, limit, us) in [("the middle", limits.middle, r.middle_us), ("95 %", limits.p95, r.p95_us), ("99 %", limits.p99, r.p99_us)] {
@@ -50,6 +50,7 @@ priv fn missed_by(r: vectra.load.LoadReport, limits: LoadLimits) -> Vec<str> {
     let percent = r.failed().to_f64() * 100.0 / std.num.max(r.requests, 1).to_f64()
     if percent > limits.max_errors { missed.push("${vectra.load.short(percent)} % of the requests failed, not ${vectra.load.short(limits.max_errors)} %") }
     if r.answered == 0 { missed.push("no request got an answer") }
+    if vectra.load.silence_text(r, false) is .Some(text) { missed.push(text.clone()) }
     missed
 }
 
@@ -63,7 +64,7 @@ priv fn show_load(r: vectra.load.LoadReport, asked: u32, limits: LoadLimits, jso
             users: r.users, asked_users: asked, seconds: r.elapsed_ms.to_f64() / 1000.0, requests: r.requests, per_second: r.per_second, answered: r.answered
             middle_ms: ms(r.middle_us), p95_ms: ms(r.p95_us), p99_ms: ms(r.p99_us), max_ms: ms(r.max_us), failed: r.failed()
             errors: [ErrorsJson { kind: e.kind.clone(), count: e.count } for e in r.errors], example: vectra.agent.plain(r.example), unfinished: r.unfinished
-            own_percent: r.own_percent, busy_percent: r.busy_percent, held_back: r.held_back(), missed: missed.clone(), passed: missed.is_empty(), notes: notes.clone()
+            silent_ms: r.silent_ms, never_answered: vectra.agent.plain(r.never_answered), own_percent: r.own_percent, busy_percent: r.busy_percent, held_back: r.held_back(), missed: [vectra.agent.plain(m) for m in missed], passed: missed.is_empty(), notes: notes.clone()
         }
         print("${std.json.encode(shown)}\n")
     } else {
@@ -72,7 +73,7 @@ priv fn show_load(r: vectra.load.LoadReport, asked: u32, limits: LoadLimits, jso
         for e in r.errors { print("${e.count} errors: ${e.kind}\n") }
         if !r.example.is_empty() { print("the first one: ${vectra.agent.one_line(r.example)}\n") }
         if r.unfinished > 0 { print("${r.unfinished} still waited at the end. Only their times count, as if the answer had come then\n") }
-        for m in missed { print("MISSED: ${m}\n") }
+        for m in missed { print("MISSED: ${vectra.agent.one_line(m)}\n") }
         print_notes(notes)
     }
     if missed.is_empty() { SENT } else { RUN_FAILED }

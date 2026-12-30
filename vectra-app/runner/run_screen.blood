@@ -497,6 +497,7 @@ priv fn draw_load(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
     }
     // First, because the numbers below mean less then.
     if now.held_back() { ui.kit.callout(mut v, "held_back", .Warn, "Vectra can't keep up", vectra.load.held_back_text(now), look.theme) }
+    if vectra.load.silence_text(now, r.is_running()) is .Some(text) { ui.kit.callout(mut v, "silent", .Danger, one_line(text), "The times below are mostly those of the answers that came before. Don't judge the server by them.", look.theme) }
     if now.requests == 0 && r.is_running() { v.text_box("waiting", "Waiting for the first answers.", .Fill, .Hug, quiet) }
     let rate = if r.is_running() { now.per_second_now } else { now.per_second }
     let rows: Vec<(str, str)> = [("Requests per second", vectra.load.short(rate))]

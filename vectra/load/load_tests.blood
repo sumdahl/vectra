@@ -114,12 +114,43 @@ test "a server that stops answering makes the times long, and a user who only pa
             // Each user gets one quick answer, and then waits for one that never comes.
             let hangs = LoadTest.run(plan_of([get("Quick", "${at.http}/status/200"), get("Hangs", "${at.http}/vectra/stall/headers")], 10, 2)?, never, { _ => () })
             assert hangs.answered == 10 && hangs.requests == 10 && hangs.unfinished == 10 && hangs.failed() == 0
+            assert hangs.silent_ms == 0 && hangs.never_answered == "Hangs" && silence_text(hangs, false) == .Some("No answer to Hangs came")
             assert hangs.p95_us > 1_000_000 && hangs.p99_us > 1_000_000 && hangs.max_us < 2_100_000 && hangs.middle_us < 1_000_000
 
             let plan = plan_of([get("Quick", "${at.http}/status/200")], 10, 1)?
             plan.delay = std.time.seconds(30)
             let pauses = LoadTest.run(plan, never, { _ => () })
             assert pauses.answered == 10 && pauses.unfinished == 0 && pauses.p99_us < 1_000_000
+        }
+    }
+}
+
+@tag("network")
+test "a server that hangs is named while the test runs and at the end, and a slow healthy one isn't" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        if std.os.target() is .Windows { return }
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { LoadTest.Curl(at.ca) } {
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            for users in [10u32, 1] {
+                let heard: Vec<u64> = []
+                let r = LoadTest.run(plan_of([get("Hangs", "${at.http}/vectra/hang?name=load${users}&after=200")], users, 4)?, never, { now => heard.push(now.silent_ms) })
+                assert r.answered == 200 && r.silent_ms > 1_500 && r.silent_ms < 4_000 && r.never_answered.is_empty()
+                assert (silence_text(r, false) ?? "").ends_with(" s before the end") && heard[0] == 0 && heard.any({ ms => ms > 0 })
+            }
+
+            // Always the same time, and a slow request between quick ones.
+            let slow = get("Slow", "${at.http}/delay/1.2")
+            let cases: Vec<(Vec<vectra.ScriptedRequest>, u32)> = [([slow.clone()], 20), ([slow.clone()], 1), ([get("Quick", "${at.http}/status/200"), slow.clone(), get("Quick 2", "${at.https}/get")], 5)]
+            for (items, users) in cases {
+                let heard: Vec<LoadReport> = []
+                let r = LoadTest.run(plan_of(items, users, 4)?, never, { now => heard.push(now.clone()) })
+                assert r.answered > 0 && silence_text(r, false).is_none() && heard.all({ now => now.silent_ms == 0 })
+            }
+            // An event stream may be quiet.
+            let quiet = LoadTest.run(plan_of([get("Quick", "${at.http}/status/200"), get("Events", "${at.http}/vectra/events?count=0&every=20000")], 2, 3)?, never, { _ => () })
+            assert silence_text(quiet, false).is_none()
         }
     }
 }

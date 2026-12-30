@@ -45,6 +45,11 @@ build/vectra-cli load FOLDER "Shop" --allow-host api.example.com --users 20 --se
 - A status from 400 on counts as an error, unless the request has tests. Then only they decide.
 - A request that still waits when the time is up counts in the times if it waited longer than the middle, as if its answer had come then. So a server
   that stops answering can't look fast.
+- **When the server stops answering, Vectra says so**, while the test runs and at the end, as in "The server stopped answering 2.2 s before the end". It is a
+  missed limit on the command line, whatever the times are, and `silent_ms` in JSON. The rule: nothing came for a second, and every user that waits has
+  waited at least twice as long as anybody ever did for the same request. Users who pause, run scripts or read an event stream don't count.
+- A request that nobody got an answer to is named too ("No answer to Shop/Slow came"), when somebody waited for it for a second or more. It is a missed
+  limit as well, and `never_answered` in JSON. Vectra can't tell then whether it is slow or hangs, so try a longer test.
 - A user whose request got no answer waits 100 ms before the next one.
 - Times are counted in a table of a fixed size, so they are up to 0.4 % off, and no body is kept.
   Only with scripts, which read them, each user keeps the body of its last answer. All users together may keep 512 MB then. So with 100 users, an
@@ -75,6 +80,8 @@ Compared with `wrk` 4 on a computer with 12 processors, which also ran the serve
 - Automated tests: the question, the limits, hosts that weren't confirmed, redirects, kinds of errors, and the numbers of the table.
 - Against the Go test server: 100 users really wait at the same time, Cancel takes less than 200 ms, and a request is sent meanwhile.
 - Memory with large answers: at most 95 MB with 100 users who each got 10 MB again and again.
+- A server that hangs after 200 and after 1,500 answers, with 10 users and with one, one that refuses connections, and healthy slow ones that aren't
+  called silent: always 1.2 seconds, slow requests between quick ones, and a quiet event stream.
 - A server that hangs, one that closes kept connections, and the end of the time during the TLS handshake, connecting and the body: over within 30 ms.
 - Memory: 39 MB after 3 seconds and after 15, with 54,000 and 297,000 requests.
 - The window: the slowest of 600 frames took 4 ms during a test at full speed, laid out and drawn without a graphics card.
@@ -90,7 +97,8 @@ Compared with `wrk` 4 on a computer with 12 processors, which also ran the serve
   When the server had closed the connection before the request was sent, a new one is used, for a POST too.
 - A server that changes its cookies with each answer gets a new connection each time.
 - Requests that still wait when the time is up aren't in the number of requests. The result says how many there were.
-- While a test runs, the times don't have the requests that still wait, so a server that hangs looks fast until the end.
+- While a test runs, the times don't have the requests that still wait. When the server stops answering, a message says so, but only after a second or more.
+- A silence of less than a second at the end isn't found. In a test of one second, only the times and the errors count.
 - Each user keeps its own copy of the requests. 100 users with a collection of 3,000 small requests need about 440 MB.
 - A data file, a graph, and a file with the results aren't there.
 

@@ -1,0 +1,104 @@
+/// Finds out whether the server stopped answering. The percentiles can't show that: a few users who wait forever are lost among many quick answers.
+namespace vectra.load
+
+/// A shorter silence isn't one.
+priv const SHORTEST_US: u64 = 1_000_000
+/// How many times longer than ever before a user has to wait for the same request.
+priv const TIMES_LONGER: u64 = 2
+
+/// What is known of one of the plan's requests. `done` is whether it ever ended. `longest_us` is how long the server was silent at most until some of an answer came.
+@derive(Copy)
+priv struct Known { done: bool = false, longest_us: u64 = 0 }
+
+/// Where a user is. `since` is when it began to wait for the server, and `.None` while it pauses, runs a script or reads an event stream.
+/// `unanswered` is when it sent the first request after its last answer, and `failures` how many failed since then.
+@derive(Copy)
+priv struct Seat { item: u64 = 0, since: Option<u64> = .None, unanswered: Option<u64> = .None, failures: u64 = 0 }
+
+/// Which user waits for which request, and since when. Times are those of the clock, in nanoseconds.
+struct Silence { seats: Vec<Seat>, items: Vec<Known>, last_news: u64 = 0 }
+
+fn Silence.new(users: u64, items: u64) -> Silence { Silence { seats: Vec.filled<Seat>(users, Seat {}), items: Vec.filled<Known>(items, Known {}) } }
+
+/// A failure without an answer doesn't end the silence, so the next request goes on with it.
+fn Silence.sent(mut s: Silence, user: u64, item: u64, now: u64) {
+    s.seats[user] = Seat { item, since: .Some(now), unanswered: .Some(s.seats[user].unanswered ?? now), failures: s.seats[user].failures }
+}
+
+/// Some of an answer came.
+fn Silence.news(mut s: Silence, user: u64, now: u64) {
+    let seat = s.seats[user]
+    if seat.since is .Some(since) { s.items[seat.item].longest_us = std.num.max(s.items[seat.item].longest_us, (now - std.num.min(since, now)) / 1_000) }
+    s.seats[user].since = .Some(now)
+    s.seats[user].unanswered = .Some(now)
+    s.seats[user].failures = 0
+    s.last_news = std.num.max(s.last_news, now)
+}
+
+/// The request ended, with a whole answer or without one.
+fn Silence.ended(mut s: Silence, user: u64, answered: bool, now: u64) {
+    if answered { s.news(user, now) }
+    s.items[s.seats[user].item].done = true
+    if answered { s.seats[user].unanswered = .None } else { s.seats[user].failures += 1 }
+    s.seats[user].since = .None
+}
+
+/// An event stream may be quiet for as long as it likes.
+fn Silence.streams(mut s: Silence, user: u64) { s.seats[user].since = .None }
+
+/// How long nothing has come, in milliseconds, or 0 while the server is healthy or nobody can tell. Every user that waits has to wait far longer
+/// than anybody did before for the same request. For a request that nobody has an answer to yet, nobody can tell: see `never_done`.
+fn Silence.silent_ms(s: Silence, now: u64) -> u64 {
+    if s.last_news == 0 { return 0 }
+    let silence = (now - std.num.min(s.last_news, now)) / 1_000
+    // When everybody paused before, the server had nothing to answer.
+    let longest: u64 = 0
+    for seat in s.seats {
+        // One failure and then a long pause is no silence.
+        if seat.since.is_none() && seat.failures < 2 { continue }
+        let known = s.items[seat.item]
+        let enough = std.num.max(SHORTEST_US, known.longest_us * TIMES_LONGER)
+        let waited = (now - std.num.min(seat.unanswered ?? now, now)) / 1_000
+        if !known.done || waited < enough || silence < enough { return 0 }
+        longest = std.num.max(longest, waited)
+    }
+    std.num.min(silence, longest) / 1_000
+}
+
+/// The first request that somebody has waited for at least a second, and that never ended for anybody.
+fn Silence.never_done(s: Silence, now: u64) -> Option<u64> {
+    for seat in s.seats { if seat.since is .Some(since) && !s.items[seat.item].done && now - std.num.min(since, now) >= SHORTEST_US * 1_000 { return .Some(seat.item) } }
+    .None
+}
+
+/// Tells the board when `user` waits for the server, and when something of an answer comes.
+layer Transport.Watched(board: std.sync.Mutex<Board>, user: u64): vectra.Transport needs { vectra.Transport, std.sys.Clock } {
+    /// Only for a token. It says nothing about the request that needs it.
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
+        let begun = std.sys.Clock.now()
+        board.with { mut b => b.silence.sent(user, b.silence.seats[user].item, begun) }
+        let result = try vectra.Transport.send(request, cancel)
+        let now = std.sys.Clock.now()
+        board.with { mut b =>
+            if result.is_ok() { b.silence.last_news = std.num.max(b.silence.last_news, now) }
+            b.silence.streams(user)
+        }
+        result?
+    }
+    fn check_files(request: vectra.Request) fails { vectra.SendError } { vectra.Transport.check_files(request)? }
+    fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
+        let begun = std.sys.Clock.now()
+        board.with { mut b => b.silence.sent(user, b.silence.seats[user].item, begun) }
+        let result = try vectra.Transport.converse(request, cancel) { news =>
+            if !(news is .Quiet) {
+                let streams = if news is .Began { headers, .. } { vectra.is_event_stream(headers) } else { false }
+                let now = std.sys.Clock.now()
+                board.with { mut b => if streams { b.silence.streams(user) } else if b.silence.seats[user].since.is_some() { b.silence.news(user, now) } }
+            }
+            tell(news)
+        }
+        let now = std.sys.Clock.now()
+        board.with { mut b => b.silence.ended(user, result.is_ok(), now) }
+        result?
+    }
+}
