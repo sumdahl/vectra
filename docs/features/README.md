@@ -7,7 +7,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Window](window.md) | #2 | Not yet |
 | [Test server](../../testserver/README.md) | #10 | Not yet |
 | [Sending](sending.md) | #3, #4, #6 | Not yet |
-| [Theme and controls](theme.md) | #5 | Not yet |
+| [Theme and controls](theme.md) | #5, #134 | Not yet |
 | [Tabs, history and headers](tabs.md) | #21 | Not yet |
 | [Request editor](request-editor.md) | #22 | Not yet |
 | [Variables](variables.md) | #15 | Not yet |
@@ -24,7 +24,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Command line and AI agents](cli.md) | #31, #44, #51, #81 | Not yet |
 | [Response viewer](viewer.md) | #7 | Not yet |
 | [Files in a body](body-files.md) | #58 | Not yet |
-| [Scripts](scripts.md) | #49, #64 | Not yet |
+| [Scripts](scripts.md) | #49, #64, #133 | Not yet |
 | [Response details](response.md) | #23 | Not yet |
 | [GraphQL](graphql.md) | #48 | Not yet |
 | [gRPC](grpc.md) | #73, #77, #92 | Not yet |
