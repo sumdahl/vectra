@@ -48,18 +48,6 @@ pub fn ResponseJson.hide(move r: ResponseJson, mask: vectra.SecretMask) -> Respo
     out
 }
 
-/// The same for a run.
-pub fn RunJson.hide(move r: RunJson, mask: vectra.SecretMask) -> RunJson {
-    let out = move r
-    for i in 0..out.steps.len() {
-        out.steps[i].problems = [mask.hide(p) for p in out.steps[i].problems]
-        out.steps[i].notes = [mask.hide(n) for n in out.steps[i].notes]
-        out.steps[i].logs = [vectra.ScriptLog { level: l.level.clone(), text: mask.hide(l.text) } for l in out.steps[i].logs]
-        out.steps[i].tests = [vectra.ScriptTest { name: mask.hide(t.name), passed: t.passed, skipped: t.skipped, message: mask.hide(t.message) } for t in out.steps[i].tests]
-    }
-    out
-}
-
 @derive(std.Json)
 pub struct StepJson {
     pub path: str,

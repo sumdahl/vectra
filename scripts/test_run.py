@@ -93,6 +93,23 @@ with tempfile.TemporaryDirectory() as top:
         assert got == code, (flags, out, err)
     assert run("run", top, "Shop/Me", "--allow-scripts", "--cookies")[0] == 4
 
+# What a script prints can be read by everybody who sees the log of CI, and the JUnit file too.
+with tempfile.TemporaryDirectory() as top:
+    shop = Path(top) / "collections/Shop"
+    shop.mkdir(parents=True)
+    (Path(top) / "environments").mkdir()
+    (Path(top) / "environments/Local.toml").write_text('name = "Local"\n[[variables]]\nname = "token"\nsecret = true\n')
+    (shop / "collection.toml").write_text('name = "Shop"\n')
+    (shop / "Me.toml").write_text(request("Me", "GET", "/anything?t={{token}}", after="""
+        console.log(pm.environment.get("token"), btoa("x" + pm.environment.get("token")));
+        pm.test("has " + pm.response.json().args.t, () => pm.expect(pm.response.json().args.t).to.equal("no"));
+        pm.environment.set("token", "n3w-" + "s3cret"); console.log(pm.environment.get("token"));
+    """))
+    junit = Path(top) / "out.xml"
+    for more in ([], ["--json"]):
+        code, out, err = run("run", top, "Shop", "--env", "Local", "--var", "token=fr0m-ci-s3cret", "--allow-scripts", "--junit", str(junit), *more)
+        assert code == 4 and "has {{token}}" in out and "s3cret" not in out + err + junit.read_text(), (code, out, err)
+
 # Dynamic variables get new values for each request, and the same ones when it is sent again after a redirect or a digest login.
 with tempfile.TemporaryDirectory() as top:
     shop = Path(top) / "collections/Shop"

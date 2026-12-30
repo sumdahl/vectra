@@ -227,8 +227,11 @@ priv fn Toolbox.run(mut s: Toolbox, command: vectra.Command, streams: vectra.Str
     match (command.run(policy, cancel) catch { e => fail Refused { message: e.message() } }) {
         .Text { text, notes } => structured(TextJson { text: s.mask.hide(text), notes: [s.mask.hide(n) for n in notes] })
         .Ran { report } => {
-            for step in report.steps { s.remember_tokens(step.tokens) }
-            structured(shorten(RunJson.of(report).hide(s.mask)))
+            for step in report.steps {
+                s.remember_tokens(step.tokens)
+                s.mask.add(step.secrets)
+            }
+            structured(shorten(RunJson.of(report.hide(s.mask))))
         }
         .Sent { response, notes } => {
             s.remember_tokens(response.tokens)

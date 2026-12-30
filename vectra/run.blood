@@ -45,6 +45,8 @@ pub struct RunStep {
     pub error: Option<CommandError> = .None,
     /// See `Response.tokens`.
     pub tokens: Vec<str> = [],
+    /// The values that scripts gave to secret variables.
+    pub secrets: Vec<SecretValue> = [],
 }
 
 @derive(std.Eq)
@@ -56,6 +58,18 @@ pub struct RunReport {
 }
 
 pub fn RunStep.passed(s: RunStep) -> bool { s.problems.is_empty() && s.tests.all({ t => t.passed }) }
+
+/// The report with names in place of secrets.
+pub fn RunReport.hide(r: RunReport, mask: SecretMask) -> RunReport { RunReport { steps: [s.hide(mask) for s in r.steps], ..r.clone() } }
+
+priv fn RunStep.hide(s: RunStep, mask: SecretMask) -> RunStep {
+    let out = s.clone()
+    out.problems = [mask.hide(p) for p in s.problems]
+    out.notes = [mask.hide(n) for n in s.notes]
+    out.logs = [ScriptLog { level: l.level.clone(), text: mask.hide(l.text) } for l in s.logs]
+    out.tests = [ScriptTest { name: mask.hide(t.name), passed: t.passed, skipped: t.skipped, message: mask.hide(t.message) } for t in s.tests]
+    out
+}
 
 pub fn RunReport.passed(r: RunReport) -> bool { r.steps.all({ s => s.passed() }) }
 
@@ -180,10 +194,24 @@ pub fn Workspace.requests_at(w: Workspace, path: str, environment: Option<str>, 
 }
 
 priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], options: RunOptions, policy: SendPolicy, cancel: std.tasks.CancelSource) -> RunReport needs { Transport, ScriptEngine, DynamicSource, std.tasks.Tasks } fails { CommandError } {
-    let run = Run.new(std.text.trim(path), w.requests_at(path, environment, given)?, [], options.clone())
+    let items = w.requests_at(path, environment, given)?
+    let mask = secrets_in(items, [])
+    mask.add_workspace(w)
+    let secret: Vec<SecretValue> = []
+    for item in items { for v in item.variables_after([]).secret_rows() { if !secret.any({ s => s.name == v.name && s.value == v.value }) { secret.push(SecretValue { name: v.name.clone(), value: v.value.clone() }) } } }
+    let run = Run.new(std.text.trim(path), items, [], options.clone())
     let steps: Vec<RunStep> = []
-    while run.next(policy, cancel)? is .Some(step) { steps.push(step.clone()) }
-    RunReport { name: run.name.clone(), steps, left: run.left() }
+    while run.next(policy, cancel)? is .Some(step) {
+        secret.append_cloned(step.secrets)
+        for token in step.tokens { secret.push(SecretValue { name: "token", value: token.clone() }) }
+        // Each row can have a password of its own.
+        let row = SecretMask {}
+        if !options.data.is_empty() { row.add([SecretValue { name: v.name.clone(), value: v.value.clone() } for v in options.data[std.num.min(step.iteration.to_u64(), options.data.len()) - 1] if secret.any({ s => s.name == v.name })]) }
+        steps.push(step.hide(row))
+    }
+    mask.add(secret)
+    // Whoever started this shows it to others: in the log of CI, in a file, or to an agent.
+    RunReport { name: run.name.clone(), steps, left: run.left() }.hide(mask)
 }
 
 /// The requests in the folder at `at`, or the one that is there, in the user's order. `at` has an index for each level.
@@ -332,7 +360,10 @@ priv fn run_script(input: ScriptInput, mut r: ScriptedResult, cancel: std.tasks.
     r.step.tests.append_cloned(outcome.tests)
     r.step.logs.append_cloned(outcome.logs)
     // Only now is it known what the script could read. A later request can have another environment.
-    for c in outcome.changes { remember_change(mut r.changes, c, c.value is .Some(text) && input.variables.has_secret(text)) }
+    for c in outcome.changes {
+        if c.value is .Some(text) && (input.variables.has_secret(text) || input.variables.secret_rows().any({ v => v.name == c.name })) { r.step.secrets.push(SecretValue { name: c.name.clone(), value: text.clone() }) }
+        remember_change(mut r.changes, c, c.value is .Some(text) && input.variables.has_secret(text))
+    }
     if outcome.error is .Some(e) {
         let place = if input.phase == .PreRequest { "pre-request" } else { "post-response" }
         let line = if e.line > 0 { " in line ${e.line}" } else { "" }

@@ -42,6 +42,8 @@ own, both before and after sending. What a script sets with `pm.environment.set`
   empty and isn't a row.
 - What `pm.variables.set` sets counts for one repetition.
 - A 404 or 500 isn't a failure unless a test says so.
+- The results, `--json` and the JUnit file have names such as `{{token}}` in place of secrets, because others can read them in CI. That covers secret variables, also with a
+  value from `--var`, `--data` or a script, and OAuth tokens. It can't find a value that a script changed, and a very short secret is replaced wherever its letters are.
 
 ## Connect an AI agent
 

@@ -172,6 +172,28 @@ test "a run of nothing is an error, and part of a name isn't a path" {
     }
 }
 
+test "a report never has a secret, also not one that a script got during the run" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let w = scripted_workspace()
+        w.environments[0].environment.variables[1].value = "first-s3cret"
+        answer(2)
+        ScriptEngineControl.outcome("login before", sets(.Environment, "token", "second-s3cret"))
+        let seen = "first-s3cret second-s3cret third-s3cret given-s3cret row-s3cret"
+        ScriptEngineControl.outcome("login after", ScriptOutcome {
+            changes: sets(.Environment, "token", "third-s3cret").changes, tests: [ScriptTest { name: "is ${seen}", passed: false, skipped: false, message: "expected ${seen}" }]
+            logs: [ScriptLog { level: "log", text: seen.clone() }], error: .Some(ScriptError { message: seen, line: 1 })
+        })
+        let item = w.collections[0].collection.items[0].clone()
+        w.collections[0].collection.variables = [Variable { name: "key", secret: true }, Variable { name: "row", secret: true }]
+        w.collections[0].collection.items = [item]
+        let command = Command.Run { workspace: w, path: "Shop", environment: .Some("Local"), variables: [Variable { name: "key", value: "given-s3cret" }], options: RunOptions { data: [[Variable { name: "row", value: "row-s3cret" }]] } }
+        let .Ran { report } = run(command, RUNS)? else { assert false; return }
+        let step = report.steps[0]
+        let all = "${step.tests[0].name} ${step.tests[0].message} ${step.logs[0].text} ${step.problems[0]} ${report.junit()}"
+        assert !all.contains("s3cret") && step.logs[0].text == "{{token}} {{token}} {{token}} {{key}} {{row}}"
+    }
+}
+
 test "the JUnit report counts tests, and escapes what a server or script wrote" {
     let step = RunStep { path: "Shop/A", iteration: 1, status: .Some(200), time_ms: 1042, tests: tests(false).tests }
     let failed = RunStep { path: "Shop/B", iteration: 1, problems: ["bad\n\u{1}"] }
