@@ -6,7 +6,7 @@ test "comments go, and text in strings stays" {
         ("{\"u\": \"http://a/*b*/\"} // c", "{\"u\": \"http://a/*b*/\"}"), ("{\"q\": \"\\\"//\"} //", "{\"q\": \"\\\"//\"}"), ("{\"a\": {{n}} // {{gone}}\r\n}", "{\"a\": {{n}} \r\n}")
         ("// only", ""), ("[1, /**/ 2]", "[1,  2]"),
     ] { assert without_comments(text) == .Some(left.clone()) }
-    for text in ["", "{\"a\": \"//\"}", "{\"a\": 1 / 2}", "{} /* never ends", "\"\\", "/"] { assert without_comments(text).is_none() }
+    for text in ["", "{\"a\": \"//\"}", "{\"a\": 1 / 2}", "{} /* never ends", "\"\\", "/", "{\"a\": \"x,\n\"u\": \"http://a\"} // c"] { assert without_comments(text).is_none() }
 }
 
 test "a mistake beside comments keeps its line and column" {
@@ -33,4 +33,30 @@ priv fn sent_body(headers: Vec<Header>, format: RawFormat, text: str) -> str {
     let rows: Vec<Row> = [Row { name: h.name.clone(), value: h.value.clone() } for h in headers]
     let saved = SavedRequest { method: "POST", url: "a.test", headers: rows, body: .Raw { format, text: text.clone() } }
     saved.prepare(Variables {}, .NoAuth).request.body.to_str() ?? "not text"
+}
+
+test "a script doesn't change whether the comments are sent" {
+    let variables = Variables { environment: [Variable { name: "kind", value: "application/json" }, Variable { name: "n", value: "1" }] }
+    let saved = SavedRequest { method: "POST", url: "a.test", headers: [Row { name: "Content-Type", value: "{{kind}}" }], body: .Raw { format: .Json, text: "{{n}} // {{gone}}" } }
+    let changed = saved.for_script()
+    changed.headers.push(Header { name: "X-A", value: "1" })
+    let sent = saved.prepare_changed(changed, variables, .NoAuth)
+    assert sent.request.body == b"1" && sent.problems.is_empty()
+    // The script says that the server knows comments.
+    changed.headers[0].value = "application/jsonc"
+    assert saved.prepare_changed(changed, variables, .NoAuth).request.body == b"1 // {{gone}}"
+    changed.body = b"[{{n}}] // mine".to_vec()
+    assert saved.prepare_changed(changed, variables, .NoAuth).request.body == b"[1] // mine"
+}
+
+test "secrets in a body with comments are found, and an example has only what was sent" {
+    let text = "{\n  // \"password\": \"old-hunter1\"\n  \"password\": \"hunter2\"\n}"
+    let saved = SavedRequest { method: "POST", url: "a.test", body: .Raw { format: .Json, text } }
+    assert saved.typed_secrets() == ["the value of password"]
+    let c = SecretMask {}.clean(Example { request: ExampleRequest.of(saved.as_sent()) }, true)
+    assert c.removed == ["the value of password, which looks like a secret"]
+    assert c.example.request.body is .Raw { text: left, .. } && !left.contains("hunter") && left.contains("{{password}}")
+    let shop = Folder { name: "Shop", items: [.Request { request: saved }] }
+    let docs = export_docs(shop, .Markdown, SecretMask {}).text
+    assert !docs.contains("hunter")
 }

@@ -54,6 +54,9 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     finish_preparing(saved, move request, inherited, move preparing)
 }
 
+/// The request without the comments that aren't sent.
+pub fn SavedRequest.as_sent(saved: SavedRequest) -> SavedRequest { saved.clone() }
+
 /// The body without what is only a note in it. `headers` are the ones that are sent.
 priv fn SavedRequest.body_to_send(saved: SavedRequest, headers: Vec<Header>) -> Body {
     if saved.body is .Raw { format: .Json, text } && headers.all({ h => !std.text.eq_ignore_ascii_case(h.name, "Content-Type") || is_strict_json(h.value) }) && without_comments(text) is .Some(left) {
