@@ -142,7 +142,7 @@ priv fn check_disk(l: Library) needs { vectra.Collections } fails { vectra.Store
 }
 
 /// Returns how often a save had failed.
-priv fn random_work(seed: u64) -> u64 needs { Sender, Keeper, vectra_app.viewer.Preparer, vectra.Collections, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { vectra.StoreError, std.sys.IoError } {
+priv fn random_work(seed: u64) -> u64 needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, vectra.Collections, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { vectra.StoreError, std.sys.IoError } {
     let d = open_driver()
     open_demo(mut d)?
     let _ = d.state.library.add_collection(vectra.Folder { name: "Second", ..demo() })

@@ -11,7 +11,7 @@ priv fn refuse(message: str, json: bool) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Runs a command and prints its outcome: the result on standard output, and everything about it on standard error.
-priv fn show(command: vectra.Command, policy: vectra.SendPolicy, json: bool, fail_on_status: bool) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } {
+priv fn show(command: vectra.Command, policy: vectra.SendPolicy, json: bool, fail_on_status: bool) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.tasks.Tasks } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     let outcome = command.run(policy, cancel) catch { e => return refuse(e.message(), json) }
@@ -43,7 +43,7 @@ priv fn stream_limit(count: Option<u32>, seconds: Option<u32>) -> vectra.StreamL
 
 priv fn trust_from(allowed: bool) -> vectra.ScriptTrust { if allowed { .Trusted } else { .NotTrusted } }
 
-priv fn run_and_report(command: vectra.Command, policy: vectra.SendPolicy, junit: Option<str>, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } {
+priv fn run_and_report(command: vectra.Command, policy: vectra.SendPolicy, junit: Option<str>, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.tasks.Tasks } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     let outcome = command.run(policy, cancel) catch { e => return refuse(e.message(), json) }

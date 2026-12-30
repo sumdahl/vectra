@@ -1,0 +1,150 @@
+/// Postman's dynamic variables, such as `{{$guid}}`: made-up values for tests. They aren't for passwords or keys.
+namespace vectra
+
+/// What happens with the names of dynamic variables.
+@derive(Copy, std.Eq)
+pub enum Dynamic {
+    /// They are unknown, so nothing is sent with one that was forgotten.
+    Refused,
+    /// They stay as written, for what is only shown or shared.
+    KeepName,
+    /// They get values. The same `dice` gives the same values again, so a request can be prepared twice for one send.
+    Fill { dice: Dice },
+}
+
+/// Where the values come from: random bits, and the time in milliseconds since 1970.
+@derive(Copy, std.Eq)
+pub struct Dice { pub a: u64, pub b: u64, pub ms: i64 }
+
+/// Gives each send its own values. This package can't look at the clock or get random bits itself.
+pub shareable service DynamicSource { fn fresh() -> Dynamic; }
+
+/// No values, for tests without dynamic variables: their names are unknown.
+pub layer DynamicSource.Nothing: DynamicSource { fn fresh() -> Dynamic { .Refused } }
+
+/// How many values one request can get, so that variables inside variables always end.
+priv const MAX_DYNAMIC: u64 = 10_000
+/// How many lists can use each other.
+priv const MAX_WORD_DEPTH: u64 = 12
+priv const DAY_MS: i64 = 86_400_000
+
+/// Other values for the next part of the same send, such as a script.
+fn Dynamic.another(mut d: Dynamic) -> Dynamic {
+    let .Fill { dice } = d else { return d }
+    let other = Dice { a: dice.roll(), b: dice.roll(), ms: dice.ms }
+    d = .Fill { dice }
+    .Fill { dice: other }
+}
+
+/// xoroshiro128+.
+priv fn Dice.roll(mut d: Dice) -> u64 {
+    let (a, b) = (d.a, d.b ^ d.a)
+    let out = d.a.wrapping_add(d.b)
+    d.a = ((a << 24) | (a >> 40)) ^ b ^ (b << 16)
+    d.b = (b << 37) | (b >> 27)
+    out
+}
+
+/// A number below `n`, which is at most 2^32.
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 { ((d.roll() >> 32) * n) >> 32 }
+
+/// A new value for the dynamic variable `name`, such as `$guid`. `.None` when there is none with this name.
+fn Dice.value(mut d: Dice, name: str) -> Option<str> {
+    if !name.starts_with("$$") { return .None }
+    let out = ""
+    if d.add_choice(name, mut out, 0) { .Some(out) } else { .None }
+}
+
+/// Adds one choice of the list `name`. `false` when there is no such list.
+priv fn Dice.add_choice(mut d: Dice, name: str, mut out: str, depth: u64) -> bool {
+    let start = "\n${name}: "
+    let at = DYNAMIC_WORDS.find(start) ?? return false
+    if depth > MAX_WORD_DEPTH { return false }
+    let from = at + start.len()
+    let line = DYNAMIC_WORDS[from..DYNAMIC_WORDS.find_from("\n", from) ?? DYNAMIC_WORDS.len()].clone()
+    let choices = line.split("|")
+    let choice = choices[d.below(choices.len())].clone()
+    let done: u64 = 0
+    while (try choice.find_from("<", done)).ok() is .Some(open) {
+        out.push(choice[done..open])
+        let close = choice.find_from(">", open) ?? return false
+        if !d.add_part(choice[open + 1..close].clone(), mut out, depth) { return false }
+        done = close + 1
+    }
+    out.push(choice[done..choice.len()])
+    true
+}
+
+/// Adds what stands for `part`, which was between `<` and `>`.
+priv fn Dice.add_part(mut d: Dice, part: str, mut out: str, depth: u64) -> bool {
+    match part {
+        "seconds" => out.push("${d.ms / 1_000}")
+        "iso" => out.push(iso_text(d.ms))
+        "line" => out.push("\n")
+        _ => {
+            if part.starts_with("day") {
+                let (first, last) = range_of(part[3..part.len()].clone()) ?? return false
+                let seconds = ((last - first) * DAY_MS / 1_000).to_u64()
+                out.push(date_text(d.ms + first * DAY_MS + (d.below(seconds) * 1_000).to_i64()))
+                return true
+            }
+            if range_of(part) is .Some((first, last)) {
+                out.push("${first + d.below((last - first + 1).to_u64()).to_i64()}")
+                return true
+            }
+            if part.ends_with("x97") {
+                let width = (try std.num.parse_u64(part[0..part.len() - 3])).ok() ?? return false
+                let most: u64 = 1
+                for _ in 0..width { most *= 10 }
+                let digits = "${d.below(most / 97) * 97}"
+                for _ in digits.len()..width { out.push("0") }
+                out.push(digits)
+                return true
+            }
+            let times: u64 = 1
+            let name = part.clone()
+            if (try part.find("*")).ok() is .Some(star) {
+                times = (try std.num.parse_u64(part[0..star])).ok() ?? return false
+                name = part[star + 1..part.len()].clone()
+            }
+            for _ in 0..times { if !d.add_choice(name, mut out, depth + 1) { return false } }
+        }
+    }
+    true
+}
+
+/// The two numbers in `1..9`.
+priv fn range_of(text: str) -> Option<(i64, i64)> {
+    let dots = (try text.find("..")).ok()?
+    .Some(((try std.num.parse_i64(text[0..dots])).ok()?, (try std.num.parse_i64(text[dots + 2..text.len()])).ok()?))
+}
+
+priv fn padded(n: i64, width: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for _ in digits.len()..width { out.push("0") }
+    "$out$digits"
+}
+
+/// `2026-12-30T21:10:36.177Z`
+priv fn iso_text(ms: i64) -> str {
+    let t = std.time.utc(std.time.Timestamp { ns: ms * 1_000_000 })
+    "${std.time.format_date(t.date)}T${clock_text(ms)}.${padded(ms % 1_000, 3)}Z"
+}
+
+priv fn clock_text(ms: i64) -> str {
+    let s = ms / 1_000 % 86_400
+    "${padded(s / 3_600, 2)}:${padded(s / 60 % 60, 2)}:${padded(s % 60, 2)}"
+}
+
+/// The form that JavaScript gives a date, as in Postman: `Wed Dec 30 2026 21:10:36 GMT+0000 (Coordinated Universal Time)`.
+priv fn date_text(ms: i64) -> str {
+    let date = std.time.utc(std.time.Timestamp { ns: ms * 1_000_000 }).date
+    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let days: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    // The first of January 1970 was a Thursday.
+    let weekday = days[((ms / DAY_MS + 4) % 7).to_u64()].clone()
+    let month: u8 = date.month
+    let day: u8 = date.day
+    "${weekday} ${months[month.to_u64() - 1]} ${padded(day.to_i64(), 2)} ${date.year} ${clock_text(ms)} GMT+0000 (Coordinated Universal Time)"
+}

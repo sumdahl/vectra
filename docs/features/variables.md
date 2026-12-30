@@ -14,7 +14,6 @@ There is nothing to see yet. Run `blood test vectra/variables_tests.blood`: ever
 
 ## Known problems
 
-- Postman's dynamic variables, such as `{{$guid}}` and `{{$timestamp}}`, are reported as unknown.
 - A name can't be built from another variable: in `{{a{{b}}}}` only `{{b}}` is filled.
 - Spaces count, as in Postman: `{{ host }}` isn't `{{host}}`.
 - A body that isn't valid UTF-8 is binary, and its variables aren't filled.

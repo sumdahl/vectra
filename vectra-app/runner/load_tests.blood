@@ -1,7 +1,7 @@
 /// The runner's load test in the window: what it asks, what it refuses, and that the rest goes on meanwhile.
 namespace vectra_app
 
-priv fn load_msg(mut d: Driver, move msg: RunMsg) needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn load_msg(mut d: Driver, move msg: RunMsg) needs { vectra.DynamicSource, Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
     tell(mut d, .Run(move msg))
     let _ = serve_run(mut d.state)
     d.scene.invalidate()
@@ -11,7 +11,7 @@ priv fn load_msg(mut d: Driver, move msg: RunMsg) needs { Sender, Keeper, Runner
 priv fn load_screen(d: Driver) -> RunScreen { d.state.runner.clone() ?? RunScreen { folder: NodeId { n: 0 }, name: "none" } }
 
 /// Serves and draws until `ready`, or for 10 seconds.
-priv fn load_until(mut d: Driver, ready: |RunScreen| -> bool) needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn load_until(mut d: Driver, ready: |RunScreen| -> bool) needs { vectra.DynamicSource, Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     for _ in 0..2_000 {
         load_msg(mut d, .List { event: ui.InputEvent { kind: .Leave, mods: ui.Mods {}, time_ns: 0, rect: ui.Rect.new(0.0, 0.0, 1.0, 1.0), x: 0.0, y: 0.0 } })
         if ready(load_screen(d)) { return }
@@ -21,7 +21,7 @@ priv fn load_until(mut d: Driver, ready: |RunScreen| -> bool) needs { Sender, Ke
 }
 
 /// Opens the runner for one request, ready for a load test.
-priv fn open_load(url: str, users: str, seconds: str) -> Driver needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn open_load(url: str, users: str, seconds: str) -> Driver needs { vectra.DynamicSource, Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
     let d = open_driver()
     let id = d.state.library.add_collection(vectra.Folder { name: "Shop", items: [.Request { request: vectra.SavedRequest { name: "Get", url: url.clone() } }] })
     open_runner(mut d.state, id)

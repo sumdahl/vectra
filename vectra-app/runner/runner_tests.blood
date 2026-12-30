@@ -12,7 +12,7 @@ priv fn shop() -> vectra.Folder {
     vectra.Folder { name: "Shop", variables: [vectra.Variable { name: "who", value: "ann" }], items: [.Folder { folder: users }, .Request { request: vectra.SavedRequest { name: "Get", url: "http://a.test/get" } }] }
 }
 
-priv fn run_msg(mut d: Driver, move msg: RunMsg) needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn run_msg(mut d: Driver, move msg: RunMsg) needs { vectra.DynamicSource, Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock } {
     tell(mut d, .Run(move msg))
     let _ = serve_run(mut d.state)
     d.scene.invalidate()
@@ -22,7 +22,7 @@ priv fn run_msg(mut d: Driver, move msg: RunMsg) needs { Sender, Keeper, Runner,
 priv fn screen(d: Driver) -> RunScreen { d.state.runner.clone() ?? RunScreen { folder: NodeId { n: 0 }, name: "none" } }
 
 /// Waits until the run ends.
-priv fn wait_for_run(mut d: Driver) needs { Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn wait_for_run(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, Runner, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..5000 {
@@ -37,7 +37,7 @@ priv fn wait_for_run(mut d: Driver) needs { Sender, Keeper, Runner, vectra_app.v
 }
 
 /// Saves the shop, opens it, and shows the runner for `name`.
-priv fn open_shop(name: str) -> Driver needs { Sender, Keeper, vectra.Collections, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { vectra.StoreError, std.sys.IoError } {
+priv fn open_shop(name: str) -> Driver needs { vectra.DynamicSource, Sender, Keeper, vectra.Collections, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { vectra.StoreError, std.sys.IoError } {
     std.sys.Fs.make_dir_all("/work")?
     let saved = vectra.SavedCollection { collection: shop() }
     vectra.Collections.save_collection("/work", mut saved)?

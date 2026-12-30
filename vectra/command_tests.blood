@@ -1,6 +1,6 @@
 namespace vectra
 
-priv fn run(c: Command, policy: SendPolicy) -> Outcome needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+priv fn run(c: Command, policy: SendPolicy) -> Outcome needs { Transport, ScriptEngine, DynamicSource, std.tasks.Tasks } fails { CommandError } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     c.run(policy, cancel)?

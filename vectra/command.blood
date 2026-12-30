@@ -59,6 +59,7 @@ pub fn CommandError.message(e: CommandError) -> str {
         .BadInput { message } | .NotAllowed { message } => message.clone()
         .Incomplete { problem: .GrpcRequest } => GRPC_REFUSED.clone()
         .Incomplete { problem: .McpRequest } => "this is an MCP request, which only Vectra's window can send"
+        .Incomplete { problem: .Variable { problem: .Unknown { name } } } => if name.starts_with("$$") { "the request isn't complete: there is no dynamic variable {{${name}}}" } else { "the request isn't complete: the variable {{${name}}} has no value" }
         .Incomplete { problem } => "the request isn't complete: ${problem}"
         .NoResponse { error } => send_error_text(error)
     }
@@ -93,7 +94,7 @@ pub struct SendPolicy {
 @derive(Copy, std.Eq, std.Show)
 pub enum CookieUse { Off, Keep }
 
-pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Outcome needs { Transport, ScriptEngine, DynamicSource, std.tasks.Tasks } fails { CommandError } {
     match c {
         .FromCurl { command } => {
             let import = read_curl(command)?
@@ -101,7 +102,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
             .Text { text: write_request(import.saved()), notes: note_texts(import.notes) }
         }
         .ToCurl { request, variables } => {
-            let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
+            let (prepared, notes) = prepare_text(request, Variables { local: variables.clone(), dynamic: .KeepName })?
             if prepared.follow_redirects {
                 for name in prepared.credentials { notes.push("cURL sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }
             }
@@ -111,7 +112,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
         .ToCode { request, variables, language } => {
             let chosen = read_code_language(language) ?? fail .BadInput { message: "the language is one of ${std.text.join([l.key() for l in CODE_LANGUAGES], ", ")}" }
             let (saved, notes) = read_request_text(request)?
-            let prepared = saved.prepare(Variables { local: variables.clone() }, .NoAuth)
+            let prepared = saved.prepare(Variables { local: variables.clone(), dynamic: .KeepName }, .NoAuth)
             for note in problem_notes(prepared.problems)? { notes.push(note.clone()) }
             prepared.problems = []
             let code = prepared.to_code(chosen) catch { CodeError { message } => fail .BadInput { message } }
@@ -120,7 +121,7 @@ pub fn Command.run(c: Command, policy: SendPolicy, cancel: std.tasks.CancelSourc
         }
         .Send { request, variables } => {
             check_allowed(policy)?
-            let (prepared, notes) = prepare_text(request, Variables { local: variables.clone() })?
+            let (prepared, notes) = prepare_text(request, Variables { local: variables.clone(), dynamic: DynamicSource.fresh() })?
             // It could name a login of the user, and get the token that is kept for that.
             if policy.keep_host && prepared.login is .OAuth { .. } {
                 fail .NotAllowed { message: "only a saved request can log in with OAuth 2.0. Ask the user to save one, and use send-saved" }

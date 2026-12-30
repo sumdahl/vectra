@@ -133,8 +133,8 @@ priv fn message_of(text: str, format: MessageFormat) -> Option<vectra.SocketMess
 }
 
 /// Handles what the user does with the active tab's connection.
-fn on_socket(mut s: State, move msg: SocketMsg) needs { vectra_app.viewer.Preparer } {
-    let (variables, _) = s.library.context(s.tabs.current().node)
+fn on_socket(mut s: State, move msg: SocketMsg) needs { vectra.DynamicSource, vectra_app.viewer.Preparer } {
+    let (variables, _) = s.context_to_send()
     let allowed: Vec<vectra.AllowedSecret> = if msg is .Say { s.allowed_of(s.tabs.current()) } else { [] }
     apply_socket(mut s.tabs.list[s.tabs.active_index()], move msg, variables, allowed)
 }

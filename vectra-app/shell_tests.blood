@@ -10,18 +10,18 @@ priv fn open_driver() -> Driver {
     driver
 }
 
-priv fn tell(mut d: Driver, move msg: Msg) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn tell(mut d: Driver, move msg: Msg) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     let cmds = ui.Cmds.new<Msg>()
     on(mut d.state, move msg, mut cmds)
 }
 
-priv fn send_to(mut d: Driver, url: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn send_to(mut d: Driver, url: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, url)))
     tell(mut d, .Send)
 }
 
 /// Looks for results until the send ends.
-priv fn wait_until_done(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn wait_until_done(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..2000 {
@@ -150,7 +150,7 @@ priv fn collect_message(mut p: Pressed, move msg: Msg, move cmds: ui.Cmds<Msg>) 
 }
 
 /// Gives the window an input, then handles what it asks for with the real `on`.
-priv fn give(mut d: Driver, input: ui.Input) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn give(mut d: Driver, input: ui.Input) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     let pressed = Pressed { state: std.mem.replace(mut d.state, State {}) }
     d.scene.input_with(mut pressed, input, show_pressed, collect_message)
     let Pressed { state, messages } = move pressed
@@ -160,7 +160,7 @@ priv fn give(mut d: Driver, input: ui.Input) needs { Sender, Keeper, vectra_app.
     let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
 }
 
-priv fn press(mut d: Driver, key: ui.KeyIn, mods: ui.Mods) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } { give(mut d, .Key { key, mods }) }
+priv fn press(mut d: Driver, key: ui.KeyIn, mods: ui.Mods) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } { give(mut d, .Key { key, mods }) }
 
 test "tab shortcuts open, step and close, and Ctrl+B hides the sidebar" {
     provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {

@@ -8,7 +8,7 @@ priv fn cookie_names(d: Driver) -> Vec<str> { [c.name.clone() for c in d.state.l
 priv fn is_settled(d: Driver) -> bool { !d.state.tabs.is_waiting() && !d.state.library.is_waiting() && d.state.library.quiet_jobs == 0 }
 
 /// Waits for sends, their cookies, and every disk job.
-priv fn settle_cookies(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn settle_cookies(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..5000 {

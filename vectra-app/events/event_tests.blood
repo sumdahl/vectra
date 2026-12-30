@@ -5,7 +5,7 @@ priv fn event_head(tokens: Vec<str> = []) -> vectra.Response { vectra.Response {
 priv fn stream_text(events: [str]) -> Vec<Vec<u8>> { [std.bytes.of_str("event: tick\nid: 7\ndata: ${e}\n\n") for e in events] }
 
 /// Looks until `ready` says so, and fails after 10 seconds.
-fn look_for(mut d: Driver, ready: |Tab| -> bool) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+fn look_for(mut d: Driver, ready: |Tab| -> bool) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     for _ in 0..2_000 {
         tell(mut d, .Look)
         if ready(d.state.tabs.current()) { return }

@@ -18,7 +18,7 @@ priv fn provider_from(name: str, model: str, url: Option<str>, key_env: Option<s
     vectra.assistant.Provider { format, url: url.clone() ?? address, model: model.clone(), key: std.text.trim(key) }
 }
 
-priv fn ask(provider: vectra.assistant.Provider, question: str, move given: vectra.agent.Toolbox) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
+priv fn ask(provider: vectra.assistant.Provider, question: str, move given: vectra.agent.Toolbox) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.tasks.Tasks, vectra.Collections } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     let tools = move given

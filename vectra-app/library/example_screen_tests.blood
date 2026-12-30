@@ -1,7 +1,7 @@
 namespace vectra_app
 
 /// Sends the demo's `Get` request, whose collection logs in with the bearer token `t0k`, and gets `response`.
-priv fn answer_get(mut d: Driver, response: vectra.Response) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.TransportControl } {
+priv fn answer_get(mut d: Driver, response: vectra.Response) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.TransportControl } {
     vectra.TransportControl.respond(response)
     click(mut d, .Pick { id: named(d.state.library, "Shop"), folder: true })
     click(mut d, .Pick { id: named(d.state.library, "Get"), folder: false })
@@ -18,12 +18,12 @@ priv fn login_answer() -> vectra.Response {
 }
 
 /// Waits until the example was checked.
-priv fn settle_example(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn settle_example(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     settle_cookies(mut d)
     settle(mut d)
 }
 
-priv fn edit_name(mut d: Driver, name: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn edit_name(mut d: Driver, name: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     let .Some(x) = d.state.library.example else { assert false; return }
     click(mut d, .Example(.Name(typed_over(x.name, name))))
 }

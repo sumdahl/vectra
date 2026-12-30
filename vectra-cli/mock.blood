@@ -7,7 +7,7 @@ struct ListeningJson { url: str, examples: u64 }
 @derive(std.Json)
 struct AskedJson { method: str, target: str, status: u16, example: Option<str> }
 
-fn mock(move plan: vectra.mock.MockPlan, json: bool) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+fn mock(move plan: vectra.mock.MockPlan, json: bool) -> u8 needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     provide { vectra.mock.MockServer.Thread } {
         scope {
             let working = fork { vectra.mock.MockWork.work() }

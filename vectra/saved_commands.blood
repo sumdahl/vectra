@@ -48,20 +48,24 @@ priv fn request_at(folder: Folder, at: [u64]) -> Option<SavedRequest> {
 
 /// The saved request at `path`, ready to send. `given` wins over every saved variable. With `keep_host`, it can't change where the
 /// request goes: a request can carry a saved token, and an agent that chose the host could collect it.
-priv fn prepare_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], keep_host: bool) -> (Request, Vec<str>) fails { CommandError } {
+priv fn prepare_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], keep_host: bool) -> (Request, Vec<str>) needs { DynamicSource } fails { CommandError } {
     let (request, variables, auth) = find_saved(w, path)?
     if environment is .Some(name) { variables.environment = find_environment(w, name)? }
+    // Dynamic variables stay names in what is compared: their values differ when a variable is added, and none may choose the host.
+    variables.dynamic = .KeepName
     let plain = request.prepare(variables, auth)
     variables.local = [v.clone() for v in given]
     variables.keep_secret()
+    let now = request.prepare(variables, auth)
+    variables.dynamic = DynamicSource.fresh()
     let prepared = request.prepare(variables, auth)
     let notes = problem_notes(prepared.problems)?
     if keep_host {
         let target = url_target(plain.request.url)
         if target.contains("{{") { fail .NotAllowed { message: "the host of this request needs a variable from an environment" } }
-        if target != url_target(prepared.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }
+        if target != url_target(now.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }
         // The client secret goes to the address of the token.
-        if changes_login(plain.request, prepared.request) { fail .NotAllowed { message: LOGIN_CHANGED.clone() } }
+        if changes_login(plain.request, now.request) { fail .NotAllowed { message: LOGIN_CHANGED.clone() } }
     }
     (prepared.request, notes)
 }

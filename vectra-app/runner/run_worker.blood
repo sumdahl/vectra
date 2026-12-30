@@ -81,7 +81,7 @@ pub shareable service RunWork {
 
 priv struct RunJob { n: u64, plan: RunPlan, cancel: std.tasks.CancelSource }
 
-pub layer Runner.Thread: Runner, RunWork needs { vectra.Transport, vectra.ScriptEngine, vectra.load.LoadTest, std.sys.Fs, std.tasks.Tasks } {
+pub layer Runner.Thread: Runner, RunWork needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, vectra.load.LoadTest, std.sys.Fs, std.tasks.Tasks } {
     let jobs: std.sync.Channel<RunJob> = new_run_jobs()
     defer drop_run_jobs(move jobs)
     // It has no limit, so that the worker never waits here when the window is closing.
@@ -140,7 +140,7 @@ pub layer Runner.Thread: Runner, RunWork needs { vectra.Transport, vectra.Script
 }
 
 /// Runs everything, and returns the last news.
-priv fn run_plan(n: u64, plan: RunPlan, news: std.sync.Channel<(u64, RunNews)>, cancel: std.tasks.CancelSource) -> RunNews needs { vectra.Transport, vectra.ScriptEngine, vectra.load.LoadTest, std.sys.Fs, std.tasks.Tasks } {
+priv fn run_plan(n: u64, plan: RunPlan, news: std.sync.Channel<(u64, RunNews)>, cancel: std.tasks.CancelSource) -> RunNews needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, vectra.load.LoadTest, std.sys.Fs, std.tasks.Tasks } {
     if plan.load is .Some(shape) {
         let work = vectra.load.LoadPlan { items: plan.items(), changes: [c.clone() for c in plan.changes], policy: plan.policy.clone(), users: shape.users, seconds: shape.seconds, ramp_up: shape.ramp_up, delay: plan.options.delay }
         let report = vectra.load.LoadTest.run(work, cancel) { now => let _ = news.send((n, .Load { report: now.clone() })) }

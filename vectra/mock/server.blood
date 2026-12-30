@@ -73,7 +73,7 @@ priv struct Running { busy: bool = false, stop: bool = false, handle: Option<htt
 /// What the threads of one server share. Answers are made one after another, with `turn`: comparing a large body needs much memory for a moment.
 priv struct Desk { news: std.sync.Channel<MockNews>, waiting: std.sync.Atomic<u64>, missed: std.sync.Atomic<u64>, turn: std.sync.Mutex<bool> }
 
-pub layer MockServer.Thread: MockServer, MockWork needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+pub layer MockServer.Thread: MockServer, MockWork needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     let jobs: std.sync.Channel<MockPlan> = new_plans()
     defer drop_plans(move jobs)
     let desk: Desk = new_desk()
@@ -157,7 +157,7 @@ priv fn drop_running(move running: std.sync.Mutex<Running>) {
 }
 
 /// Listens until it is stopped. Why it ended by itself, or an empty text.
-priv fn serve(move plan: MockPlan, running: std.sync.Mutex<Running>, desk: Desk) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+priv fn serve(move plan: MockPlan, running: std.sync.Mutex<Running>, desk: Desk) -> str needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     let book = vectra.MockBook.new(plan.collection, plan.variables, plan.rules)
     let config = http.ServerConfig {
         addr: if plan.anywhere { http.ANY_ADDR } else { http.LOOPBACK }, port: plan.port, max_conns: MAX_CONNECTIONS
@@ -182,12 +182,12 @@ priv fn serve(move plan: MockPlan, running: std.sync.Mutex<Running>, desk: Desk)
 @derive(Copy)
 priv struct Open { access: vectra.MockAccess, delay_ms: u32 }
 
-priv fn run_now(move server: http.BoundServer, book: vectra.MockBook, open: Open, desk: Desk) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn run_now(move server: http.BoundServer, book: vectra.MockBook, open: Open, desk: Desk) -> str needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     provide { http.SseHub.None, http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, Answers(book, open, desk) } { run_until_stopped(move server) }
 }
 
 /// Answers wait on threads of their own, so that one doesn't hold up the others.
-priv fn run_late(move server: http.BoundServer, book: vectra.MockBook, open: Open, handle: http.ServerHandle, desk: Desk) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+priv fn run_late(move server: http.BoundServer, book: vectra.MockBook, open: Open, handle: http.ServerHandle, desk: Desk) -> str needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     let options = http.WorkerConfig { workers: std.num.min(WAITING, http.WorkerPool.max_workers()), offload: http.OffloadOptions { max_in_flight: MAX_CONNECTIONS } }
     let pool = http.WorkerPool.new(options) catch { http.WorkerLimitExceeded { .. } => { server.close(); return "There are too few threads for a delay" } }
     defer pool.release()
@@ -223,7 +223,7 @@ priv const MAX_ENCODED_DEPTH: u64 = 12
 
 priv const METHODS: [http.Method; 9] = [.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Trace, .Query]
 
-priv layer Answers(book: vectra.MockBook, open: Open, desk: Desk): http.Exchange {
+priv layer Answers(book: vectra.MockBook, open: Open, desk: Desk): http.Exchange needs { vectra.DynamicSource } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         // The book finds the example. A delay needs routes, because they give a request to another thread. An encoded slash needs them too, and `/*rest` doesn't take one.
         let body_plan: http.BodyPlan = if open.delay_ms == 0 { .Buffer {} } else { .Worker {} }
@@ -249,7 +249,7 @@ priv layer Answers(book: vectra.MockBook, open: Open, desk: Desk): http.Exchange
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { answer_one(book, req, desk) }
 }
 
-priv layer LateAnswers(book: vectra.MockBook, open: Open, server: http.ServerHandle, desk: Desk): http.WorkerHandler {
+priv layer LateAnswers(book: vectra.MockBook, open: Open, server: http.ServerHandle, desk: Desk): http.WorkerHandler needs { vectra.DynamicSource } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         // It ends early when the server stops.
         if server.wait_timeout(open.delay_ms.to_u64() * 1_000_000) { return .Abort }
@@ -257,12 +257,12 @@ priv layer LateAnswers(book: vectra.MockBook, open: Open, server: http.ServerHan
     }
 }
 
-priv fn answer_one(book: vectra.MockBook, req: http.Request, desk: Desk) -> http.Outcome {
+priv fn answer_one(book: vectra.MockBook, req: http.Request, desk: Desk) -> http.Outcome needs { vectra.DynamicSource } {
     let method = req.method().name()
     let asked = vectra.MockRequest {
         method: method.clone(), path: std.text.from_utf8_lossy(req.path()), query: std.text.from_utf8_lossy(req.query()), headers: headers_of(req), body: req.body_bytes().to_vec()
     }
-    let answer = desk.turn.with { mut _ => book.answer(asked) }
+    let answer = desk.turn.with { mut _ => book.answer(asked, vectra.DynamicSource.fresh()) }
     desk.list(method, target_of(req), answer.status, answer.example)
     .Reply(response_of(answer))
 }

@@ -83,7 +83,7 @@ test "an export has each certificate at the requests for its host, without its p
 }
 
 /// What the network may use after `policy` sent or ran a request for a host with a certificate.
-priv fn certificate_files_for(policy: SendPolicy, runs: bool) -> FileUse needs { Transport, TransportControl, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+priv fn certificate_files_for(policy: SendPolicy, runs: bool) -> FileUse needs { Transport, TransportControl, ScriptEngine, DynamicSource, std.tasks.Tasks } fails { CommandError } {
     let folder = Folder { name: "S", certificates: [ClientCertificate { host: "a.test", certificate: "c" }], items: [.Request(SavedRequest { name: "A", url: "https://a.test" })] }
     let w = Workspace { collections: [SavedCollection { collection: folder }] }
     TransportControl.respond(Response { status: 200 })

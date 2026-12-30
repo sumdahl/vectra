@@ -281,12 +281,13 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
     }
 }
 
-/// A secret variable keeps its name, because code is made to be shared.
+/// A secret variable keeps its name, because code is made to be shared. So does a dynamic one, because it is another value each time.
 priv fn show_code(mut s: State, language: vectra.CodeLanguage) {
     let tab = s.tabs.current()
     let (around, variables) = s.library.around(tab.node)
     variables.collection = around.variables.clone()
     variables.secrets = .KeepName
+    variables.dynamic = .KeepName
     let saved = tab.request.saved()
     let prepared = saved.prepare(variables, around.auth)
     let made = prepared.to_code(language) catch { vectra.CodeError { message } => vectra.RequestCode { text: "", notes: ["There is no code, because ${message}."] } }

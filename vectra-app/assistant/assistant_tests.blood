@@ -12,7 +12,7 @@ priv fn says(text: str) needs { vectra.TransportControl } {
     vectra.TransportControl.respond(vectra.Response { status: 200, body: std.bytes.of_str("{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"stop_reason\":\"end_turn\"}") })
 }
 
-priv fn assist(mut d: Driver, move msg: AssistMsg) needs { Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn assist(mut d: Driver, move msg: AssistMsg) needs { vectra.DynamicSource, Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock } {
     tell(mut d, .Assist(move msg))
     let _ = d.state.assistant.serve()
     redraw(mut d)
@@ -48,7 +48,7 @@ priv fn wait_until_idle(mut d: Driver) needs { Assistant, Approvals, std.sys.Clo
     assert !d.state.assistant.is_busy()
 }
 
-priv fn add_provider(mut d: Driver, address: str, key: str) needs { Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn add_provider(mut d: Driver, address: str, key: str) needs { vectra.DynamicSource, Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     assist(mut d, .EditProvider)
     assist(mut d, .Pick(.Anthropic))
     let form = d.state.assistant.form.clone() ?? ProviderForm {}
@@ -59,14 +59,14 @@ priv fn add_provider(mut d: Driver, address: str, key: str) needs { Sender, Keep
     wait_for_model(mut d)
 }
 
-priv fn ask_model(mut d: Driver, question: str) needs { Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn ask_model(mut d: Driver, question: str) needs { vectra.DynamicSource, Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     assist(mut d, .Question(typed_over(d.state.assistant.question, question)))
     assist(mut d, .Ask)
     wait_for_model(mut d)
 }
 
 /// Answers what is asked, after the user had time to read it.
-priv fn decide_now(mut d: Driver, decision: Decision) needs { Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn decide_now(mut d: Driver, decision: Decision) needs { vectra.DynamicSource, Sender, Keeper, Assistant, Approvals, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let n: u64 = if d.state.assistant.asked is .Some((n, _)) { n } else { 0 }
     assert n != 0
     let never = std.tasks.CancelSource.new()

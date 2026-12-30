@@ -23,7 +23,7 @@ priv fn scripted_workspace() -> Workspace {
 /// How to run in a test. Without anything, everything is allowed.
 priv struct How { policy: SendPolicy = RUNS, options: RunOptions = RunOptions {}, given: Vec<Variable> = [] }
 
-priv fn run_at(path: str, how: How = How {}) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+priv fn run_at(path: str, how: How = How {}) -> RunReport needs { Transport, ScriptEngine, DynamicSource, std.tasks.Tasks } fails { CommandError } {
     let command = Command.Run { workspace: scripted_workspace(), path: path.clone(), environment: .Some("Local"), variables: how.given.clone(), options: how.options.clone() }
     let .Ran { report } = run(command, how.policy)? else { fail .BadInput { message: "not a report" } }
     report.clone()

@@ -25,7 +25,7 @@ priv fn save_uploads(workspace: str) needs { vectra.Collections } fails { vectra
 }
 
 /// Opens `workspace` in a new window and sends the request `name`.
-priv fn send_later(workspace: str, name: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.TransportControl } {
+priv fn send_later(workspace: str, name: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.TransportControl } {
     vectra.TransportControl.respond(vectra.Response { status: 200 })
     let d = open_driver()
     open_folder(mut d, workspace)

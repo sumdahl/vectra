@@ -84,7 +84,7 @@ priv struct Chat {
 }
 
 /// `file` holds the provider and its key. The `Transport` here has to be `Transport.Asking`.
-pub layer Assistant.Thread(file: str): Assistant, AssistantWork needs { Model, Approvals, vectra.Transport, vectra.ScriptEngine, vectra.Collections, std.sys.Fs, std.tasks.Tasks } {
+pub layer Assistant.Thread(file: str): Assistant, AssistantWork needs { Model, Approvals, vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, vectra.Collections, std.sys.Fs, std.tasks.Tasks } {
     let jobs: std.sync.Channel<GivenJob> = new_given_jobs()
     defer drop_given_jobs(move jobs)
     // It has no limit, so that the thread never waits here when the window is closing.
@@ -140,7 +140,7 @@ fn provider_file(remembered: str) -> str { std.path.join(std.path.parent(remembe
 /// Does the job, and returns the last news.
 priv fn run_assistant_job(
     job: AssistantJob, n: u64, file: str, mut chat: Chat, news: std.sync.Channel<(u64, AssistantNews)>, cancel: std.tasks.CancelSource,
-) -> Option<AssistantNews> needs { Model, Approvals, vectra.Transport, vectra.ScriptEngine, vectra.Collections, std.sys.Fs, std.tasks.Tasks } {
+) -> Option<AssistantNews> needs { Model, Approvals, vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, vectra.Collections, std.sys.Fs, std.tasks.Tasks } {
     match job {
         .Load => {
             let (provider, problem) = load_provider(file)
@@ -220,7 +220,7 @@ priv fn save_provider(file: str, given: vectra.assistant.Provider, mut chat: Cha
 /// Asks the model, and runs its tools until it has an answer.
 priv fn answer_question(
     question: str, attached: Attachment, n: u64, mut chat: Chat, news: std.sync.Channel<(u64, AssistantNews)>, cancel: std.tasks.CancelSource,
-) -> AssistantNews needs { Model, Approvals, vectra.Transport, vectra.ScriptEngine, vectra.Collections, std.tasks.Tasks } {
+) -> AssistantNews needs { Model, Approvals, vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, vectra.Collections, std.tasks.Tasks } {
     let .Some(provider) = chat.provider else { return .Ended { cancelled: false, problem: "Add a provider first." } }
     let asked = chat.tools.hide(question)
     if !attached.text.is_empty() {
@@ -276,7 +276,7 @@ priv struct OfferArgs { request: str, name: str = "" }
 
 priv fn use_tool(
     call: vectra.assistant.ToolCall, n: u64, mut chat: Chat, news: std.sync.Channel<(u64, AssistantNews)>, cancel: std.tasks.CancelSource,
-) -> vectra.agent.ToolResult needs { vectra.Transport, vectra.ScriptEngine, vectra.Collections, std.tasks.Tasks } {
+) -> vectra.agent.ToolResult needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, vectra.Collections, std.tasks.Tasks } {
     let arguments = if call.arguments.is_empty() { "{}" } else { call.arguments.clone() }
     if call.name != OPEN_REQUEST { return chat.tools.call(call.name, arguments, cancel) }
     let args = std.json.decode<OfferArgs>(arguments) catch { bad => return vectra.agent.ToolResult.error("the arguments aren't valid: ${bad.format()}") }

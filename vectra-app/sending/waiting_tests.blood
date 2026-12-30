@@ -1,7 +1,7 @@
 namespace vectra_app
 
 /// Looks for results once and draws. Whether the line that explains the wait is shown.
-priv fn explains_wait(mut d: Driver) -> bool needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn explains_wait(mut d: Driver) -> bool needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     tell(mut d, .Look)
     d.scene.invalidate()
     let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)

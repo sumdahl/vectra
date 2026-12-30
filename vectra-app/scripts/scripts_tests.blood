@@ -13,7 +13,7 @@ priv fn scripted_shop() -> vectra.Folder {
 }
 
 /// Saves the collection and an environment in `/work`, and opens that.
-priv fn open_scripted(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.Collections } fails { vectra.StoreError } {
+priv fn open_scripted(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.Collections } fails { vectra.StoreError } {
     let saved = vectra.SavedCollection { collection: scripted_shop() }
     vectra.Collections.save_collection("/work", mut saved)?
     let env = vectra.SavedEnvironment { environment: vectra.Environment { name: "Local", variables: [
@@ -24,13 +24,13 @@ priv fn open_scripted(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.P
     click(mut d, .PickEnvironment { index: 1 })
 }
 
-priv fn open_folder(mut d: Driver, path: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn open_folder(mut d: Driver, path: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     click(mut d, .Ask(.Workspace))
     answer(mut d, path)
     settle(mut d)
 }
 
-priv fn show_named(mut d: Driver, name: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn show_named(mut d: Driver, name: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     click(mut d, .Pick { id: named(d.state.library, name), folder: false })
 }
 
@@ -40,7 +40,7 @@ priv fn asks(d: Driver) -> bool { d.state.library.dialog is .Some(dialog) && dia
 priv fn is_trusted(d: Driver) -> bool { d.state.choice_of(d.state.tabs.current()) is .Trusted }
 
 /// Trusts the collection of `name`, and waits until that is remembered.
-priv fn trust(mut d: Driver, name: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn trust(mut d: Driver, name: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     show_named(mut d, name)
     tell(mut d, .Editor(.ReviewScripts))
     assert asks(d)
@@ -50,7 +50,7 @@ priv fn trust(mut d: Driver, name: str) needs { Sender, Keeper, vectra_app.viewe
 }
 
 /// Whether a window that starts now may run the scripts of `name` in the workspace. It has its own library thread, like every window.
-priv fn trusted_later(workspace: str, name: str) -> bool needs { Sender, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, vectra.Collections, vectra.CookieControl } {
+priv fn trusted_later(workspace: str, name: str) -> bool needs { vectra.DynamicSource, Sender, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, vectra.Collections, vectra.CookieControl } {
     provide { Keeper.Thread(REMEMBERED) } {
         scope {
             let keeping = fork { KeeperWork.work() }
@@ -63,7 +63,7 @@ priv fn trusted_later(workspace: str, name: str) -> bool needs { Sender, vectra_
     }
 }
 
-priv fn write_script(mut d: Driver, phase: vectra.ScriptPhase, text: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn write_script(mut d: Driver, phase: vectra.ScriptPhase, text: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     tell(mut d, .Editor(.ShowScript(phase)))
     let event = ui.InputEvent { kind: .Text { text: text.clone() }, x: 0.0, y: 0.0, time_ns: 0, mods: ui.Mods {}, rect: ui.Rect.new(0.0, 0.0, 400.0, 200.0) }
     tell(mut d, .Editor(.ScriptText(.Input { event, grid: vectra_app.viewer.Grid { cols: 80, cell: 8.0, gutter: 40.0 } })))
@@ -433,7 +433,7 @@ test "scripts that the user writes in a new tab run without a question" {
 /// The real engine, because only it can run without an end.
 test "the window stays usable while a script runs, and Cancel stops one without an end" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.script.Sys } {
-        provide { vectra.script.ScriptEngine.QuickJs } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.script.ScriptEngine.QuickJs, vectra.DynamicSource.Nothing } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 // One worker, so that the second send needs the first one to be stopped.
                 let worker = fork { SendWorkers.work() }

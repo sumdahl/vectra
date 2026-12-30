@@ -42,6 +42,8 @@ pub struct Variables {
     /// Those of the collection. They are here because their passwords can use variables.
     pub certificates: Vec<ClientCertificate> = [],
     pub secrets: SecretValues = .Fill,
+    /// What `{{$guid}}` and the like become. A variable of the user with the same name wins, as in Postman.
+    pub dynamic: Dynamic = .Refused,
 }
 
 /// The variable that a name stands for.
@@ -140,6 +142,10 @@ priv struct Filling {
     added: u64 = 0,
     secrets: Vec<SecretValue> = [],
     problems: Vec<VariableProblem> = [],
+    /// What the next dynamic variable gets. `.None` before the first one.
+    dice: Option<Dice> = .None,
+    /// How many dynamic variables got a value.
+    made: u64 = 0,
 }
 
 /// A variable's value with its own variables filled in.
@@ -193,6 +199,7 @@ priv fn value_of(variables: Variables, mut filling: Filling, name: str) -> Optio
         return .None
     }
     let .Some(found) = variables.find(name) else {
+        if name.starts_with("$$") { return dynamic_value(variables.dynamic, mut filling, name) }
         filling.report(.Unknown { name: name.clone() })
         return .None
     }
@@ -205,13 +212,32 @@ priv fn value_of(variables: Variables, mut filling: Filling, name: str) -> Optio
 
     // Only the secrets inside this value belong to it, so set aside what was seen before it.
     let seen_before = std.mem.replace(mut filling.secrets, [])
+    let made = filling.made
     filling.open.push(name.clone())
     let text = fill_text(variables, mut filling, found.variable.value)
     filling.open.truncate(filling.open.len() - 1)
     if secret { filling.add_secret(SecretValue { name: name.clone(), value: text.clone() }) }
     let value = FilledValue { text, secrets: std.mem.replace(mut filling.secrets, seen_before) }
-    filling.done.insert(name.clone(), value.clone())
+    // With a dynamic variable in it, it is another value in each place.
+    if filling.made == made { filling.done.insert(name.clone(), value.clone()) }
     use_value(mut filling, name, value)
+}
+
+priv fn dynamic_value(dynamic: Dynamic, mut filling: Filling, name: str) -> Option<str> {
+    let dice = match dynamic { .Fill { dice } => filling.dice ?? dice, _ => Dice { a: 0, b: 1, ms: 0 } }
+    let value = dice.value(name)
+    if value.is_none() || dynamic is .Refused {
+        filling.report(.Unknown { name: name.clone() })
+        return .None
+    }
+    if dynamic is .KeepName { return .None }
+    if filling.made == MAX_DYNAMIC {
+        filling.report(.TooLarge { name: name.clone() })
+        return .None
+    }
+    filling.dice = .Some(dice)
+    filling.made += 1
+    use_value(mut filling, name, FilledValue { text: value?, secrets: [] })
 }
 
 priv fn use_value(mut filling: Filling, name: str, value: FilledValue) -> Option<str> {

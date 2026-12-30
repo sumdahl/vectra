@@ -48,7 +48,7 @@ test "the window talks to a real server, and closing the tab hangs up" {
 }
 
 /// The tab has unsaved changes, so closing it asks.
-priv fn click_confirm(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn click_confirm(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     if d.state.library.dialog.is_some() { tell(mut d, .Library(.Confirm)) }
 }
 

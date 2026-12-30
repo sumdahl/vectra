@@ -27,6 +27,7 @@ collection = {
         item("Get", example("one", "GET", "{{host}}/users/{{id}}", body='{"id":"{{id}}","currency":"{{currency}}","key":"{{api_key}}"}')),
         item("Add", example("added", "POST", "{{host}}/users", 201, '{"id":9}', sent='{"name":"Ann","age":3}', extra=({"key": "Set-Cookie", "value": "sid=1"},)),
              example("wrong", "POST", "{{host}}/users", 422, '{"error":"name"}', sent='{"name":""}')),
+        item("New", example("new", "GET", "{{host}}/new/{{id}}", body='{"id":"{{$guid}}","asked":"{{id}}"}')),
         item("Page", example("page", "GET", "{{host}}/page/{{who}}", body="<h1>{{who}}</h1>", kind="text/html")),
         item("Large", example("large", "GET", "{{host}}/large", body="x" * 200_000, kind="text/plain")),
     ],
@@ -83,7 +84,7 @@ with tempfile.TemporaryDirectory() as home:
     subprocess.run([cli, "import", work, source, environment], check=True, capture_output=True)
 
     with Mock(work) as m:
-        assert m.examples == 8, m.examples
+        assert m.examples == 9, m.examples
         assert curl(m.url + "/users")[::2] == (200, '{"users":[1,2]}')
         assert m.line() == {"method": "GET", "target": "/users", "status": 200, "example": "Shop/List/all"}
         assert curl(m.url + "/users?page=2")[2] == '{"users":[3]}'
@@ -105,6 +106,9 @@ with tempfile.TemporaryDirectory() as home:
         assert many.count('"id"') == 2 and many.endswith("0"), many
 
         # Vectra itself.
+        # Each answer has other values, and a request can't ask for one.
+        made = [json.loads(curl(m.url + "/new/%7B%7B$guid%7D%7D")[2]) for _ in range(2)]
+        assert all(len(a["id"]) == 36 and a["asked"] == "{{$guid}}" for a in made) and made[0]["id"] != made[1]["id"], made
         sent = json.loads(subprocess.run([cli, "send", m.url + "/users/7", "--json"], capture_output=True, text=True, check=True).stdout)
         assert sent["status"] == 200 and json.loads(sent["text"])["id"] == "7", sent
 

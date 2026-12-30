@@ -2,7 +2,7 @@
 namespace vectra_cli
 
 /// Answers an agent until standard input ends. Nothing else may write to standard output meanwhile.
-priv fn serve(policy: vectra.SendPolicy, workspace: Option<str>) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
+priv fn serve(policy: vectra.SendPolicy, workspace: Option<str>) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.tasks.Tasks, vectra.Collections } {
     try {
         let catalog = mcp.Catalog.new(tools: mcp_tools(policy)?)?
         let cancel = std.tasks.CancelSource.new()

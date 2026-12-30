@@ -4,21 +4,21 @@ namespace vectra_app
 priv const UNSAVED: str = "/config/vectra/unsaved"
 
 /// Looks as `main` does when the window opens.
-priv fn start_again(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn start_again(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     d.state.library.give(.Resume)
     d.state.library.give_quietly(.Recover)
     settle_cookies(mut d)
 }
 
 /// Lets the second pass after which changes are kept.
-priv fn keep_now(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn keep_now(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     tell(mut d, .KeepUnsaved)
     settle_cookies(mut d)
 }
 
 priv fn tab_urls(d: Driver) -> Vec<str> { [t.request.url.value.clone() for t in d.state.tabs.all()] }
 
-priv fn edit_scripts(mut d: Driver, code: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } { write_script(mut d, .PreRequest, code) }
+priv fn edit_scripts(mut d: Driver, code: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } { write_script(mut d, .PreRequest, code) }
 
 test "after a crash, unsaved tabs are back in their places, and closing Vectra properly leaves no file" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {

@@ -12,6 +12,7 @@ fn large_schema() -> vectra.GraphQlSchema {
 
 /// Prints how long `input` takes until its frame is drawn by the real renderer.
 priv fn time_input(name: str, mut state: State, mut scene: ui.Scene<Msg>, mut shell: ui.Window, input: ui.Input) needs {
+    vectra.DynamicSource,
     ui.WindowHost, std.sys.Clock, std.sys.Stdio, Sender, Keeper, vectra_app.viewer.Preparer,
 } {
     let started = std.sys.Clock.now()

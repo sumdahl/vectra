@@ -120,7 +120,7 @@ pub fn tools(policy: vectra.SendPolicy, place: Place = .Server) -> Vec<Tool> {
         else if place == .Window { " The user sees each request before it is sent, and can refuse it. Redirects aren't followed." } else if policy.hosts.is_empty() { "" } else { " Only these hosts are allowed, and redirects aren't followed: ${std.text.join(policy.hosts, ", ")}." }
     let scripts = if policy.scripts == .Trusted { "" } else if place == .Window { " Their scripts and tests don't run here. The user can run those in the window." } else { " Scripts and tests are off: the user has to start the server with --allow-scripts." }
     let limits = "\"count\":{\"type\":\"integer\",\"description\":\"If the answer is a stream, stop after this many events or messages. Usually ${USUAL_COUNT}, at most ${MAX_COUNT}\"},\"seconds\":{\"type\":\"integer\",\"description\":\"If the answer is a stream, stop after this time and return what arrived. Usually ${USUAL_SECONDS}, at most ${MAX_SECONDS}\"}"
-    let request = "\"request\":{\"type\":\"string\",\"description\":\"A cURL command, a URL, or the text of a Vectra request file\"},\"variables\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Values for {{names}} in the request\"}"
+    let request = "\"request\":{\"type\":\"string\",\"description\":\"A cURL command, a URL, or the text of a Vectra request file\"},\"variables\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Values for {{names}} in the request. {{$$guid}} and Postman's other dynamic names get made-up values\"}"
     [
         Tool { name: "send", reads: false, description: "Send an HTTP request and get the response. ${UNTRUSTED}${limit}"
             schema: "{\"type\":\"object\",\"properties\":{${request},${limits}},\"required\":[\"request\"],\"additionalProperties\":false}" }
@@ -146,13 +146,13 @@ pub fn tools(policy: vectra.SendPolicy, place: Place = .Server) -> Vec<Tool> {
 pub fn Toolbox.offered(s: Toolbox) -> Vec<Tool> { tools(s.policy, s.place) }
 
 /// Runs one tool. `arguments` is JSON that an agent wrote. The values of the workspace's secrets are never in the result.
-pub fn Toolbox.call(mut s: Toolbox, name: str, arguments: str, cancel: std.tasks.CancelSource) -> ToolResult needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } {
+pub fn Toolbox.call(mut s: Toolbox, name: str, arguments: str, cancel: std.tasks.CancelSource) -> ToolResult needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.tasks.Tasks, vectra.Collections } {
     // Any tool can meet a secret: a server can give in one answer what it got in an earlier request.
     s.read_secrets()
     s.answer(name, arguments, cancel) catch { Refused { message } => ToolResult.error(s.mask.hide(message)) }
 }
 
-priv fn Toolbox.answer(mut s: Toolbox, name: str, arguments: str, cancel: std.tasks.CancelSource) -> ToolResult needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks, vectra.Collections } fails { Refused } {
+priv fn Toolbox.answer(mut s: Toolbox, name: str, arguments: str, cancel: std.tasks.CancelSource) -> ToolResult needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.tasks.Tasks, vectra.Collections } fails { Refused } {
     match name {
         "send" => {
             let args = read_args<SendArgs>(arguments)?
@@ -221,7 +221,7 @@ priv fn structured<T: std.Json>(value: T) -> ToolResult {
     ToolResult { text: std.json.encode(value) }
 }
 
-priv fn Toolbox.run(mut s: Toolbox, command: vectra.Command, streams: vectra.StreamLimit, cancel: std.tasks.CancelSource) -> ToolResult needs { vectra.Transport, vectra.ScriptEngine, std.tasks.Tasks } fails { Refused } {
+priv fn Toolbox.run(mut s: Toolbox, command: vectra.Command, streams: vectra.StreamLimit, cancel: std.tasks.CancelSource) -> ToolResult needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.tasks.Tasks } fails { Refused } {
     let policy = s.policy.clone()
     policy.streams = streams
     match (command.run(policy, cancel) catch { e => fail Refused { message: e.message() } }) {

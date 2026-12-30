@@ -211,7 +211,42 @@
     out.changes.push({ scope, name, value: value === undefined ? null : value });
   }
   const look = (name) => { for (const s of ["local", "data", "environment", "collection", "global"]) if (scopes[s].has(name)) return scopes[s].get(name); };
-  const fill = (s, get) => text(s).replace(/\{\{([^{}]+)\}\}/g, (all, name) => { const v = get(name.trim()); return v === undefined ? all : v; });
+  // Dynamic variables, such as {{$guid}}. Blood chooses in the same way in dynamic.blood, and the first lines of the words say how to read them.
+  const lists = new Map((input.dynamic?.words ?? "").split("\n").filter((l) => /^\$?\w+: /.test(l)).map((l) => { const at = l.indexOf(": "); return [l.slice(0, at), l.slice(at + 2).split("|")]; }));
+  const seed = input.dynamic?.seed ?? [];
+  const { floor } = Math;
+  const now = Date.now;
+  // sfc32
+  function roll() {
+    const [a, b, c, d] = seed, t = (((a + b) | 0) + d) | 0;
+    seed[3] = (d + 1) | 0;
+    seed[0] = b ^ (b >>> 9);
+    seed[1] = (c + (c << 3)) | 0;
+    seed[2] = (((c << 21) | (c >>> 11)) + t) | 0;
+    return (t >>> 0) / 4294967296;
+  }
+  // The first ones of similar seeds are similar.
+  if (seed.length) for (let i = 0; i < 12; i++) roll();
+  const below = (n) => floor(roll() * n);
+  const choice = (name) => { const list = lists.get(name); return list[below(list.length)].replace(/<([^>]+)>/g, (_, part) => madeOf(part)); };
+  function madeOf(part) {
+    if (part === "seconds") return text(floor(now() / 1000));
+    if (part === "iso") return new Date(now()).toISOString();
+    if (part === "line") return "\n";
+    const range = /^(day)?(-?\d+)\.\.(-?\d+)$/.exec(part);
+    if (range && range[1]) {
+      const [, day, date, month, year, time] = /^(\w+), (\d+) (\w+) (\d+) (\S+)/.exec(new Date(now() + range[2] * 86400000 + below((range[3] - range[2]) * 86400) * 1000).toUTCString());
+      return `${day} ${month} ${date} ${year} ${time} GMT+0000 (Coordinated Universal Time)`;
+    }
+    if (range) return text(+range[2] + below(range[3] - range[2] + 1));
+    if (part.endsWith("x97")) { const n = parseInt(part); return text(below(floor(10 ** n / 97)) * 97).padStart(n, "0"); }
+    const [, times, name] = /^(?:(\d+)\*)?(.+)$/.exec(part);
+    let made = "";
+    for (let i = 0; i < +(times ?? 1); i++) made += choice(name);
+    return made;
+  }
+  const dynamic = (name) => (name[0] === "$" && lists.has(name) ? choice(name) : undefined);
+  const fill = (s, get) => text(s).replace(/\{\{([^{}]+)\}\}/g, (all, name) => { const v = get(name.trim()) ?? dynamic(name.trim()); return v === undefined ? all : v; });
   function scopeApi(scope) {
     const map = scopes[scope];
     return Object.freeze({

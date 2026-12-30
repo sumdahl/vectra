@@ -83,6 +83,7 @@ test "a folder that refuses new files is explained" {
 
 /// Sends a request that gets `response`, and waits until its body is shown. The test gives the rest.
 priv fn shown_response(mut d: Driver, response: vectra.Response, url: str) needs {
+    vectra.DynamicSource,
     Sender, Keeper, vectra_app.viewer.Preparer, vectra.TransportControl, std.sys.Clock, std.tasks.Tasks,
 } {
     vectra.TransportControl.respond(response)
@@ -91,7 +92,7 @@ priv fn shown_response(mut d: Driver, response: vectra.Response, url: str) needs
 }
 
 /// Looks for results until nothing is running.
-priv fn settle_response(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn settle_response(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..20_000 {

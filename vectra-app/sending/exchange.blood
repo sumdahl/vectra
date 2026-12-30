@@ -178,6 +178,7 @@ fn problem_with(problem: vectra.PrepareProblem) -> Option<Problem> {
 
 fn variable_problem(problem: vectra.VariableProblem) -> Problem {
     match problem {
+        .Unknown { name } if name.starts_with("$$") => Problem { title: "There is no dynamic variable ${name}", help: "Check its name. A name that starts with $$ stands for a made-up value, such as {{$$guid}}." }
         .Unknown { name } => Problem { title: "The variable ${name} has no value", help: "Replace {{${name}}} with a value." }
         _ => Problem { title: "A variable can't be filled", help: "Check the names between {{ and }}." }
     }

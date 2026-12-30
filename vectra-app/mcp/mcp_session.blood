@@ -23,7 +23,11 @@ priv fn mcp_target(saved: vectra.SavedRequest, variables: vectra.Variables, inhe
     let url = request.url.lower()
     if !url.starts_with("http://") && !url.starts_with("https://") { fail Problem { title: "The server needs http:// or https://", help: "An example is http://localhost:8000/mcp." } }
     let arguments = (try request.body.to_str()).ok() ?? "";
-    (McpTarget { request: vectra.Request { method: "POST", body: [], ..request }, written: std.text.trim(saved.url), mask: mask.clone() }, arguments)
+    let named = saved.prepare_call(vectra.Variables { dynamic: .KeepName, ..variables.clone() }, inherited).request
+    (McpTarget {
+        request: vectra.Request { method: "POST", body: [], ..request }, written: std.text.trim(saved.url), mask: mask.clone()
+        named: .Some(vectra.Request { method: "POST", body: [], ..named })
+    }, arguments)
 }
 
 /// Starts what the user asked of a tab with an MCP request: to connect and list, or a call.

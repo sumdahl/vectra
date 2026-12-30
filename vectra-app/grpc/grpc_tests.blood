@@ -9,7 +9,7 @@ fn grpc_request(url: str, method: str, message: str, schema: vectra.GrpcSchema =
 }
 
 /// Serves and draws, as the window does, until nothing of the active tab's gRPC goes on.
-fn settle_calls(mut d: Driver) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+fn settle_calls(mut d: Driver) needs { vectra.DynamicSource, Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     for _ in 0..10_000 {
         let _ = d.state.tabs.serve_calls()
         tell(mut d, .Look)
@@ -26,7 +26,7 @@ fn settle_calls(mut d: Driver) needs { Sender, Caller, Keeper, vectra_app.viewer
 
 fn grpc_editor(d: Driver) -> view GrpcEditor { d.state.tabs.current().request.body.grpc }
 
-fn pick_method(mut d: Driver, path: str) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+fn pick_method(mut d: Driver, path: str) needs { vectra.DynamicSource, Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let at = d.state.tabs.current().request.body.grpc.active_row(path)
     assert at.is_some()
     d.state.tabs.list[d.state.tabs.active].request.body.grpc.marked = at
@@ -106,7 +106,7 @@ test "a .proto file is read only after the user allowed it, and never by acciden
 }
 
 /// Reads the shop's methods from its files, which are allowed.
-priv fn open_shop_tab(mut d: Driver) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, vectra.SendError } {
+priv fn open_shop_tab(mut d: Driver) needs { vectra.DynamicSource, Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, vectra.SendError } {
     write_protos()?
     d.state.tabs.open_request(grpc_request("http://a.test:1", "", "", .Proto { file: "/work/api/shop.proto", root: "" }))
     d.state.tabs.list[d.state.tabs.active].picked = [vectra.curl.pick_file("/work/api/shop.proto", "", "")?, vectra.curl.pick_file("/work/api/parts/item.proto", "", "")?]

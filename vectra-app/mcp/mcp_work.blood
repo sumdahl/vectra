@@ -11,10 +11,16 @@ pub struct McpTarget {
     /// The URL as the user wrote it. The one in `request` can hold a secret value.
     pub written: str,
     pub mask: vectra.SecretMask,
+    /// `request` with the names of dynamic variables. A `{{$guid}}` in a header is still the same user for the server.
+    pub named: Option<vectra.Request> = .None,
 }
 
 /// What is the same for every call to one server. With another login or header, it can be somebody else for the server.
-fn McpTarget.key(t: McpTarget) -> vectra.Request { vectra.Request { secrets: [], allowed: [], ..t.request.clone() } }
+fn McpTarget.key(t: McpTarget) -> vectra.Request {
+    let key = vectra.Request { secrets: [], allowed: [], ..(t.named ?? t.request).clone() }
+    key.certificates.files = t.request.certificates.files.clone()
+    key
+}
 
 /// Something to call. `offer` is what is known about it.
 pub struct McpCall { pub kind: vectra.McpKind, pub name: str, pub arguments: str, pub offer: Option<vectra.mcp.Offer> = .None }

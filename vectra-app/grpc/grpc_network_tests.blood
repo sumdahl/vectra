@@ -6,7 +6,7 @@ priv struct GrpcServers { grpc: str, grpcs: str, streams: str }
 
 priv const TEST_SERVICE: str = "grpc.testing.TestService"
 
-priv fn call_method(mut d: Driver, method: str, message: str) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn call_method(mut d: Driver, method: str, message: str) needs { vectra.DynamicSource, Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     d.state.tabs.list[d.state.tabs.active].request.body.grpc.method.set("${TEST_SERVICE}/${method}")
     d.state.tabs.list[d.state.tabs.active].request.body.grpc.message.set_text(message)
     tell(mut d, .Send)
@@ -18,7 +18,7 @@ priv fn call_method(mut d: Driver, method: str, message: str) needs { Sender, Ca
 priv fn one_answer(size: u64) -> str { "{\"responseParameters\": [{\"size\": ${size}}]}" }
 
 /// Waits until `ready` says so, and fails after 10 seconds.
-fn wait_for(mut d: Driver, ready: |Tab| -> bool) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+fn wait_for(mut d: Driver, ready: |Tab| -> bool) needs { vectra.DynamicSource, Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     for _ in 0..2_000 {
         let _ = d.state.tabs.serve_calls()
         tell(mut d, .Look)
@@ -29,7 +29,7 @@ fn wait_for(mut d: Driver, ready: |Tab| -> bool) needs { Sender, Caller, Keeper,
 }
 
 /// Presses "Finish sending" when the call can take more messages.
-fn finish_sending(mut d: Driver) needs { Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+fn finish_sending(mut d: Driver) needs { vectra.DynamicSource, Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     wait_for(mut d, { tab => tab.call.speaking is .Open || !tab.call.is_alive() || tab.call.current })
     if d.state.tabs.current().call.speaking is .Open { tell(mut d, .Call(.Finish)) }
 }

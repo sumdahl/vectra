@@ -1,4 +1,4 @@
-/// A script engine for tests. It runs no JavaScript.
+/// A script engine for tests. It runs no JavaScript. Dynamic variables get other values for each send, but the same ones in every test run.
 namespace vectra
 
 /// Prepares what `ScriptEngine.Memory` answers, and tells which scripts ran.
@@ -9,9 +9,9 @@ pub shareable service ScriptEngineControl {
     fn ran() -> Vec<ScriptInput>;
 }
 
-priv struct EngineState { outcomes: Vec<(str, ScriptOutcome)> = [], ran: Vec<ScriptInput> = [] }
+priv struct EngineState { outcomes: Vec<(str, ScriptOutcome)> = [], ran: Vec<ScriptInput> = [], sends: u64 = 0 }
 
-pub layer ScriptEngine.Memory: ScriptEngine, ScriptEngineControl {
+pub layer ScriptEngine.Memory: ScriptEngine, ScriptEngineControl, DynamicSource {
     let state: std.sync.Shared<std.sync.Mutex<EngineState>> = std.sync.Shared.new_mutex<EngineState>(EngineState {})
 
     fn run(input: ScriptInput, _limits: ScriptLimits, cancel: std.tasks.CancelSource) -> ScriptOutcome fails { ScriptFailure } {
@@ -26,6 +26,12 @@ pub layer ScriptEngine.Memory: ScriptEngine, ScriptEngineControl {
     }
     fn outcome(code: str, outcome: ScriptOutcome) {
         std.sync.Shared.with_mutex(state, |mut s: EngineState| s.outcomes.push((code.clone(), outcome.clone())))
+    }
+    fn fresh() -> Dynamic {
+        std.sync.Shared.with_mutex(state, |mut s: EngineState| {
+            s.sends += 1
+            Dynamic.Fill { dice: Dice { a: s.sends.wrapping_mul(0x9E3779B97F4A7C15), b: 0x2545F4914F6CDD1D, ms: 1_798_665_036_177 } }
+        })
     }
     fn ran() -> Vec<ScriptInput> { std.sync.Shared.with_mutex(state, |mut s: EngineState| s.ran.clone()) }
 }

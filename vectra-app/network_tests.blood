@@ -83,14 +83,14 @@ test "each kind of request arrives at the server as it was edited" {
     }
 }
 
-priv fn open_and_send(mut d: Driver, saved: vectra.SavedRequest) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn open_and_send(mut d: Driver, saved: vectra.SavedRequest) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     d.state.tabs.open_request(saved)
     tell(mut d, .Send)
     wait_until_done(mut d)
 }
 
 /// Sends a request to an address that answers with what it received.
-priv fn echo_of(mut d: Driver, saved: vectra.SavedRequest) -> str needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn echo_of(mut d: Driver, saved: vectra.SavedRequest) -> str needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     open_and_send(mut d, saved)
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
@@ -211,7 +211,7 @@ test "a GraphQL API gives its schema, a query made from it is answered, and erro
 test "scripts change what is sent, and check the answer of a real server" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
         let http = test_server()?
-        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.DynamicSource.Nothing } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -235,7 +235,7 @@ test "scripts change what is sent, and check the answer of a real server" {
 test "a login's cookie is sent by the next request, also with scripts, and not when it is turned off" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
         let http = test_server()?
-        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()) } { provide { vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()) } { provide { vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.DynamicSource.Nothing } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
             scope {
                 let worker = fork { SendWorkers.work() }
                 let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
@@ -252,6 +252,33 @@ test "a login's cookie is sent by the next request, also with scripts, and not w
                 assert own.contains("mine") && !own.contains("login")
             }
         } } }
+    }
+}
+
+@tag("network")
+test "each place of a dynamic variable gets another value for each send, and the request and the history keep the name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.ScriptEngine.Memory } { provide { Keeper.Idle, vectra.DynamicSource = vectra.curl.DynamicSource.System, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let saved = vectra.SavedRequest { method: "POST", url: "${http}/anything/{{$$guid}}", headers: [vectra.Row { name: "X-Id", value: "{{$$guid}}" }], body: .Raw { format: .Text, text: "{{$$guid}}" } }
+                let seen: Vec<str> = []
+                for scripts in [vectra.Scripts {}, vectra.Scripts { pre_request: "x" }] {
+                    let text = echo_of(mut d, vectra.SavedRequest { scripts: scripts.clone(), ..saved.clone() })
+                    assert !text.contains("{{")
+                    for part in text.split("\"") {
+                        let id = part[part.len() - std.num.min(part.len(), 36)..part.len()].clone()
+                        if id.len() == 36 && id[14..15] == "4" && id[8..9] == "-" && !seen.contains(id) { seen.push(id) }
+                    }
+                }
+                assert seen.len() == 6 && d.state.history.all()[0].url.contains("{{$$guid}}") && d.state.tabs.current().request.saved().url.contains("{{$$guid}}")
+                assert echo_of(mut d, vectra.SavedRequest { url: "${http}/anything/{{$$guidd}}" }).is_empty() && d.state.tabs.current().exchange is .Failed { problem, .. } && problem.title == "There is no dynamic variable $$guidd"
+            }
+        } }
     }
 }
 

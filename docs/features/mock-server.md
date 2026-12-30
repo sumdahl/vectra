@@ -54,7 +54,7 @@ A variable without a value, such as `{{id}}`, fits any part of a path, and can b
 - JSON bodies are the same whatever their order and spaces.
 - Text from the path is escaped for JSON, HTML and XML, and never read as a variable.
 - Secret variables keep their names.
-- No dynamic variables such as `{{$guid}}`, and no private servers with an API key.
+- No private servers with an API key.
 
 ## What is safe, and what isn't
 

@@ -47,7 +47,7 @@ priv fn said(port: u16, text: str) -> str needs { std.sys.Net } fails { std.sys.
 priv fn request(line: str, more: str = "") -> str { "${line} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n${more}\r\n" }
 
 test "examples are sent over a real connection, and every request is listed" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vectra.DynamicSource.Nothing } { provide { MockServer.Thread } {
         scope {
             let working = fork { MockWork.work() }
             defer { MockWork.finish(); working.join_ok() }
@@ -78,7 +78,7 @@ test "examples are sent over a real connection, and every request is listed" {
 }
 
 test "stopping frees the port at once, whatever its clients do" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vectra.DynamicSource.Nothing } { provide { MockServer.Thread } {
         scope {
             let working = fork { MockWork.work() }
             defer { MockWork.finish(); working.join_ok() }
@@ -116,7 +116,7 @@ test "stopping frees the port at once, whatever its clients do" {
 }
 
 test "a delay holds up each answer, and not the others" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vectra.DynamicSource.Nothing } { provide { MockServer.Thread } {
         scope {
             let working = fork { MockWork.work() }
             defer { MockWork.finish(); working.join_ok() }
@@ -138,7 +138,7 @@ test "a delay holds up each answer, and not the others" {
 }
 
 test "a port that is taken is said, and stopping before it started is too" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vectra.DynamicSource.Nothing } { provide { MockServer.Thread } {
         let (other, handle) = http.BoundServer.bind(http.ServerConfig {})?
         defer handle.release()
         defer other.close()
@@ -157,7 +157,7 @@ test "a port that is taken is said, and stopping before it started is too" {
 }
 
 test "a slash can be a part of a path's text, with a delay or without" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vectra.DynamicSource.Nothing } { provide { MockServer.Thread } {
         scope {
             let working = fork { MockWork.work() }
             defer { MockWork.finish(); working.join_ok() }
@@ -176,7 +176,7 @@ test "a slash can be a part of a path's text, with a delay or without" {
 }
 
 test "requests that nobody reads the news of don't fill the memory" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { provide { MockServer.Thread } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vectra.DynamicSource.Nothing } { provide { MockServer.Thread } {
         scope {
             let working = fork { MockWork.work() }
             defer { MockWork.finish(); working.join_ok() }

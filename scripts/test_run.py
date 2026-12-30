@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs a collection with real scripts through the real vectra-cli, as a shell and as an AI agent. scripts/test-network.sh runs this."""
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile, urllib.request
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -92,5 +92,36 @@ with tempfile.TemporaryDirectory() as top:
         got, out, err = run("run", top, "Shop", "--allow-scripts", *flags)
         assert got == code, (flags, out, err)
     assert run("run", top, "Shop/Me", "--allow-scripts", "--cookies")[0] == 4
+
+# Dynamic variables get new values for each request, and the same ones when it is sent again after a redirect or a digest login.
+with tempfile.TemporaryDirectory() as top:
+    shop = Path(top) / "collections/Shop"
+    shop.mkdir(parents=True)
+    (shop / "collection.toml").write_text('name = "Shop"\n')
+    (shop / "Echo.toml").write_text(request("Echo", "POST", "/anything/{{$guid}}?t={{$timestamp}}", "pm.variables.set('made', pm.variables.replaceIn('{{$guid}}'))", """
+        const body = JSON.parse(pm.response.json().data), ids = [pm.response.json().url.split("/").pop().split("?")[0], body.a, body.b, body.made, pm.variables.replaceIn("{{$guid}}")];
+        pm.test("five values", () => { for (const id of ids) pm.expect(id).to.match(/^[0-9a-f-]{36}$/); pm.expect(new Set(ids).size).to.equal(5); });
+        pm.test("the time", () => pm.expect(Math.abs(Date.now() / 1000 - Number(pm.response.json().args.t))).to.be.below(30));
+        console.log(body.a);
+    """, '{"a":"{{$guid}}","b":"{{$guid}}","made":"{{made}}","name":"{{$randomFullName}}"}'))
+    code, out, err = run("run", top, "Shop", "--allow-scripts", "--repeat", "3", "--json")
+    logs = [log["text"] for step in json.loads(out)["steps"] for log in step["logs"]]
+    assert code == 0 and len(set(logs)) == 3, (code, out, err)
+    echoed = agent(["--allow-send", "--workspace", top, "--allow-scripts"], "Shop", {})
+    assert echoed["failed_tests"] == 0 and echoed["requests"] == 1, echoed
+
+    (shop / "Echo.toml").write_text(request("Echo", "POST", "/vectra/seen/dynamic?to=/vectra/seen/dynamic-moved", body='{"id":"{{$guid}}"}') + '[auth]\ntype = "digest"\nusername = "u"\npassword = "p"\n')
+    run("run", top, "Shop")
+    bodies = []
+    for name in ["dynamic", "dynamic-moved"]:
+        with urllib.request.urlopen(f"{http}/vectra/seen/{name}/all") as answer:
+            came = [seen["body"] for seen in json.load(answer) if seen["body"]]
+            assert came, name
+            bodies += came
+    assert len(bodies) > 2 and len(set(bodies)) == 1 and "{{" not in bodies[0], bodies
+
+    (shop / "Echo.toml").write_text(request("Echo", "GET", "/anything?x={{$randomNothing}}"))
+    code, out, err = run("run", top, "Shop")
+    assert code == 4 and "there is no dynamic variable {{$randomNothing}}" in out, (code, out, err)
 
 print("ok: a collection with scripts, as a shell and as an agent")

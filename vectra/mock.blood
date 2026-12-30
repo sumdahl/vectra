@@ -180,9 +180,10 @@ priv fn decoded(text: str, in_query: bool) -> str {
 priv fn MockRequest.header(r: MockRequest, name: str) -> Option<str> { value_of_header(r.headers, name) }
 
 /// The answer for a request that `mock_refusal` lets through.
-pub fn MockBook.answer(b: MockBook, r: MockRequest) -> MockAnswer {
+/// `dynamic` is for the dynamic variables in the answer.
+pub fn MockBook.answer(b: MockBook, r: MockRequest, dynamic: Dynamic = .Refused) -> MockAnswer {
     if b.rules.web_pages && r.method == "OPTIONS" && r.header("Access-Control-Request-Method").is_some() { return with_web_headers(MockAnswer { status: 204 }, r) }
-    let answer = b.find(r)
+    let answer = b.find(r, dynamic)
     // A page among the examples runs its scripts as a site of its own. As 127.0.0.1 it could read the cookies of other programs on this computer.
     answer.headers.push(Header { name: "Content-Security-Policy", value: "sandbox allow-scripts" })
     if b.rules.web_pages { return with_web_headers(move answer, r) }
@@ -191,9 +192,9 @@ pub fn MockBook.answer(b: MockBook, r: MockRequest) -> MockAnswer {
     answer
 }
 
-priv fn MockBook.find(b: MockBook, r: MockRequest) -> MockAnswer {
+priv fn MockBook.find(b: MockBook, r: MockRequest, dynamic: Dynamic) -> MockAnswer {
     if r.header("x-mock-response-id").is_some() { return refused(404, "Examples have no ids in Vectra. Use the header x-mock-response-name instead", []) }
-    if r.header("x-mock-response-name") is .Some(name) { return b.named(r, name) }
+    if r.header("x-mock-response-name") is .Some(name) { return b.named(r, name, dynamic) }
     let parts = [decoded(p, false) for p in split_path(r.path)]
     let params = [(decoded(p.name, true), decoded(p.value, true)) for p in split_url_query("?${r.query}").1]
     let best: Option<u64> = .None
@@ -216,7 +217,7 @@ priv fn MockBook.find(b: MockBook, r: MockRequest) -> MockAnswer {
             .Not { off, why } => add_near(mut near, off, i, why)
         }
     }
-    if best is .Some(i) { return b.send(b.entries[i], taken) }
+    if best is .Some(i) { return b.send(b.entries[i], taken, dynamic) }
     refused(404, "No example answers ${r.method} ${r.path}", [b.miss_text(b.entries[i], why) for (_, i, why) in near])
 }
 
@@ -231,7 +232,7 @@ priv fn add_near(mut near: Vec<(u64, u64, Miss)>, off: u64, i: u64, why: Miss) {
 priv fn MockEntry.is_ok(e: MockEntry) -> bool { e.example.status.number() == 200 }
 
 /// The example that the request names. Only its method and status have to fit too.
-priv fn MockBook.named(b: MockBook, r: MockRequest, name: str) -> MockAnswer {
+priv fn MockBook.named(b: MockBook, r: MockRequest, name: str, dynamic: Dynamic) -> MockAnswer {
     let found: Option<u64> = .None
     for i in 0..b.entries.len() {
         let e = b.entries[i]
@@ -246,7 +247,7 @@ priv fn MockBook.named(b: MockBook, r: MockRequest, name: str) -> MockAnswer {
     let parts = [decoded(p, false) for p in split_path(r.path)]
     let taken: Vec<Variable> = []
     for path in e.paths { if fits_path(path, parts) is .Some((_, names)) { taken = names } }
-    b.send(e, taken)
+    b.send(e, taken, dynamic)
 }
 
 priv fn has_wanted_status(e: MockEntry, r: MockRequest) -> bool {
@@ -410,25 +411,34 @@ priv fn refused(status: u16, problem: str, closest: [str]) -> MockAnswer {
 }
 
 /// Fills an example. `taken` is what the request had in place of the variables in the path.
-priv fn MockBook.send(b: MockBook, e: MockEntry, taken: [Variable]) -> MockAnswer {
+priv fn MockBook.send(b: MockBook, e: MockEntry, taken: [Variable], dynamic: Dynamic) -> MockAnswer {
     let name = "${e.place}/${e.example.name}"
-    let variables = b.scopes[e.scope]
+    let variables = b.scopes[e.scope].clone()
+    variables.dynamic = dynamic
     // HTTP sends these before an answer, and never as one.
     if e.example.status.number() < 200 || e.example.status.number() > 599 { return refused(500, "The status ${e.example.status.number()} of $name can't be sent as an answer", []) }
     let headers: Vec<Header> = []
     for h in e.example.headers {
         let lower = h.name.lower()
         if NEVER_ANSWERED.any({ n => n == lower }) || lower.starts_with("access-control-") { continue }
-        headers.push(Header { name: h.name.clone(), value: put_taken(variables.fill(h.value).text, taken, .Plain) })
+        headers.push(Header { name: h.name.clone(), value: put_taken(fill_next(mut variables, h.value), taken, .Plain) })
     }
     let kind = plain_type(e.example.header("Content-Type"))
     let as_kind: TakenAs = if is_json(kind) { .Json } else if kind == "text/html" || kind.ends_with("xml") { .Markup } else { .Plain }
     let body = match e.example.body {
-        .Text { text } => std.bytes.of_str(put_taken(variables.fill(text).text, taken, as_kind))
+        .Text { text } => std.bytes.of_str(put_taken(fill_next(mut variables, text), taken, as_kind))
         .Binary { bytes } => bytes.clone()
         .Unread { file } => return refused(500, "The body of $name is in $file, which can't be read", [])
     }
     MockAnswer { status: e.example.status.number(), headers, body, example: .Some(name) }
+}
+
+/// Fills `text`, and leaves other dynamic values for the next one.
+priv fn fill_next(mut v: Variables, text: str) -> str {
+    let next = v.dynamic.another()
+    let filled = v.fill(text).text
+    v.dynamic = next
+    filled
 }
 
 /// How text from the request goes into an answer. It could be from anybody, such as from a link that somebody clicked, so it can only be text there.

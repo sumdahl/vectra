@@ -58,7 +58,7 @@ struct Pending { n: u64, started: bool = false, cancel: std.tasks.CancelSource }
 
 struct Running { last: u64, sends: Vec<Pending> }
 
-pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport, vectra.ScriptEngine, std.sys.Clock } {
+pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.sys.Clock } {
     let jobs: std.sync.Channel<Job> = new_jobs()
     defer drop_jobs(move jobs)
     // It has no limit, so that a worker never waits here when the window is closing.
@@ -140,7 +140,7 @@ priv fn queue_work(jobs: std.sync.Channel<Job>, running: std.sync.Mutex<Running>
 @derive(Copy)
 priv struct StreamWatch { id: SendId, zone: i64, since: u64, open: bool = false, refused: bool = false }
 
-priv fn do_work(job: Job, streamed: std.sync.Channel<(SendId, Streamed)>, backlog: std.sync.Mutex<Backlog>) -> (Result<vectra.Response, vectra.SendError>, Option<ScriptsDone>) needs { vectra.Transport, vectra.ScriptEngine, std.sys.Clock } {
+priv fn do_work(job: Job, streamed: std.sync.Channel<(SendId, Streamed)>, backlog: std.sync.Mutex<Backlog>) -> (Result<vectra.Response, vectra.SendError>, Option<ScriptsDone>) needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.sys.Clock } {
     let watch = StreamWatch { id: job.id, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, since: std.sys.Clock.now() }
     // Without a watcher's limits: the user sees the stream, and can stop it.
     let limit = vectra.StreamLimit { events: .None, time: .None, keep: STREAM_KEPT }

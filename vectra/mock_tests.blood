@@ -230,3 +230,16 @@ test "an example can't make a browser forget the cookies of other programs on th
     let answer = book(saved).answer(asked("/logout"))
     assert value_of_header(answer.headers, "X-Kept") == .Some("yes") && value_of_header(answer.headers, "Clear-Site-Data").is_none()
 }
+
+test "dynamic variables in an example get new values for each answer, and a request can't ask for one" {
+    let b = book([Saved { name: "New", url: "{{base}}/items/{{id}}", body: "{\"id\":\"{{$$guid}}\",\"next\":\"{{$$guid}}\",\"asked\":\"{{id}}\"}", headers: [Header { name: "X-Id", value: "{{$$guid}}" }] }, Saved { name: "One", url: "{{base}}/{{$$guid}}", body: "one" }])
+    let dice = Dynamic.Fill { dice: Dice { a: 1, b: 2, ms: 0 } }
+    let first = b.answer(asked("/v1/items/7"), dice)
+    let ids = said_by(first).split("\"")
+    assert ids[3].len() == 36 && ids[7].len() == 36 && ids[3] != ids[7]
+    let .Some(h) = first.headers.find({ h => h.name == "X-Id" }) else { assert false; return }
+    assert h.value.len() == 36 && h.value != ids[3] && h.value != ids[7]
+    assert said_by(first) == said_by(b.answer(asked("/v1/items/7"), dice))
+    assert said_by(b.answer(asked("/v1/0b1e"), dice)) == "one"
+    assert said_by(b.answer(asked("/v1/items/%7B%7B$$guid%7D%7D"), dice)).contains("\"asked\":\"{{$$guid}}\"")
+}

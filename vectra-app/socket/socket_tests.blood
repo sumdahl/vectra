@@ -64,7 +64,7 @@ fn pause_for(ms: u64) needs { std.tasks.Tasks } {
 }
 
 /// Serves and draws, as the window does, until `ready` or for 10 seconds.
-fn serve_until(mut d: Driver, ready: |Session| -> bool) needs { Sender, Connector, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+fn serve_until(mut d: Driver, ready: |Session| -> bool) needs { vectra.DynamicSource, Sender, Connector, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     for _ in 0..10_000 {
         let _ = d.state.tabs.serve_sockets()
         tell(mut d, .Look)

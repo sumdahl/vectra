@@ -110,7 +110,7 @@ pub fn Run.total(r: Run) -> u64 { r.items.len() * r.iterations.to_u64() }
 pub fn Run.left(r: Run) -> u64 { r.total() - r.done }
 
 /// Waits for the delay, and sends the next request. `.None` at the end. It fails only when `cancel` ends it.
-pub fn Run.next(mut r: Run, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Option<RunStep> needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+pub fn Run.next(mut r: Run, policy: SendPolicy, cancel: std.tasks.CancelSource) -> Option<RunStep> needs { Transport, ScriptEngine, DynamicSource, std.tasks.Tasks } fails { CommandError } {
     if r.stopped || r.done >= r.total() { return .None }
     if r.done > 0 && cancel.token().wait_timeout(r.options.delay.ns.to_u64()) { fail .NoResponse { error: .Cancelled } }
     let at = r.done % r.items.len()
@@ -179,7 +179,7 @@ pub fn Workspace.requests_at(w: Workspace, path: str, environment: Option<str>, 
     items
 }
 
-priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], options: RunOptions, policy: SendPolicy, cancel: std.tasks.CancelSource) -> RunReport needs { Transport, ScriptEngine, std.tasks.Tasks } fails { CommandError } {
+priv fn run_saved(w: Workspace, path: str, environment: Option<str>, given: [Variable], options: RunOptions, policy: SendPolicy, cancel: std.tasks.CancelSource) -> RunReport needs { Transport, ScriptEngine, DynamicSource, std.tasks.Tasks } fails { CommandError } {
     let run = Run.new(std.text.trim(path), w.requests_at(path, environment, given)?, [], options.clone())
     let steps: Vec<RunStep> = []
     while run.next(policy, cancel)? is .Some(step) { steps.push(step.clone()) }
@@ -231,19 +231,19 @@ priv fn is_blank(code: str) -> bool { std.text.trim(code).is_empty() }
 /// Sends the request with the scripts of its collection, its folders and itself, in that order both before and after sending.
 /// `changes` is what earlier scripts set, and the result has it too. It waits for the network and the scripts, so don't call it from the
 /// window's thread.
-pub fn ScriptedRequest.send(item: ScriptedRequest, changes: [VariableChange], policy: SendPolicy, cancel: std.tasks.CancelSource) -> ScriptedResult needs { Transport, ScriptEngine } {
+pub fn ScriptedRequest.send(item: ScriptedRequest, changes: [VariableChange], policy: SendPolicy, cancel: std.tasks.CancelSource) -> ScriptedResult needs { Transport, ScriptEngine, DynamicSource } {
     item.send_watched(changes, policy, cancel, { _ => Watching.More })
 }
 
 /// The same, and tells `watch` the events of an event stream while they arrive.
-pub fn ScriptedRequest.send_watched(item: ScriptedRequest, changes: [VariableChange], policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) -> ScriptedResult needs { Transport, ScriptEngine } {
+pub fn ScriptedRequest.send_watched(item: ScriptedRequest, changes: [VariableChange], policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) -> ScriptedResult needs { Transport, ScriptEngine, DynamicSource } {
     let result = ScriptedResult { step: RunStep { path: item.path.clone(), iteration: item.iteration }, changes: [c.clone() for c in changes] }
     // The result has what happened before the problem, so it is kept.
     send_item(item, mut result, policy, cancel, watch) catch { e => result.error = .Some(e) }
     result
 }
 
-priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) needs { Transport, ScriptEngine } fails { CommandError } {
+priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPolicy, cancel: std.tasks.CancelSource, watch: |StreamNews| -> Watching) needs { Transport, ScriptEngine, DynamicSource } fails { CommandError } {
     // Before any script runs, because one could send something of its own.
     if item.saved.body is .Grpc { .. } { fail .Incomplete { problem: .GrpcRequest } }
     if item.saved.body is .Mcp { .. } { fail .Incomplete { problem: .McpRequest } }
@@ -254,11 +254,14 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
         scripts = []
     }
 
+    // One for the whole request, because it is prepared more than once.
+    let dynamic = if item.variables.dynamic is .Fill { .. } { item.variables.dynamic } else { DynamicSource.fresh() }
+
     let template = item.saved.for_script()
     if !template.files.is_empty() || !item.around.certificates.is_empty() {
         // Scripts can change things, so a file that can't be sent has to be known before they run.
         use_files(mut template, policy)?
-        let early = item.saved.prepare(item.variables_after(r.changes), item.around.auth)
+        let early = item.saved.prepare(item.variables_after(r.changes, dynamic), item.around.auth)
         early.request.file_use = policy.files.clone()
         early.request.certificates.files = policy.certificates.clone()
         early.request.allowed = item.allowed.clone()
@@ -267,11 +270,12 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
         if early.problems.is_empty() && !(template.files.is_empty() && early.request.certificates.for_url(early.request.url).is_none()) { Transport.check_files(early.request) catch { error => fail .NoResponse { error } } }
     }
     let changed = false
+    let for_scripts = dynamic
     for s in scripts {
         if is_blank(s.pre_request) { continue }
         let input = ScriptInput {
             phase: .PreRequest, code: s.pre_request.clone(), trust: policy.scripts, name: item.saved.name.clone()
-            variables: item.variables_after(r.changes), request: template.clone(), iteration: item.iteration, iterations: item.iterations
+            variables: item.variables_after(r.changes, for_scripts.another()), request: template.clone(), iteration: item.iteration, iterations: item.iterations
         }
         if run_script(input, mut r, cancel)? is .Some(request) {
             template = request
@@ -279,18 +283,21 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
         }
     }
 
-    let variables = item.variables_after(r.changes)
+    let variables = item.variables_after(r.changes, dynamic)
     let prepared = if changed { item.saved.prepare_changed(template, variables, item.around.auth) } else { item.saved.prepare(variables, item.around.auth) }
     r.step.notes.append_cloned(problem_notes(prepared.problems)?)
     prepared.request.allowed = item.allowed.clone()
     if scripts.any({ s => !is_blank(s.pre_request) }) || !r.changes.is_empty() { prepared.request.find_copied(variables) }
     if policy.keep_host {
         // What the user saved decides, without the caller's variables and without scripts.
-        let plain = item.saved.prepare(Variables { environment: item.variables.environment.clone(), collection: item.around.variables.clone(), global: item.variables.global.clone() }, item.around.auth)
+        // Dynamic variables stay names here: their values differ when a variable is added, and none may choose the host.
+        let plain = item.saved.prepare(Variables { environment: item.variables.environment.clone(), collection: item.around.variables.clone(), global: item.variables.global.clone(), dynamic: .KeepName }, item.around.auth)
+        let named = Variables { dynamic: .KeepName, ..variables.clone() }
+        let now = if changed { item.saved.prepare_changed(template, named, item.around.auth) } else { item.saved.prepare(named, item.around.auth) }
         let target = url_target(plain.request.url)
         if target.contains("{{") { fail .NotAllowed { message: "the host of this request needs a variable from an environment" } }
-        if target != url_target(prepared.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }
-        if changes_login(plain.request, prepared.request) { fail .NotAllowed { message: LOGIN_CHANGED.clone() } }
+        if target != url_target(now.request.url) { fail .NotAllowed { message: HOST_MOVED.clone() } }
+        if changes_login(plain.request, now.request) { fail .NotAllowed { message: LOGIN_CHANGED.clone() } }
     }
     let sent = prepared.request.clone()
     let .Sent { response, notes } = send_prepared(prepared.request.clone(), r.step.notes.clone(), policy, cancel, watch)? else { return }
@@ -308,7 +315,7 @@ priv fn send_item(item: ScriptedRequest, mut r: ScriptedResult, policy: SendPoli
         if is_blank(s.post_response) { continue }
         let input = ScriptInput {
             phase: .PostResponse, code: s.post_response.clone(), trust: policy.scripts, name: item.saved.name.clone()
-            variables: item.variables_after(r.changes), request: sent.clone(), response: .Some(response.clone())
+            variables: item.variables_after(r.changes, for_scripts.another()), request: sent.clone(), response: .Some(response.clone())
             iteration: item.iteration, iterations: item.iterations
         }
         let _ = run_script(input, mut r, cancel)?
@@ -334,10 +341,11 @@ priv fn run_script(input: ScriptInput, mut r: ScriptedResult, cancel: std.tasks.
     outcome.request.clone()
 }
 
-priv fn ScriptedRequest.variables_after(item: ScriptedRequest, changes: [VariableChange]) -> Variables {
+priv fn ScriptedRequest.variables_after(item: ScriptedRequest, changes: [VariableChange], dynamic: Dynamic = .Refused) -> Variables {
     let v = item.variables.clone()
     v.collection = item.around.variables.clone()
     v.certificates = item.around.certificates.clone()
+    v.dynamic = dynamic
     v.apply(changes)
     v.keep_secret()
     v

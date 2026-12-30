@@ -23,20 +23,20 @@ priv fn demo() -> vectra.Folder {
 }
 
 /// Clicks something in the sidebar or a dialog.
-priv fn click(mut d: Driver, move msg: LibraryMsg) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn click(mut d: Driver, move msg: LibraryMsg) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     tell(mut d, .Library(move msg))
     d.scene.invalidate()
     let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, draw)
 }
 
 /// Fills in the open dialog and confirms it.
-priv fn answer(mut d: Driver, text: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn answer(mut d: Driver, text: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     if d.state.library.dialog is .Some(dialog) { click(mut d, .DialogText(typed_over(dialog.text, text))) }
     click(mut d, .Confirm)
 }
 
 /// Waits for every disk job.
-priv fn settle(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+priv fn settle(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     for _ in 0..5000 {
@@ -60,7 +60,7 @@ priv fn all_rows(n: Node) -> Vec<TreeRow> {
     out
 }
 
-priv fn open_demo(mut d: Driver) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.Collections } fails { vectra.StoreError } {
+priv fn open_demo(mut d: Driver) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks, vectra.Collections } fails { vectra.StoreError } {
     let saved = vectra.SavedCollection { collection: demo() }
     vectra.Collections.save_collection("/work", mut saved)?
     let env = vectra.SavedEnvironment { environment: vectra.Environment { name: "Local", variables: [vectra.Variable { name: "host", value: "a.test" }] } }
@@ -1215,7 +1215,7 @@ test "a relative path is refused" {
 }
 
 /// Types a URL in the active tab.
-priv fn write_url(mut d: Driver, url: str) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn write_url(mut d: Driver, url: str) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, url))))
 }
 

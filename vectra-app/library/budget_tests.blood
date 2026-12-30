@@ -17,7 +17,7 @@ priv fn many_examples(count: u64, size: u64) -> vectra.Folder {
 }
 
 /// Prints how long `msg` takes until its frame is drawn by the real renderer.
-priv fn time_library(name: str, mut state: State, mut scene: ui.Scene<Msg>, mut shell: ui.Window, move msg: Msg) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, Sender, Keeper, vectra_app.viewer.Preparer } {
+priv fn time_library(name: str, mut state: State, mut scene: ui.Scene<Msg>, mut shell: ui.Window, move msg: Msg) needs { vectra.DynamicSource, ui.WindowHost, std.sys.Clock, std.sys.Stdio, Sender, Keeper, vectra_app.viewer.Preparer } {
     let cmds = ui.Cmds.new<Msg>()
     let started = std.sys.Clock.now()
     on(mut state, move msg, mut cmds)

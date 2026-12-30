@@ -339,3 +339,37 @@ test "checks agree with chai" {
         assert failures(outcome) == Vec.new<str>() && outcome.tests.len() == 26 && outcome.error.is_none()
     } }
 }
+
+test "replaceIn knows every dynamic variable, with another value in each place" {
+    let names = [l[0..l.find(": ") ?? 0].clone() for l in vectra.DYNAMIC_WORDS.split("\n") if l.starts_with("$$")]
+    let code = r#"
+        const names = NAMES, shape = (name, form) => pm.test(name, () => { for (let i = 0; i < 50; i++) pm.expect(pm.variables.replaceIn(`{{${name}}}`)).to.match(form); });
+        pm.test("all", () => { pm.expect(names.length).to.equal(118); for (const n of names) for (let i = 0; i < 20; i++) pm.expect(pm.variables.replaceIn(`{{${n}}}`)).to.not.match(/[<>|{}]|undefined|NaN|^$/); });
+        shape("$guid", /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        shape("$timestamp", /^\d{10}$/);
+        shape("$isoTimestamp", /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+        shape("$randomInt", /^(\d{1,3}|1000)$/);
+        shape("$randomDatePast", /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d\d \d{4} \d\d:\d\d:\d\d GMT\+0000 \(Coordinated Universal Time\)$/);
+        shape("$randomBankAccountIban", /^[A-Z]{2}\d{14,}$/);
+        shape("$randomEmail", /@example\.(com|net|org)$/);
+        pm.test("times", () => {
+            const day = 86400000, at = (n) => Date.parse(pm.environment.replaceIn(`{{${n}}}`)) - Date.now();
+            for (let i = 0; i < 50; i++) { pm.expect(at("$randomDatePast")).to.be.within(-366 * day, 1000); pm.expect(at("$randomDateFuture")).to.be.within(-1000, 366 * day); }
+        });
+        pm.test("each place", () => { const [a, b] = pm.variables.replaceIn("{{$guid}} {{$guid}}").split(" "); pm.expect(a).to.not.equal(b); });
+        pm.test("the user's own wins", () => { pm.variables.set("$guid", "mine"); pm.expect(pm.variables.replaceIn("{{$guid}} {{$nothing}}")).to.equal("mine {{$nothing}}"); });
+        console.log(pm.collectionVariables.replaceIn("{{$randomUUID}}"));
+    "#.replace("NAMES", std.json.encode(names))
+    provide { std.tasks.PoolTasks, Sys, std.sys.SystemProcess } { provide { ScriptEngine.QuickJs } {
+        let seen: Vec<str> = []
+        for a in 1..4u64 {
+            let given = input(code)
+            given.variables.dynamic = .Fill { dice: vectra.Dice { a, b: 1, ms: 0 } }
+            let outcome = run(given)?
+            assert failures(outcome).is_empty() && error_in(outcome).is_empty() && !seen.contains(outcome.logs[0].text)
+            seen.push(outcome.logs[0].text.clone())
+        }
+        // Without values, names stay names.
+        assert failures(run(input(r"pm.test('stays', () => pm.expect(pm.variables.replaceIn('{{$guid}}')).to.equal('{{$guid}}'))"))?).is_empty()
+    } }
+}

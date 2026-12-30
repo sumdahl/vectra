@@ -355,13 +355,13 @@ fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
     }
 }
 
-fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     apply(mut s, move msg, mut cmds)
     if s.note_results() { look_again(mut s, mut cmds) }
     keep_unsaved(mut s, mut cmds)
 }
 
-priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     match move msg {
         .Tabs(m) => {
             match move m {
@@ -409,7 +409,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
         .Editor(m) => match move m {
             .Submit => send(mut s, mut cmds)
             .GraphQl(.Fetch) => {
-                let (variables, inherited) = s.library.context(s.tabs.current().node)
+                let (variables, inherited) = s.context_to_send()
                 s.tabs.fetch_schema(variables, inherited, s.allowed_of(s.tabs.current()), s.files_of(s.tabs.current()))
                 look_again(mut s, mut cmds)
             }
@@ -461,7 +461,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
         .AllowSecrets => if s.shows_tabs() {
             allow_secrets(mut s)
             if !s.tabs.current().socket.asked.is_empty() { on_socket(mut s, .Say) } else if s.tabs.current().call.is_asking() {
-                let (variables, _) = s.library.context(s.tabs.current().node)
+                let (variables, _) = s.context_to_send()
                 let allowed = s.allowed_of(s.tabs.current())
                 apply_call(mut s.tabs.list[s.tabs.active], .Say, variables, allowed)
                 look_again(mut s, mut cmds)
@@ -502,7 +502,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
             look_again(mut s, mut cmds)
         }
         .Call(m) => if s.shows_tabs() {
-            let (variables, _) = s.library.context(s.tabs.current().node)
+            let (variables, _) = s.context_to_send()
             let allowed = s.allowed_of(s.tabs.current())
             apply_call(mut s.tabs.list[s.tabs.active], move m, variables, allowed)
             look_again(mut s, mut cmds)
@@ -566,22 +566,30 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Sende
     }
 }
 
-priv fn connect_mcp(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
-    s.learn_secrets()
+/// The variables and the login of the tab in front, for one send.
+fn State.context_to_send(s: State) -> (vectra.Variables, vectra.Auth) needs { vectra.DynamicSource } {
     let (variables, inherited) = s.library.context(s.tabs.current().node)
+    variables.dynamic = vectra.DynamicSource.fresh()
+    (variables, inherited)
+}
+
+priv fn connect_mcp(mut s: State, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, std.sys.Clock } {
+    s.learn_secrets()
+    let (variables, inherited) = s.context_to_send()
     s.tabs.connect_mcp(variables, inherited, s.files_of(s.tabs.current()), s.library.mask(), s.allowed_of(s.tabs.current()), std.sys.Clock.now())
     look_again(mut s, mut cmds)
 }
 
-priv fn fetch_methods(mut s: State) {
-    let (variables, inherited) = s.library.context(s.tabs.current().node)
+priv fn fetch_methods(mut s: State) needs { vectra.DynamicSource } {
+    let (variables, inherited) = s.context_to_send()
     s.tabs.fetch_methods(variables, inherited, s.files_of(s.tabs.current()), s.library.mask(), s.allowed_of(s.tabs.current()))
 }
 
-priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Sender, Keeper, std.sys.Clock } {
+priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, std.sys.Clock } {
     let already = !s.tabs.current().can_send()
     let (around, variables) = s.library.around(s.tabs.current().node)
     variables.collection = around.variables.clone()
+    variables.dynamic = vectra.DynamicSource.fresh()
     let scripts: ScriptUse = .Nothing
     if !already && !s.tabs.current().has_no_scripts(variables) && (!s.tabs.current().request.saved_scripts().is_empty() || around.scripts.any({ x => !x.is_empty() })) {
         match s.choice_of(s.tabs.current()) {
