@@ -65,7 +65,7 @@ fn DialogKind.path_ask(kind: DialogKind) -> Option<(PathKind, str)> {
 }
 
 /// Opens the system's dialog, and puts what was picked in Vectra's own. Returns whether something changed. Call it after each turn of the runner.
-fn serve_path_picker(mut s: State) -> bool needs { PathPicker, Sender, Keeper, vectra.DynamicSource, vectra_app.viewer.Preparer, std.sys.Clock } {
+fn serve_path_picker(mut s: State) -> bool needs { PathPicker, Sender, Keeper } {
     let changed = false
     if move PathPicker.answer() is .Some(said) && s.picking is .Open {
         changed = true

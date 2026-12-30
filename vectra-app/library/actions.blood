@@ -399,6 +399,7 @@ priv fn save_tab_at(mut s: State, tab: u64) needs { Keeper } {
 }
 
 /// What to do once everything is saved.
+@derive(Copy)
 enum AfterSave {
     Nothing,
     /// `tried` is whether everything that has a place was given to the disk.

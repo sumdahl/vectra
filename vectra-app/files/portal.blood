@@ -24,13 +24,13 @@ enum PathAnswer {
     NoDialog,
 }
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 struct BusProblem {}
 
 /// Opens the dialog and waits for the user. `gone` is asked now and then, and ends it: the dialog closes with the connection.
 fn ask_portal(bus: str, kind: PathKind, title: str, start: str, gone: || -> bool) -> PathAnswer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     if bus.is_empty() { return .NoDialog }
-    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(bus) catch { _ => return .NoDialog } }
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(bus) catch { std.sys.IoError { .. } => return .NoDialog } }
     defer { let _ = (try std.sys.Net.close(move fd)).ok() }
     try { talk_to_portal(fd, kind, title, start, gone)? } catch {
         BusProblem {} => .NoDialog
@@ -62,10 +62,10 @@ priv fn talk_to_portal(fd: std.os.Fd, kind: PathKind, title: str, start: str, go
     send_all(fd, b"\0AUTH EXTERNAL\r\nDATA\r\n", soon)?
     if !(t.line(fd, soon)?.starts_with("DATA") && t.line(fd, soon)?.starts_with("OK ")) { fail BusProblem {} }
     send_all(fd, b"BEGIN\r\n", soon)?
-    let hello = t.call(fd, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", [], soon)?
+    let hello = t.call(fd, BusCall { to: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "Hello" }, soon)?
     let _ = t.answer_to(fd, hello, soon)?
 
-    let asked = t.call(fd, PORTAL, PORTAL_PATH, "org.freedesktop.portal.FileChooser", "OpenFile", "ssa{sv}", open_file_body(kind, title, start), soon)?
+    let asked = t.call(fd, open_file_call(kind, title, start), soon)?
     let said = t.answer_to(fd, asked, soon)?
     let answer = BusReader { bytes: said.body }
     let handle = answer.text()?
@@ -137,10 +137,10 @@ priv fn BusTalk.take(mut t: BusTalk, count: u64) {
 
 /// Calls a method, and returns the number of the call.
 priv fn BusTalk.call(
-    mut t: BusTalk, fd: std.os.Fd, to: str, path: str, interface: str, member: str, signature: str, body: [u8], until: u64,
+    mut t: BusTalk, fd: std.os.Fd, call: BusCall, until: u64,
 ) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BusProblem, std.sys.IoError } {
     t.serial += 1
-    send_all(fd, write_call(t.serial, to, path, interface, member, signature, body), until)?
+    send_all(fd, write_call(t.serial, call), until)?
     t.serial
 }
 
@@ -336,27 +336,34 @@ priv fn push_signature(mut out: std.bytes.Bytes, signature: str) {
 /// Puts the length of what follows `from` at `at`.
 priv fn close_array(mut out: std.bytes.Bytes, at: u64, from: u64) { out.put_u32_le(at, (out.len() - from).to_u32()) }
 
-priv fn write_call(serial: u32, to: str, path: str, interface: str, member: str, signature: str, body: [u8]) -> Vec<u8> {
+/// A call of a method. `signature` has the types in `body`.
+priv struct BusCall { to: str, path: str, interface: str, member: str, signature: str = "", body: Vec<u8> = [] }
+
+priv fn open_file_call(kind: PathKind, title: str, start: str) -> BusCall {
+    BusCall { to: PORTAL.clone(), path: PORTAL_PATH.clone(), interface: "org.freedesktop.portal.FileChooser", member: "OpenFile", signature: "ssa{sv}", body: open_file_body(kind, title, start) }
+}
+
+priv fn write_call(serial: u32, call: BusCall) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_bytes(b"l\x01\x00\x01")
-    out.push_u32_le(body.len().to_u32())
+    out.push_u32_le(call.body.len().to_u32())
     out.push_u32_le(serial)
     out.push_u32_le(0)
-    for (field, kind, value) in [(1u8, "o", path.clone()), (2, "s", interface.clone()), (3, "s", member.clone()), (6, "s", to.clone())] {
+    for (field, kind, value) in [(1u8, "o", call.path.clone()), (2, "s", call.interface.clone()), (3, "s", call.member.clone()), (6, "s", call.to.clone())] {
         push_aligned(mut out, 8)
         out.push_byte(field)
         push_signature(mut out, kind)
         push_bus_text(mut out, value)
     }
-    if !signature.is_empty() {
+    if !call.signature.is_empty() {
         push_aligned(mut out, 8)
         out.push_byte(8)
         push_signature(mut out, "g")
-        push_signature(mut out, signature)
+        push_signature(mut out, call.signature)
     }
     close_array(mut out, 12, 16)
     push_aligned(mut out, 8)
-    out.push_bytes(body)
+    out.push_bytes(call.body)
     std.bytes.Bytes.into_vec(move out)
 }
 

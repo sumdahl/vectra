@@ -9,8 +9,9 @@ test "the bus is found in every form of its address" {
 
 test "a call is written so that it can be read back" {
     for (kind, start) in [(PathKind.Folder, "/home/é"), (.File, "")] {
-        let body = open_file_body(kind, "Open", start)
-        let bytes = write_call(7, PORTAL, PORTAL_PATH, "a.b", "OpenFile", "ssa{sv}", body)
+        let call = open_file_call(kind, "Open", start)
+        let body = call.body.clone()
+        let bytes = write_call(7, call)
         assert message_length(bytes)? == .Some(bytes.len()) && message_length(bytes[0..15])?.is_none()
         let m = read_message(bytes)?
         assert m == BusMessage { kind: 1, path: PORTAL_PATH, member: "OpenFile", signature: "ssa{sv}", body: body.clone() }
@@ -70,4 +71,5 @@ test "random bytes never stop the program" (seed: u64, raw: [u8; 64]) {
     let r = BusReader { bytes: bytes.clone() }
     let at: u64 = 0
     let _ = (try r.skip("a{sv}(vas)", mut at, 0)).is_ok()
+    assert r.at <= bytes.len()
 }
