@@ -41,7 +41,7 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
         let name = preparing.fill(row.name)
         headers.push(Header { name, value: preparing.fill(row.value) })
     }
-    let (content_type, body, files, form_boundary) = prepare_body(saved.body, mut preparing)
+    let (content_type, body, files, form_boundary) = prepare_body(saved.body_to_send(headers), mut preparing)
     if !content_type.is_empty() { add_missing_header(mut headers, "Content-Type", content_type) }
 
     // GraphQL has its query in the body, which a GET doesn't have.
@@ -52,6 +52,20 @@ pub fn SavedRequest.prepare(saved: SavedRequest, variables: Variables, inherited
     }
     if saved.settings.timeout is .Some(ms) { request.timeout = std.time.millis(ms.to_i64()) }
     finish_preparing(saved, move request, inherited, move preparing)
+}
+
+/// The body without what is only a note in it. `headers` are the ones that are sent.
+priv fn SavedRequest.body_to_send(saved: SavedRequest, headers: Vec<Header>) -> Body {
+    if saved.body is .Raw { format: .Json, text } && headers.all({ h => !std.text.eq_ignore_ascii_case(h.name, "Content-Type") || is_strict_json(h.value) }) && without_comments(text) is .Some(left) {
+        return .Raw { format: .Json, text: left }
+    }
+    saved.body.clone()
+}
+
+/// Whether a `Content-Type` is JSON that has no comments.
+priv fn is_strict_json(content_type: str) -> bool {
+    let kind = content_type.lower()
+    kind.contains("json") && !kind.contains("jsonc") && !kind.contains("json5")
 }
 
 /// A gRPC or MCP request, ready to call: its server is the URL, its metadata the headers, and its message or arguments the body, as JSON.

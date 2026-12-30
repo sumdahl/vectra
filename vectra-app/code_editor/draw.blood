@@ -21,13 +21,14 @@ priv fn footer(e: CodeEditor, look: vectra_app.Look, mut v: ui.View<Msg>) {
         let (note, color) = if e.clipboard_failed { ("The system didn't take the text. Select less: Linux takes up to 4 MB.", p.warning) }
             else if e.leaving { ("Press Tab to leave the editor", p.base.muted) }
             else if e.error is .Some(error) { (words_for(error), p.warning) }
+            else if e.has_comments { ("Comments aren't sent. Format works without them.", p.base.muted) }
             else if e.marks.len() > 0 { ("Line ${e.doc.line_of(e.marks[0].from) + 1}: ${e.marks[0].message}", p.warning) }
             else { ("", p.base.muted) }
         v.text_box("note", note, .Fill, .Hug, v.style(ui.Style { color: .Some(color), font: vectra_app.small_font() }))
         v.describe_live_polite()
         if e.doc.coloured {
             v.row("format_box", ui.Box { w: .Fixed { pt: 80.0 } }) { mut v =>
-                let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true, disabled: e.error.is_some() || e.doc.text.is_empty() }
+                let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true, disabled: e.error.is_some() || e.has_comments || e.doc.text.is_empty() }
                 ui.kit.button(mut v, "format", "Format", style, look.theme, .Format)
             }
         }

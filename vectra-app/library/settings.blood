@@ -143,7 +143,7 @@ fn open_settings(mut s: State, target: SettingsTarget) {
 
 /// Closes the screen, or asks when that would lose something. Returns whether it is closed.
 fn leave_settings(mut s: State) -> bool {
-    if (s.library.settings is .Some(settings) && settings.edited) || (s.library.example is .Some(x) && x.edited) {
+    if has_unsaved_screen(s) {
         ask(mut s, .LeaveSettings)
         return false
     }
@@ -271,6 +271,9 @@ fn edit_settings(mut settings: Option<Settings>, move msg: SettingsMsg) {
     }
 }
 
+/// Whether the screen that lies over the tabs has changes that aren't saved.
+fn has_unsaved_screen(s: State) -> bool { (s.library.settings is .Some(settings) && settings.edited) || (s.library.example is .Some(x) && x.edited) }
+
 /// How many tabs and screens would lose something if the window closed now.
 fn unsaved_count(s: State) -> u64 {
     let count: u64 = s.library.failed_count() + (if s.library.settings is .Some(settings) && settings.edited { 1 } else { 0 }) + (if s.library.example is .Some(x) && x.edited { 1 } else { 0 })
@@ -280,6 +283,7 @@ fn unsaved_count(s: State) -> u64 {
 
 /// Quits once every save has finished, or asks when something isn't saved. Asking for it again doesn't wait any longer.
 fn request_quit(mut s: State) {
+    s.after_save = .Nothing
     let waiting = s.library.is_waiting()
     if waiting && !s.closing {
         s.closing = true

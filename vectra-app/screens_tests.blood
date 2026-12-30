@@ -268,6 +268,9 @@ test "the sidebar, its dialogs and its problems are drawn" {
         let tab = save.tabs.current().id
         ask(mut save, .SaveAs { tab })
         save_screen(move save, "library-save", 1280.0, 800.0)?
+        let quit = with_library()
+        ask(mut quit, .Quit { unsaved: 2 })
+        save_screen(move quit, "library-quit", 1280.0, 800.0)?
         let remove = with_library()
         let id = remove.library.collections[0].root.id
         ask(mut remove, .Delete { id })

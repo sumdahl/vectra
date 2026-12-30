@@ -1,0 +1,47 @@
+/// Comments in JSON, which Postman allows in a request's body. A server never gets them.
+namespace vectra
+
+/// `text` without its `//` and `/* */` comments, or nothing when it has none, or one that never ends. Text in strings stays.
+pub fn without_comments(text: str) -> Option<str> {
+    let out = take_comments(text, false)?
+    .Some(std.text.trim(out).clone())
+}
+
+/// Like `without_comments`, with a space for each character of a comment, so that every other character keeps its line and column.
+pub fn blank_comments(text: str) -> Option<str> { take_comments(text, true) }
+
+priv fn take_comments(text: str, blank: bool) -> Option<str> {
+    let bytes: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let found = false
+    let in_string = false
+    let at: u64 = 0
+    while at < bytes.len() {
+        let b = bytes[at]
+        let next: u8 = if at + 1 < bytes.len() { bytes[at + 1] } else { 0 }
+        if !in_string && b == '/' && (next == '/' || next == '*') {
+            found = true
+            let end = if next == '/' { std.bytes.find(bytes, at, bytes.len(), "\n") } else {
+                let close = std.bytes.find(bytes, at + 2, bytes.len(), "*/")
+                if close == bytes.len() { return .None }
+                close + 2
+            }
+            // The end of a line stays in both.
+            for i in at..end {
+                let c = bytes[i]
+                if c == '\n' || c == '\r' { out.push_byte(c) } else if blank && c & 0xC0 != 0x80 { out.push_byte(' ') }
+            }
+            at = end
+            continue
+        }
+        if b == '"' { in_string = !in_string }
+        out.push_byte(b)
+        at += 1
+        // What comes after a backslash doesn't end the string.
+        if in_string && b == '\\' && at < bytes.len() {
+            out.push_byte(bytes[at])
+            at += 1
+        }
+    }
+    if found { .Some(std.bytes.Bytes.into_str_lossy(move out)) } else { .None }
+}

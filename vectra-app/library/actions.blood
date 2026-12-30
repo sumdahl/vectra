@@ -15,6 +15,8 @@ pub enum LibraryMsg {
     /// Another kind of file in the open dialog for an export.
     PickExport { what: ExportWhat },
     Confirm,
+    /// Saves what the open dialog would lose, and then does what the user wanted.
+    SaveFirst,
     /// Makes the variables secret that an import named.
     MakeSecret,
     /// Sends a request whose scripts the user doesn't allow.
@@ -93,6 +95,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .DialogText(change) => { let _ = edit_dialog(mut s.library.dialog, change) }
         .PickParent { id } => pick_parent(mut s.library.dialog, id)
         .Confirm => confirm(mut s)
+        .SaveFirst => save_first(mut s)
         .SendWithoutScripts => if s.library.dialog is .Some(d) {
             let kind = d.kind.clone()
             if kind is .TrustScripts { tab, .. } {
@@ -104,7 +107,10 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
             }
         }
         .MakeSecret => s.library.make_secret()
-        .Dismiss => s.library.dialog = .None
+        .Dismiss => {
+            s.library.dialog = .None
+            s.after_save = .Nothing
+        }
         .ShowCode(language) => show_code(mut s, language)
         .AddRequest { parent } => if leave_settings(mut s) {
             let id = s.library.add_item(parent, .Request { request: vectra.SavedRequest { name: "New request" } })
@@ -246,7 +252,11 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
                     s.learn_secrets()
                     s.library.give(.Import { path, secrets: s.assistant.known_secrets() })
                 }
-                _ => s.library.give(.Load { path })
+                _ => {
+                    // A path that was wrong before is right now.
+                    if !(s.after_save is .Nothing) { s.library.trouble = .None }
+                    s.library.give(.Load { path })
+                }
             }
         }
         .NewCollection => { let _ = s.library.add_collection(vectra.Folder { name: text }) }
@@ -358,7 +368,11 @@ fn save_tab(mut s: State) needs { Keeper } {
         ask(mut s, .Workspace)
         return
     }
-    let tab = s.tabs.active_index()
+    save_tab_at(mut s, s.tabs.active_index())
+}
+
+/// Saves the tab at `tab` where it belongs, or asks where that is. A workspace is open.
+priv fn save_tab_at(mut s: State, tab: u64) needs { Keeper } {
     if s.tabs.list[tab].node is .Some(id) {
         s.tabs.list[tab].request.shorten_paths(s.library.path, s.home)
         let request = s.tabs.list[tab].request.saved()
@@ -371,6 +385,94 @@ fn save_tab(mut s: State) needs { Keeper } {
     } else {
         ask(mut s, .SaveAs { tab: s.tabs.list[tab].id })
     }
+}
+
+/// What to do once everything is saved.
+enum AfterSave {
+    Nothing,
+    /// `tried` is whether everything that has a place was given to the disk.
+    CloseTab { tab: TabId, tried: bool },
+    CloseScreen { tried: bool },
+    Quit { tried: bool },
+}
+
+/// Starts to save what the open dialog is about.
+priv fn save_first(mut s: State) needs { Sender, Keeper } {
+    let .Some(d) = s.library.dialog else { return }
+    let after: AfterSave = match d.kind {
+        .CloseTab { tab } => .CloseTab { tab, tried: false }
+        .LeaveSettings => .CloseScreen { tried: false }
+        .Quit { .. } => .Quit { tried: false }
+        _ => return
+    }
+    s.library.dialog = .None
+    // An older problem would look like one of these saves.
+    s.library.trouble = .None
+    s.after_save = after
+    go_on_saving(mut s)
+}
+
+/// Takes the next step of `after_save`, unless the disk or the user has to answer first. It stops at the first thing that can't be saved.
+fn go_on_saving(mut s: State) needs { Sender, Keeper } {
+    if s.after_save is .Nothing || s.library.dialog.is_some() || s.library.loading || s.library.is_waiting() || s.library.quiet_jobs > 0 { return }
+    let after = std.mem.replace(mut s.after_save, .Nothing)
+    if s.library.trouble.is_some() { return }
+    match after {
+        .Nothing => ()
+        .CloseTab { tab, tried } => {
+            let .Some(i) = s.tabs.all().find_index({ t => t.id == tab }) else { return }
+            if !s.tabs.list[i].would_lose() {
+                s.tabs.close(tab)
+                return
+            }
+            // It was written, and is still not what the tab has.
+            if tried && s.tabs.list[i].node.is_some() { return }
+            s.after_save = .CloseTab { tab, tried: s.tabs.list[i].node.is_some() }
+            save_or_ask(mut s, i)
+        }
+        .CloseScreen { tried } => {
+            if !has_unsaved_screen(s) {
+                let _ = leave_settings(mut s)
+                return
+            }
+            // An example can need another look before it is written.
+            if tried { return }
+            s.after_save = .CloseScreen { tried: true }
+            save_settings(mut s)
+        }
+        .Quit { tried } => {
+            if unsaved_count(s) == 0 {
+                s.quitting = true
+                return
+            }
+            if !tried {
+                s.after_save = .Quit { tried: true }
+                save_all_placed(mut s)
+                if s.library.is_waiting() || s.library.quiet_jobs > 0 { return }
+                s.after_save = .Nothing
+                if s.library.trouble.is_some() { return }
+            }
+            if has_unsaved_screen(s) { return }
+            let .Some(i) = s.tabs.all().find_index({ t => t.would_lose() && t.node.is_none() }) else { return }
+            s.after_save = .Quit { tried: true }
+            // So that the user sees what gets a name.
+            let _ = leave_settings(mut s)
+            save_or_ask(mut s, i)
+        }
+    }
+}
+
+/// Saves a tab, after asking for a workspace when none is open.
+priv fn save_or_ask(mut s: State, tab: u64) needs { Keeper } {
+    s.tabs.show(tab)
+    if s.library.is_open() { save_tab_at(mut s, tab) } else { ask(mut s, .Workspace) }
+}
+
+/// Saves the open screen, every tab with a place in the tree, and what couldn't be saved before.
+priv fn save_all_placed(mut s: State) needs { Keeper } {
+    if has_unsaved_screen(s) { save_settings(mut s) }
+    for i in 0..s.tabs.list.len() { if s.tabs.list[i].would_lose() && s.tabs.list[i].node.is_some() { save_tab_at(mut s, i) } }
+    for i in 0..s.library.collections.len() { if s.library.collections[i].changed && !s.library.collections[i].saving { s.library.save(i) } }
 }
 
 /// Closes a tab, after asking when that would lose something.

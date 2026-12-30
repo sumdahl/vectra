@@ -16,7 +16,7 @@ Start the test server in one terminal: `cd testserver && go run .`. Copy the add
 | 5. Send `HTTP/vectra/stall/headers` | The time counts up, and Send has become Cancel in the same place |
 | 6. While it runs, edit the URL | Typing isn't slowed down |
 | 7. Press Cancel | "Cancelled after ..." at once |
-| 8. Send step 5 again and close the window | It asks because the URL isn't saved. After "Quit without saving", the program ends within a second |
+| 8. Send step 5 again and close the window | It asks because the URL isn't saved. "Save and quit" saves it first. After "Quit without saving", the program ends within a second |
 | 9. Send `HTTP/vectra/json?size=10485760` | All of it, formatted. See [Response viewer](viewer.md) |
 | 10. Send `https://expired.badssl.com` (needs internet) | "The server's certificate isn't trusted" |
 

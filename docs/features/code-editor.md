@@ -45,6 +45,7 @@ Not checked: the steps above by hand, a real input method, a screen reader, macO
 - Times vary: the first of seven measurements on one line gave 14.8 ms in the middle and 20.8 ms at worst, for a reason that isn't
   known. Drawing takes most of the time.
 - After each change the whole text is laid out and checked again, so typing gets slower with size. Several megabytes will feel slow.
+- Format doesn't work while a body has comments, because it would lose them.
 - `{{variables}}` outside quotes are shown as a mistake in JSON.
 - Only JSON has colours. There is no search or replace yet.
 - Undo keeps the last 32 MB of changes.

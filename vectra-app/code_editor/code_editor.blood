@@ -26,6 +26,9 @@ pub struct CodeEditor {
     pane: vectra_app.viewer.Pane = vectra_app.viewer.Pane {},
     /// The first mistake, when the text is JSON.
     error: Option<vectra.FormatError> = .None,
+    /// Whether JSON may have comments here, because they are taken out before it is used.
+    allows_comments: bool = false,
+    has_comments: bool = false,
     /// What an input method is composing.
     composing: str = "",
     /// Set by Escape, so that the next Tab leaves the editor.
@@ -44,8 +47,15 @@ pub fn CodeEditor.new(text: str, json: bool) -> CodeEditor {
     CodeEditor { doc: vectra_app.viewer.Document.of(text.clone(), json), error: mistake_in(text, json) }
 }
 
+/// Like `new`, for JSON that may have comments.
+pub fn CodeEditor.new_with_comments(text: str, json: bool) -> CodeEditor {
+    let e = CodeEditor { doc: vectra_app.viewer.Document.of(text.clone(), json), allows_comments: true }
+    e.look_for_mistakes()
+    e
+}
+
 /// Replaces the text, for example with another request's. It can't be undone.
-pub fn CodeEditor.set_text(mut e: CodeEditor, text: str) { e = CodeEditor.new(text, e.doc.coloured) }
+pub fn CodeEditor.set_text(mut e: CodeEditor, text: str) { e = if e.allows_comments { CodeEditor.new_with_comments(text, e.doc.coloured) } else { CodeEditor.new(text, e.doc.coloured) } }
 
 /// How long the text is, in bytes.
 pub fn CodeEditor.len(e: CodeEditor) -> u64 { e.doc.text.len() }
@@ -65,9 +75,15 @@ priv fn mistake_in(text: str, json: bool) -> Option<vectra.FormatError> {
     .None
 }
 
+priv fn CodeEditor.look_for_mistakes(mut e: CodeEditor) {
+    let plain = if e.allows_comments && e.doc.coloured { vectra.blank_comments(e.doc.text) } else { Option<str>.None }
+    e.has_comments = plain.is_some()
+    e.error = if plain is .Some(text) { mistake_in(text, true) } else { mistake_in(e.doc.text, e.doc.coloured) }
+}
+
 priv fn CodeEditor.show(mut e: CodeEditor, move text: str, json: bool) {
-    e.error = mistake_in(text, json)
     e.doc = vectra_app.viewer.Document.of(move text, json)
+    e.look_for_mistakes()
     e.marks.clear()
 }
 
@@ -262,7 +278,7 @@ fn CodeEditor.step(mut e: CodeEditor, back: bool) -> bool {
 
 /// Lays the text out as JSON. The caret stays at the same letter.
 priv fn CodeEditor.format(mut e: CodeEditor) -> bool {
-    if !e.doc.coloured || e.error.is_some() { return false }
+    if !e.doc.coloured || e.error.is_some() || e.has_comments { return false }
     let never = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move never)
     let pretty = try { vectra.format_json(e.doc.text, never)? } catch { error => { e.error = .Some(move error); return false } }

@@ -10,12 +10,15 @@ fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) 
     // A fixed height, so that the open menu lies over the page instead of pushing it down.
     v.col("method_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH }, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1 }) { mut v =>
         let button = v.style(ui.Style {
-            pad: ui.Insets.xy(SPACING_2, SPACING_1), radius: RADIUS, focus_for: v.scope_id().child("method")
-            bg: .Some(p.base.bg), hover_bg: .Some(p.hover), color: .Some(p.method(label)), border_w: 1.0, border: .Some(p.base.border)
-            font: ui.Font { align: .Left, ..code_font(look.code_face) }
+            pad: ui.Insets.xy(SPACING_2, 0.0), radius: RADIUS, focus_for: v.scope_id().child("method"), clip_children: true
+            bg: .Some(p.base.bg), hover_bg: .Some(p.hover), border_w: 1.0, border: .Some(p.base.border)
         })
-        v.button_box("method", "${label} ▾", .Fill, .Fixed { pt: FIELD_HEIGHT }, button, .OpenMethods)
-        v.describe(if e.methods_open { ui.EXPANDED } else { 0u8 }, "")
+        v.row("method", ui.Box { w: .Fill, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1, align: .Center, style: button }) { mut v =>
+            v.on_click(.OpenMethods)
+            v.describe(if e.methods_open { ui.EXPANDED } else { 0u8 }, "")
+            v.text_box("name", label, .Fill, .Fixed { pt: CODE_LINE }, v.style(ui.Style { color: .Some(p.method(label)), font: code_font(look.code_face) }))
+            icon(mut v, "arrow", .Down, ARROW, p.base.muted)
+        }
         if e.methods_open {
             v.key(.Escape, ui.Mods {}, .OpenMethods)
             let options: Vec<str> = [m.clone() for m in METHODS]

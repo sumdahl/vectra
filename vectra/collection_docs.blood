@@ -306,7 +306,8 @@ priv fn Docs.parts(mut d: Docs, r: SavedRequest) {
     d.table(if r.body is .Grpc { .. } { "Metadata" } else { "Headers" }, columns, rows_of(d.shown_rows("header", r.headers)))
     match d.shown_body(r.body) {
         .Empty => ()
-        .Raw { format, text } => d.code("Body, ${raw_format_words(format)}", text)
+        // What was commented out isn't sent, and can be an old password.
+        .Raw { format, text } => d.code("Body, ${raw_format_words(format)}", if format is .Json { without_comments(text) ?? text } else { text })
         .UrlEncoded { fields } => d.table("Body, a form", columns, rows_of(fields))
         .Form { fields } => d.table("Body, a multipart form", ["Name", "Value", "Type", "Description"], [form_row(f) for f in fields])
         .File { path } => d.line("Body, a file", path)

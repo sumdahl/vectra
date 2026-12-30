@@ -275,3 +275,19 @@ test "the caret stays visible while typing at the end of a long text" {
     let last = e.doc.line_of(e.pane.cursor)
     assert last == 505 && last - e.doc.line_of(e.pane.top) < e.pane.rows()
 }
+
+test "comments are allowed where they are taken out before sending, and other mistakes keep their place" {
+    let b = bench("")
+    b.state.editor = CodeEditor.new_with_comments("{\"a\": 1}\n// {\"a\": 2}", true)
+    frame(mut b)
+    assert b.state.editor.error.is_none() && b.state.editor.has_comments
+    // Format would lose them.
+    let before = text_of(b)
+    assert !update(mut b.state.editor, .Format) && text_of(b) == before
+    b.state.editor.set_text("// é\n{\"a\": x}")
+    assert b.state.editor.error is .Some(.Invalid { line: 2, column: 7, .. })
+    b.state.editor.set_text("{\"a\":1}")
+    assert !b.state.editor.has_comments && update(mut b.state.editor, .Format)
+    // The variables of GraphQL and a gRPC message are used as they are.
+    assert CodeEditor.new("{} // x", true).error.is_some()
+}

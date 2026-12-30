@@ -6,7 +6,9 @@ priv const LOOK_EVERY: std.time.Duration = std.time.millis(4)
 /// The same while only a mock server is on. It can stay on all day, so it wakes the window less often.
 priv const MOCK_LOOK_EVERY: std.time.Duration = std.time.millis(100)
 
-priv const RAIL_WIDTH: f32 = 96.0
+priv const RAIL_WIDTH: f32 = 88.0
+priv const RAIL_BUTTON: f32 = 50.0
+priv const RAIL_ICON: f32 = 20.0
 priv const SIDEBAR_MIN: f32 = 200.0
 priv const SIDEBAR_MAX: f32 = 480.0
 priv const REQUEST_MIN: f32 = 96.0
@@ -106,6 +108,7 @@ pub struct State {
     pub login: LoginPanel = LoginPanel {},
     /// Whether the user chose to quit without saving.
     pub quitting: bool = false,
+    after_save: AfterSave = .Nothing,
     /// Whether to quit as soon as every save has finished.
     pub closing: bool = false,
     /// Whether to send the active tab now, because the user decided about its scripts.
@@ -215,28 +218,32 @@ priv fn workspace_width(s: State, window: f32) -> f32 {
     window - RAIL_WIDTH - (if s.assistant.shown { ASSISTANT_WIDTH } else { 0.0 }) - (if shows_sidebar(s, window) { s.sidebar_width + DIVIDER } else { 0.0 })
 }
 
-/// The areas that work today. Each has a word, because Blood's symbols differ between platforms.
+/// The areas that work today, each with an icon over its name.
 priv fn rail(s: State, narrow: bool, mut v: ui.View<Msg>) {
     let p = Palette.of(s.look.theme)
     // It stays set when the window is made wide, where nothing is covered.
     let covered = narrow && s.covered
-    v.col("rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Fill, pad: ui.Insets.all(SPACING_1), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
-        for (area, name) in [(Area.Collections, "Collections"), (Area.Environments, "Environments"), (Area.History, "History")] {
-            let kind: ui.kit.ButtonKind = if (if narrow { s.covered } else { s.sidebar }) && s.area == area { .Secondary } else { .Ghost }
-            ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, if narrow { .CoverWith(area) } else { .ShowArea(area) })
+    v.col("rail", ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Fill, gap: SPACING_1, pad: ui.Insets.all(SPACING_1), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+        for (area, name, icon) in [(Area.Collections, "Collections", Icon.Collections), (Area.Environments, "Environments", .Environments), (Area.History, "History", .History)] {
+            rail_button(mut v, name, name, icon, (if narrow { s.covered } else { s.sidebar }) && s.area == area, s.look.theme, if narrow { .CoverWith(area) } else { .ShowArea(area) })
         }
-        let asks = s.assistant.asked.is_some()
-        ui.kit.button(mut v, "assistant", if asks { "Allow?" } else { "Assistant" }, ui.kit.ButtonStyle { kind: if s.assistant.shown { .Secondary } else { .Ghost }, size: .Sm, fill: true }, s.look.theme, .ToggleAssistant { covered })
-        if s.runner is .Some(r) {
-            let kind: ui.kit.ButtonKind = if s.runner_shown { .Secondary } else { .Ghost }
-            ui.kit.button(mut v, "runner", if r.is_running() { "Running" } else { "Runner" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleRunner { covered })
-        }
-        if s.mock is .Some(m) {
-            let kind: ui.kit.ButtonKind = if s.mock_shown { .Secondary } else { .Ghost }
-            ui.kit.button(mut v, "mock", if m.is_on() { "Mock on" } else { "Mock" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleMock { covered })
-        }
+        rail_button(mut v, "assistant", if s.assistant.asked.is_some() { "Allow?" } else { "Assistant" }, .Assistant, s.assistant.shown, s.look.theme, .ToggleAssistant { covered })
+        if s.runner is .Some(r) { rail_button(mut v, "runner", if r.is_running() { "Running" } else { "Runner" }, .Runner, s.runner_shown, s.look.theme, .ToggleRunner { covered }) }
+        if s.mock is .Some(m) { rail_button(mut v, "mock", if m.is_on() { "Mock on" } else { "Mock" }, .Mock, s.mock_shown, s.look.theme, .ToggleMock { covered }) }
         v.col("space", ui.Box { h: .Fill }) { mut _ => }
-        ui.kit.button(mut v, "settings", "Settings", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, s.look.theme, .Library(.Ask(.Settings)))
+        rail_button(mut v, "settings", "Settings", .Settings, false, s.look.theme, .Library(.Ask(.Settings)))
+    }
+}
+
+priv fn rail_button(mut v: ui.View<Msg>, key: str, name: str, shown: Icon, selected: bool, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = Palette.of(theme)
+    let ink = if selected { p.base.text } else { p.base.muted }
+    let style = v.style(ui.Style { bg: if selected { .Some(p.pressed) } else { .None }, hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed), radius: RADIUS, pad: ui.Insets.xy(0.0, 6.0), focus_for: v.scope_id().child(key) })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: RAIL_BUTTON }, gap: 2.0, align: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        icon(mut v, "icon", shown, RAIL_ICON, ink)
+        v.text_box("name", name, .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font { align: .Center, ..ui.Font.sized(11.0, ui.FACE_MEDIUM) } }))
     }
 }
 
@@ -573,10 +580,9 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
                 s.library.give_quietly(.SaveCookies)
             }
             collect_library(mut s)
-            if s.closing && !s.library.is_waiting() {
-                request_quit(mut s)
-                if s.quitting { cmds.quit() }
-            }
+            if s.closing && !s.library.is_waiting() { request_quit(mut s) }
+            go_on_saving(mut s)
+            if s.quitting { cmds.quit() }
             s.waiting = Sender.waiting()
             look_again(mut s, mut cmds)
         }

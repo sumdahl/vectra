@@ -236,9 +236,8 @@ Never use `ButtonSize.Lg` in the workspace. Density never changes type or colour
 **Shadow:** only the one Blood's controls draw. Add none. Menus, dialogs, tooltips and
 toasts also have an edge, so they don't depend on it.
 
-**Icons:** Blood's symbols, through `ui.kit.icon_button` and `v.system_symbol`, in `muted`. An icon without a label needs a tooltip
-and an accessible name. If a symbol is
-missing on any platform, use a text label. See D4.
+**Icons:** Vectra's own, in `vectra-app/icons.blood`, drawn as lines of 1.5 on a grid of 16, in `muted`. They are the same on every
+system and need no files. An icon without a label needs an accessible name. Arrows that open something are 14 wide. See D4.
 
 ## 6. App shell
 
@@ -262,7 +261,7 @@ missing on any platform, use a text label. See D4.
 | Region | Holds | Size |
 |---|---|---|
 | Header | Vectra name, workspace selector, search and command field, environment selector | 40 high |
-| Activity rail | One icon per area, Settings at the bottom | 48 wide |
+| Activity rail | One icon over its name per area, Settings at the bottom | 88 wide |
 | Sidebar | The selected area's list, with its own search and New button | 260 wide, 200 to 480 |
 | Tabs | Open requests and other documents | 36 high |
 | Request and response | Sections 7 and 8 | Each at least 160 high or 360 wide |
@@ -780,7 +779,7 @@ Approved by the maintainer on 2026-12-29, including Blood's native UI on all thr
 | D1 | How does System mode work on Linux? | Settled in #134: ask the XDG portal with `busctl`, or `dbus-send` without systemd, on a thread of its own. Both come with the system, so no D-Bus code is needed. "No preference" counts as light, because GNOME says that in its light mode. macOS and Windows are asked in the same way |
 | D2 | Can the request editor colour syntax? | Settled in #29: Blood's editor can't, and is too slow for large bodies, so Vectra has its own. It colours JSON |
 | D3 | How is HTML previewed? | Offer "Open in browser" with a warning that the page can run scripts. Don't embed a browser engine |
-| D4 | Are Blood's symbols good enough on all platforms? | Test the symbols Vectra needs on each one. Use text labels where one is missing |
+| D4 | Are Blood's symbols good enough on all platforms? | No: on Linux they are small letters of a font. Vectra draws its own as lines |
 | D5 | When do OAuth 1.0, JWT, APIs and Monitoring arrive? | OAuth 1.0 and JWT in M3. APIs and Monitoring in M7, where monitoring means scheduled runs on this computer |
 | D6 | Which platforms? | Linux, macOS and Windows. CI builds and tests all three from the start. Try each by hand before its first release. Blood calls its Windows support experimental, so that release may come later |
 

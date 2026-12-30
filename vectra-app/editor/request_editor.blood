@@ -50,7 +50,7 @@ pub struct AuthEditor {
 pub struct BodyEditor {
     pub kind: BodyKind = .Empty,
     pub format: vectra.RawFormat = .Json,
-    pub text: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
+    pub text: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new_with_comments("", true),
     pub fields: Table = Table.new(),
     pub form: Table = Table.with_files(Table.new()),
     /// The path of the file that is the whole body, and what it was opened with.
@@ -237,7 +237,7 @@ priv fn open_body(mut b: BodyEditor, body: vectra.Body) {
         .Raw { format, text } => {
             b.kind = .Raw
             b.format = format
-            b.text = vectra_app.code_editor.CodeEditor.new(text, format is .Json)
+            b.text = vectra_app.code_editor.CodeEditor.new_with_comments(text, format is .Json)
         }
         .UrlEncoded { fields } => {
             b.kind = .UrlEncoded
