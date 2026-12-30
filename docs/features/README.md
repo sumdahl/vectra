@@ -32,6 +32,7 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [OAuth 2.0 and digest](oauth.md) | #96 | Not yet |
 | [AWS, JWT and OAuth 1.0](signing.md) | #109 | Not yet |
 | [Client certificates](client-certificates.md) | #109 | Not yet |
+| [Dynamic variables](dynamic-variables.md) | #131 | Not yet |
 | [Saved examples](examples.md) | #123 | Not yet |
 | [Load test](load-test.md) | #124 | Not yet |
 | [Mock server](mock-server.md) | #125 | Not yet |
