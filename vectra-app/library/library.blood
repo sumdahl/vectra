@@ -137,6 +137,8 @@ pub struct Library {
     places_changed: bool = false,
     /// How many disk jobs that change nothing in the workspace haven't answered yet. Nothing else has to wait for them.
     quiet_jobs: u64 = 0,
+    /// Whether the system turned out to have no dialog for files.
+    no_picker: bool = false,
     /// How many disk jobs haven't answered yet.
     priv waiting: u64 = 0,
     /// How many dialogs were shown, so that the window knows when to move the focus to a new one.

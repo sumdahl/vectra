@@ -25,18 +25,21 @@ enum PathAnswer {
 }
 
 @derive(Eq, Show)
-priv struct BusProblem {}
+struct BusProblem {}
 
 /// Opens the dialog and waits for the user. `gone` is asked now and then, and ends it: the dialog closes with the connection.
-fn ask_portal(kind: PathKind, title: str, start: str, gone: || -> bool) -> PathAnswer needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Clock } {
-    let .Some(path) = bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") else { return .NoDialog }
-    let fd = std.sys.Unix.connect(path) catch { _ => return .NoDialog }
+fn ask_portal(bus: str, kind: PathKind, title: str, start: str, gone: || -> bool) -> PathAnswer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if bus.is_empty() { return .NoDialog }
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(bus) catch { _ => return .NoDialog } }
     defer { let _ = (try std.sys.Net.close(move fd)).ok() }
     try { talk_to_portal(fd, kind, title, start, gone)? } catch {
         BusProblem {} => .NoDialog
         std.sys.IoError { .. } => .NoDialog
     }
 }
+
+/// The socket of the user's own bus.
+fn session_bus() -> str needs { std.sys.Env } { bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") ?? "" }
 
 /// The bus's socket in an address such as `unix:path=/run/user/1000/bus,guid=...`.
 fn bus_path(address: str, runtime: str) -> Option<str> {
@@ -232,7 +235,7 @@ priv fn file_of(uri: str) -> Option<str> {
 priv fn aligned(at: u64, to: u64) -> u64 { (at + to - 1) / to * to }
 
 /// Reads values in D-Bus's own format. Each starts at a multiple of its size.
-priv struct BusReader { bytes: Vec<u8>, at: u64 = 0 }
+struct BusReader { bytes: Vec<u8>, at: u64 = 0 }
 
 priv fn BusReader.align(mut r: BusReader, to: u64) fails { BusProblem } { r.pass(aligned(r.at, to) - r.at)? }
 
@@ -270,7 +273,7 @@ priv fn BusReader.text_of(mut r: BusReader, length: u64) -> str fails { BusProbl
 }
 
 /// Goes past one value of the type that starts at `at` in `signature`, and moves `at` past the type.
-priv fn BusReader.skip(mut r: BusReader, signature: str, mut at: u64, depth: u64) fails { BusProblem } {
+fn BusReader.skip(mut r: BusReader, signature: str, mut at: u64, depth: u64) fails { BusProblem } {
     if at >= signature.len() || depth > MAX_DEPTH { fail BusProblem {} }
     let kind = signature.byte(at)
     at += 1

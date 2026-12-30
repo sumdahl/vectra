@@ -1,0 +1,72 @@
+namespace vectra_app
+
+/// Says what the test wants, and counts how often it was asked.
+pub shareable service PickerControl {
+    fn say(move said: PathAnswer);
+    fn asked() -> u64;
+}
+
+struct FakePicker { says: Vec<PathAnswer> = [], asked: u64 = 0 }
+
+pub layer PathPicker.Fake: PathPicker, PickerControl {
+    let state: std.sync.Shared<std.sync.Mutex<FakePicker>> = std.sync.Shared.new_mutex<FakePicker>(FakePicker {})
+    fn ask(move ask: PathAsk) {
+        let _ = move ask
+        std.sync.Shared.with_mutex(state, |mut f: FakePicker| { f.asked += 1 })
+    }
+    fn answer() -> Option<PathAnswer> { std.sync.Shared.with_mutex(state, |mut f: FakePicker| (try f.says.remove(0)).ok()) }
+    fn say(move said: PathAnswer) { std.sync.Shared.with_mutex(state, |mut f: FakePicker| { f.says.push(said.clone()) }) }
+    fn asked() -> u64 { std.sync.Shared.with_mutex(state, |mut f: FakePicker| f.asked) }
+}
+
+@target(os: "linux")
+test "a picked path is used at once, and after a cancel it can still be typed" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads, PathPicker.Fake } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                let sending = fork { SendWorkers.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok(); sending.join_ok() }
+                let d = open_driver()
+                click(mut d, .Ask(.Workspace))
+                assert !serve_path_picker(mut d.state) && d.state.picking is .Open && PickerControl.asked() == 1
+                PickerControl.say(.Cancelled)
+                assert serve_path_picker(mut d.state) && d.state.library.dialog.is_some()
+                click(mut d, .ChoosePath)
+                let _ = serve_path_picker(mut d.state)
+                PickerControl.say(.Picked { path: "/work" })
+                assert serve_path_picker(mut d.state)
+                settle(mut d)
+                assert d.state.library.path == "/work" && d.state.library.dialog.is_none() && PickerControl.asked() == 2
+
+                // An answer that comes after the user closed the dialog does nothing.
+                click(mut d, .Ask(.Import))
+                let _ = serve_path_picker(mut d.state)
+                click(mut d, .Dismiss)
+                PickerControl.say(.Picked { path: "/shop.json" })
+                let _ = serve_path_picker(mut d.state)
+                assert !d.state.library.is_waiting() && d.state.library.dialog.is_none()
+
+                // A question isn't confirmed by it either.
+                click(mut d, .Ask(.Import))
+                let _ = serve_path_picker(mut d.state)
+                click(mut d, .Ask(.ClearHistory))
+                PickerControl.say(.Picked { path: "/shop.json" })
+                let _ = serve_path_picker(mut d.state)
+                assert d.state.library.dialog is .Some(question) && question.kind is .ClearHistory
+
+                // Without a dialog of the system, only typing is offered from then on.
+                click(mut d, .Ask(.Import))
+                let _ = serve_path_picker(mut d.state)
+                PickerControl.say(.NoDialog)
+                let _ = serve_path_picker(mut d.state)
+                assert d.state.library.dialog is .Some(typed) && typed.kind is .Import && !d.state.library.can_choose(.Import)
+                let before = PickerControl.asked()
+                click(mut d, .Ask(.Import))
+                let _ = serve_path_picker(mut d.state)
+                assert PickerControl.asked() == before && d.state.picking is .Resting
+            }
+        }
+    }
+}

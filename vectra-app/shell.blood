@@ -109,6 +109,7 @@ pub struct State {
     /// Whether the user chose to quit without saving.
     pub quitting: bool = false,
     after_save: AfterSave = .Nothing,
+    picking: PickState = .Resting,
     /// Whether to quit as soon as every save has finished.
     pub closing: bool = false,
     /// Whether to send the active tab now, because the user decided about its scripts.
@@ -682,7 +683,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource,
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.quiet_jobs > 0
-    let live = s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy() || s.login.is_busy() || !(s.theme_watch is .Resting)
+    let live = s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy() || s.login.is_busy() || !(s.theme_watch is .Resting) || !(s.picking is .Resting)
     let mocking = s.mock is .Some(m) && m.is_on()
     if s.looking || !(soon || live || mocking) { return }
     s.now = std.sys.Clock.now()

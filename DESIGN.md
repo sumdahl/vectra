@@ -718,7 +718,7 @@ follows the platform. Only Linux has been tested so far: see D6.
 | Primary modifier | Command | Ctrl | Ctrl |
 | Window controls | Native | Native, with snapping | The desktop's own. Don't assume there are any |
 | Menus | Native menu bar | In the app | In the app |
-| File dialogs | Native | Native | XDG portal, else a path field |
+| File dialogs | A path field for now (#138) | A path field for now (#138) | XDG portal, else a path field |
 | Appearance | `defaults`, else Dark | `reg.exe`, else Dark | XDG portal through `busctl` or `dbus-send`, else Dark |
 | Scaling | Retina | Per monitor | Fractional, per monitor |
 

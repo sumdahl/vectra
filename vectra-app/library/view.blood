@@ -158,6 +158,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
                 text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
                 // Only here: elsewhere, Enter presses the button that has the focus.
                 v.on_key(.Enter, ui.Mods {}, .Confirm)
+                if l.can_choose(d.kind) { v.row("choose", ui.Box {}) { mut v => ui.kit.button(mut v, "open", "Choose...", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .ChoosePath) } }
             }
         }
         let collection: Option<(NodeId, u64)> = match d.kind {

@@ -1,0 +1,73 @@
+namespace vectra_app
+
+test "the bus is found in every form of its address" {
+    for (address, runtime, path) in [("unix:path=/run/user/1/bus", "", "/run/user/1/bus"), ("tcp:host=a;unix:guid=1,path=/b,x=2", "", "/b"), ("", "/run/user/2", "/run/user/2/bus")] {
+        assert bus_path(address, runtime) == .Some(path.clone())
+    }
+    assert bus_path("unix:abstract=/x", "/run").is_none() && bus_path("", "").is_none()
+}
+
+test "a call is written so that it can be read back" {
+    for (kind, start) in [(PathKind.Folder, "/home/é"), (.File, "")] {
+        let body = open_file_body(kind, "Open", start)
+        let bytes = write_call(7, PORTAL, PORTAL_PATH, "a.b", "OpenFile", "ssa{sv}", body)
+        assert message_length(bytes)? == .Some(bytes.len()) && message_length(bytes[0..15])?.is_none()
+        let m = read_message(bytes)?
+        assert m == BusMessage { kind: 1, path: PORTAL_PATH, member: "OpenFile", signature: "ssa{sv}", body: body.clone() }
+        let r = BusReader { bytes: body.clone() }
+        let at: u64 = 0
+        for _ in 0..3 { r.skip("ssa{sv}", mut at, 0)? }
+        assert r.at == body.len() && at == 7
+    }
+}
+
+priv fn response(code: u32, uris: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(code)
+    let at = out.len()
+    out.push_u32_le(0)
+    push_aligned(mut out, 8)
+    let from = out.len()
+    // What the desktop can add: a yes or no, and the choices of a dialog.
+    push_bus_text(mut out, "choices")
+    push_signature(mut out, "a(ss)")
+    push_aligned(mut out, 4)
+    let list = out.len()
+    out.push_u32_le(0)
+    push_aligned(mut out, 8)
+    let first = out.len()
+    push_bus_text(mut out, "encoding")
+    push_bus_text(mut out, "utf8")
+    close_array(mut out, list, first)
+    push_aligned(mut out, 8)
+    push_bus_text(mut out, "uris")
+    push_signature(mut out, "as")
+    push_aligned(mut out, 4)
+    let names = out.len()
+    out.push_u32_le(0)
+    let start = out.len()
+    for u in uris { push_bus_text(mut out, u) }
+    close_array(mut out, names, start)
+    close_array(mut out, at, from)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "the answer has the picked path, and a broken one is refused" {
+    assert read_response(response(0, ["file:///home/a%20b/%C3%A9.json", "file:///other"]))? == .Picked { path: "/home/a b/é.json" }
+    assert read_response(response(1, []))? == .Cancelled && read_response(response(2, []))? == .NoDialog && read_response(response(0, []))? == .Cancelled
+    for uri in ["https://a.test/x", "file://other/x", "file:///a%00b", "file:///%zz", "file:///%ff"] { assert (try read_response(response(0, [uri.clone()]))).is_err() }
+    let whole = response(0, ["file:///a"])
+    for end in 0..whole.len() { assert (try read_response(whole[0..end])).is_err() }
+}
+
+test "random bytes never stop the program" (seed: u64, raw: [u8; 64]) {
+    let bytes: Vec<u8> = raw[0..(seed % 65)].to_vec()
+    let _ = (try read_response(bytes)).is_ok()
+    let named: Vec<u8> = b"l\x04\x00\x01".to_vec()
+    named.append_copy(bytes)
+    let length = (try message_length(named)).ok() ?? .None
+    if length is .Some(n) && n <= named.len() { let _ = (try read_message(named[0..n])).is_ok() }
+    let r = BusReader { bytes: bytes.clone() }
+    let at: u64 = 0
+    let _ = (try r.skip("a{sv}(vas)", mut at, 0)).is_ok()
+}

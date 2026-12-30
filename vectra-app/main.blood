@@ -55,22 +55,25 @@ priv fn run_other_threads() needs { RunWork, LoginWorkers, AssistantWork, std.ta
 
 /// The window, with the threads of the mock server and of the desktop's theme beside it. They aren't in `main` for the same reason. When the window closes, the server stops.
 priv fn run_with_mock_server() -> u8 needs { vectra.DynamicSource, ui.WindowHost, Sender, Connector, Caller, Runner, Assistant, Approvals, Logins, vectra.oauth.Tokens, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
-    provide { vectra.mock.MockServer.Thread, DesktopTheme.Thread } {
+    provide { vectra.mock.MockServer.Thread, DesktopTheme.Thread, PathPicker.Thread(session_bus()) } {
         scope {
             let mocking = fork { vectra.mock.MockWork.work() }
             let asking = fork { DesktopThemeWork.work() }
+            let picking = fork { PathPickerWork.work() }
             let status = run_window()
+            PathPickerWork.finish()
             DesktopThemeWork.finish()
             vectra.mock.MockWork.finish()
             mocking.join_ok()
             asking.join_ok()
+            picking.join_ok()
             status
         }
     }
 }
 
 /// Shows the window until it closes. The program's exit status.
-priv fn run_window() -> u8 needs { DesktopTheme, vectra.DynamicSource, ui.WindowHost, Sender, Connector, Caller, Runner, vectra.mock.MockServer, Assistant, Approvals, Logins, vectra.oauth.Tokens, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run_window() -> u8 needs { DesktopTheme, PathPicker, vectra.DynamicSource, ui.WindowHost, Sender, Connector, Caller, Runner, vectra.mock.MockServer, Assistant, Approvals, Logins, vectra.oauth.Tokens, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let state = State { home: "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""}" }
     state.save_folder = download_folder()
     // The window waits for this small file, so that it opens in the right theme.
@@ -116,6 +119,7 @@ priv fn run_window() -> u8 needs { DesktopTheme, vectra.DynamicSource, ui.Window
         if state.assistant.serve() { served = true }
         if serve_logins(mut state) { served = true }
         if serve_theme(mut state) { served = true }
+        if serve_path_picker(mut state) { served = true }
         if served { runner.invalidate(ui.app.MAIN) }
     }
     0

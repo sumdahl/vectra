@@ -12,10 +12,10 @@ One page per feature, so that it can be tested by hand and fixed later.
 | [Request editor](request-editor.md) | #22 | Not yet |
 | [Variables](variables.md) | #15 | Not yet |
 | [cURL](curl.md) | #15 | Not yet |
-| [Saved requests](requests.md) | #16 | Not yet |
+| [Saved requests](requests.md) | #16, #140 | Not yet |
 | [Collections](collections.md) | #16 | Not yet |
 | [Storage](storage.md) | #28 | Not yet |
-| [Collections in the window](workspace.md) | #34, #40, #46 | Not yet |
+| [Collections in the window](workspace.md) | #34, #40, #46, #138, #139 | Not yet |
 | [Cookies](cookies.md) | #56, #71 | Not yet |
 | [Postman import](postman-import.md) | #16, #65 | Not yet |
 | [OpenAPI import](openapi-import.md) | #84 | Not yet |

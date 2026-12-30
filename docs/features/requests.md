@@ -7,6 +7,9 @@ body and auth. Issue: #16.
 
 There is nothing to see yet. Run `blood test vectra/prepare_request_tests.blood`: every test passes.
 
+`//` and `/* */` comments in a raw JSON body are only notes, as in Postman: they are saved, but not sent (Issue: #140). The body stays as typed without a comment, with
+one that never ends, with another format, or with a `Content-Type` that isn't plain JSON, such as `application/jsonc`.
+
 ## Checked
 
 - Automated tests: rows switched off, repeated names, encoding once, path variables, each kind of body, each kind of auth,

@@ -15,6 +15,8 @@ pub enum LibraryMsg {
     /// Another kind of file in the open dialog for an export.
     PickExport { what: ExportWhat },
     Confirm,
+    /// Opens the system's dialog for the path.
+    ChoosePath,
     /// Saves what the open dialog would lose, and then does what the user wanted.
     SaveFirst,
     /// Makes the variables secret that an import named.
@@ -96,6 +98,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .PickParent { id } => pick_parent(mut s.library.dialog, id)
         .Confirm => confirm(mut s)
         .SaveFirst => save_first(mut s)
+        .ChoosePath => s.picking = .Wanted
         .SendWithoutScripts => if s.library.dialog is .Some(d) {
             let kind = d.kind.clone()
             if kind is .TrustScripts { tab, .. } {
@@ -196,6 +199,8 @@ fn full_path(typed: str, home: str) -> Option<str> {
 /// Opens a dialog, with a name to start from.
 fn ask(mut s: State, kind: DialogKind) {
     let d = Dialog { kind: kind.clone() }
+    // The system's dialog opens at once, over this one.
+    if s.library.can_choose(kind) { s.picking = .Wanted }
     match kind {
         .Workspace => d.text.set(if s.library.is_open() { s.library.path } else { "${s.home}/vectra" })
         .Export { .. } => d.text.set(s.save_folder)

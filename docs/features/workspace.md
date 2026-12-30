@@ -5,6 +5,8 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
 ## What it does
 
 - **Open a folder** loads a workspace, or makes one. Vectra opens it again at the next start.
+- On Linux, opening a folder, **Import** and **Export** open your desktop's own file dialog, through the XDG desktop portal (Issue: #138). What you pick there is
+  used at once. After a cancel you can type the path instead, or press **Choose...** to open the dialog again. On macOS and Windows, and without a portal, the path is typed.
 - The tree shows collections, folders and requests. Click a request to open it in a tab. A request that is already open is shown, not opened twice.
 - "..." or a right click shows a row's actions: add a request or folder, rename, delete. Deleting asks first and says how many requests go.
 - The search field shows what matches by name, method or URL. The request of the active tab is marked.
@@ -22,7 +24,9 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
 - **Environments** in the rail lists the environments. A new or existing one opens as a table of variables, with a name, a value, "Secret" and a description.
 - **Settings**, in a folder's or collection's actions, opens the same table, the authorization for requests that inherit it, and scripts. For a collection it also has client certificates.
 - Secret values are masked until "Show secret values", and are kept in a private file that Git ignores.
-- Closing a changed table, or quitting with unsaved changes, asks first. Quitting waits for saves that are running. Quit again to stop waiting.
+- Closing a changed tab, table or example, or quitting with unsaved changes, offers to save first (Issue: #139). **Save and quit** saves everything that has a place, and
+  asks for the name and folder of each request that has none. A cancel, or something that can't be saved, stops it, and Vectra stays open.
+- Quitting waits for saves that are running. Quit again to stop waiting.
   If an import left something out meanwhile, or something failed, the window stays open and says so.
 - **Closing without saving** goes back to what the disk holds. A save that is still running when a newer change is given up isn't undone.
 - While a workspace opens, nothing in the sidebar can be changed. From 32 files on, a collection is read by several threads. With 1,000 requests of 6 KB on a laptop with btrfs, that took 75 ms
@@ -36,6 +40,8 @@ Start with an empty folder. Run `cd testserver && go run .` in another terminal.
 | Step | Passes when |
 |---|---|
 | 1. Open a folder, make a collection "Shop", and add a request to it | Both appear in the tree, and as files in the folder |
+| 1a. On Linux, press **Folder** and **Import** | Your desktop's file dialog opens. A picked folder opens at once. After Cancel, the path can be typed |
+| 1b. Change two saved requests and quit | "Save and quit" writes both and closes Vectra |
 | 2. Type `HTTP/get` in the request and press Ctrl+S | "•" becomes "×", and the file has the URL |
 | 3. Press Ctrl+T, type `HTTP/ip`, press Ctrl+S and pick "Shop" | It appears under "Shop" |
 | 4. Change a request and press Ctrl+W | It asks. Cancel keeps the tab and the change |
@@ -58,6 +64,7 @@ Start with an empty folder. Run `cd testserver && go run .` in another terminal.
 
 ## Known problems
 
+- The desktop's file dialog isn't attached to Vectra's window, and stays open when Vectra's own dialog is closed. What is picked then does nothing.
 - Only unsaved tabs and screens are opened again, and only [after a crash](keep-work.md).
 - Nothing shows which value of a variable wins.
 - Making a saved value secret doesn't remove it from Git's history. The screen says so.
