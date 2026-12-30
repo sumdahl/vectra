@@ -635,6 +635,7 @@ test "globals, the history and a recovered tab are drawn" {
             globals.library.environments = [vectra.SavedEnvironment { environment: vectra.Environment { name: "Local" } }]
             globals.library.globals.environment.variables = [vectra.Variable { name: "host", value: "api.example.com" }, vectra.Variable { name: "token", value: "s3cret", secret: true }]
             open_settings(mut globals, .Globals)
+            globals.library.trouble = .Some(Trouble { title: "Unsaved changes from the last time", reason: "2 unsaved tabs are back. Vectra stopped last time before they were saved.\nThe changes to Globals are back, but it was changed meanwhile. Saving replaces it with what this screen has." })
             save_screen(move globals, "globals-${name}", 1280.0, 800.0)?
         }
         let off = with_body("{}", true)

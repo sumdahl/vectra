@@ -156,6 +156,8 @@ test "a recovered tab in a trusted collection runs once the user trusts it" {
     assert s.choice_of(s.tabs.current()) is .Trusted
 }
 
+priv fn kept_screen(name: str) -> OpenScreen { OpenScreen { workspace: "/work", place: name.clone(), content: vectra.Folder { name: name.clone(), auth: .Digest { username: "me", password: "typed" } }, saved: .None } }
+
 priv fn kept_tab(url: str) -> OpenTab { OpenTab { request: vectra.SavedRequest { url: url.clone() } } }
 
 priv fn recovered(found: DiskResult) -> (Vec<str>, bool) {
@@ -233,5 +235,193 @@ test "changes are kept at most once a second, and a tab that is too large is lef
                 assert std.sys.Fs.read_text("${UNSAVED}/1.json")?.contains("a.test/49")
             }
         }
+    }
+}
+
+priv fn screen_name(d: Driver) -> str { if d.state.library.settings is .Some(s) && s.edited { s.name.value.clone() } else { "" } }
+
+priv fn told(d: Driver, text: str) -> bool { d.state.library.trouble is .Some(t) && "${t.title} ${t.reason}".contains(text) }
+
+test "after a crash, the screen of a folder is back with its changes, and its new scripts aren't trusted" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        let file = "${UNSAVED}/1.json"
+        for start in 0..5 {
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let d = open_driver()
+                    if start == 0 {
+                        open_scripted(mut d)?
+                        trust(mut d, "Me")
+                        tell(mut d, .Editor(.Url(typed_over(d.state.tabs.current().request.url, "http://changed.test/"))))
+                        click(mut d, .OpenSettings(.Folder { id: named(d.state.library, "Users") }))
+                        // Only looking at it leaves nothing to keep.
+                        assert screen_edits(d.state.library).is_none()
+                        write_folder_script(mut d, .PreRequest, "long ")
+                        let last = settings_of(d).rows.len() - 1
+                        click(mut d, table_edit(settings_of(d), last, .Key, "pin"))
+                        click(mut d, table_edit(settings_of(d), last, .Value, "hidden-pin"))
+                        click(mut d, .Settings(.Variables(.ToggleSecret { row: settings_of(d).rows[last].id })))
+                        keep_now(mut d)
+                        assert std.sys.Fs.read_text(file)?.contains("long users before")
+                        // One more key is kept too.
+                        write_folder_script(mut d, .PreRequest, "very ")
+                        assert d.state.unsaved.due
+                        keep_now(mut d)
+                    } else if start < 3 {
+                        start_again(mut d)
+                        assert screen_name(d) == "Users" && told(d, "1 unsaved tab is back") && told(d, "The changes to Users are back")
+                        assert folder_editor(d).saved_scripts() == vectra.Scripts { pre_request: "long very users before", post_response: "users after" }
+                        assert d.state.library.settings is .Some(s) && s.ask_scripts && s.saved_variables().any({ v => v.name == "pin" && v.value == "hidden-pin" && v.secret })
+                        // The scripts on the disk are still those that were trusted.
+                        assert d.state.library.collections[0].choice is .Trusted
+                        if start == 1 { continue }
+                        click(mut d, .SaveSettings)
+                        settle(mut d)
+                        assert d.state.library.settings is .Some(s) && !s.edited && !s.ask_scripts
+                        assert d.state.library.collections[0].choice is .NotAsked && !trusted_later("/work", "Me")
+                        keep_now(mut d)
+                        assert !std.sys.Fs.read_text(file)?.contains("long very") && std.sys.Fs.read_text(file)?.contains("changed.test")
+                        write_folder_script(mut d, .PreRequest, "last ")
+                        keep_now(mut d)
+                    } else if start == 3 {
+                        start_again(mut d)
+                        assert folder_editor(d).saved_scripts().pre_request == "last long very users before"
+                        tell(mut d, .Quit)
+                        click(mut d, .Confirm)
+                        assert d.state.quitting
+                    } else {
+                        assert !std.sys.Fs.exists(file)?
+                        start_again(mut d)
+                        assert d.state.library.settings.is_none() && d.state.library.trouble.is_none()
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "recovered scripts of a folder are trusted once the user reviewed them" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        for start in 0..2 {
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let d = open_driver()
+                    if start == 0 {
+                        open_scripted(mut d)?
+                        trust(mut d, "Me")
+                        click(mut d, .OpenSettings(.Folder { id: named(d.state.library, "Shop") }))
+                        write_folder_script(mut d, .PreRequest, "new ")
+                        keep_now(mut d)
+                    } else {
+                        start_again(mut d)
+                        click(mut d, .Settings(.Auth(.ReviewScripts)))
+                        assert d.state.library.dialog is .Some(dialog) && dialog.kind is .TrustCollection { code, .. } && code.contains("new shop before")
+                        click(mut d, .Confirm)
+                        click(mut d, .SaveSettings)
+                        settle(mut d)
+                        assert d.state.library.collections[0].choice is .Trusted && trusted_later("/work", "Me")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "changes to a folder that is gone or was changed meanwhile aren't lost, and the user is told" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/other")?
+        let own = "/work/collections/Shop/Users/folder.toml"
+        for start in 0..4 {
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let d = open_driver()
+                    if start == 0 {
+                        open_scripted(mut d)?
+                        click(mut d, .OpenSettings(.Folder { id: named(d.state.library, "Users") }))
+                        write_folder_script(mut d, .PreRequest, "mine ")
+                        keep_now(mut d)
+                        std.sys.Fs.write(own, std.bytes.of_str(std.sys.Fs.read_text(own)?.replace("name = \"Users\"", "name = \"People\"")))?
+                    } else if start == 1 {
+                        start_again(mut d)
+                        assert d.state.library.settings.is_none() && told(d, "wait until its place in /work is there again")
+                        // Quitting doesn't drop what the user hasn't seen, also when something else is unsaved.
+                        tell(mut d, .Editor(.Url(typed_over(ui.TextField {}, "http://new.test/"))))
+                        keep_now(mut d)
+                        tell(mut d, .Quit)
+                        click(mut d, .Confirm)
+                        settle_cookies(mut d)
+                        assert std.sys.Fs.read_text("${UNSAVED}/1.json")?.contains("mine users before") && !std.sys.Fs.read_text("${UNSAVED}/1.json")?.contains("new.test")
+                        std.sys.Fs.write(own, std.bytes.of_str(std.sys.Fs.read_text(own)?.replace("name = \"People\"", "name = \"Users\"\ndescription = \"x\"").replace("users after", "theirs")))?
+                        std.sys.Fs.write(REMEMBERED, std.bytes.of_str("/other"))?
+                    } else if start == 2 {
+                        start_again(mut d)
+                        assert d.state.library.settings.is_none() && told(d, "in /work")
+                        // It is back when its workspace is opened.
+                        open_folder(mut d, "/work")
+                        assert screen_name(d) == "Users" && told(d, "was changed meanwhile") && folder_editor(d).saved_scripts().pre_request == "mine users before"
+                    }  else {
+                        start_again(mut d)
+                        assert screen_name(d) == "Users"
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "changes to the globals and to a new environment come back too, and their hosts don't count as typed" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        for start in 0..4 {
+            provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+                scope {
+                    let keeping = fork { KeeperWork.work() }
+                    defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                    let d = open_driver()
+                    if start == 0 { open_scripted(mut d)? } else { start_again(mut d) }
+                    if start == 0 || start == 2 {
+                        click(mut d, .OpenSettings(if start == 0 { .Globals } else { .Environment { index: .None } }))
+                        click(mut d, table_edit(settings_of(d), 0, .Key, "host"))
+                        click(mut d, table_edit(settings_of(d), 0, .Value, "https://typed.test"))
+                        keep_now(mut d)
+                    } else {
+                        assert settings_of(d).rows[0].value.value == "https://typed.test"
+                        click(mut d, .SaveSettings)
+                        settle(mut d)
+                        assert screen_name(d) == "" && !d.state.library.typed.contains("typed.test") && d.state.library.typed.is_empty()
+                        if start == 1 { assert d.state.library.globals.environment.variables[0].name == "host" } else { assert d.state.library.environments.len() == 2 }
+                        keep_now(mut d)
+                        assert !std.sys.Fs.exists("${UNSAVED}/1.json")?
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the screens of two windows that are gone both come back, one at each start, and a damaged one is set aside" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all(UNSAVED)?
+        assert keep_tabs(unsaved_file(UNSAVED, 1), [], .Some(kept_screen("a"))).is_none() && keep_tabs(unsaved_file(UNSAVED, 2), [], .Some(kept_screen("b"))).is_none()
+        let .Recovered { screens, trouble, .. } = recover_tabs(UNSAVED, .Some(1)) else { assert false; return }
+        assert [s.content.name.clone() for s in screens] == ["a", "b"] && trouble.is_none() && !std.sys.Fs.exists(unsaved_file(UNSAVED, 2))?
+        assert screens[1].content == kept_screen("b").content
+        // What a window from before this feature wrote is still read.
+        std.sys.Fs.write(unsaved_file(UNSAVED, 1), std.bytes.of_str("{\"version\":1,\"saved\":${seconds_now()},\"tabs\":[]}"))?
+        assert recovered(recover_tabs(UNSAVED, .Some(1))) == ([], false)
+        assert keep_tabs(unsaved_file(UNSAVED, 1), [], .Some(kept_screen("a")), screens[1..]).is_none()
+        let text = std.sys.Fs.read_text(unsaved_file(UNSAVED, 1))?
+        std.sys.Fs.write(unsaved_file(UNSAVED, 1), std.bytes.of_str(text.replace("name = \\\"b\\\"", "nope")))?
+        let .Recovered { screens: left, trouble: named_it, .. } = recover_tabs(UNSAVED, .Some(1)) else { assert false; return }
+        assert left.len() == 1 && named_it.is_some() && std.sys.Fs.read_text("${unsaved_file(UNSAVED, 1)}.damaged")?.contains("nope")
     }
 }

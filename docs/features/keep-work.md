@@ -1,6 +1,6 @@
-# Globals, history and unsaved tabs
+# Globals, history and unsaved work
 
-Global variables, a history that survives a restart, and unsaved tabs that come back after a crash. Issues: #59, #103.
+Global variables, a history that survives a restart, and unsaved tabs, variables and folder scripts that come back after a crash. Issues: #59, #103.
 
 ## Try it
 
@@ -24,6 +24,8 @@ Start the [test server](../../testserver/README.md). Build Vectra with `blood bu
 | 12. Start it | "2 unsaved tabs are back". The saved request is still linked to its place, with a dot |
 | 13. Quit without saving, and start it again | No tabs come back, and `unsaved` has no `.json` file |
 | 14. Write a script in a new tab, wait, kill Vectra, start it, and press Send | It asks before the script runs |
+| 15. Press **…** beside a folder, then **Variables** and **Scripts**. Write a script and a secret variable, don't save, wait two seconds, kill Vectra, and start it | The folder's screen is open with both. "The changes to … are back". Its scripts say that they aren't trusted |
+| 16. Do the same, but change `name` in that folder's `folder.toml` before the start | The screen doesn't open, and Vectra says that the changes wait. With the old name and another start, they are back |
 
 The files are in Vectra's settings folder: `~/.config/vectra`, or `%APPDATA%\vectra` on Windows.
 
@@ -54,15 +56,18 @@ When it can't be moved, nothing is written. **Clear** removes both.
 **What it can miss:** a secret in the path, such as a webhook address, or in a param with a harmless name, when it isn't a secret variable.
 Make it a secret variable, or turn history off. Turning it off keeps what is there. **Clear** removes that.
 
-## What is kept of unsaved tabs
+## What is kept of unsaved work
 
-About a second after a change, all unsaved tabs go to `unsaved/1.json`, on a thread of its own. **The file has everything that you typed, also passwords
+About a second after a change, all unsaved tabs, and the open screen of a folder, a collection, an environment or the globals, go to `unsaved/1.json`, on a thread of its own. **The file has everything that you typed, also passwords
 and tokens, and it isn't encrypted.** Only your user can read it. It is removed once nothing is unsaved, and when you quit.
 
 - Each window has its own file and a lock beside it. A new window takes over the files of windows that are gone, never those of an open one.
 - A tab goes back to its saved request only if that request is still the same. Otherwise it comes back as a new one, so nothing is overwritten by accident.
 - Recovered scripts aren't trusted. Vectra asks again, unless they are exactly those of a collection that is trusted.
-- At most 100 tabs with 4 MB of bodies and scripts are kept, for 90 days. Vectra says when a tab doesn't fit.
+- The screen of a folder, a collection, an environment or the globals opens again with its changes, also its secret values. If what it changes was changed meanwhile, Vectra says so
+  before you save over it. If it is gone, or another workspace is open, the changes wait, also after you quit, and Vectra says so at each start.
+- Hosts in recovered variables don't count as typed by you, so Vectra asks once before a secret goes there.
+- At most 100 tabs with 4 MB of bodies and scripts are kept, for 90 days. Vectra says when one doesn't fit.
 - A file that can't be read is renamed to `.damaged` and named. Vectra starts as usual.
 
 A folder that holds Vectra's settings can't be opened as a workspace, because these files could then get into Git.
@@ -73,7 +78,7 @@ Automated tests on Linux cover each point above except the limit of 16 windows. 
 and rights. The network tests use globals from a Postman file with the real `vectra-cli`.
 
 The real program was started with files of two gone windows and a damaged one, killed with `SIGKILL` together with a second window, and started again.
-Both tabs were still in its file each time. The pictures of the screens were looked at.
+Both tabs were still in its file each time. The pictures of the screens were looked at. That was before screens of variables and scripts were kept: those have only the automated tests.
 
 `scripts/budgets.py unsaved` types in a 1 MB body while tabs are kept about every eighth key, and closes during a write.
 
@@ -82,7 +87,9 @@ Not checked: the steps above by hand, a loss of power, a real export of globals 
 ## Known problems
 
 - Up to about a second of typing is lost in a crash, and more while the disk is slow.
-- Changes to variables, and changes to a collection whose save failed, don't come back. Only tabs do.
+- Changes to a collection whose save failed don't come back, and neither do those on the screen of an example.
+- After a crash of several windows, one screen comes back at each start. The others wait.
+- Changes that wait for a folder that never comes back can't be dropped in the window. They end after 90 days, or when you delete the file.
 - A `.damaged` file stays until you delete it, and it can have passwords.
 - Signing out or shutting down can count as a crash. Then the tabs come back.
 - On Windows, the files have the rights of their folder.
@@ -95,5 +102,5 @@ Not checked: the steps above by hand, a loss of power, a real export of globals 
 
 - Globals: `vectra/collections.blood`, `vectra/store/collections_files.blood`, `vectra-app/library/settings.blood`
 - History: `vectra-app/history/`. `kept_url` decides what is left out
-- Unsaved tabs: `vectra-app/tabs/unsaved.blood`
+- Unsaved tabs and screens: `vectra-app/tabs/unsaved.blood`
 - `vectra-app/library/keeper.blood` is the thread that uses the disk
