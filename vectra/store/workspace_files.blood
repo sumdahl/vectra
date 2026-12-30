@@ -172,7 +172,8 @@ fn create_folder_with(root: str, path: str, files: [NewFile]) -> bool needs { st
     }
     for folder in inside { sync_folder(root, folder)? }
     if (try std.sys.Fs.rename("$root/$PREPARED", "$root/$path")).is_err() {
-        clear_prepared(root)?
+        // What holds on to the files can keep them from being removed too. The next new folder tries it again.
+        clear_prepared(root) ?? ()
         return false
     }
     // Both the name in the new place and the folder around it.

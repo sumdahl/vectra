@@ -148,6 +148,53 @@ test "a new collection is safe as soon as its save has answered" {
     }
 }
 
+test "whichever step of an import fails, the same save works afterwards" {
+    let failures: u64 = 0
+    for step in 1..60u64 {
+        provide { std.tasks.PoolTasks, std.sim.SimDisk, std.sys.SimFs, vectra.Secrets.Files, vectra.Collections.Files } {
+            std.sys.Fs.create_dir("/work")?
+            let saved = several()
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: step, space: 0 })
+            if (try vectra.Collections.save_collection("/work", mut saved)).is_err() { failures += 1 }
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            assert (step, (try vectra.Collections.save_collection("/work", mut saved)).err()) == (step, .None)
+            let loaded = vectra.Collections.load("/work")?
+            assert loaded.problems.is_empty() && loaded.collections.len() == 1 && loaded.collections[0].collection == saved.collection
+        }
+    }
+    assert failures > 10
+}
+
+/// Windows with a program that holds on to new files: a folder with them can't be moved, and not removed either.
+priv layer HeldFs: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if from.ends_with(PREPARED) { fail std.sys.io(.Denied, from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        if path.ends_with(PREPARED) { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.remove_tree(path)?
+    }
+    ..
+}
+
+test "an import works when the finished folder can't be moved, also when it can't be removed yet" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        std.sys.Fs.create_dir("/work")?
+        let saved = several()
+        provide { HeldFs, vectra.Secrets.Files, vectra.Collections.Files } { vectra.Collections.save_collection("/work", mut saved)? }
+        provide { vectra.Secrets.Files, vectra.Collections.Files } {
+            let loaded = vectra.Collections.load("/work")?
+            assert loaded.problems.is_empty() && loaded.collections.len() == 1 && loaded.collections[0].collection == saved.collection
+            // The next import removes what was left.
+            let next = example("https://next.test")
+            next.collection.name = "Next"
+            vectra.Collections.save_collection("/work", mut next)?
+            assert !std.sys.Fs.exists("/work/$PREPARED")?
+        }
+    }
+}
+
 test "a full disk leaves nothing of a new collection, and the same save works once there is space" {
     provide { std.tasks.PoolTasks, std.sim.SimDisk, std.sys.SimFs, vectra.Secrets.Files, vectra.Collections.Files } {
         std.sys.Fs.create_dir("/work")?
