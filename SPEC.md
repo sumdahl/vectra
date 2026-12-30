@@ -170,6 +170,7 @@ Ollama. The user picks the provider, the model and the address. No provider is b
 | An imported collection, cURL command or OpenAPI file | Run code, send a request, or write outside its folder | Parsed without running anything, scripts not trusted until allowed, file names made safe, depth and size limits |
 | A path in a request that somebody else wrote | Send a private file to a server | Asked for each file, collection and host, with its real path. Never for an agent |
 | An address in a request that somebody else wrote | Collect the value of a secret variable | Asked for each secret, collection and host, unless the user typed the host. Kept outside the workspace |
+| A request in a workspace that somebody else wrote | Use the cookies or tokens that the user has for a site | Each workspace has its own. It is recognised by its place on the disk, never by a file in it. Only the user can give them to a folder that moved |
 | A script | Read files, reach the network, or never end | No files or network of its own, time and memory limits |
 | A variable's value | Add a header or change the request | Line breaks refused in the method, URL and headers |
 | Someone reading the Git repository | Find secrets | Secret values kept outside the collection. A saved example is searched for them, and shown before it is written |

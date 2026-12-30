@@ -1,0 +1,12 @@
+/// Which workspace something belongs to.
+namespace vectra
+
+/// A folder as the disk knows it, so that nothing in it can claim to be another one. The default is for requests without a workspace.
+/// With `folder`, another folder that takes the place of a deleted one isn't the same workspace.
+@derive(std.Eq, std.Json, std.Show)
+pub struct WorkspaceId {
+    /// Without links in it.
+    pub path: str = "",
+    /// The number that the disk gave the folder. Empty when it gives none.
+    pub folder: str = "",
+}

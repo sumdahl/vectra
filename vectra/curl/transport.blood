@@ -73,7 +73,7 @@ priv fn send_all(request: vectra.Request, ca_pem: str, mut lines: Kept, live: bo
     loop {
         // A login often sets its cookie in the answer that redirects, so this looks again for each request.
         let sent = next.clone()
-        let cookies = if kept { vectra.Cookies.header_for(next.url, unix_seconds()) } else { "" }
+        let cookies = if kept { vectra.Cookies.header_for(request.workspace, next.url, unix_seconds()) } else { "" }
         let who = who_sends(next, cookies)
         if kept {
             if !cookies.is_empty() { sent.headers.push(vectra.Header { name: "Cookie", value: cookies.clone() }) }
@@ -85,7 +85,7 @@ priv fn send_all(request: vectra.Request, ca_pem: str, mut lines: Kept, live: bo
             vectra.SendError.InvalidUrl { .. } => fail .InvalidUrl { url: next.url.clone() }
             e => fail e
         }
-        if request.cookies { vectra.Cookies.store(next.url, response.headers, unix_seconds()) }
+        if request.cookies { vectra.Cookies.store(request.workspace, next.url, response.headers, unix_seconds()) }
         left = std.num.max(left - length(response.timings).ns / 1_000_000, 1)
         spent = add_timings(spent, response.timings)
         if response.status == 401 && answers < 2 && !request.more_body && next.login is .Digest { username, password } {
@@ -249,7 +249,7 @@ priv fn run_live(x: Handle, request: vectra.Request, upload: Option<Upload>, beg
                 let headers = parse_headers(std.text.from_utf8_lossy(part(x, HEAD))).headers
                 live.follow(x, tell(.Began { status, headers: headers.clone(), tokens: tokens.to_vec() }), begun)?
                 // The end of the exchange can be far away.
-                if live.in_pieces && request.cookies { vectra.Cookies.store(request.url, headers, unix_seconds()) }
+                if live.in_pieces && request.cookies { vectra.Cookies.store(request.workspace, request.url, headers, unix_seconds()) }
             }
             if !live.in_pieces && Sys.read_as(x, 0) != 0 { fail .Other { message: "libcurl couldn't go on" } }
         }

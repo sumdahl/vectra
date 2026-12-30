@@ -32,13 +32,16 @@ pub enum DiskJob {
     CopyForMock { id: NodeId },
     /// Takes the secrets out of an example. It touches no file, but it can take long.
     CheckExample { screen: NodeId, example: vectra.Example, secrets: Vec<vectra.SecretValue>, guess: bool },
-    /// Fills the cookie jar from its file.
+    /// Fills the cookie jar of requests without a workspace. A workspace gets its own when it is loaded.
     LoadCookies,
-    /// Writes the cookies when they changed. Like the next three, it answers with those that are kept now.
-    SaveCookies,
-    ListCookies,
-    DeleteCookie { domain: str, path: str, name: str },
-    ClearCookies,
+    /// Writes the cookies of every workspace where they changed. Like the next ones, it answers with those that `workspace` has now.
+    SaveCookies { workspace: vectra.WorkspaceId },
+    ListCookies { workspace: vectra.WorkspaceId },
+    DeleteCookie { workspace: vectra.WorkspaceId, domain: str, path: str, name: str },
+    ClearCookies { workspace: vectra.WorkspaceId },
+    /// Gives `workspace` the cookies of `from`, whose folder is gone, or deletes them.
+    TakeCookies { workspace: vectra.WorkspaceId, from: vectra.WorkspaceId },
+    DropCookies { workspace: vectra.WorkspaceId, from: vectra.WorkspaceId },
     History(HistoryJob),
     /// Gives the unsaved tabs of windows that are gone.
     Recover,
@@ -49,8 +52,8 @@ pub enum DiskJob {
 
 pub enum DiskResult {
     NoWorkspace,
-    /// The contents of the collections are in `roots`, numbered by `ids`. `trusted` is what each may do.
-    Loaded { path: str, workspace: vectra.Workspace, roots: Vec<Node>, ids: NodeIds, trusted: Vec<Trusted>, typed: Vec<str> },
+    /// The contents of the collections are in `roots`, numbered by `ids`. `trusted` is what each may do, and `cookies` what the user has to know about those of this workspace.
+    Loaded { path: str, workspace: vectra.Workspace, roots: Vec<Node>, ids: NodeIds, trusted: Vec<Trusted>, typed: Vec<str>, cookies: Option<Trouble> },
     CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
     EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
@@ -61,7 +64,8 @@ pub enum DiskResult {
     CopiedForMock { id: NodeId, collection: Option<vectra.Folder> },
     Failed { title: str, reason: str },
     Deleted,
-    Cookies { kept: Vec<vectra.Cookie>, trouble: Option<Trouble> },
+    /// `left` are those of folders that are gone, when somebody looked for them.
+    Cookies { workspace: vectra.WorkspaceId, kept: Vec<vectra.Cookie>, trouble: Option<Trouble>, left: Option<Vec<LeftCookies>> },
     HistoryRead { sent: Vec<Sent>, on: bool, trouble: Option<Trouble> },
     Recovered { tabs: Vec<RecoveredTab>, screens: Vec<RecoveredScreen> = [], trouble: Option<Trouble> },
     /// A file of its own was written, for unsaved tabs or the theme.
@@ -118,7 +122,7 @@ pub layer Keeper.Thread(remembered: str): Keeper, KeeperWork needs { vectra.Coll
             }
         }
         // A cancelled send can have left a cookie that no job saved yet. The window is gone, so nobody can be told about a failure.
-        let _ = save_cookies(cookie_file(remembered))
+        let _ = save_cookies(cookie_folder(remembered))
         if move lock is .Some(held) { held.release() }
     }
     fn finish() { jobs.close() }
@@ -186,8 +190,11 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>, trees
             let problem = clean.example.problem();
             .ExampleChecked(CheckedExample { screen, given: example, clean, problem })
         }
-        .LoadCookies => cookies_result(load_cookies(cookie_file(remembered)))
-        .SaveCookies => cookies_result(save_cookies(cookie_file(remembered)))
+        .LoadCookies => {
+            let old = drop_old_cookies(remembered)
+            cookies_result(vectra.WorkspaceId {}, joined_trouble(old, load_cookies(cookie_folder(remembered), vectra.WorkspaceId {})))
+        }
+        .SaveCookies { workspace } => cookies_result(workspace, save_cookies(cookie_folder(remembered)))
         .History(asked) => {
             let read = run_history_job(asked, remembered)
             .HistoryRead { sent: read.sent, on: read.on, trouble: read.trouble }
@@ -198,19 +205,27 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>, trees
             .None => if tabs.is_empty() && screen.is_none() { .None } else { .Some(Trouble { title: "Unsaved tabs can't be kept", reason: "The settings folder can't be written, or too many windows are open. A crash would lose what isn't saved." }) }
         } }
         .KeepTheme { choice, theme } => .Kept { trouble: keep_look(theme_file(remembered), choice, theme) }
-        .ListCookies => cookies_result(.None)
-        .DeleteCookie { domain, path, name } => {
-            vectra.CookieControl.delete(domain, path, name)
-            cookies_result(save_cookies(cookie_file(remembered)))
+        .ListCookies { workspace } => cookies_result(workspace, .None, .Some(left_cookies(cookie_folder(remembered), workspace)))
+        .TakeCookies { workspace, from } => {
+            let trouble = settle_left_cookies(cookie_folder(remembered), from, .Some(workspace.clone()))
+            cookies_result(workspace, trouble, .Some(left_cookies(cookie_folder(remembered), workspace)))
         }
-        .ClearCookies => {
-            vectra.CookieControl.clear()
-            cookies_result(save_cookies(cookie_file(remembered)))
+        .DropCookies { workspace, from } => {
+            let trouble = settle_left_cookies(cookie_folder(remembered), from, .None)
+            cookies_result(workspace, trouble, .Some(left_cookies(cookie_folder(remembered), workspace)))
+        }
+        .DeleteCookie { workspace, domain, path, name } => {
+            vectra.CookieControl.delete(workspace, domain, path, name)
+            cookies_result(workspace, save_cookies(cookie_folder(remembered)))
+        }
+        .ClearCookies { workspace } => {
+            vectra.CookieControl.clear(workspace)
+            cookies_result(workspace, save_cookies(cookie_folder(remembered)))
         }
     }
 }
 
-priv fn load(path: str, remembered: str) -> DiskResult needs { vectra.Collections, std.sys.Fs } {
+priv fn load(path: str, remembered: str) -> DiskResult needs { vectra.Collections, vectra.CookieControl, std.sys.Fs, std.sys.Clock } {
     if holds_settings(path, remembered) {
         return .Failed { title: "Couldn't open ${path}", reason: "Vectra's own settings are in it, with cookies and unsaved tabs. They must not get into Git. Pick another folder." }
     }
@@ -220,7 +235,8 @@ priv fn load(path: str, remembered: str) -> DiskResult needs { vectra.Collection
     let ids = NodeIds {}
     let roots: Vec<Node> = []
     for c in mut workspace.collections { roots.push(Node.of_folder(std.mem.replace(mut c.collection, vectra.Folder {}), mut ids)) }
-    .Loaded { path: path.clone(), workspace, roots, ids, trusted, typed: typed_in(trust_file(remembered), path) }
+    let cookies = load_cookies(cookie_folder(remembered), workspace.id)
+    .Loaded { path: path.clone(), cookies, workspace, roots, ids, trusted, typed: typed_in(trust_file(remembered), path) }
 }
 
 /// Whether the folder of the settings is `path` or inside it.

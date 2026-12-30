@@ -1,49 +1,105 @@
 /// The contract between the network and the cookies that are kept.
 namespace vectra
 
-/// Keeps cookies between requests. `Transport` asks it before each request, also one that follows a redirect, and tells it what came back.
-/// Times are seconds since 1970.
+/// Keeps cookies between requests, apart for each workspace. `Transport` asks it before each request, also one that follows a redirect, and tells
+/// it what came back. Times are seconds since 1970.
 pub shareable service Cookies {
     /// The `Cookie` header for a request to `url`, or an empty text.
-    fn header_for(url: str, now: i64) -> str;
-    fn store(url: str, headers: [Header], now: i64);
+    fn header_for(workspace: WorkspaceId, url: str, now: i64) -> str;
+    fn store(workspace: WorkspaceId, url: str, headers: [Header], now: i64);
 }
 
-/// What the user sees of the kept cookies, and what goes in a file.
+/// What the user sees of the kept cookies, and what goes in files.
 pub shareable service CookieControl {
     /// By domain. The values are credentials.
-    fn current(now: i64) -> Vec<Cookie>;
-    fn delete(domain: str, path: str, name: str);
-    fn clear();
-    /// The cookies that outlive the program, if any of them changed since the last call. After a save that failed, `mark_changed` gives them again.
-    fn take_changed(now: i64) -> Option<Vec<Cookie>>;
-    fn mark_changed();
+    fn current(workspace: WorkspaceId, now: i64) -> Vec<Cookie>;
+    fn delete(workspace: WorkspaceId, domain: str, path: str, name: str);
+    fn clear(workspace: WorkspaceId);
+    /// The cookies that outlive the program, of each workspace where any of them changed since the last call. After a save that failed,
+    /// `mark_changed` gives them again.
+    fn take_changed(now: i64) -> Vec<(WorkspaceId, Vec<Cookie>)>;
+    fn mark_changed(workspace: WorkspaceId);
     /// Adds saved cookies. Newer ones stay.
-    fn restore(saved: [Cookie], now: i64);
+    fn restore(workspace: WorkspaceId, saved: [Cookie], now: i64);
+    /// Whether it got a cookie or `restore` before.
+    fn has(workspace: WorkspaceId) -> bool;
+    /// Drops them without a change to save.
+    fn forget(workspace: WorkspaceId);
 }
 
 /// Keeps nothing.
 pub layer Cookies.Off: Cookies {
-    fn header_for(_url: str, _now: i64) -> str { "" }
-    fn store(_url: str, _headers: [Header], _now: i64) {}
+    fn header_for(_workspace: WorkspaceId, _url: str, _now: i64) -> str { "" }
+    fn store(_workspace: WorkspaceId, _url: str, _headers: [Header], _now: i64) {}
+}
+
+/// The jar of each workspace that was open since the program started.
+priv struct CookieJars { suffixes: str, all: Vec<(WorkspaceId, CookieJar)> = [] }
+
+priv fn CookieJars.at(mut jars: CookieJars, workspace: WorkspaceId) -> u64 {
+    if jars.all.find_index({ one => one.0 == workspace }) is .Some(i) { return i }
+    jars.all.push((workspace.clone(), CookieJar.new(jars.suffixes.clone())))
+    jars.all.len() - 1
 }
 
 /// Keeps cookies until the program ends. `suffixes` is the public suffix list.
 pub layer Cookies.InMemory(suffixes: str): Cookies, CookieControl {
-    let jar: std.sync.Shared<std.sync.Mutex<CookieJar>> = shared_jar(suffixes)
+    let jars: std.sync.Shared<std.sync.Mutex<CookieJars>> = shared_jars(suffixes)
 
-    fn header_for(url: str, now: i64) -> str { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.header_for(url, now)) }
-    fn store(url: str, headers: [Header], now: i64) {
-        std.sync.Shared.with_mutex(jar, |mut j: CookieJar| {
-            for h in headers { if std.text.eq_ignore_ascii_case(h.name, "Set-Cookie") { j.store(url, h.value, now) } }
+    fn header_for(workspace: WorkspaceId, url: str, now: i64) -> str {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| {
+            let i = j.at(workspace)
+            j.all[i].1.header_for(url, now)
         })
     }
-    fn current(now: i64) -> Vec<Cookie> { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.current(now)) }
-    fn delete(domain: str, path: str, name: str) { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.delete(domain, path, name)) }
-    fn clear() { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.clear()) }
-    fn take_changed(now: i64) -> Option<Vec<Cookie>> { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.take_changed(now)) }
-    fn mark_changed() { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.mark_changed()) }
-    fn restore(saved: [Cookie], now: i64) { std.sync.Shared.with_mutex(jar, |mut j: CookieJar| j.restore(saved, now)) }
+    fn store(workspace: WorkspaceId, url: str, headers: [Header], now: i64) {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| {
+            let i = j.at(workspace)
+            for h in headers { if std.text.eq_ignore_ascii_case(h.name, "Set-Cookie") { j.all[i].1.store(url, h.value, now) } }
+        })
+    }
+    fn current(workspace: WorkspaceId, now: i64) -> Vec<Cookie> {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| {
+            let found: Vec<Cookie> = []
+            for one in j.all { if one.0 == workspace { found = one.1.current(now) } }
+            found
+        })
+    }
+    fn delete(workspace: WorkspaceId, domain: str, path: str, name: str) {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| {
+            let i = j.at(workspace)
+            j.all[i].1.delete(domain, path, name)
+        })
+    }
+    fn clear(workspace: WorkspaceId) {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| {
+            let i = j.at(workspace)
+            j.all[i].1.clear()
+        })
+    }
+    fn take_changed(now: i64) -> Vec<(WorkspaceId, Vec<Cookie>)> {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| {
+            let changed: Vec<(WorkspaceId, Vec<Cookie>)> = []
+            for i in 0..j.all.len() { if j.all[i].1.take_changed(now) is .Some(cookies) { changed.push((j.all[i].0.clone(), cookies)) } }
+            changed
+        })
+    }
+    fn mark_changed(workspace: WorkspaceId) {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| {
+            let i = j.at(workspace)
+            j.all[i].1.mark_changed()
+        })
+    }
+    fn restore(workspace: WorkspaceId, saved: [Cookie], now: i64) {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| {
+            let i = j.at(workspace)
+            j.all[i].1.restore(saved, now)
+        })
+    }
+    fn has(workspace: WorkspaceId) -> bool { std.sync.Shared.with_mutex(jars, |mut j: CookieJars| j.all.any({ one => one.0 == workspace })) }
+    fn forget(workspace: WorkspaceId) {
+        std.sync.Shared.with_mutex(jars, |mut j: CookieJars| { if j.all.find_index({ one => one.0 == workspace }) is .Some(i) { let _ = j.all.try_remove(i) } })
+    }
 }
 
-priv fn shared_jar(suffixes: str) -> std.sync.Shared<std.sync.Mutex<CookieJar>> { std.sync.Shared.new_mutex<CookieJar>(CookieJar.new(suffixes.clone())) }
+priv fn shared_jars(suffixes: str) -> std.sync.Shared<std.sync.Mutex<CookieJars>> { std.sync.Shared.new_mutex<CookieJars>(CookieJars { suffixes: suffixes.clone() }) }

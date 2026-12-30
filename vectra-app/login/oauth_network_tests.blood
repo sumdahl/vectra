@@ -61,7 +61,7 @@ test "a token that ended is refreshed with a refresh token that changes each tim
                 assert r.tokens == seen
             }
             assert given(http, "refreshed")? == "3"
-            let key = vectra.oauth.TokenKey.of(s, http, true)
+            let key = vectra.oauth.TokenKey.of(s, http, true, vectra.WorkspaceId {})
             assert key is .Some(k) && vectra.oauth.Tokens.status(k, 0) is .Some(t) && t.refreshes
         } }
     }
@@ -155,7 +155,7 @@ test "a login in the browser gets a token with PKCE, past visitors that don't be
         provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.oauth.Tokens.InMemory } { provide { vectra.oauth.Transport.SignedIn } {
             let s = real(http, .AuthorizationCode, "browser")
             let request = api_request(s, "${http}/vectra/oauth/api")
-            let key = vectra.oauth.TokenKey.of(s, request.url, true) ?? vectra.oauth.TokenKey { settings: s.clone(), site: "" }
+            let key = vectra.oauth.TokenKey.of(s, request.url, true, vectra.WorkspaceId {}) ?? vectra.oauth.TokenKey { settings: s.clone(), site: "" }
             assert (try send_once(request)) is .Err(.LoginNeeded)
             let addresses = std.sync.Channel.new<str>(0)
             defer std.sync.Channel.release(move addresses)

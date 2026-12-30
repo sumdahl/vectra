@@ -44,6 +44,8 @@ pub struct Variables {
     pub secrets: SecretValues = .Fill,
     /// What `{{$guid}}` and the like become. A variable of the user with the same name wins, as in Postman.
     pub dynamic: Dynamic = .Refused,
+    /// Where they are from.
+    pub workspace: WorkspaceId = WorkspaceId {},
 }
 
 /// The variable that a name stands for.

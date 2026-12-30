@@ -11,7 +11,7 @@ pub bundle vectra.Collections.Memory = { std.sys.MemFs, vectra.Secrets.Files, ve
 pub layer vectra.Collections.Files: vectra.Collections needs { std.sys.Fs, vectra.Secrets, std.tasks.Tasks } {
     fn load(workspace: str) -> vectra.Workspace fails { vectra.StoreError } {
         let root = open_workspace(workspace)?
-        let found = vectra.Workspace {}
+        let found = vectra.Workspace { id: workspace_id(root) ?? vectra.WorkspaceId { path: root.clone() } }
         let groups: Vec<vectra.SecretGroup> = match try vectra.Secrets.load(workspace) {
             .Ok(groups) => groups
             .Err(error) => {

@@ -3,13 +3,13 @@ namespace vectra.oauth
 
 /// What a token is for: one login, with all its settings, and one site. A request to another site, or from a collection that only copied a
 /// part of the settings, never gets it. Without `verify_tls`, somebody between could have given the token, so requests that check the server's
-/// certificate don't use it.
+/// certificate don't use it. Each workspace has its own.
 @derive(std.Eq)
-pub struct TokenKey { pub settings: vectra.OAuthSettings, pub site: str, pub verify_tls: bool = true }
+pub struct TokenKey { pub settings: vectra.OAuthSettings, pub site: str, pub verify_tls: bool = true, pub workspace: vectra.WorkspaceId = vectra.WorkspaceId {} }
 
 /// The key for a request to `url`. `.None` when it isn't clear where that goes.
-pub fn TokenKey.of(settings: vectra.OAuthSettings, url: str, verify_tls: bool) -> Option<TokenKey> {
-    .Some(TokenKey { settings: settings.clone(), site: vectra.site_of(url)?, verify_tls })
+pub fn TokenKey.of(settings: vectra.OAuthSettings, url: str, verify_tls: bool, workspace: vectra.WorkspaceId) -> Option<TokenKey> {
+    .Some(TokenKey { settings: settings.clone(), site: vectra.site_of(url)?, verify_tls, workspace: workspace.clone() })
 }
 
 /// What the user sees of a kept token.

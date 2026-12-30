@@ -559,6 +559,10 @@ test "the cookies are drawn, hidden and shown" {
                 vectra.Cookie { name: "theme", value: "dark", domain: "example.com", host_only: false, expires: .Some(1_800_000_000) }
                 vectra.Cookie { name: "visits", value: "7", domain: "example.com", path: "/shop", expires: .Some(1_800_000_000) }
             ]
+            state.library.cookies_of = vectra.WorkspaceId { path: "/home/asha/work/apis/shop-api" }
+            if end != "light" {
+                state.library.left_cookies = [LeftCookies { workspace: vectra.WorkspaceId { path: path.clone() }, count } for (path, count) in [("/home/asha/work/shop-api", 12u64), ("/home/asha/clients/a-rather-long-name-of-a-client/services/payments/api-collections", 1u64)]]
+            }
             save_screen(move state, "cookies-${end}", w, h)?
         }
         let state = with_body("{}", true)

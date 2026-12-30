@@ -92,6 +92,7 @@ pub struct Library {
     for_mock: Option<ForMock> = .None,
     /// The workspace's folder. Empty while none is open.
     pub path: str = "",
+    pub id: vectra.WorkspaceId = vectra.WorkspaceId {},
     pub collections: Vec<OpenCollection> = [],
     pub environments: Vec<vectra.SavedEnvironment> = [],
     /// They count after all others.
@@ -121,6 +122,10 @@ pub struct Library {
     kept: Vec<KeptChange> = [],
     /// The cookies of the dialog, while it is open.
     cookies: Vec<vectra.Cookie> = [],
+    /// Whose cookies the dialog shows: those of the tab that was in front when it opened.
+    cookies_of: vectra.WorkspaceId = vectra.WorkspaceId {},
+    /// Those of folders that are gone, while the dialog is open.
+    left_cookies: Vec<LeftCookies> = [],
     /// Whether the dialog shows their values.
     cookies_shown: bool = false,
     /// What the history's file has, until the window takes it.
@@ -338,7 +343,7 @@ pub fn Library.context(l: Library, node: Option<NodeId>) -> (vectra.Variables, v
 /// What applies to a request from its folders, and the other variables, both with what scripts set.
 fn Library.around(l: Library, node: Option<NodeId>) -> (vectra.FolderContext, vectra.Variables) {
     let around = vectra.FolderContext {}
-    let variables = vectra.Variables { global: l.globals.environment.variables.clone() }
+    let variables = vectra.Variables { global: l.globals.environment.variables.clone(), workspace: l.id.clone() }
     if l.active is .Some(i) && i < l.environments.len() { variables.environment = l.environments[i].environment.variables.clone() }
     if node is .Some(id) && l.home_of(id) is .Some(i) && l.collections[i].root.path_to(id) is .Some(path) {
         let zeros: Vec<u64> = [0 for _ in path]
@@ -481,8 +486,8 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
     let written = false
     while move Keeper.next_result() is .Some(result) {
         if result.is_quiet() { l.quiet_jobs = l.quiet_jobs.saturating_sub(1) }
-        if result is .Cookies { kept, trouble } {
-            l.take_cookies(kept, trouble)
+        if result is .Cookies { workspace, kept, trouble, left } {
+            l.take_cookies(workspace, kept, trouble, left)
             continue
         }
         if result is .HistoryRead { sent, on, trouble } {
@@ -508,9 +513,10 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
         l.waiting = l.waiting.saturating_sub(1)
         if result is .Failed { .. } || result is .CollectionImported { .. } || result is .EnvironmentImported { .. } || result is .GlobalsImported { .. } { l.importing = false }
         match move result {
-            .Loaded { path, workspace, roots, ids, trusted, typed } => {
+            .Loaded { path, workspace, roots, ids, trusted, typed, cookies } => {
                 l.loading = false
                 l.show(path, workspace, move roots, ids, trusted)
+                l.trouble = joined_trouble(l.trouble, cookies)
                 l.typed = move typed
             }
             .CollectionImported { collection, left_out } => {
@@ -677,6 +683,7 @@ priv fn SecretOffer.mark(o: SecretOffer, mut variables: Vec<vectra.Variable>) ->
 
 priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, move roots: Vec<Node>, ids: NodeIds, trusted: [Trusted]) needs { Keeper } {
     l.path = path.clone()
+    l.id = workspace.id.clone()
     l.collections = []
     l.kept = []
     l.tree_top = 0.0
@@ -692,9 +699,10 @@ priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, mov
     l.settings = .None
     l.example = .None
     l.places_changed = true
-    l.trouble = if workspace.problems.is_empty() { cookie_trouble(l.trouble) } else {
+    let unread: Option<Trouble> = if workspace.problems.is_empty() { .None } else {
         .Some(Trouble { title: "Some files couldn't be loaded", reason: std.text.join([store_text(e) for e in workspace.problems], "\n") })
     }
+    l.trouble = joined_trouble(unread, cookie_trouble(l.trouble))
 }
 
 /// Whether everything in this node's collection is on the disk.

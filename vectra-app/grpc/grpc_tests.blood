@@ -157,7 +157,7 @@ test "a method is found, picked and called, and its messages, status and metadat
             assert tab.call.log.picked_row().is_some() && d.scene.rect_of(response_id(tab).child("messages").child("list")).is_some()
             assert vectra.TransportControl.sent()[0].url == "http://a.test:1/shop.Orders/Watch"
             // The history has the call, and opens it as one.
-            assert d.state.history.all()[0] == Sent { at: d.state.history.all()[0].at, id: d.state.history.all()[0].id, method: GRPC, url: "http://a.test:1/shop.Orders/Watch", result: "NOT_FOUND" }
+            assert d.state.history.all()[0] == Sent { at: d.state.history.all()[0].at, id: d.state.history.all()[0].id, method: GRPC, url: "http://a.test:1/shop.Orders/Watch", result: "NOT_FOUND", workspace: .Some(vectra.WorkspaceId {}) }
             tell(mut d, .Reopen { index: 0 })
             assert d.state.tabs.current().request.is_grpc() && grpc_editor(d).method.value == "shop.Orders/Watch" && d.state.tabs.current().request.url.value == "http://a.test:1"
         }

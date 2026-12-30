@@ -94,6 +94,7 @@ pub fn SavedRequest.prepare_changed(saved: SavedRequest, changed: Request, varia
 
 /// Applies the auth, and collects the problems.
 priv fn finish_preparing(saved: SavedRequest, move request: Request, inherited: Auth, move preparing: Preparing) -> PreparedRequest {
+    request.workspace = preparing.variables.workspace.clone()
     match (if saved.auth == .Inherit { inherited } else { saved.auth }) {
         .Inherit | .NoAuth => ()
         .Basic { username, password } => {

@@ -55,7 +55,7 @@ priv fn changed(path: str) -> Option<vectra.StoreError> { .Some(problem(path, .C
 test "a saved workspace loads back the same, with its secret values" {
     provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
         std.sys.Fs.create_dir(TOP)?
-        assert vectra.Collections.load(TOP)? == (vectra.Workspace {})
+        assert vectra.Collections.load(TOP)? == (vectra.Workspace { id: workspace_id(TOP) ?? vectra.WorkspaceId {} })
         let collection = shop()
         let environment = staging()
         vectra.Collections.save_collection(TOP, mut collection)?
@@ -157,7 +157,7 @@ test "deleting removes the files and secret values, and leaves other files alone
         vectra.Collections.delete(TOP, mut environment.on_disk)?
         assert files_in(TOP)? == ["collections/Shop/notes.md"]
         assert std.sys.Fs.read_text("$TOP/.vectra/secrets.toml")? == ""
-        assert vectra.Collections.load(TOP)? == (vectra.Workspace {})
+        assert vectra.Collections.load(TOP)? == (vectra.Workspace { id: workspace_id(TOP) ?? vectra.WorkspaceId {} })
         assert collection.on_disk == (vectra.OnDisk {})
     }
 }

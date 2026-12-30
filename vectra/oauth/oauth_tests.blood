@@ -83,7 +83,7 @@ test "two requests at once fetch one token, and Cancel ends the wait for it" {
 
         // Nobody finishes this one, so only Cancel can end it.
         let s = settings(.Password)
-        let key = TokenKey.of(s, "https://api.test/a", true)
+        let key = TokenKey.of(s, "https://api.test/a", true, vectra.WorkspaceId {})
         assert key is .Some(k) && Tokens.turn(k, 0, false, false) is .Yours { .. }
         let cancel = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move cancel)
@@ -99,10 +99,24 @@ test "two requests at once fetch one token, and Cancel ends the wait for it" {
     } }
 }
 
+test "a workspace never gets the token of another one, for the same login and site" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
+        let (mine, theirs) = (vectra.WorkspaceId { path: "/mine" }, vectra.WorkspaceId { path: "/theirs" })
+        let s = settings(.AuthorizationCode)
+        let key = TokenKey.of(s, "https://api.test/a", true, mine) ?? TokenKey { settings: s.clone(), site: "" }
+        Tokens.put(key, Token { access: "good" })
+        for w in [theirs, vectra.WorkspaceId {}] {
+            assert (try send_once(vectra.Request { workspace: w.clone(), ..api_request(s) })) is .Err(.LoginNeeded) && vectra.TransportControl.sent().is_empty()
+        }
+        vectra.TransportControl.respond(json_answer(200, ""))
+        assert send_once(vectra.Request { workspace: mine.clone(), ..api_request(s) })?.status == 200
+    } }
+}
+
 test "a refresh token is used and replaced, and a dead one leads to a new login" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, Tokens.InMemory } { provide { Transport.SignedIn } {
         let s = settings(.AuthorizationCode)
-        let key = TokenKey.of(s, "https://api.test/a", true) ?? TokenKey { settings: s.clone(), site: "" }
+        let key = TokenKey.of(s, "https://api.test/a", true, vectra.WorkspaceId {}) ?? TokenKey { settings: s.clone(), site: "" }
         assert (try send_once(api_request(s))) is .Err(.LoginNeeded) && vectra.TransportControl.sent().is_empty()
         Tokens.put(key, Token { access: "old", refresh: "r1", ends: .Some(1) })
         vectra.TransportControl.respond(json_answer(200, "{\"access_token\":\"new\",\"refresh_token\":\"r2\"}"))

@@ -1,0 +1,45 @@
+namespace vectra
+
+priv const SITE: str = "https://shop.test/"
+
+priv fn workspace(path: str) -> WorkspaceId { WorkspaceId { path: path.clone(), folder: "1" } }
+
+priv fn set(w: WorkspaceId, line: str) needs { Cookies } { Cookies.store(w, SITE, [Header { name: "Set-Cookie", value: line.clone() }], 1) }
+
+test "each workspace has its own cookies, and requests without one have theirs" {
+    provide { Cookies.InMemory("") } {
+        let (mine, theirs, none) = (workspace("/mine"), workspace("/theirs"), WorkspaceId {})
+        set(mine, "login=me")
+        assert Cookies.header_for(mine, SITE, 1) == "login=me" && Cookies.header_for(theirs, SITE, 1) == "" && Cookies.header_for(none, SITE, 1) == ""
+        // Another folder at the same place is another workspace.
+        assert Cookies.header_for(WorkspaceId { folder: "2", ..mine.clone() }, SITE, 1) == ""
+        set(theirs, "login=them")
+        set(none, "login=nobody")
+        CookieControl.clear(theirs)
+        assert Cookies.header_for(mine, SITE, 1) == "login=me" && CookieControl.current(theirs, 1).is_empty() && Cookies.header_for(none, SITE, 1) == "login=nobody"
+        CookieControl.delete(none, "shop.test", "/", "login")
+        assert Cookies.header_for(mine, SITE, 1) == "login=me" && CookieControl.current(none, 1).is_empty()
+    }
+}
+
+test "only the workspaces whose lasting cookies changed are saved" {
+    provide { Cookies.InMemory("") } {
+        let (a, b) = (workspace("/a"), workspace("/b"))
+        CookieControl.restore(a, [Cookie { name: "old", value: "1", domain: "shop.test", expires: .Some(100) }], 1)
+        assert CookieControl.has(a) && !CookieControl.has(b) && CookieControl.take_changed(1).is_empty()
+        set(b, "new=1; Max-Age=50")
+        assert [w.path.clone() for (w, _) in CookieControl.take_changed(1)] == ["/b"] && CookieControl.take_changed(1).is_empty()
+        CookieControl.mark_changed(b)
+        assert CookieControl.take_changed(1).len() == 1
+        CookieControl.forget(b)
+        assert !CookieControl.has(b) && Cookies.header_for(a, SITE, 1) == "old=1"
+    }
+}
+
+test "a request knows its workspace, also after a script changed it and for a call" {
+    let v = Variables { workspace: workspace("/mine") }
+    let saved = SavedRequest { url: SITE }
+    assert saved.prepare(v, .NoAuth).request.workspace == v.workspace && saved.prepare_call(v, .NoAuth).request.workspace == v.workspace
+    assert saved.prepare_changed(saved.for_script(), v, .NoAuth).request.workspace == v.workspace
+    assert saved.prepare(Variables {}, .NoAuth).request.workspace == (WorkspaceId {})
+}

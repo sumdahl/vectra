@@ -243,3 +243,22 @@ test "with confirmed addresses, a script can't send a request to another one, an
         assert r.steps[0].secrets_refused && r.steps[0].status.is_none()
     }
 }
+
+test "a run and a saved request use the cookies and tokens of their workspace, and what an agent writes doesn't" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let w = Workspace { id: WorkspaceId { path: "/work", folder: "7" }, collections: [SavedCollection { collection: Folder { name: "Shop", items: [.Request { request: SavedRequest { name: "Get", url: "https://a.test/" } }] } }] }
+        let policy = SendPolicy { allowed: true }
+        let commands: Vec<Command> = [
+            .Run { workspace: w.clone(), path: "Shop", environment: .None, variables: [], options: RunOptions {} }
+            .SendSaved { workspace: w.clone(), path: "Shop/Get", environment: .None, variables: [] }
+            .Send { request: "https://a.test/", variables: [] }
+        ]
+        for c in commands {
+            TransportControl.respond(Response { status: 200 })
+            let _ = c.run(policy, cancel)?
+        }
+        assert [r.workspace.clone() for r in TransportControl.sent()] == [w.id.clone(), w.id.clone(), WorkspaceId {}]
+    }
+}

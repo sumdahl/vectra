@@ -374,6 +374,7 @@ fn restore_tabs(mut s: State, tabs: [RecoveredTab]) needs { Sender } {
         s.tabs.list[tab].node = origin
         // A command that was pasted over it can be from anybody.
         s.tabs.list[tab].by_user = false
+        s.tabs.list[tab].from = .Some(if t.workspace == s.library.path { s.library.id.clone() } else { vectra.WorkspaceId {} })
         s.tabs.list[tab].touch()
         let scripts = t.request.scripts
         if origin is .Some(id) {

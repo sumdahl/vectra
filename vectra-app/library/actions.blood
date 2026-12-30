@@ -45,6 +45,9 @@ pub enum LibraryMsg {
     PickTheme(ThemeChoice),
     DeleteCookie { index: u64 },
     ClearCookies,
+    /// Uses the cookies of a folder that is gone in this one, because it was moved.
+    TakeCookies { index: u64 },
+    DropCookies { index: u64 },
 }
 
 fn on_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper } {
@@ -86,7 +89,10 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .ScrollTree { by, room } => s.library.scroll_tree(by, room)
         .WalkTree { from, by, room } => s.library.walk_tree(from, by, room)
         .Ask(kind) => if kind is .Workspace { ask_workspace(mut s) } else {
-            if kind is .Cookies { s.library.give_quietly(.ListCookies) }
+            if kind is .Cookies {
+                s.library.cookies_of = s.workspace_of(s.tabs.current())
+                s.library.give_quietly(.ListCookies { workspace: s.library.cookies_of.clone() })
+            }
             ask(mut s, kind)
         }
         .PickExport { what } => if s.library.dialog is .Some(d) && d.kind is .Export { .. } { s.library.dialog = .Some(Dialog { kind: .Export { what }, text: d.text.clone() }) }
@@ -128,10 +134,16 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .RevealCookies => s.library.cookies_shown = !s.library.cookies_shown
         .DeleteCookie { index } => if index < s.library.cookies.len() {
             let c = s.library.cookies[index].clone()
-            s.library.give_quietly(.DeleteCookie { domain: c.domain, path: c.path, name: c.name })
+            s.library.give_quietly(.DeleteCookie { workspace: s.library.cookies_of.clone(), domain: c.domain, path: c.path, name: c.name })
         }
         .PickTheme(choice) => s.pick_theme(choice)
-        .ClearCookies => s.library.give_quietly(.ClearCookies)
+        .ClearCookies => s.library.give_quietly(.ClearCookies { workspace: s.library.cookies_of.clone() })
+        .TakeCookies { index } => if index < s.library.left_cookies.len() {
+            s.library.give_quietly(.TakeCookies { workspace: s.library.cookies_of.clone(), from: s.library.left_cookies[index].workspace.clone() })
+        }
+        .DropCookies { index } => if index < s.library.left_cookies.len() {
+            s.library.give_quietly(.DropCookies { workspace: s.library.cookies_of.clone(), from: s.library.left_cookies[index].workspace.clone() })
+        }
         .OpenRunner { folder } => if leave_settings(mut s) { open_runner(mut s, folder) }
         .OpenMock { collection } => if leave_settings(mut s) { open_mock(mut s, collection) }
         .CloseSettings => { let _ = leave_settings(mut s) }
@@ -259,7 +271,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .Delete { id } => {
             s.library.delete(id)
             // Their tabs stay open as unsaved requests, so that a wrong click loses nothing.
-            detach_tabs(mut s, true)
+            detach_tabs(mut s, true, s.library.id.clone())
             s.library.settle_example()
         }
         .Move { id } => if d.parent is .Some(to) { s.library.move_node(id, to) }
@@ -385,10 +397,14 @@ fn close_tab(mut s: State, id: TabId) needs { Sender } {
 }
 
 /// Tabs whose saved request is gone, because it was deleted or another workspace was opened, become ones that were never saved.
-priv fn detach_tabs(mut s: State, unsaved: bool) {
+/// `before` is the workspace that was open until now.
+priv fn detach_tabs(mut s: State, unsaved: bool, before: vectra.WorkspaceId) {
     for i in 0..s.tabs.list.len() {
+        // What the user typed goes on with the workspace that is open.
+        if before != s.library.id && s.tabs.list[i].from.is_none() && !s.tabs.list[i].by_user { s.tabs.list[i].from = .Some(before.clone()) }
         if s.tabs.list[i].node is .Some(node) && !s.library.has(node) {
             s.tabs.list[i].node = .None
+            s.tabs.list[i].from = .Some(before.clone())
             // Its scripts may be from somebody else.
             s.tabs.list[i].choice = .NotAsked
             if unsaved { s.tabs.list[i].touch() }
@@ -398,8 +414,9 @@ priv fn detach_tabs(mut s: State, unsaved: bool) {
 
 /// Takes the results of disk jobs. Tabs whose request is now on the disk aren't unsaved any more.
 fn collect_library(mut s: State) needs { Sender, Keeper, std.sys.Clock } {
+    let before = s.library.id.clone()
     let written = s.library.collect()
-    detach_tabs(mut s, false)
+    detach_tabs(mut s, false, before)
     if std.mem.replace(mut s.library.history, .None) is .Some(read) { s.history.take(read, std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0) }
     restore_unsaved(mut s)
     settle_settings(mut s.library)

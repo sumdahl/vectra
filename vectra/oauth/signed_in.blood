@@ -25,7 +25,7 @@ pub layer Transport.SignedIn: vectra.Transport needs { vectra.Transport, Tokens,
 /// The request with its token, and which one that is. `.None` when it needs none.
 priv fn sign(request: vectra.Request, cancel: std.tasks.CancelSource) -> (vectra.Request, Option<(TokenKey, str)>) needs { vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } fails { vectra.SendError } {
     let vectra.Login.OAuth { settings } = request.login else { return (request.clone(), .None) }
-    let key = TokenKey.of(settings, request.url, request.verify_tls) ?? fail .InvalidUrl { url: request.url.clone() }
+    let key = TokenKey.of(settings, request.url, request.verify_tls, request.workspace) ?? fail .InvalidUrl { url: request.url.clone() }
     // Without this, a refused file or secret would be found only after the token was asked for.
     vectra.Transport.check_files(request)?
     // The files of the token server's certificate are asked for here too, because a login in the browser can't ask.
@@ -137,7 +137,7 @@ priv fn unix_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns 
 pub layer Sockets.SignedIn: vectra.Sockets needs { vectra.Sockets, vectra.Transport, Tokens, std.sys.Clock, std.tasks.Tasks } {
     fn open(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Socket fails { vectra.SocketError } {
         let vectra.Login.OAuth { settings } = request.login else { return vectra.Sockets.open(request, cancel)? }
-        let key = TokenKey.of(settings, vectra.http_url_of(request.url) ?? "", request.verify_tls) ?? fail .Failed { error: .InvalidUrl { url: request.url.clone() } }
+        let key = TokenKey.of(settings, vectra.http_url_of(request.url) ?? "", request.verify_tls, request.workspace) ?? fail .Failed { error: .InvalidUrl { url: request.url.clone() } }
         vectra.check_secrets(request) catch { error => fail .Failed { error } }
         vectra.Transport.check_files(certificate_only(settings.token_url, request.certificates)) catch { error => fail .Failed { error } }
         let token = token_for(key, How { timeout: request.timeout, certificates: request.certificates.clone() }, false, cancel) catch { error => fail .Failed { error } }

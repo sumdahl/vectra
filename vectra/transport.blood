@@ -38,6 +38,8 @@ pub struct Request {
     pub verify_tls: bool = true,
     /// Whether to send and keep cookies, if the program keeps any. A `Cookie` header in `headers` is sent instead of the kept ones.
     pub cookies: bool = true,
+    /// Whose cookies and tokens it uses. `prepare` takes it from the variables, so a request that still runs keeps it when another workspace opens.
+    pub workspace: WorkspaceId = WorkspaceId {},
     /// Whether to speak HTTP/2 from the first byte over plain `http`, as gRPC does. A server without HTTP/2 then can't be reached.
     /// With TLS, both sides always agree on the version.
     pub plain_http2: bool = false,

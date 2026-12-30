@@ -164,6 +164,8 @@ fn on_assist(mut s: State, move msg: AssistMsg, mut cmds: ui.Cmds<Msg>) needs { 
             // A tab outside of a collection has the user's own scripts, except here.
             s.tabs.list[s.tabs.active].choice = .NotAsked
             s.tabs.list[s.tabs.active].by_user = false
+            // A hostile answer can have made the model write it, so it gets no workspace's cookies until it is saved.
+            s.tabs.list[s.tabs.active].from = .Some(vectra.WorkspaceId {})
         }
         .Copy { turn, part } => {
             if turn >= s.assistant.turns.len() || part >= s.assistant.turns[turn].parts.len() { return }

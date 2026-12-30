@@ -31,6 +31,15 @@ fn open_workspace(workspace: str) -> str needs { std.sys.Fs } fails { vectra.Sto
     root
 }
 
+/// The workspace in the folder at `path`, or nothing when there is no folder.
+pub fn workspace_id(path: str) -> Option<vectra.WorkspaceId> needs { std.sys.Fs } {
+    let real = (try std.sys.Fs.resolve(path)).ok()?
+    let stat = (try std.sys.Fs.stat(real)).ok()?
+    if !(stat.kind is .Dir) { return .None }
+    let number = if stat.inode == 0 && stat.inode_hi == 0 { "" } else { "${stat.inode_hi}-${stat.inode}" }
+    .Some(vectra.WorkspaceId { path: real, folder: number })
+}
+
 /// What is at `path`, or nothing. It fails if a folder on the way is a link or a file.
 fn kind_at(root: str, path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { vectra.StoreError } {
     let parts = path.split("/")

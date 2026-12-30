@@ -246,10 +246,15 @@ test "a login's cookie is sent by the next request, also with scripts, and not w
                 let seen = echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies" })
                 assert seen.contains("\"login\"") && seen.contains("\"yes\"")
                 let scripts = vectra.Scripts { pre_request: "pm.request.headers.add({ key: 'X-A', value: '1' })" }
-                assert echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", scripts }).contains("\"yes\"")
+                assert echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", scripts: scripts.clone() }).contains("\"yes\"")
                 assert !echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", settings: vectra.RequestSettings { cookies: .Some(false) } }).contains("yes")
                 let own = echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", headers: [vectra.Row { name: "Cookie", value: "mine=1" }] })
                 assert own.contains("mine") && !own.contains("login")
+                // Another workspace isn't logged in, with and without scripts, and the first one still is.
+                d.state.library.id = vectra.WorkspaceId { path: "/theirs" }
+                for s in [vectra.Scripts {}, scripts] { assert !echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", scripts: s.clone() }).contains("yes") }
+                d.state.library.id = vectra.WorkspaceId {}
+                assert echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies" }).contains("\"yes\"")
             }
         } } }
     }

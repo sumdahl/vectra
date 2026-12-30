@@ -34,6 +34,7 @@ Start the [test server](../../testserver/README.md) and Vectra. `HTTP` is the `h
 | Question | Answer |
 |---|---|
 | Where is a token? | Only in memory, until Vectra or `vectra-cli` ends. After that you log in again. This is on purpose |
+| Who can use it? | Only the workspace that logged in. [Another one](cookies.md#whose-cookies-they-are) logs in itself, also with the same settings |
 | Which requests get it? | Those with the same settings, all of them, to the same scheme, host and port as the request that asked. It is a header, and no redirect to another site gets it |
 | When does Vectra get one? | Client credentials and password: at Send, or with Get token. Authorization code: only with Get token |
 | Two requests at once? | One gets the token, and the others wait for it. If that fails, they fail with the same reason, so a wrong password is tried once |

@@ -43,6 +43,8 @@ pub struct Tab {
     allowed: Vec<vectra.AllowedSecret> = [],
     /// Whether the user wrote the request here, and not an import, a file from somebody else, or a model.
     by_user: bool = true,
+    /// Whose cookies and tokens it uses while it isn't saved in the open workspace. `.None` for the open one, as with what the user types.
+    from: Option<vectra.WorkspaceId> = .None,
     priv sent_with: SentWith = SentWith {},
     /// Whether the latest send left out scripts.
     priv refused_scripts: bool = false,

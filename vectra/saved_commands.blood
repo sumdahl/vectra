@@ -77,7 +77,7 @@ priv fn find_saved(w: Workspace, path: str) -> (SavedRequest, Variables, Auth) f
         for (name, at) in saved_places(c.collection) {
             if name != wanted { continue }
             let around = c.collection.context_at(at)
-            if request_at(c.collection, at) is .Some(r) { found.push((r, Variables { collection: around.variables.clone(), certificates: around.certificates.clone(), global: w.globals.environment.variables.clone() }, around.auth.clone())) }
+            if request_at(c.collection, at) is .Some(r) { found.push((r, Variables { collection: around.variables.clone(), certificates: around.certificates.clone(), workspace: w.id.clone(), global: w.globals.environment.variables.clone() }, around.auth.clone())) }
         }
     }
     if found.len() > 1 { fail .BadInput { message: "${found.len()} saved requests have the path ${wanted}. Rename one" } }

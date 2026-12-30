@@ -10,6 +10,8 @@ pub struct Workspace {
     pub globals: SavedEnvironment = new_globals(),
     /// What couldn't be loaded. The rest is still here.
     pub problems: Vec<StoreError> = [],
+    /// Whose cookies and tokens its requests use.
+    pub id: WorkspaceId = WorkspaceId {},
 }
 
 /// A collection, and what is on the disk for it. One that was never saved has the default `on_disk`.

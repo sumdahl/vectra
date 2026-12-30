@@ -198,7 +198,7 @@ pub fn secrets_in(items: [ScriptedRequest], changes: [VariableChange]) -> Secret
 
 /// The saved requests at `path` or inside it, with the environment and the values that the caller gives.
 pub fn Workspace.requests_at(w: Workspace, path: str, environment: Option<str>, given: [Variable]) -> Vec<ScriptedRequest> fails { CommandError } {
-    let variables = Variables { local: [v.clone() for v in given], global: w.globals.environment.variables.clone() }
+    let variables = Variables { local: [v.clone() for v in given], global: w.globals.environment.variables.clone(), workspace: w.id.clone() }
     let items = find_run(w, path, variables)?
     if environment is .Some(name) {
         let saved_environment = find_environment(w, name)?

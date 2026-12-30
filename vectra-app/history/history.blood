@@ -19,6 +19,8 @@ pub struct Sent {
     pub result: str = "",
     /// Which send it is, in every window. 0 when a version wrote it that had no ids.
     pub id: i64 = 0,
+    /// Whose cookies and tokens it used. `.None` when a version wrote it that didn't know.
+    pub workspace: Option<vectra.WorkspaceId> = .None,
 }
 
 /// Newest first.
@@ -37,9 +39,9 @@ pub struct History {
 }
 
 /// Adds a send. The same request sent twice in a row is listed once.
-pub fn History.add(mut h: History, method: str, url: str, at: i64 = 0, id: i64 = 0) {
+pub fn History.add(mut h: History, method: str, url: str, at: i64 = 0, id: i64 = 0, workspace: Option<vectra.WorkspaceId> = .None) {
     if !h.on { return }
-    add_sent(mut h.sent, Sent { method: method.clone(), url: url.clone(), at, id })
+    add_sent(mut h.sent, Sent { method: method.clone(), url: url.clone(), at, id, workspace: workspace.clone() })
     h.look_up()
 }
 
@@ -120,8 +122,8 @@ fn State.remember_sent(mut s: State) needs { Keeper, std.sys.Clock } {
     let part = if request.is_mcp() { request.body.mcp.history_part(s.library.mask()) } else { "" }
     // Nanoseconds, so that two windows don't make the same id. In one window it always grows.
     s.history.last_id = std.num.max(std.sys.Clock.wall().ns, s.history.last_id + 1)
-    let entry = Sent { method, url: "${vectra.kept_url(address, s.library.mask())}${part}", at: seconds_now(), id: s.history.last_id }
-    s.history.add(entry.method, entry.url, entry.at, entry.id)
+    let entry = Sent { method, url: "${vectra.kept_url(address, s.library.mask())}${part}", at: seconds_now(), id: s.history.last_id, workspace: .Some(s.workspace_of(s.tabs.current())) }
+    s.history.add(entry.method, entry.url, entry.at, entry.id, entry.workspace)
     s.tabs.list[s.tabs.active].logged = .Some(entry.clone())
     s.library.give_quietly(.History(.Add { entry }))
 }
