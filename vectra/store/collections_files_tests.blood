@@ -115,6 +115,40 @@ test "a lock isn't made through a symbolic link that a folder from somebody else
     }
 }
 
+priv fn index_with(path: str) -> Vec<u8> {
+    let out: Vec<u8> = b"DIRC".to_vec()
+    out.push(0)
+    out.push(path.len().to_u8())
+    for b in std.bytes.of_str(path) { out.push(b) }
+    out.push(0)
+    out
+}
+
+test "a secret isn't written into a file that Git already has" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        // The workspace is a folder of the repository, or the repository is a linked worktree.
+        for (name, workspace, linked) in [("whole", "", false), ("part", "/api", false), ("linked", "/api", true)] {
+            let top = "${dir.path()}/$name"
+            std.sys.Fs.make_dir_all("$top$workspace")?
+            let folder = if linked { "$top.git" } else { "$top/.git" }
+            std.sys.Fs.make_dir_all(folder)?
+            if linked { std.sys.write_text("$top/.git", "gitdir: ../${name}.git\n")? }
+            let place = if workspace.is_empty() { "" } else { "api/" }
+            // As in Git's own format, the length is before the path. Another folder's file isn't this one.
+            std.sys.Fs.write("$folder/index", index_with("other/${place}.vectra/secrets.toml"))?
+            let first = staging()
+            vectra.Collections.save_environment("$top$workspace", mut first)?
+            std.sys.Fs.write("$folder/index", index_with("${place}.vectra/secrets.toml"))?
+            let changed = first.clone()
+            for v in mut changed.environment.variables { if v.secret { v.value = "n3w" } }
+            assert (try vectra.Collections.save_environment("$top$workspace", mut changed)).err() is .Some(e) && e.path == ".vectra/secrets.toml" && e.reason is .Refused { message } && message.contains("git rm --cached")
+            assert !std.sys.Fs.read_text("$top$workspace/.vectra/secrets.toml")?.contains("n3w")
+        }
+    }
+}
+
 test "two saves at the same time keep both collections and all secret values" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.Secrets.Files, vectra.Collections.Files } {
         // The first save in a new workspace also makes its folders, so each round starts with a new one.

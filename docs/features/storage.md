@@ -26,6 +26,8 @@ An environment is a name and its variables. A secret variable is there without i
 - **Each file is replaced in one step**, after its new contents are on the disk. If a save stops half way, repeating it finishes it.
 - **Two saves at the same time wait for each other**, also in two Vectra programs.
 - **Symbolic links inside the workspace are never followed.** They are listed as problems. The workspace itself can be a link.
+- **Secret values aren't saved into a file that Git already has.** The ignore rule doesn't work for such a file, and a repository from
+  somebody else can bring one. The save fails, and says to run `git rm --cached .vectra/secrets.toml`.
 
 ## Trusted scripts
 
@@ -57,7 +59,8 @@ There is nothing to see yet. Run `blood test vectra/store`: every test passes.
 - After a power loss during a rename, the collection can be there under both names.
 - Files next to a broken one can be saved. The broken file stays, but loses its place in `order`.
 - A folder whose own file is broken shows its requests without auth, and its collection can't be saved until that file is repaired.
-- If `.vectra/secrets.toml` was already added to Git, for example with `git add -f`, the ignore rule doesn't remove it.
+- Whether Git has `.vectra/secrets.toml` is read from Git's list of files. In version 4 of that list, which Git writes only when it is
+  set up to, Vectra doesn't find it. Secret values that were saved before the file was added to Git aren't noticed until one changes.
 - On Windows, secret values have the permissions of the folder around them.
 - When only the case of a name changes, macOS and Windows see one file. The code handles that, but no test covers it.
 - A crash can leave a hidden file with `.blood-tmp-` in its name. It is safe to delete.

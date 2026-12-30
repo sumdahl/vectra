@@ -239,3 +239,42 @@ fn lock_workspace(root: str, name: str) -> std.sys.Fs.Lock needs { std.sys.Fs } 
     if kind_at(root, "$PRIVATE/$name")? is .Some(.Symlink) { fail problem("$PRIVATE/$name", .Link) }
     std.sys.Fs.lock_path("$root/$PRIVATE/$name") catch { e => fail refused("$PRIVATE/$name", e) }
 }
+
+/// The largest list of files to read from Git. One has about 100 bytes for each file.
+priv const MAX_INDEX: u64 = 268_435_456
+
+/// Whether Git has the file at `path` already, so that no rule keeps its next version out. A repository from somebody else can bring one.
+// ponytail: it looks for the path in Git's list as plain text. Version 4 of that format, which Git only writes when asked to, shortens paths, so there it finds nothing.
+fn is_in_git(root: str, path: str) -> bool needs { std.sys.Fs } {
+    let folder = root.clone()
+    let inside = path.clone()
+    loop {
+        if (try std.sys.Fs.stat("$folder/.git")).ok() is .Some(stat) {
+            let git = "$folder/.git"
+            if stat.kind is .File {
+                // A linked worktree only says where its files are.
+                let text = (try std.sys.Fs.read_text(git)).ok() ?? ""
+                let to = (try std.text.strip_prefix(std.text.trim(text), "gitdir:")).ok() ?? return false
+                git = if is_whole_path(std.text.trim(to)) { std.text.trim(to) } else { "$folder/${std.text.trim(to)}" }
+            }
+            let index = (try std.sys.Fs.read_regular_bounded_nofollow("$git/index", MAX_INDEX)).ok() ?? return false
+            let bytes = index.view_of()
+            let name = "$inside\0"
+            let at = std.bytes.find(bytes, 0, bytes.len(), name)
+            while at < bytes.len() {
+                // The two bytes before a path have its length.
+                if at >= 2 && bytes[at - 2].to_u64() % 16 * 256 + bytes[at - 1].to_u64() == inside.len() { return true }
+                at = std.bytes.find(bytes, at + 1, bytes.len(), name)
+            }
+            return false
+        }
+        let parent = std.path.parent(folder) ?? return false
+        if parent == folder || parent.is_empty() { return false }
+        let start = parent.len()
+        while start < folder.len() && (folder.byte(start) == '/' || folder.byte(start) == '\\') { start += 1 }
+        inside = "${folder[start..]}/$inside"
+        folder = parent.clone()
+    }
+}
+
+priv fn is_whole_path(path: str) -> bool { path.starts_with("/") || path.starts_with("\\") || (path.len() > 1 && path.byte(1) == ':') }
