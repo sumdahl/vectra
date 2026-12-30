@@ -52,6 +52,7 @@ pub enum Msg {
     Call(CallMsg),
     /// Saves the active tab.
     Save,
+    FocusUrl,
     /// Time to look for finished sends, prepared bodies and disk jobs.
     Look,
     /// Opens a request from the history in a new tab.
@@ -129,6 +130,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     // With a connection open, there is nothing else to send.
     v.key(.Enter, cmd, if s.runner_shown { .Run(.Start) } else if s.mock_shown { .Mock(.Start) } else if s.tabs.current().socket.is_alive() { .Socket(.Say) } else if s.tabs.current().call.speaking is .Open { .Call(.Say) } else { .Send })
     v.key(.Char { ch: 's' }, cmd, .Save)
+    v.key(.Char { ch: 'l' }, cmd, .FocusUrl)
     v.key(.Char { ch: 'i' }, cmd, .ToggleAssistant)
     v.key(.Char { ch: '.' }, cmd, if s.runner_shown { .Run(.Cancel) } else if s.mock_shown { .Mock(.Stop) } else { .Cancel })
     v.key(.Char { ch: 'f' }, cmd, .Viewer(.Find))
@@ -333,6 +335,11 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
     }
 }
 
+/// The line of `tab` with its method and URL, to move the focus there.
+priv fn line_id(tab: Tab) -> ui.Id { ui.key("window").child("root").child("workspace").index(tab.id.n).child("request_area").child("request").child("line") }
+
+priv fn url_field(tab: Tab) -> ui.Id { line_id(tab).child("url_box").child("url") }
+
 /// Where the response of `tab` is in the window, to move the focus there.
 priv fn response_id(tab: Tab) -> ui.Id { ui.key("window").child("root").child("workspace").index(tab.id.n).child("response") }
 
@@ -363,7 +370,9 @@ fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
 }
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    let asked = s.library.dialog.is_some()
     apply(mut s, move msg, mut cmds)
+    if !asked && s.library.dialog is .Some(d) { cmds.focus(first_focus(d.kind)) }
     if s.note_results() { look_again(mut s, mut cmds) }
     keep_unsaved(mut s, mut cmds)
     follow_desktop(mut s, mut cmds)
@@ -372,6 +381,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.Dynami
 priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     match move msg {
         .Tabs(m) => {
+            let opened = m is .Open
             match move m {
                 .Close { id } => close_tab(mut s, id)
                 .CloseActive => {
@@ -381,14 +391,13 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
                 other => s.tabs.apply(move other)
             }
             s.tabs.stop_closed()
+            if opened && s.shows_tabs() { cmds.focus(url_field(s.tabs.current())) }
         }
         .Library(m) => {
-            let asked = s.library.dialog.is_some()
             on_library(mut s, move m)
             if s.quitting { cmds.quit() }
             if std.mem.replace(mut s.library.walked, .None) is .Some(id) { cmds.focus(tree_row(id)) }
             s.tabs.stop_closed()
-            if !asked && s.library.dialog is .Some(d) { cmds.focus(if d.kind.is_careful() { dialog_cancel() } else { dialog_field() }) }
             if s.send_now {
                 s.send_now = false
                 send(mut s, mut cmds)
@@ -397,14 +406,17 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
         }
         .Save => {
             save_tab(mut s)
-            if s.library.dialog.is_some() { cmds.focus(dialog_field()) }
             look_again(mut s, mut cmds)
         }
         // The settings of a folder or environment lie over the tabs.
         .Viewer(m) => if s.shows_tabs() {
             let find = m is .Find
             update_viewer(mut s.tabs.list[s.tabs.active], move m)
-            if find { cmds.focus(search_field(s.tabs.current())) }
+            if find {
+                // They would lie over the search.
+                s.tabs.list[s.tabs.active].response.detail = .Nothing
+                cmds.focus(search_field(s.tabs.current()))
+            }
             look_again(mut s, mut cmds)
         }
         .Response(m) => {
@@ -434,9 +446,11 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
                 s.tabs.edit(.Grpc(move m))
                 look_again(mut s, mut cmds)
             }
-            .ReviewScripts => {
-                ask_trust(mut s, false)
-                cmds.focus(dialog_cancel())
+            .ReviewScripts => ask_trust(mut s, false)
+            .PickMethod { index } => {
+                s.tabs.edit(.PickMethod { index })
+                if s.tabs.current().request.custom_method { cmds.focus(line_id(s.tabs.current()).child("custom_box").child("custom")) }
+                look_again(mut s, mut cmds)
             }
             .StopTrusting => {
                 let tab = s.tabs.current().id
@@ -485,13 +499,11 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
         }
         .Run(m) => {
             on_run(mut s, m)
-            if s.library.dialog.is_some() { cmds.focus(dialog_cancel()) }
             look_again(mut s, mut cmds)
         }
         .ToggleRunner => if s.runner_shown { s.runner_shown = false } else if s.runner.is_some() && leave_settings(mut s) { s.runner_shown = true }
         .Mock(m) => {
             on_mock(mut s, m)
-            if s.library.dialog.is_some() { cmds.focus(dialog_cancel()) }
             look_again(mut s, mut cmds)
         }
         .ToggleMock => if s.mock_shown { s.mock_shown = false } else if s.mock.is_some() && leave_settings(mut s) { s.mock_shown = true }
@@ -571,6 +583,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
         }
         .SidebarWidth(width) => s.sidebar_width = std.f32.clamp(width, SIDEBAR_MIN, SIDEBAR_MAX)
         .RequestHeight(height) => s.request_height = std.f32.max(height, REQUEST_MIN)
+        .FocusUrl => if s.shows_tabs() {
+            s.tabs.list[s.tabs.active].request.url.select_all()
+            cmds.focus(url_field(s.tabs.current()))
+        }
         .Quit => {
             request_quit(mut s)
             if s.quitting { cmds.quit() }
@@ -610,8 +626,6 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource,
             .Without => scripts = .Refused
             .NotAsked => {
                 ask_trust(mut s, true)
-                // Enter must not allow scripts by accident.
-                cmds.focus(dialog_cancel())
                 return
             }
         }

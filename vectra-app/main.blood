@@ -86,6 +86,7 @@ priv fn run_window() -> u8 needs { DesktopTheme, vectra.DynamicSource, ui.Window
     state.library.give_quietly(.Recover)
     let _ = runner.send(mut state, ui.app.MAIN, .Look, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
     if state.look.choice is .System { let _ = runner.send(mut state, ui.app.MAIN, .CheckTheme, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }) }
+    let _ = runner.send(mut state, ui.app.MAIN, .FocusUrl, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
     while runner.next(
         mut state,
         { s, mut shell =>

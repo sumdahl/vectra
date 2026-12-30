@@ -241,7 +241,11 @@ fn restore_tabs(mut s: State, tabs: [RecoveredTab]) needs { Sender } {
     }
     if unused { s.tabs.close(first) }
     if s.library.trouble.is_none() {
-        let title = if tabs.len() == 1 { "1 unsaved tab is back" } else { "${tabs.len()} unsaved tabs are back" }
-        s.library.trouble = .Some(Trouble { title, reason: "Vectra stopped last time before they were saved." })
+        s.library.trouble = .Some(back_again(tabs.len()))
     }
+}
+
+priv fn back_again(count: u64) -> Trouble {
+    if count == 1 { return Trouble { title: "1 unsaved tab is back", reason: "Vectra stopped last time before it was saved." } }
+    Trouble { title: "${count} unsaved tabs are back", reason: "Vectra stopped last time before they were saved." }
 }

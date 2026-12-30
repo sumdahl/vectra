@@ -235,3 +235,8 @@ test "changes are kept at most once a second, and a tab that is too large is lef
         }
     }
 }
+
+test "one tab that is back isn't called they" {
+    assert back_again(1).title == "1 unsaved tab is back" && back_again(1).reason.contains("it was saved")
+    assert back_again(2).title == "2 unsaved tabs are back" && back_again(2).reason.contains("they were saved")
+}

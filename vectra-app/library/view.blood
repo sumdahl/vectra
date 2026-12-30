@@ -131,17 +131,12 @@ fn draw_environment(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     }
 }
 
-/// Whether Enter must not say yes.
-fn DialogKind.is_careful(kind: DialogKind) -> bool { kind is .TrustScripts { .. } || kind is .TrustRun { .. } || kind is .TrustCollection { .. } || kind is .StartLoad { .. } || kind is .ServeOthers { .. } }
-
 /// The open dialog, over the whole window.
 fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     let .Some(d) = l.dialog else { return }
     let (title, help, action) = dialog_words(l, d.kind)
     ui.kit.dialog(mut v, "dialog", true, title, look.theme, .Dismiss) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
-        // Enter must not allow scripts, start a load test or let other computers in by accident.
-        if !d.kind.is_careful() { v.key(.Enter, ui.Mods {}, .Confirm) }
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         match d.kind {
@@ -158,7 +153,11 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             .TrustScripts { code, .. } | .TrustRun { code, .. } | .TrustCollection { code, .. } => v.scroll("code", ui.Box { h: .Fixed { pt: 220.0 } }) { mut v =>
                 v.text_box("text", code, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
             }
-            _ => text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
+            _ => {
+                text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
+                // Only here: elsewhere, Enter presses the button that has the focus.
+                v.on_key(.Enter, ui.Mods {}, .Confirm)
+            }
         }
         let collection: Option<(NodeId, u64)> = match d.kind {
             .Export { what: .Collection { id } } => .Some((id, 0))
@@ -260,7 +259,19 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
 fn dialog_field() -> ui.Id { ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("text") }
 
 /// The button that closes a dialog and does nothing else.
-fn dialog_cancel() -> ui.Id { ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("buttons").child("cancel") }
+fn dialog_cancel() -> ui.Id { dialog_button("cancel") }
+
+priv fn dialog_button(key: str) -> ui.Id { ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("buttons").child(key) }
+
+/// What gets the focus when `kind` opens. A question that can lose or allow something starts at the answer that does nothing.
+fn first_focus(kind: DialogKind) -> ui.Id {
+    match kind {
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .ClearHistory | .Move { .. } => dialog_cancel()
+        .TrustScripts { .. } | .TrustRun { .. } | .TrustCollection { .. } | .StartLoad { .. } | .ServeOthers { .. } => dialog_cancel()
+        .LeftOut { .. } | .Exported { .. } | .Cookies | .Settings | .Code { .. } => dialog_button("confirm")
+        _ => dialog_field()
+    }
+}
 
 /// A problem with the disk. It stays until the user hides it.
 fn draw_trouble(t: Trouble, look: Look, mut v: ui.View<LibraryMsg>) {

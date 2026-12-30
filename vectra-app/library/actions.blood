@@ -201,6 +201,8 @@ fn ask(mut s: State, kind: DialogKind) {
         }
         _ => ()
     }
+    // So that typing or pasting replaces it.
+    d.text.select_all()
     s.library.dialog = .Some(move d)
 }
 

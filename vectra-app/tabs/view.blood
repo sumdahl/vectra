@@ -55,6 +55,7 @@ priv fn draw_tab(tab: Tab, index: u64, active: bool, theme: ui.tokens.Theme, mut
         hover_bg: .Some(if active { p.base.bg } else { p.hover })
         pad: ui.Insets.xy(SPACING_2, 0.0)
         clip_children: true
+        focus_for: v.scope_id().index(id.n)
     })
     v.row_ix(id.n, ui.Box { max_w: TAB_WIDTH, h: .Fill, gap: SPACING_2, align: .Center, style: shape }) { mut v =>
         v.on_click(.Show { index })

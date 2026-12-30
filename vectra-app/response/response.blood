@@ -47,7 +47,7 @@ pub enum ResponseMsg {
 fn ResponseView.show(mut r: ResponseView, response: Completed, url: str) {
     let cookies = cookies_in(response.headers)
     r = ResponseView {
-        part: r.part, detail: r.detail, cookie_count: cookies.len(), name: suggested_name(response.headers, url)
+        part: r.part, cookie_count: cookies.len(), name: suggested_name(response.headers, url)
         headers: vectra_app.viewer.Viewer.of_text(headers_text(response.headers), "Response headers")
         cookies: vectra_app.viewer.Viewer.of_text(cookies_text(cookies), "Response cookies")
     }
@@ -115,7 +115,9 @@ fn update_response(mut tab: Tab, move msg: ResponseMsg, mut folder: str) needs {
             let form = SaveForm { open: true }
             form.folder.set(folder)
             form.name.set(tab.response.name)
+            form.name.select_all()
             tab.response.save = move form
+            tab.response.detail = .Nothing
         }
         .Folder(change) => if !tab.response.is_saving() && edit_field(mut tab.response.save.folder, change) { tab.response.save.state = .Editing }
         .Name(change) => if !tab.response.is_saving() && edit_field(mut tab.response.save.name, change) { tab.response.save.state = .Editing }

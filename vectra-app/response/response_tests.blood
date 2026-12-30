@@ -149,17 +149,24 @@ test "a response is looked at, searched, copied and saved with the keyboard alon
             give(mut d, .Focus { id: controls[2] })
             press(mut d, .Enter, ui.Mods {})
             assert d.state.tabs.current().response.detail == .Time
+            // They lie over the search, so they close for it.
+            press(mut d, .Char { ch: 'f' }, cmd)
+            assert d.state.tabs.current().response.detail == .Nothing
+            press(mut d, .Escape, ui.Mods {})
             give(mut d, .Focus { id: controls[4] })
             press(mut d, .Enter, ui.Mods {})
             let copied = ""
             assert d.state.tabs.serve_clipboard_with({ => .None }, { text => { copied = text.clone(); true } })
             assert copied == "HTTP/1.1 200 OK\nContent-Type: text/plain\nSet-Cookie: id=1; Path=/\nX-A: b\n\nfind me, FIND me"
 
+            give(mut d, .Focus { id: controls[2] })
+            press(mut d, .Enter, ui.Mods {})
             give(mut d, .Focus { id: controls[5] })
             press(mut d, .Enter, ui.Mods {})
             give(mut d, .Focus { id: save_name_field(d.state.tabs.current()) })
             press(mut d, .Enter, ui.Mods {})
             settle_response(mut d)
+            assert d.state.tabs.current().response.detail == .Nothing
             assert d.state.tabs.current().response.save.state is .Saved { path } && path == std.path.join(dir.path(), "notes.txt")
             assert std.sys.Fs.read("${dir.path()}/notes.txt")? == b"find me, FIND me"
             press(mut d, .Escape, ui.Mods {})
@@ -176,7 +183,7 @@ test "the summary explains the time and the size" {
 }
 
 test "a new response closes the save form and keeps the open part" {
-    let r = ResponseView { part: .Headers, save: SaveForm { open: true } }
+    let r = ResponseView { part: .Headers, detail: .Size, save: SaveForm { open: true } }
     r.show(completed(vectra.Response { status: 200, headers: [header("A", "1")] }), "http://a.test/")
-    assert r.part == .Headers && !r.save.open && r.headers.raw.text == "A: 1" && r.name == "response"
+    assert r.part == .Headers && r.detail == .Nothing && !r.save.open && r.headers.raw.text == "A: 1" && r.name == "response"
 }
