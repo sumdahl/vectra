@@ -236,5 +236,6 @@ fn make_private_folder(root: str) needs { std.sys.Fs } fails { vectra.StoreError
 /// Waits until no other save, here or in another Vectra, holds the lock called `name`. The caller releases it.
 fn lock_workspace(root: str, name: str) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { vectra.StoreError } {
     make_private_folder(root)?
+    if kind_at(root, "$PRIVATE/$name")? is .Some(.Symlink) { fail problem("$PRIVATE/$name", .Link) }
     std.sys.Fs.lock_path("$root/$PRIVATE/$name") catch { e => fail refused("$PRIVATE/$name", e) }
 }

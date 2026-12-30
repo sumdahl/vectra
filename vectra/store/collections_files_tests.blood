@@ -99,6 +99,22 @@ test "secret values aren't written through a linked private folder" {
     }
 }
 
+test "a lock isn't made through a symbolic link that a folder from somebody else brought" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        for name in ["workspace", "secrets"] {
+            let top = "${dir.path()}/$name"
+            std.sys.Fs.make_dir_all("$top/.vectra")?
+            std.sys.Fs.symlink("${dir.path()}/made by $name", "$top/.vectra/$name")?
+            let saved = staging()
+            let error = (try vectra.Collections.save_environment(top, mut saved)).err()
+            assert !std.sys.Fs.exists("${dir.path()}/made by $name")? && error is .Some(e) && e.path == ".vectra/$name"
+        }
+    }
+}
+
 test "two saves at the same time keep both collections and all secret values" {
     provide { std.sys.Host, std.tasks.PoolTasks, vectra.Secrets.Files, vectra.Collections.Files } {
         // The first save in a new workspace also makes its folders, so each round starts with a new one.
