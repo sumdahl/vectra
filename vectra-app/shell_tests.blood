@@ -221,7 +221,7 @@ test "the sidebar of a narrow window opens over the workspace, and goes away whe
         assert shows(mut d) == (true, false) && d.state.area == .Environments
         press_id(mut d, rail.child("Environments"))
         assert shows(mut d) == (false, true)
-        for key in [ui.KeyIn.Char { ch: 'l' }, .Char { ch: 'i' }] {
+        for key in [ui.KeyIn.Char { ch: 'l' }, .Char { ch: 'f' }, .Char { ch: 'i' }] {
             press(mut d, .Char { ch: 'b' }, cmd)
             press(mut d, key, cmd)
             assert !shows(mut d).0

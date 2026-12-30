@@ -398,7 +398,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.Dynami
 /// Whether `msg` shows something in the workspace, so that a sidebar that covers it goes away.
 priv fn shows_workspace(msg: Msg) -> bool {
     match msg {
-        .Tabs(_) | .Send | .FocusUrl | .Reopen { .. } | .ToggleAssistant | .ToggleRunner | .ToggleMock => true
+        .Tabs(_) | .Send | .Viewer(.Find) | .Run(.Start) | .Mock(.Start) | .FocusUrl | .Reopen { .. } | .ToggleAssistant | .ToggleRunner | .ToggleMock => true
         .Library(m) => m is .Pick { folder: false, .. } || m is .AddRequest { .. } || m is .OpenSettings(_) || m is .OpenRunner { .. } || m is .OpenMock { .. }
         _ => false
     }
