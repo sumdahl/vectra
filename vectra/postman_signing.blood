@@ -5,7 +5,7 @@ priv fn import_signing(auth: std.json.Value, kind: str, mut im: Importing) -> Au
     match kind {
         "awsv4" => {
             note_attributes(auth, kind, ["accessKey", "secretKey", "sessionToken", "region", "service", "addAuthDataToQuery"], mut im)
-            if auth_value(auth, kind, "addAuthDataToQuery", mut im) == "true" { im.note("auth awsv4 signature in the URL. It goes into headers") }
+            if auth_value(auth, kind, "addAuthDataToQuery", mut im) == "true" { im.note("the place of the AWS signature. It goes into headers now, not into the URL") }
             // Postman sends these two when the fields are empty.
             let keys = AwsKeys {
                 access_key: auth_value(auth, kind, "accessKey", mut im), secret_key: auth_value(auth, kind, "secretKey", mut im), session_token: auth_value(auth, kind, "sessionToken", mut im)
@@ -23,7 +23,7 @@ priv fn import_jwt(auth: std.json.Value, kind: str, mut im: Importing) -> Auth {
     note_attributes(auth, kind, ["algorithm", "secret", "isSecretBase64Encoded", "payload", "header", "addTokenTo", "headerPrefix", "queryParamKey"], mut im)
     let named = or_else(auth_value(auth, kind, "algorithm", mut im), "HS256")
     let .Some(algorithm) = read_jwt_algorithm(named) else {
-        im.note("auth jwt algorithm ${short_name(named)}")
+        im.note(no_login("the jwt login with the algorithm ${short_name(named)}, which Vectra doesn't have"))
         return .NoAuth
     }
     let prefix = if has_attribute(auth, kind, "headerPrefix") { auth_value(auth, kind, "headerPrefix", mut im) } else { "Bearer" };
@@ -40,18 +40,18 @@ priv fn import_oauth1(auth: std.json.Value, kind: str, mut im: Importing) -> Aut
         "consumerKey", "consumerSecret", "token", "tokenSecret", "signatureMethod", "realm", "version", "timestamp", "nonce", "addParamsToHeader", "addEmptyParamsToSign"
         "disableHeaderEncoding", "includeBodyHash", "callback", "verifier", "privateKey"
     ], mut im)
-    for name in ["callback", "verifier"] { if !auth_value(auth, kind, name, mut im).is_empty() { im.note("auth oauth1 ${name}") } }
-    for name in ["includeBodyHash", "disableHeaderEncoding"] { if auth_value(auth, kind, name, mut im) == "true" { im.note("auth oauth1 ${name}") } }
+    for name in ["callback", "verifier"] { if !auth_value(auth, kind, name, mut im).is_empty() { im.note("the field ${name} of the oauth1 login, which Vectra doesn't use") } }
+    for name in ["includeBodyHash", "disableHeaderEncoding"] { if auth_value(auth, kind, name, mut im) == "true" { im.note("the field ${name} of the oauth1 login, which Vectra doesn't use") } }
     let method = or_else(auth_value(auth, kind, "signatureMethod", mut im), "HMAC-SHA1")
     let hash: OAuth1Hash = match method {
         "HMAC-SHA1" => .Sha1
         "HMAC-SHA256" => .Sha256
         _ => {
-            im.note("auth oauth1 signatureMethod ${short_name(method)}")
+            im.note(no_login("the oauth1 login with the signature ${short_name(method)}, which Vectra doesn't have"))
             return .NoAuth
         }
     }
-    if auth_value(auth, kind, "addParamsToHeader", mut im) != "true" { im.note("auth oauth1 fields in the body or the URL. They go into a header") };
+    if auth_value(auth, kind, "addParamsToHeader", mut im) != "true" { im.note("the place of the oauth1 fields. They go into a header now") };
     .OAuth1 { settings: OAuth1Settings {
         hash, consumer_key: auth_value(auth, kind, "consumerKey", mut im), consumer_secret: auth_value(auth, kind, "consumerSecret", mut im)
         token: auth_value(auth, kind, "token", mut im), token_secret: auth_value(auth, kind, "tokenSecret", mut im), realm: auth_value(auth, kind, "realm", mut im)

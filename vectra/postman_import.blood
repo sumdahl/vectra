@@ -31,7 +31,7 @@ pub enum PostmanError {
 pub struct ImportNote {
     /// The names of the folders and the request, outermost first. Empty for the collection itself.
     pub place: Vec<str> = [],
-    /// What was left out, such as `auth oauth2`.
+    /// What was left out, and what to do when that isn't clear.
     pub item: str,
 }
 
@@ -202,7 +202,7 @@ priv fn import_folder(object: std.json.Value, depth: u64, mut im: Importing) -> 
     im.note_others(object, if depth == 0 { "collection" } else { "folder" }, [
         "info", "id", "uid", "_postman_id", "name", "description", "item", "variable", "auth", "event", "protocolProfileBehavior"
     ])
-    if object.get_view("protocolProfileBehavior") is .Some(b) && b.len() > 0 { im.note("settings of a folder") }
+    if object.get_view("protocolProfileBehavior") is .Some(b) && b.len() > 0 { im.note("the settings of a folder. Set them in its requests") }
     let folder = Folder {
         name: im.text(object, "name")
         description: im.description(object)
@@ -261,11 +261,14 @@ priv fn import_variables(object: std.json.Value, key: str, mut im: Importing) ->
     variables
 }
 
+/// A note about a login that was left out.
+fn no_login(what: str) -> str { "$what. No login is set now. Pick one under Authorization" }
+
 priv fn import_auth(object: std.json.Value, mut im: Importing) -> Auth {
     let .Some(auth) = object.get_view("auth") else { return .Inherit }
     if auth.is_null() { return .Inherit }
     let kind = im.text(auth, "type")
-    im.note_others(auth, "auth", ["type", kind.clone()])
+    im.note_others(auth, "authorization", ["type", kind.clone()])
     match kind {
         "noauth" => .NoAuth
         "basic" => {
@@ -280,7 +283,7 @@ priv fn import_auth(object: std.json.Value, mut im: Importing) -> Auth {
         "apikey" => {
             note_attributes(auth, kind, ["key", "value", "in"], mut im)
             let place = auth_value(auth, kind, "in", mut im)
-            if !place.is_empty() && place != "header" && place != "query" { im.note("place of the API key") }
+            if !place.is_empty() && place != "header" && place != "query" { im.note("the place of the API key. It goes into a header now") }
             .ApiKey {
                 name: auth_value(auth, kind, "key", mut im)
                 value: auth_value(auth, kind, "value", mut im)
@@ -296,7 +299,7 @@ priv fn import_auth(object: std.json.Value, mut im: Importing) -> Auth {
         "oauth2" => import_oauth(auth, mut im)
         "awsv4" | "jwt" | "oauth1" => import_signing(auth, kind, mut im)
         _ => {
-            im.note("auth ${short_name(kind)}")
+            im.note(no_login("the ${short_name(kind)} login, which Vectra doesn't have"))
             // Inheriting here would send the folder's credentials, which the request never asked for.
             .NoAuth
         }
@@ -315,17 +318,17 @@ priv fn import_oauth(auth: std.json.Value, mut im: Importing) -> Auth {
         "password_credentials" => .Password
         "" | "authorization_code" | "authorization_code_with_pkce" => .AuthorizationCode
         other => {
-            im.note("auth oauth2 grant ${short_name(other)}")
+            im.note(no_login("the oauth2 login with the grant ${short_name(other)}, which Vectra doesn't have"))
             return .NoAuth
         }
     }
-    if auth_value(auth, kind, "addTokenTo", mut im) == "queryParams" { im.note("auth oauth2 token in the URL. It goes into a header") }
+    if auth_value(auth, kind, "addTokenTo", mut im) == "queryParams" { im.note("the place of the oauth2 token. It goes into a header now, not into the URL") }
     let prefix = auth_value(auth, kind, "headerPrefix", mut im).trim()
-    if !prefix.is_empty() && prefix != "Bearer" { im.note("auth oauth2 headerPrefix") }
+    if !prefix.is_empty() && prefix != "Bearer" { im.note("the prefix of the oauth2 token. It is Bearer now") }
     let redirect_uri = auth_value(auth, kind, "redirect_uri", mut im)
     let here = redirect_uri.starts_with("http://127.0.0.1") || redirect_uri.starts_with("http://localhost") || redirect_uri.starts_with("{{")
     if !here && !redirect_uri.is_empty() {
-        im.note("auth oauth2 redirect_uri, which isn't on this computer")
+        im.note("the redirect URI of the oauth2 login, which isn't on this computer. Vectra uses its own, and the login server has to allow that")
         redirect_uri = ""
     };
     .OAuth2 { settings: OAuthSettings {
@@ -344,9 +347,11 @@ priv fn note_attributes(auth: std.json.Value, kind: str, known: Vec<str>, mut im
         let .Some(entry) = element(auth, kind, i) else { break }
         let name = if entry.get_view("key") is .Some(key) { key.as_str() ?? "" } else { "" }
         if !entry.is_object() {
-            im.note("auth $kind ${i + 1}, which isn't an object")
+            im.note("field ${i + 1} of the $kind login, which isn't an object")
+        } else if kind == "oauth2" && name == "accessToken" {
+            im.note("the token of the oauth2 login. Get a new one under Authorization")
         } else if !known.contains(name) {
-            im.note("auth $kind ${short_name(name)}")
+            im.note("the field ${short_name(name)} of the $kind login, which Vectra doesn't use")
         }
     }
 }
@@ -378,15 +383,15 @@ priv fn import_scripts(object: std.json.Value, mut im: Importing) -> Scripts {
         if text.trim().is_empty() { continue }
         let kind = im.text(script, "type")
         if im.flag(event, "disabled") {
-            im.note("disabled script ${short_name(listen)}")
+            im.note("the ${short_name(listen)} script, which is turned off there")
         } else if !kind.is_empty() && kind != "text/javascript" {
-            im.note("script of type ${short_name(kind)}")
+            im.note("the script of the type ${short_name(kind)}. Vectra runs only JavaScript")
         } else if listen == "prerequest" {
             add_script(mut scripts.pre_request, text)
         } else if listen == "test" {
             add_script(mut scripts.post_response, text)
         } else {
-            im.note("script ${short_name(listen)}")
+            im.note("the script ${short_name(listen)}. Vectra runs only prerequest and test")
         }
     }
     scripts
@@ -612,7 +617,7 @@ priv fn import_body(request: std.json.Value, mut im: Importing) -> Body {
         return .Empty
     }
     if im.flag(body, "disabled") {
-        im.note("disabled body")
+        im.note("the body, which is turned off there")
         return .Empty
     }
     let mode = im.text(body, "mode")
@@ -638,7 +643,7 @@ priv fn import_body(request: std.json.Value, mut im: Importing) -> Body {
             .GraphQl { query: im.text(graph, "query"), variables }
         }
         _ => {
-            im.note("body ${short_name(mode)}");
+            im.note("the body of the kind ${short_name(mode)}, which Vectra doesn't have. The request has no body now");
             .Empty
         }
     }
@@ -652,7 +657,7 @@ priv fn raw_format(body: std.json.Value, mut im: Importing) -> RawFormat {
     let language = im.text(raw, "language")
     if language.is_empty() { return .Text }
     raw_format_of(language) ?? {
-        im.note("body language ${short_name(language)}")
+        im.note("the body's language ${short_name(language)}. It is plain text now")
         .Text
     }
 }

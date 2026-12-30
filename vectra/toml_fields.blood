@@ -22,6 +22,19 @@ pub enum CollectionError {
     UnknownField { path: str, field: str },
 }
 
+/// The reason in words, without the path.
+pub fn CollectionError.message(e: CollectionError) -> str {
+    match e {
+        .NotACollection => "it has no collection.toml"
+        .TooLarge { limit, .. } => "it is larger than ${limit / 1_048_576} MB"
+        .TooDeep { .. } => "its folders are nested more than ${MAX_FOLDER_DEPTH} deep"
+        .InvalidPath { .. } => "its path isn't allowed, or is there twice"
+        .InvalidToml { line, column, .. } => "it isn't valid TOML. Look at line ${line}, column ${column}"
+        .InvalidField { field, .. } => "its field ${field} is missing, or isn't what it should be"
+        .UnknownField { field, .. } => "it has the field ${field}, which this version of Vectra doesn't know. Remove it, or get a newer Vectra"
+    }
+}
+
 /// The fields of one table that haven't been read yet.
 struct Fields { path: str, entries: Vec<toml.Entry> }
 
