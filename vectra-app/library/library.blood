@@ -184,13 +184,17 @@ fn Library.discard(mut l: Library, id: NodeId, newest: bool) needs { Keeper } {
 }
 
 /// The change that makes a node what it is on the disk, or `.None` when it is that already. Its name stays: that was changed in the
-/// sidebar. A node that moved is still on the disk in its old collection.
+/// sidebar. A node that moved can still be on the disk in its old collection, but what its new one has is newer.
 priv fn Library.back_to_disk(l: Library, id: NodeId) -> Option<NodeChange> {
     let missing = false
-    for c in l.collections {
+    let home = l.home_of(id)?
+    let order: Vec<u64> = [home]
+    for i in 0..l.collections.len() { if i != home { order.push(i) } }
+    for i in order {
+        let c = l.collections[i]
         if c.new { continue }
         match c.log.on_disk(id) {
-            .Same => ()
+            .Same => if i == home { return .None }
             .Missing => missing = true
             .Was { node } => return match node.kind {
                 .Request { request: old } => {
