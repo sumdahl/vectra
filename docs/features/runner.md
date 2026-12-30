@@ -14,7 +14,7 @@ Open a workspace with a few requests. At least one has the script `pm.test("ok",
 | 2. Press **Run** | A question about the scripts, with their code |
 | 3. Press **Trust and run** | A line for each request, with PASS or FAIL, tests, status and time |
 | 4. Pick a line, also with the arrow keys | Its tests and console output on the right |
-| 5. Set **Iterations** to 200 and run again. Click a request in the sidebar | The request opens, and **Running** at the left shows that the run goes on |
+| 5. Set **Iterations** to 200 and **Delay** to 50 ms, so that a server on this computer isn't done at once, and run again. Click a request in the sidebar | The request opens, and **Running** at the left shows that the run goes on |
 | 6. Press **Running**, then **Cancel** | The run ends at once, and what is done stays |
 | 7. Write `who` and two names below each other in a file, use `{{who}}` in a request, type the file's path in **Data file**, empty **Iterations**, and run | One iteration for each name |
 | 8. Make one request fail, tick **Stop after the first failure**, and run | The run stops there. **Only failures** shows just that line |
@@ -35,7 +35,7 @@ It passes when every step matches.
 - Automated tests: the questions, options that are wrong, data files, cancel while waiting, sending and reading a large file, a request with a file, and the limits.
 - A network test sends 1,000 requests to the Go test server, and cancels a request that waits.
 - Pictures in both themes, also in a small window.
-- **Not checked:** the steps by hand, a screen reader, macOS and Windows by hand, and drawing times during a run.
+- **Not checked:** the steps above by a person (a script did them in the installed program), a screen reader, macOS and Windows by hand, and drawing times during a run.
 
 ## Known problems
 

@@ -50,7 +50,7 @@ A click within 0.4 seconds after a question appears doesn't count, because it co
 
 - Automated tests: each permission and its limits, requests that try to hide something in the box, secrets in a question, a response and a tool's result, also after another folder was opened, the key and its address, a written request, and Cancel while the provider or you are awaited, each within 200 ms.
 - Pictures in both themes, also in a small window.
-- **Not checked:** a real provider, the steps by hand, only the keyboard, a screen reader, macOS and Windows.
+- **Not checked:** a real provider, the steps above by a person (a script did them in the installed program), only the keyboard, a screen reader, macOS and Windows.
 
 ## Known problems
 

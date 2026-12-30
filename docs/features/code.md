@@ -30,7 +30,7 @@ It passes when every step matches. Steps 1 to 4 also work with only Tab, Enter a
 - `scripts/test_code.py` runs the cURL, JavaScript, Python and Go code against the test server with six requests, and compares the method, URL, body and headers with what Vectra sends. One has quotes, backslashes, `$`, line breaks, an emoji and invisible characters.
 - By hand: about 1,800 random requests with odd methods, headers, URLs and bodies, against a server that records every byte. None became code.
 - Automated tests for secrets, invalid headers and every note. Pictures in both themes.
-- **Not checked:** the steps by hand, a browser, a screen reader, macOS and Windows.
+- **Not checked:** the steps above by a person (a script did them in the installed program), a browser, a screen reader, macOS and Windows.
 
 ## Known problems
 

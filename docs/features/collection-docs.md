@@ -50,7 +50,7 @@ Collections come from strangers, so every text in one could be an attack.
 - 5,000 requests with a small example each take about 0.4 s, with reading the workspace. The test fails at 1 s. With 60 MB of bodies and examples it takes about 2 s.
   The window makes the file on another thread.
 - The page was looked at in Chromium in light, dark and as a PDF, and the dialog in both themes. The contrast of text is at least 10 to 1.
-- **Not checked:** a real screen reader, a printer, GitHub's own page, the steps by hand, macOS and Windows.
+- **Not checked:** a real screen reader, a printer, GitHub's own page, the steps above by a person (a script did them in the installed program), macOS and Windows.
 
 ## Known problems
 

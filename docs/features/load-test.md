@@ -86,7 +86,7 @@ Compared with `wrk` 4 on a computer with 12 processors, which also ran the serve
 - Memory: 39 MB after 3 seconds and after 15, with 54,000 and 297,000 requests.
 - The window: the slowest of 600 frames took 4 ms during a test at full speed, laid out and drawn without a graphics card.
 - Pictures in both themes, also in a small window.
-- **Not checked:** the steps by hand, HTTP/2 under load, servers on another computer, macOS, and Windows.
+- **Not checked:** the steps above by a person (a script did them in the installed program), HTTP/2 under load, servers on another computer, macOS, and Windows.
 
 ## Known problems
 

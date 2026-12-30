@@ -67,7 +67,7 @@ Automated tests on Linux:
 - A normal response takes as long as before: 5 ms for a small one and 270 ms for 90 MB, with the program before and after this change, 15 times each.
 - Pictures of every state in both themes and in a narrow window were looked at.
 
-Not checked: the steps above by hand, a screen reader, compressed streams, streams of real companies, streams that are open for hours, macOS and Windows.
+Not checked: the steps above by a person (a script did them in the installed program), a screen reader, compressed streams, streams of real companies, streams that are open for hours, macOS and Windows.
 
 ## Known problems
 

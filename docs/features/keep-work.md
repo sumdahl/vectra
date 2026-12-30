@@ -24,7 +24,7 @@ Start the [test server](../../testserver/README.md). Build Vectra with `blood bu
 | 12. Start it | "2 unsaved tabs are back". The saved request is still linked to its place, with a dot |
 | 13. Quit without saving, and start it again | No tabs come back, and `unsaved` has no `.json` file |
 | 14. Write a script in a new tab, wait, kill Vectra, start it, and press Send | It asks before the script runs |
-| 15. Press **…** beside a folder, then **Variables** and **Scripts**. Write a script and a secret variable, don't save, wait two seconds, kill Vectra, and start it | The folder's screen is open with both. "The changes to … are back". Its scripts say that they aren't trusted |
+| 15. Press **…** beside a folder in a collection, then **Settings** and **Scripts**. Write a script and a secret variable, don't save, wait two seconds, kill Vectra, and start it | The folder's screen is open with both. "The changes to … are back". Its scripts say that they aren't trusted |
 | 16. Do the same, but change `name` in that folder's `folder.toml` before the start | The screen doesn't open, and Vectra says that the changes wait. With the old name and another start, they are back |
 
 The files are in Vectra's settings folder: `~/.config/vectra`, or `%APPDATA%\vectra` on Windows.

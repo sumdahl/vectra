@@ -37,7 +37,7 @@ It passes when every step matches.
 - By hand with the command line: GitHub's description (14.7 MB of JSON, 0.2 s) and Stripe's (6.6 MB of YAML, 0.1 s). All 1,307 and 612 operations are there,
   with the right method, and for GitHub also with the right path.
 - `scripts/test_import.py` imports a description with the real program and sends its requests to a real server.
-- **Not checked:** the steps above, the imported requests of GitHub and Stripe, macOS and Windows.
+- **Not checked:** the steps above by a person (a script did them in the installed program), the imported requests of GitHub and Stripe, macOS and Windows.
 
 ## Known problems
 
