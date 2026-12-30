@@ -493,7 +493,7 @@ priv fn with_run(phase: RunPhase) -> State {
             let bad = i % 7 == 3
             r.add(RunLine {
                 path: "Users/${["Log in", "Get the profile", "Change the address", "Upload a photo", "Log out"][i % 5]}", iteration: (i / 20).to_u32() + 1, status: if bad { .Some(500) } else { .Some(200) }
-                time_ms: 20 + (i * 37 % 90).to_i64(), size: 1200, passed: !bad, tests: 2, failed_tests: if bad { 1 } else { 0 }, scripts_skipped: false, files_refused: false
+                time_ms: 20 + (i * 37 % 90).to_i64(), size: 1200, passed: !bad, tests: 2, failed_tests: if bad { 1 } else { 0 }, scripts_skipped: false, files_refused: false, unchecked: i % 5 == 3
                 detail: "1 passed, 1 failed, 0 skipped\nFAIL  the status is 200\n      expected 500 to equal 200\nPASS  it is JSON"
             })
         }
@@ -538,7 +538,7 @@ test "a load test is drawn before, during and after it, with its question" {
                     r.ramp_up.set("5")
                     r.load = .Some(now.clone())
                 }
-                if name == "ask" { ask(mut state, .StartLoad { shape: LoadShape { users: 50, seconds: 30, ramp_up: 5 }, sites: ["https://api.example.com", "http://{{key}}.example.com:8080"] }) }
+                if name == "ask" { ask(mut state, .StartLoad { shape: LoadShape { users: 50, seconds: 30, ramp_up: 5 }, sites: ["https://api.example.com", "http://{{key}}.example.com:8080", "https://staging.example.com, without checking its certificate"] }) }
                 state.look.theme = theme
                 save_screen(move state, "load-${name}-${end}", w, h)?
             }

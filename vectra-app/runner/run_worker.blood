@@ -51,6 +51,8 @@ pub struct RunLine {
     pub files_refused: bool,
     /// Whether a secret has to be allowed for a host first.
     pub secrets_refused: bool = false,
+    /// Whether the server's certificate wasn't checked.
+    pub unchecked: bool = false,
     /// Problems, tests and output, as plain text.
     pub detail: str,
 }
@@ -180,7 +182,7 @@ priv fn line_of(step: vectra.RunStep, collection: str) -> RunLine {
     if detail.len() > MAX_DETAIL { detail = "${detail[..detail.floor_char_boundary(MAX_DETAIL)]}\nThe rest is too long to show." }
     RunLine {
         path: step.path[std.num.min(collection.len() + 1, step.path.len())..].clone(), iteration: step.iteration, status: step.status, time_ms: step.time_ms, size: step.size, passed: step.passed()
-        tests: step.tests.count({ t => !t.skipped }), failed_tests: failed, scripts_skipped: step.scripts_skipped, files_refused: step.files_refused, secrets_refused: step.secrets_refused, detail
+        tests: step.tests.count({ t => !t.skipped }), failed_tests: failed, scripts_skipped: step.scripts_skipped, files_refused: step.files_refused, secrets_refused: step.secrets_refused, unchecked: step.unchecked, detail
     }
 }
 

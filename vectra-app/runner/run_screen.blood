@@ -206,7 +206,7 @@ priv fn ask_about_load(mut s: State, plan: RunPlan, shape: LoadShape) {
         r.problem = ""
         r.asked = .Some(confirmed.clone())
     }
-    ask(mut s, .StartLoad { shape, sites: [one_line(site.shown) for site in sites] })
+    ask(mut s, .StartLoad { shape, sites: [one_line(site.text()) for site in sites] })
 }
 
 /// The user said yes.
@@ -426,6 +426,7 @@ priv fn draw_run_line(i: u64, line: RunLine, iterations: bool, picked: bool, loo
         v.text_box("mark", word, .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(11.0, look.code_face) }))
         if iterations { v.text("iteration", "${line.iteration}", quiet) }
         v.text_box("name", one_line(line.path), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+        if line.unchecked { v.text("tls", "TLS not verified", v.style(ui.Style { color: .Some(p.warning), font: small_font() })) }
         if line.tests > 0 { v.text("tests", "${line.tests - line.failed_tests}/${line.tests}", quiet) }
         if line.status is .Some(status) { v.text("status", "${status}", quiet) }
         v.text("time", "${line.time_ms} ms", quiet)

@@ -22,7 +22,7 @@ priv fn run_load(plan: vectra.load.LoadPlan, hosts: [str], limits: LoadLimits, j
     let missing = [s.shown.clone() for s in sites if !hosts.any({ h => names_site(h, s.to) })]
     if !missing.is_empty() { return refuse("a load test sends a lot, so name each host that gets it. Missing: ${std.text.join(["--allow-host ${m}" for m in missing], " ")}", json) }
     let confirmed = vectra.load.LoadPlan { policy: vectra.SendPolicy { sites: .Some([s.to.clone() for s in sites]), ..plan.policy.clone() }, ..plan.clone() }
-    if !json { std.sys.Stdio.eprintln("${plan.users} users for ${plan.seconds} s: ${std.text.join([vectra.agent.one_line(s.shown) for s in sites], ", ")}") }
+    if !json { std.sys.Stdio.eprintln("${plan.users} users for ${plan.seconds} s: ${std.text.join([vectra.agent.one_line(s.text()) for s in sites], ", ")}") }
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     let r = vectra.load.LoadTest.run(confirmed, cancel) { now => if !json { std.sys.Stdio.eprintln(line_of(now)) } }

@@ -197,6 +197,10 @@ test "the addresses of a test are known before it starts, with names in place of
     let v = vectra.Variables { local: [vectra.Variable { name: "host", value: "a.test" }, vectra.Variable { name: "key", value: "s3cret", secret: true }] }
     let item = vectra.ScriptedRequest { variables: v.clone(), ..get("A", "https://{{host}}/x") }
     let secret = vectra.ScriptedRequest { variables: v, ..get("B", "http://{{key}}.b.test:80/") }
-    assert vectra.sites_of([item.clone(), secret, item], [])? == [vectra.Site { to: "https://a.test", shown: "https://a.test" }, vectra.Site { to: "http://s3cret.b.test", shown: "http://{{key}}.b.test" }]
+    assert vectra.sites_of([item.clone(), secret, item.clone()], [])? == [vectra.Site { to: "https://a.test", shown: "https://a.test", unchecked: false }, vectra.Site { to: "http://s3cret.b.test", shown: "http://{{key}}.b.test", unchecked: false }]
+    // One request that doesn't check the certificate is enough to say so.
+    let loose = vectra.ScriptedRequest { ..item.clone() }
+    loose.saved.settings.verify_tls = .Some(false)
+    assert [s.text() for s in vectra.sites_of([item.clone(), loose], [])?] == ["https://a.test, without checking its certificate"] && vectra.sites_of([item], [])?[0].text() == "https://a.test"
     assert (try vectra.sites_of([get("C", "https://{{none}}/")], [])).is_err() && (try vectra.sites_of([get("D", "")], [])).is_err()
 }

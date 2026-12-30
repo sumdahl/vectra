@@ -89,6 +89,21 @@ test "a run asks about scripts, shows each result, and is seen again after worki
     }
 }
 
+test "a result says when the server's certificate wasn't checked, also without tests and after a problem" {
+    provide { std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let item = vectra.ScriptedRequest { path: "Shop/Get", saved: vectra.SavedRequest { url: "https://a.test/", settings: vectra.RequestSettings { verify_tls: .Some(false) } } }
+        let run = vectra.Run.new("Shop", [item.clone(), item, vectra.ScriptedRequest { path: "Shop/Safe", saved: vectra.SavedRequest { url: "https://a.test/" } }], [], vectra.RunOptions {})
+        vectra.TransportControl.respond(vectra.Response { status: 200 })
+        vectra.TransportControl.fail_with(.TimedOut { phase: .Connect })
+        vectra.TransportControl.respond(vectra.Response { status: 200 })
+        let marks: Vec<bool> = []
+        while run.next(vectra.SendPolicy { allowed: true }, cancel)? is .Some(step) { marks.push(line_of(step, "Shop").unchecked) }
+        assert marks == [true, true, false]
+    }
+}
+
 test "a folder runs alone, once for each row, without scripts that aren't trusted" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, vectra.Cookies.InMemory("") } {
         provide { Keeper.Thread(REMEMBERED), Sender.Threads, vectra.load.LoadTest.Memory(vectra.load.LoadReport {}), Runner.Thread, vectra_app.viewer.Preparer.Threads } {
