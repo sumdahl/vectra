@@ -115,21 +115,48 @@ fn scripts_hash(collection: vectra.Folder) -> str {
 }
 
 /// The scripts of one folder or request.
-struct PlacedScripts { place: str, scripts: vectra.Scripts }
+struct PlacedScripts {
+    place: str,
+    scripts: vectra.Scripts,
+    /// Where it is in the collection, as `Node.path_to` says it.
+    path: Vec<u64> = [],
+}
 
 /// Every folder and request that has a script, in the order of the collection. The collection's own place is empty.
 fn scripts_in(collection: vectra.Folder) -> Vec<PlacedScripts> {
     let out: Vec<PlacedScripts> = []
-    add_scripts(collection, "", mut out)
+    add_scripts(collection, "", [], mut out)
     out
 }
 
-priv fn add_scripts(f: vectra.Folder, place: str, mut out: Vec<PlacedScripts>) {
-    if !f.scripts.is_empty() { out.push(PlacedScripts { place: place.clone(), scripts: f.scripts.clone() }) }
-    for item in f.items {
-        match item {
-            .Folder { folder } => add_scripts(folder, "${place} / ${folder.name}", mut out)
-            .Request { request } => if !request.scripts.is_empty() { out.push(PlacedScripts { place: "${place} / ${request.name}", scripts: request.scripts.clone() }) }
+/// The scripts of the collection of `id`: first those in `id`, then those of the folders around it, which run with them, and then the others. The user has to
+/// see what runs next before anything else.
+fn Library.scripts_around(l: Library, id: NodeId) -> Vec<PlacedScripts> {
+    let .Some(i) = l.home_of(id) else { return [] }
+    let root = l.collections[i].root
+    let at = root.path_to(id) ?? []
+    let name = root.name()
+    let inside: Vec<PlacedScripts> = []
+    let around: Vec<PlacedScripts> = []
+    let others: Vec<PlacedScripts> = []
+    for p in scripts_in(root.to_folder()) {
+        let placed = PlacedScripts { place: "${name}${p.place}", ..p.clone() }
+        let shared = std.num.min(at.len(), p.path.len())
+        if at[..shared].to_vec() != p.path[..shared].to_vec() { others.push(placed) } else if p.path.len() >= at.len() { inside.push(placed) } else { around.push(placed) }
+    }
+    inside.append_cloned(around)
+    inside.append_cloned(others)
+    inside
+}
+
+priv fn add_scripts(f: vectra.Folder, place: str, path: Vec<u64>, mut out: Vec<PlacedScripts>) {
+    if !f.scripts.is_empty() { out.push(PlacedScripts { place: place.clone(), scripts: f.scripts.clone(), path: path.clone() }) }
+    for i in 0..f.items.len() {
+        let inner = path.clone()
+        inner.push(i)
+        match f.items[i] {
+            .Folder { folder } => add_scripts(folder, "${place} / ${folder.name}", inner, mut out)
+            .Request { request } => if !request.scripts.is_empty() { out.push(PlacedScripts { place: "${place} / ${request.name}", scripts: request.scripts.clone(), path: inner }) }
         }
     }
 }
@@ -223,20 +250,14 @@ fn draw_asked_files(files: [vectra.AskedFile], look: Look, mut v: ui.View<Msg>, 
 /// Asks whether the scripts of the active tab may run. `send` is whether to send it afterwards.
 fn ask_trust(mut s: State, send: bool) {
     let tab = s.tabs.current()
-    let (name, folder) = match tab.node {
-        .Some(id) => match s.library.home_of(id) {
-            .Some(i) => (s.library.collections[i].root.name(), s.library.collections[i].root.to_folder())
-            .None => ("", vectra.Folder {})
-        }
-        .None => ("", vectra.Folder {})
-    }
+    let (name, saved): (str, Vec<PlacedScripts>) = if tab.node is .Some(id) && s.library.home_of(id) is .Some(i) { (s.library.collections[i].root.name(), s.library.scripts_around(id)) } else { ("", []) }
     let written = tab.request.saved_scripts()
     let all: Vec<PlacedScripts> = []
     // The collection's copy is listed below. The tab's is only left out when both are the same.
-    let same = tab.node is .Some(id) && s.library.request(id) is .Some(saved) && saved.scripts == written
+    let same = tab.node is .Some(id) && s.library.request(id) is .Some(old) && old.scripts == written
     if !written.is_empty() && !same { all.push(PlacedScripts { place: "This request, as it is in its tab", scripts: written }) }
-    for p in scripts_in(folder) { all.push(PlacedScripts { place: "${name}${p.place}", scripts: p.scripts.clone() }) }
-    ask(mut s, .TrustScripts { tab: tab.id, name, code: review_text(all), send })
+    all.append_cloned(saved)
+    ask(mut s, .TrustScripts { tab: tab.id, name: one_line(name), code: review_text(all), send })
 }
 
 /// Asks whether the scripts of the collection may run, whose settings or those of a folder in it are open.
@@ -247,29 +268,38 @@ fn ask_folder_trust(mut s: State) {
     let name = s.library.collections[i].root.name()
     let all: Vec<PlacedScripts> = []
     if settings.edited && !settings.saved_scripts().is_empty() { all.push(PlacedScripts { place: "${settings.name.value}, as it is on this screen", scripts: settings.saved_scripts() }) }
-    for p in scripts_in(s.library.collections[i].root.to_folder()) { all.push(PlacedScripts { place: "${name}${p.place}", scripts: p.scripts.clone() }) }
-    ask(mut s, .TrustCollection { folder: id, name, code: review_text(all) })
+    all.append_cloned(s.library.scripts_around(id))
+    ask(mut s, .TrustCollection { folder: id, name: one_line(name), code: review_text(all) })
 }
 
 /// How much code the dialog shows.
 priv const MAX_REVIEW: u64 = 20_000
 
-/// The scripts as plain text. A character that could hide or reorder code is replaced by a mark.
+/// The scripts as plain text, in the order of `all`. A character that could hide or reorder code is replaced by a mark.
 fn review_text(all: [PlacedScripts]) -> str {
-    let out = if all.len() > 1 { "// From ${all.len()} places. Scroll to read all of it.\n\n" } else { "" }
-    let left = all.len()
+    if all.len() == 0 { return "There are no scripts yet." }
+    let out = ""
+    let whole: u64 = 0
     for p in all {
         let part = ""
         for (when, code) in [("before sending", p.scripts.pre_request.clone()), ("after the response", p.scripts.post_response.clone())] {
-            if !std.text.trim(code).is_empty() { part.push("// ${p.place}, ${when}\n${code}\n\n") }
+            // A name with a line break would look like code, or like another place.
+            if !std.text.trim(code).is_empty() { part.push("// ${one_line(p.place)}, ${when}\n${code}\n\n") }
         }
-        if out.len() + part.len() > MAX_REVIEW { break }
+        let room = MAX_REVIEW - out.len()
+        if part.len() > room {
+            out.push("${part[..part.floor_char_boundary(room)]}\n// It is cut here.\n")
+            break
+        }
         out.push(part)
-        left -= 1
+        whole += 1
     }
-    if left > 0 { out.push("// ${left} more don't fit here. Read them in the files of the collection before you trust them.\n") }
-    if all.len() == 0 { out.push("There are no scripts yet.") }
-    safe_lines(out)
+    // This comes first, because nobody has to scroll to the end.
+    let about = if whole < all.len() { "// This is not all of it. ${all.len() - whole} of ${all.len()} places are cut or left out. Read them in the files of the collection before you trust them.\n\n" }
+        else if all.len() > 1 { "// From ${all.len()} places. Scroll to read all of it.\n\n" } else { "" }
+    let shown = ""
+    for c in out.chars() { if is_unseen(c) { shown.push("\u{fffd}") } else { shown.push_char(c) } }
+    safe_lines("${about}${shown}")
 }
 
 /// `out` with a mark in place of every character that could hide or reorder a part of it. Line breaks and tabs stay.

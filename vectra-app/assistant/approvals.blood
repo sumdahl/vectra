@@ -85,15 +85,18 @@ priv fn has_method_field(text: str) -> bool {
     }
 }
 
+/// Whether nobody can see `n`, so that a question has to show a sign in its place.
+fn is_unseen(n: u32) -> bool {
+    n == 0xad || n == 0x34f || n == 0x115f || n == 0x1160 || (n >= 0x17b4 && n <= 0x17b5) || (n >= 0x180b && n <= 0x180f) || (n >= 0x200b && n <= 0x200f)
+        || (n >= 0x2060 && n <= 0x206f) || n == 0x3164 || (n >= 0xfe00 && n <= 0xfe0f) || n == 0xffa0 || (n >= 0xe0000 && n <= 0xe0fff)
+}
+
 /// The start of `text`, with names in place of secrets, and with a sign for each character that nobody can see.
 priv fn asked_text(text: str, secrets: vectra.SecretMask) -> str {
     let near = secrets.hide(text[..text.floor_char_boundary(std.num.min(MAX_HIDDEN_IN, text.len()))].clone())
     let out = ""
     for c in near[..near.floor_char_boundary(std.num.min(MAX_ASKED_TEXT, near.len()))].chars() {
-        let n: u32 = c
-        let unseen = n == 0xad || n == 0x34f || n == 0x115f || n == 0x1160 || (n >= 0x17b4 && n <= 0x17b5) || (n >= 0x180b && n <= 0x180f) || (n >= 0x200b && n <= 0x200f)
-            || (n >= 0x2060 && n <= 0x206f) || n == 0x3164 || (n >= 0xfe00 && n <= 0xfe0f) || n == 0xffa0 || (n >= 0xe0000 && n <= 0xe0fff)
-        if unseen { out.push("\u{fffd}") } else { out.push_char(c) }
+        if is_unseen(c) { out.push("\u{fffd}") } else { out.push_char(c) }
     }
     if near.len() > MAX_ASKED_TEXT { out.push("\n... ${size_text(text.len())} in all") }
     out

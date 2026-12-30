@@ -122,6 +122,7 @@ test "scripts that nobody allowed don't run: Send asks first, and can send witho
                 tell(mut d, .Send)
                 assert asks(d) && d.state.tabs.current().exchange is .Idle
                 assert d.state.library.dialog is .Some(dialog) && dialog.kind is .TrustScripts { code, name, .. } && name == "Shop" && code.contains("shop before") && code.contains("users after") && code.contains("me before")
+                assert d.state.library.dialog is .Some(first) && first.kind is .TrustScripts { code: listed, .. } && listed.contains("Scroll to read all of it.\n\n// Shop / Users / Me, before sending\nme before")
                 // The same code isn't listed twice.
                 assert d.state.library.dialog is .Some(once) && once.kind is .TrustScripts { code: listed, .. } && !listed.contains("as it is in its tab")
                 // Enter doesn't allow them by itself. The window gives the focus to Cancel.
@@ -482,11 +483,31 @@ test "what a script writes can't look like the report, and only the start of a l
     assert long.text.contains("FAIL  a") && long.text.contains("\nConsole\nlog  xxx")
 }
 
-test "the dialog marks characters that hide code, and says when it doesn't show everything" {
-    let one = PlacedScripts { place: "Shop", scripts: vectra.Scripts { pre_request: "a\u{202e}b\n\tc" } }
-    assert review_text([one.clone()]) == "// Shop, before sending\na\u{fffd}b\n\tc\n\n"
-    let long = PlacedScripts { place: "Long", scripts: vectra.Scripts { pre_request: "x".repeat(30_000) } }
-    assert review_text([one, long]).contains("// 1 more don't fit here")
+test "the dialog marks characters that hide code, and says first when it doesn't show everything" {
+    let one = PlacedScripts { place: "Shop", scripts: vectra.Scripts { pre_request: "a\u{202e}b\n\tc\u{200b}\u{e0041}d" } }
+    assert review_text([one.clone()]) == "// Shop, before sending\na\u{fffd}b\n\tc\u{fffd}\u{fffd}d\n\n"
+    // The start of the one that is too long is still shown, because it can be the one that runs next.
+    let long = PlacedScripts { place: "Long", scripts: vectra.Scripts { pre_request: "é${"x".repeat(30_000)}" } }
+    let text = review_text([long, one])
+    assert text.starts_with("// This is not all of it. 2 of 2 places are cut or left out.") && text.contains("// Long, before sending\néxxx") && text.contains("\n// It is cut here.") && !text.contains("// Shop")
+    assert text.len() < MAX_REVIEW + 1000
+    // A name can't look like code of its own.
+    let named = PlacedScripts { place: "a\nsteal()\n", scripts: vectra.Scripts { pre_request: "b" } }
+    assert review_text([named]) == "// a steal() , before sending\nb\n\n"
+}
+
+priv fn coded_request(name: str) -> vectra.Item { .Request { request: vectra.SavedRequest { name: name.clone(), scripts: vectra.Scripts { pre_request: "code" } } } }
+
+priv fn coded_folder(name: str, items: Vec<vectra.Item>) -> vectra.Folder { vectra.Folder { name: name.clone(), scripts: vectra.Scripts { pre_request: "code" }, items: items.clone() } }
+
+test "the question starts with the scripts that run next: the request's, then those around it, then the others" {
+    provide { Keeper.Idle } {
+        let l = Library {}
+        let _ = l.add_collection(coded_folder("Shop", [coded_request("Long"), .Folder { folder: coded_folder("Users", [coded_request("Other"), coded_request("Me")]) }, coded_request("Last")]))
+        assert [p.place.clone() for p in l.scripts_around(named(l, "Me"))] == ["Shop / Users / Me", "Shop", "Shop / Users", "Shop / Long", "Shop / Users / Other", "Shop / Last"]
+        assert [p.place.clone() for p in l.scripts_around(named(l, "Users"))] == ["Shop / Users", "Shop / Users / Other", "Shop / Users / Me", "Shop", "Shop / Long", "Shop / Last"]
+        assert [p.place.clone() for p in l.scripts_around(named(l, "Shop"))][0..2].to_vec() == ["Shop", "Shop / Long"]
+    }
 }
 
 test "the hash of the scripts changes when one changes or moves, and not with anything else" {

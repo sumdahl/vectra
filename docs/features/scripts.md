@@ -130,7 +130,7 @@ the window's program, which loads more libraries.
 - On Windows a script that takes over its process could read the user's files and use the network, see the table above.
 - On Windows, if Vectra is killed in the moment between creating a script's process and putting it in its job, an empty process stays. It never
   started, so it has no script and no data, and runs nothing.
-- The dialog shows the first 20,000 bytes of code, and says how many scripts are missing.
+- The dialog shows the first 20,000 bytes of code. When that isn't all, its first line says so. The script of the request that you send comes first, then those of the folders around it.
 - Fetching a GraphQL schema and opening a WebSocket connection run no scripts.
 - The variables screen shows the saved values, not those that a script set.
 - A cancelled send loses its output and what its scripts set, also when the response had already come.

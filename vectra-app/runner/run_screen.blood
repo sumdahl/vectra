@@ -177,11 +177,10 @@ fn start_run(mut s: State, decided: bool) {
     }
     let .Some(r) = s.runner else { return }
     let folder = r.folder
-    let scripts = scripts_in(plan.collection)
+    let scripts = s.library.scripts_around(folder)
     if !decided && !scripts.is_empty() && s.library.home_of(folder) is .Some(i) && s.library.collections[i].choice is .NotAsked {
         let name = plan.collection.name.clone()
-        let all: Vec<PlacedScripts> = [PlacedScripts { place: "${name}${p.place}", scripts: p.scripts.clone() } for p in scripts]
-        ask(mut s, .TrustRun { folder, name, code: review_text(all) })
+        ask(mut s, .TrustRun { folder, name: one_line(name), code: review_text(scripts) })
         return
     }
     if plan.load is .Some(shape) {
