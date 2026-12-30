@@ -130,7 +130,9 @@ with tempfile.TemporaryDirectory() as top:
     (top / "large.json").write_text(json.dumps(collection("Large", "Some text", 5000)))
     large = top / "large"
     large.mkdir()
+    start = time.monotonic()
     assert run("import", large, top / "large.json")[0] == 0
+    print(f"5,000 requests: {time.monotonic() - start:.1f} s to import them")
     start = time.monotonic()
     code, out, err = run("export", large, "Large", "--docs", "html")
     took = time.monotonic() - start
