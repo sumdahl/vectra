@@ -129,6 +129,10 @@ pub struct Library {
     checked: Option<CheckedExample> = .None,
     /// Tabs from before a crash, until the window opens them.
     recovered: Vec<RecoveredTab> = [],
+    /// The same for screens of variables and scripts. One that can't be opened yet stays here.
+    recovered_screens: Vec<RecoveredScreen> = [],
+    /// Whether to look for the places of those: they just came, or another workspace was opened.
+    places_changed: bool = false,
     /// How many disk jobs that change nothing in the workspace haven't answered yet. Nothing else has to wait for them.
     quiet_jobs: u64 = 0,
     /// How many disk jobs haven't answered yet.
@@ -478,9 +482,11 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
             l.history = .Some(HistoryRead { sent: sent.clone(), on, trouble: .None })
             continue
         }
-        if result is .Recovered { tabs, trouble } {
+        if result is .Recovered { tabs, screens, trouble } {
             if trouble.is_some() { l.trouble = trouble.clone() }
             l.recovered.append_cloned(tabs)
+            l.recovered_screens.append_cloned(screens)
+            l.places_changed = true
             continue
         }
         if result is .ExampleChecked(checked) {
@@ -677,6 +683,7 @@ priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, mov
     l.active = .None
     l.settings = .None
     l.example = .None
+    l.places_changed = true
     l.trouble = if workspace.problems.is_empty() { cookie_trouble(l.trouble) } else {
         .Some(Trouble { title: "Some files couldn't be loaded", reason: std.text.join([store_text(e) for e in workspace.problems], "\n") })
     }

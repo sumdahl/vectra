@@ -26,6 +26,12 @@ pub struct Settings {
     /// What is shown of a folder.
     pub part: SettingsPart = .Values,
     pub edited: bool = false,
+    /// How often it was edited.
+    edits: u64 = 0,
+    /// Whether the scripts came back after a crash and differ from the saved ones, as in a `Tab`.
+    ask_scripts: bool = false,
+    /// Whether all changes were made here since the screen was opened. Otherwise the hosts in them don't count as typed by the user.
+    by_user: bool = true,
     priv opened: Vec<Opened> = [],
 }
 
@@ -95,7 +101,18 @@ pub fn Settings.apply(mut s: Settings, move msg: SettingsMsg) {
         .Auth(m) => s.auth.apply(move m)
         .Certificates(m) => s.certificates.apply(move m)
     }
-    if changed { s.edited = true }
+    if changed { s.touch() }
+}
+
+/// Marks the screen as changed.
+fn Settings.touch(mut s: Settings) {
+    s.edited = true
+    s.edits += 1
+}
+
+/// What the screen shows, as a folder with nothing in it. An environment is one with only a name and variables.
+fn Settings.content(s: Settings) -> vectra.Folder {
+    vectra.Folder { name: s.name.value.clone(), variables: s.saved_variables(), auth: s.saved_auth(), certificates: s.certificates.saved(), scripts: s.saved_scripts() }
 }
 
 fn open_settings(mut s: State, target: SettingsTarget) {
@@ -113,9 +130,14 @@ fn open_settings(mut s: State, target: SettingsTarget) {
         .Globals => {
             let opened = Settings.of_environment(s.library.globals.environment, .None)
             opened.target = .Globals
+            opened.screen = .Some(screen)
             s.library.settings = .Some(move opened)
         }
-        .Folder { id } => if s.library.folder(id) is .Some(folder) { s.library.settings = .Some(Settings.of_folder(folder, id)) }
+        .Folder { id } => if s.library.folder(id) is .Some(folder) {
+            let opened = Settings.of_folder(folder, id)
+            opened.screen = .Some(screen)
+            s.library.settings = .Some(move opened)
+        }
     }
 }
 
@@ -150,19 +172,23 @@ fn save_settings(mut s: State) needs { Keeper } {
         return
     }
     shorten_certificates(mut s.library.settings, s.library.path, s.home)
-    let .Some(settings) = s.library.settings else { return }
+    let .Some(settings) = s.library.settings.clone() else { return }
     match settings.target {
         .Folder { id } => {
-            if s.library.folder(id) is .Some(f) {
+            if settings.by_user && s.library.folder(id) is .Some(f) {
                 s.library.learn_typed(f.variables, settings.saved_variables())
                 s.library.learn_typed(login_rows(f.auth), login_rows(settings.saved_auth()))
+            }
+            if settings.ask_scripts {
+                if !settings.saved_scripts().is_empty() && s.library.home_of(id) is .Some(home) { s.library.distrust(home) }
+                stop_asking(mut s.library.settings)
             }
             let change = NodeChange.Settings { variables: settings.saved_variables(), auth: settings.saved_auth(), certificates: settings.certificates.saved(), scripts: settings.saved_scripts() }
             s.library.change(id, change)
             if s.library.collection_of(.Some(id)) is .Some(collection) { s.library.forget_changes(.Collection { id: collection }) }
         }
         .Globals => {
-            s.library.learn_typed(s.library.globals.environment.variables.clone(), settings.saved_variables())
+            if settings.by_user { s.library.learn_typed(s.library.globals.environment.variables.clone(), settings.saved_variables()) }
             s.library.save_globals(settings.saved_variables())
         }
         .Environment { index } => {
@@ -171,7 +197,7 @@ fn save_settings(mut s: State) needs { Keeper } {
                 s.library.trouble = .Some(Trouble { title: "The environment needs a name", reason: "" })
             } else {
                 let before: Vec<vectra.Variable> = if index is .Some(i) && i < s.library.environments.len() { s.library.environments[i].environment.variables.clone() } else { [] }
-                s.library.learn_typed(before, environment.variables)
+                if settings.by_user { s.library.learn_typed(before, environment.variables) }
                 s.library.save_environment(environment, index, settings.screen)
             }
         }
@@ -201,6 +227,15 @@ fn settle_settings(mut l: Library) {
 priv fn mark_settings_saved(mut settings: Option<Settings>) {
     if move std.mem.replace(mut settings, .None) is .Some(s) {
         s.edited = false
+        s.by_user = true
+        settings = .Some(move s)
+    }
+}
+
+/// The scripts on the screen now follow the choice about their collection.
+fn stop_asking(mut settings: Option<Settings>) {
+    if move std.mem.replace(mut settings, .None) is .Some(s) {
+        s.ask_scripts = false
         settings = .Some(move s)
     }
 }
@@ -217,11 +252,11 @@ fn serve_settings(mut settings: Option<Settings>, read: || -> Option<str>, write
     let served = false
     if move std.mem.replace(mut settings, .None) is .Some(s) {
         if s.auth.scripts.pre_request.needs_clipboard() {
-            if s.auth.scripts.pre_request.serve_clipboard_with(read, write) { s.edited = true }
+            if s.auth.scripts.pre_request.serve_clipboard_with(read, write) { s.touch() }
             served = true
         }
         if s.auth.scripts.post_response.needs_clipboard() {
-            if s.auth.scripts.post_response.serve_clipboard_with(read, write) { s.edited = true }
+            if s.auth.scripts.post_response.serve_clipboard_with(read, write) { s.touch() }
             served = true
         }
         settings = .Some(move s)

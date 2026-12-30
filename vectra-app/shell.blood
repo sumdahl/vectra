@@ -202,7 +202,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Whether the tabs can be seen, and not a screen that lies over them.
-priv fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && s.library.example.is_none() && !s.runner_shown && !s.mock_shown }
+fn State.shows_tabs(s: State) -> bool { s.library.settings.is_none() && s.library.example.is_none() && !s.runner_shown && !s.mock_shown }
 
 /// Whether there is no room for the sidebar beside the workspace.
 priv fn is_narrow(s: State, window: f32) -> bool { window < WIDE + (if s.assistant.shown { ASSISTANT_WIDTH } else { 0.0 }) }

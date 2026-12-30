@@ -41,7 +41,7 @@ Start the [test server](../../testserver/README.md) and Vectra. `SERVER` below i
 ## Scripts of a collection or folder
 
 They are beside its variables, in the same editor as those of a request. They run for every request inside, from the collection inwards. A change
-counts when it is saved. An unsaved one is lost when Vectra crashes, unlike one in a tab.
+counts when it is saved. An unsaved one [comes back after a crash](keep-work.md), and isn't trusted until you review it.
 
 ## Variables in the window
 

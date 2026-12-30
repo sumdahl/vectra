@@ -282,7 +282,11 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .ClearHistory => s.library.give_quietly(.History(.Clear))
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)
         .TrustRun { folder, .. } => choose_and_run(mut s, folder, .Trusted)
-        .TrustCollection { folder, .. } => if s.library.home_of(folder) is .Some(i) { s.library.choose(i, .Trusted) }
+        .TrustCollection { folder, .. } => if s.library.home_of(folder) is .Some(i) {
+            // The dialog had the scripts of the screen too.
+            stop_asking(mut s.library.settings)
+            s.library.choose(i, .Trusted)
+        }
         .StartLoad { .. } => start_asked_load(mut s)
         .ServeOthers { .. } => start_mock(mut s)
     }
@@ -395,8 +399,7 @@ fn collect_library(mut s: State) needs { Sender, Keeper, std.sys.Clock } {
     let written = s.library.collect()
     detach_tabs(mut s, false)
     if std.mem.replace(mut s.library.history, .None) is .Some(read) { s.history.take(read, std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0) }
-    let recovered = std.mem.take(mut s.library.recovered)
-    restore_tabs(mut s, recovered)
+    restore_unsaved(mut s)
     settle_settings(mut s.library)
     s.library.settle_example()
     if move std.mem.replace(mut s.library.checked, .None) is .Some(checked) { take_checked(mut s, checked) }
