@@ -42,6 +42,7 @@ pub enum LibraryMsg {
     OpenMock { collection: NodeId },
     /// Shows or hides the values of the cookies.
     RevealCookies,
+    PickTheme(ThemeChoice),
     DeleteCookie { index: u64 },
     ClearCookies,
 }
@@ -129,6 +130,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
             let c = s.library.cookies[index].clone()
             s.library.give_quietly(.DeleteCookie { domain: c.domain, path: c.path, name: c.name })
         }
+        .PickTheme(choice) => s.pick_theme(choice)
         .ClearCookies => s.library.give_quietly(.ClearCookies)
         .OpenRunner { folder } => if leave_settings(mut s) { open_runner(mut s, folder) }
         .OpenMock { collection } => if leave_settings(mut s) { open_mock(mut s, collection) }
@@ -206,7 +208,7 @@ fn ask(mut s: State, kind: DialogKind) {
 fn Dialog.is_ready(d: Dialog) -> bool {
     match d.kind {
         .Move { .. } => d.parent.is_some()
-        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .Exported { .. } | .TrustScripts { .. } | .TrustRun { .. } | .TrustCollection { .. } | .StartLoad { .. } | .ServeOthers { .. } | .Cookies | .Code { .. } | .ClearHistory => true
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .LeftOut { .. } | .Exported { .. } | .TrustScripts { .. } | .TrustRun { .. } | .TrustCollection { .. } | .StartLoad { .. } | .ServeOthers { .. } | .Cookies | .Settings | .Code { .. } | .ClearHistory => true
         _ => !std.text.trim(d.text.value).is_empty()
     }
 }
@@ -273,7 +275,7 @@ priv fn confirm(mut s: State) needs { Sender, Keeper } {
         .LeaveSettings => discard_settings(mut s)
         .AbandonFailed => ask(mut s, .Workspace)
         .Quit { .. } => s.quitting = true
-        .LeftOut { .. } | .Exported { .. } | .Cookies => ()
+        .LeftOut { .. } | .Exported { .. } | .Cookies | .Settings => ()
         .Code { code, .. } => if !code.is_empty() { s.tabs.list[s.tabs.active].viewer.copy_text(code.clone()) }
         .ClearHistory => s.library.give_quietly(.History(.Clear))
         .TrustScripts { tab, send, .. } => choose_and_send(mut s, tab, .Trusted, send)

@@ -153,6 +153,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
                 v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             } }
             .Cookies => draw_cookies(l, look, mut v)
+            .Settings => draw_theme_choice(look, mut v)
             .Code { language, code, notes } => draw_code(language, code, notes, look, mut v)
             .TrustScripts { code, .. } | .TrustRun { code, .. } | .TrustCollection { code, .. } => v.scroll("code", ui.Box { h: .Fixed { pt: 220.0 } }) { mut v =>
                 v.text_box("text", code, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
@@ -188,7 +189,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
             }
             if d.kind is .TrustScripts { send, .. } && send { ui.kit.button(mut v, "without", "Send without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
             if d.kind is .TrustRun { .. } { ui.kit.button(mut v, "without", "Run without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
-            if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }
+            if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies || d.kind is .Settings) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }
         }
     }
 }
@@ -236,6 +237,7 @@ fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
         .Quit { unsaved } => ("Quit without saving?", if unsaved == 1 { "One tab or screen has changes that aren't saved." } else { "${unsaved} tabs or screens have changes that aren't saved." }, "Quit without saving")
         .LeftOut { .. } => ("Imported. Look at these", "They were left out or changed, unless it says that they were kept.", "OK")
         .ClearHistory => ("Delete the history?", "The list of the requests that you sent is deleted, for every Vectra window.", "Delete")
+        .Settings => ("Settings", "Theme", "Close")
         .Cookies => ("Cookies", "Servers set these, and Vectra sends them back to the same site. The values can be as good as a password.", "Close")
         .Code { .. } => ("Code", "This request for another program. Secret variables are shown by name.", "Copy")
         .TrustScripts { name, send, .. } => (

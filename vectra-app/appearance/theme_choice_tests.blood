@@ -1,0 +1,77 @@
+namespace vectra_app
+
+/// A desktop that says what the test wants.
+pub shareable service DesktopControl { fn say(answer: Option<ui.tokens.Theme>); fn times_asked() -> u64; }
+@derive(Copy)
+priv struct FakeDesktop { says: Option<ui.tokens.Theme> = .None, asked: u64 = 0, waiting: u64 = 0 }
+
+pub layer DesktopTheme.Fake: DesktopTheme, DesktopControl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeDesktop>> = std.sync.Shared.new_mutex<FakeDesktop>(FakeDesktop {})
+    fn say(answer: Option<ui.tokens.Theme>) { std.sync.Shared.with_mutex(state, |mut d: FakeDesktop| { d.says = answer }) }
+    fn times_asked() -> u64 { std.sync.Shared.with_mutex(state, |mut d: FakeDesktop| d.asked) }
+    fn ask() { std.sync.Shared.with_mutex(state, |mut d: FakeDesktop| { d.asked += 1; d.waiting += 1 }) }
+    fn answer() -> Option<DesktopAnswer> {
+        std.sync.Shared.with_mutex(state, |mut d: FakeDesktop| {
+            if d.waiting == 0 { return Option<DesktopAnswer>.None }
+            d.waiting -= 1
+            .Some(match d.says { .Some(theme) => .Prefers(theme), .None => .Silent })
+        })
+    }
+}
+
+priv fn shown(a: DesktopAnswer) -> str { match a { .Prefers(.Dark) => "dark", .Prefers(.Light) => "light", .Silent => "silent" } }
+
+test "each system's answer is read, and anything else is none" {
+    assert shown(portal_theme("v v u 1\n")) == "dark" && shown(portal_theme("v v u 2\n")) == "light" && shown(portal_theme("v v u 0\n")) == "light"
+    assert shown(portal_theme("   variant       variant          uint32 1\n")) == "dark"
+    for wrong in ["", "1", "v v u 7", "v v s \"1\"", "Call failed: no portal 1"] { assert shown(portal_theme(wrong)) == "silent" }
+    assert shown(mac_theme(.Some("Dark\n"))) == "dark" && shown(mac_theme(.Some(""))) == "light" && shown(mac_theme(.None)) == "silent"
+    let key = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+    assert shown(windows_theme("\r\n${key}\r\n    AppsUseLightTheme    REG_DWORD    0x0\r\n\r\n")) == "dark" && shown(windows_theme("${key}\r\n    AppsUseLightTheme    REG_DWORD    0x1\r\n")) == "light" && shown(windows_theme("")) == "silent"
+}
+
+test "the choice is kept with what was shown, and a damaged file is dark" {
+    provide { std.sys.MemFs } {
+        for (choice, theme) in [(ThemeChoice.Dark, ui.tokens.Theme.Dark), (.Light, .Light), (.System, .Dark), (.System, .Light)] {
+            assert keep_look("/set/theme", choice, theme).is_none()
+            let look = read_look("/set/theme")
+            assert look.choice == choice && (look.theme is .Dark) == (theme is .Dark)
+        }
+        std.sys.Fs.write("/set/theme", b"purple")?
+        assert read_look("/set/theme").choice == .Dark && read_look("/none/theme").theme is .Dark
+    }
+}
+
+test "the settings change the theme at once and lose nothing, and System follows the desktop" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads, DesktopTheme.Fake } {
+        let d = open_driver()
+        d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://a.test/half")))
+        tell(mut d, .Library(.Ask(.Settings)))
+        tell(mut d, .Library(.PickTheme(.Light)))
+        assert d.state.look.theme is .Light && d.state.library.dialog.is_some() && d.state.tabs.current().request.url.value == "http://a.test/half"
+
+        DesktopControl.say(.Some(.Dark))
+        tell(mut d, .Library(.PickTheme(.System)))
+        // It stays as it is until the desktop answers.
+        assert d.state.look.theme is .Light && !serve_theme(mut d.state) && serve_theme(mut d.state) && d.state.look.theme is .Dark
+        DesktopControl.say(.Some(.Light))
+        assert !serve_theme(mut d.state) && DesktopControl.times_asked() == 1
+        tell(mut d, .CheckTheme)
+        assert !serve_theme(mut d.state) && serve_theme(mut d.state) && d.state.look.theme is .Light
+
+        DesktopControl.say(.None)
+        tell(mut d, .CheckTheme)
+        let _ = serve_theme(mut d.state)
+        assert serve_theme(mut d.state) && d.state.look.theme is .Dark && d.state.look.desktop_silent
+
+        // An answer that comes after another choice changes nothing, and nobody is asked any more.
+        DesktopControl.say(.Some(.Dark))
+        tell(mut d, .CheckTheme)
+        let _ = serve_theme(mut d.state)
+        tell(mut d, .Library(.PickTheme(.Light)))
+        assert !serve_theme(mut d.state) && d.state.look.theme is .Light
+        let asked = DesktopControl.times_asked()
+        tell(mut d, .CheckTheme)
+        assert !serve_theme(mut d.state) && DesktopControl.times_asked() == asked
+    }
+}

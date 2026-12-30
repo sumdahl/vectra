@@ -44,6 +44,7 @@ pub enum DiskJob {
     Recover,
     /// Keeps these unsaved tabs, instead of those of the last time.
     KeepUnsaved { tabs: Vec<OpenTab> },
+    KeepTheme { choice: ThemeChoice, theme: ui.tokens.Theme },
 }
 
 pub enum DiskResult {
@@ -63,12 +64,13 @@ pub enum DiskResult {
     Cookies { kept: Vec<vectra.Cookie>, trouble: Option<Trouble> },
     HistoryRead { sent: Vec<Sent>, on: bool, trouble: Option<Trouble> },
     Recovered { tabs: Vec<RecoveredTab>, trouble: Option<Trouble> },
-    UnsavedKept { trouble: Option<Trouble> },
+    /// A file of its own was written, for unsaved tabs or the theme.
+    Kept { trouble: Option<Trouble> },
     ExampleChecked(CheckedExample),
 }
 
 /// Whether it answers a job of `Library.give_quietly`.
-fn DiskResult.is_quiet(r: DiskResult) -> bool { r is .Cookies { .. } || r is .HistoryRead { .. } || r is .Recovered { .. } || r is .UnsavedKept { .. } || r is .ExampleChecked(_) }
+fn DiskResult.is_quiet(r: DiskResult) -> bool { r is .Cookies { .. } || r is .HistoryRead { .. } || r is .Recovered { .. } || r is .Kept { .. } || r is .ExampleChecked(_) }
 
 /// Jobs run one after another, in the order they were given.
 pub shareable service Keeper {
@@ -191,10 +193,11 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>, trees
             .HistoryRead { sent: read.sent, on: read.on, trouble: read.trouble }
         }
         .Recover => recover_tabs(unsaved_folder(remembered), own)
-        .KeepUnsaved { tabs } => .UnsavedKept { trouble: match own {
+        .KeepUnsaved { tabs } => .Kept { trouble: match own {
             .Some(n) => keep_tabs(unsaved_file(unsaved_folder(remembered), n), tabs)
             .None => if tabs.is_empty() { .None } else { .Some(Trouble { title: "Unsaved tabs can't be kept", reason: "The settings folder can't be written, or too many windows are open. A crash would lose what isn't saved." }) }
         } }
+        .KeepTheme { choice, theme } => .Kept { trouble: keep_look(theme_file(remembered), choice, theme) }
         .ListCookies => cookies_result(.None)
         .DeleteCookie { domain, path, name } => {
             vectra.CookieControl.delete(domain, path, name)

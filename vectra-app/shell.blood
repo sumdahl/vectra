@@ -65,6 +65,8 @@ pub enum Msg {
     ForgetSent { entry: Sent },
     /// Time to keep unsaved tabs for after a crash.
     KeepUnsaved,
+    /// Time to ask the desktop for its theme again.
+    CheckTheme,
     /// For the open part of the response.
     Viewer(vectra_app.viewer.Msg),
     Response(ResponseMsg),
@@ -81,6 +83,9 @@ pub enum Area { Collections, Environments, History }
 
 pub struct State {
     pub look: Look = Look {},
+    theme_watch: ThemeWatch = .Resting,
+    /// Whether a `CheckTheme` is on its way.
+    theme_timer: bool = false,
     pub tabs: Tabs = Tabs.new(),
     pub history: History = History {},
     pub library: Library = Library {},
@@ -213,6 +218,8 @@ priv fn rail(s: State, mut v: ui.View<Msg>) {
             let kind: ui.kit.ButtonKind = if s.mock_shown { .Secondary } else { .Ghost }
             ui.kit.button(mut v, "mock", if m.is_on() { "Mock on" } else { "Mock" }, ui.kit.ButtonStyle { kind, size: .Sm, fill: true }, s.look.theme, .ToggleMock)
         }
+        v.col("space", ui.Box { h: .Fill }) { mut _ => }
+        ui.kit.button(mut v, "settings", "Settings", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, s.look.theme, .Library(.Ask(.Settings)))
     }
 }
 
@@ -359,6 +366,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.Dynami
     apply(mut s, move msg, mut cmds)
     if s.note_results() { look_again(mut s, mut cmds) }
     keep_unsaved(mut s, mut cmds)
+    follow_desktop(mut s, mut cmds)
 }
 
 priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
@@ -547,6 +555,11 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
             s.library.give_quietly(.History(.Forget { entry }))
             look_again(mut s, mut cmds)
         }
+        .CheckTheme => {
+            s.theme_timer = false
+            if s.look.choice is .System && s.theme_watch is .Resting { s.theme_watch = .Wanted }
+            look_again(mut s, mut cmds)
+        }
         .KeepUnsaved => {
             s.write_unsaved_tabs()
             look_again(mut s, mut cmds)
@@ -613,7 +626,7 @@ priv fn send(mut s: State, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource,
 
 priv fn look_again(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
     let soon = s.tabs.is_waiting() || s.library.is_waiting() || s.library.quiet_jobs > 0
-    let live = s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy() || s.login.is_busy()
+    let live = s.tabs.is_connected() || (s.runner is .Some(r) && (r.is_running() || r.ended)) || s.assistant.is_busy() || s.login.is_busy() || !(s.theme_watch is .Resting)
     let mocking = s.mock is .Some(m) && m.is_on()
     if s.looking || !(soon || live || mocking) { return }
     s.now = std.sys.Clock.now()

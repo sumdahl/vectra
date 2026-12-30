@@ -71,7 +71,7 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 | The edge of `ui.kit.field` has low contrast against the background, below 3:1 | Every field has a visible label or placeholder, and Blood's focus ring. Report it to Blood |
 | `ui.kit.field` draws its placeholder in the same colour as typed text | Every field has a visible label. Report it to Blood |
 | On Linux, the check mark of `ui.kit.callout` in its Ok tone is an empty box when the system font lacks it | Give Ok callouts a title that says it. Report it to Blood |
-| No system light or dark reporting found for Linux | System mode needs our own reader for the XDG desktop portal. See D1 |
+| Blood 0.0.26 doesn't report whether the system is light or dark, on any platform | System mode asks a small program of the system. See D1 |
 | Custom fonts go in extra font slots, which `ui.kit` doesn't use | The interface uses the system font. Only the code font is ours, shipped as a file |
 | Icons are named after Apple's symbols. On Windows, a name Blood doesn't map becomes a dot | Check every icon on every platform. See D4 |
 | The editor slows with size: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB | Vectra has its own code editor for bodies, GraphQL and scripts, and a read-only viewer for responses. See `docs/features/code-editor.md` |
@@ -90,7 +90,7 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 Settings offers **Light**, **Dark** and **System**.
 
 - Store the choice (`System`) separately from the result (`Dark`).
-- System follows the operating system while Vectra runs. If the system gives no answer, use Dark and say so in Settings.
+- System follows the operating system while Vectra runs, within 5 seconds. If the system gives no answer, use Dark and say so in Settings.
 - A change applies on the next frame, without a restart. It must keep open tabs, unsaved changes, the environment, editor
   contents, cursor and scroll positions, panel sizes and the current screen.
 
@@ -720,7 +720,7 @@ follows the platform. Only Linux has been tested so far: see D6.
 | Window controls | Native | Native, with snapping | The desktop's own. Don't assume there are any |
 | Menus | Native menu bar | In the app | In the app |
 | File dialogs | Native | Native | XDG portal, else a path field |
-| Appearance | System setting | System setting | XDG portal, else Dark |
+| Appearance | `defaults`, else Dark | `reg.exe`, else Dark | XDG portal through `busctl` or `dbus-send`, else Dark |
 | Scaling | Retina | Per monitor | Fractional, per monitor |
 
 Dialogs put the main action last on macOS and Linux, and first on Windows. On Linux, assume no particular desktop, tray
@@ -777,7 +777,7 @@ Approved by the maintainer on 2026-12-29, including Blood's native UI on all thr
 
 | | Question | Decision |
 |---|---|---|
-| D1 | How does System mode work on Linux? | Read the XDG portal's colour setting in a small native package. Prove it before showing the option |
+| D1 | How does System mode work on Linux? | Settled in #134: ask the XDG portal with `busctl`, or `dbus-send` without systemd, on a thread of its own. Both come with the system, so no D-Bus code is needed. "No preference" counts as light, because GNOME says that in its light mode. macOS and Windows are asked in the same way |
 | D2 | Can the request editor colour syntax? | Settled in #29: Blood's editor can't, and is too slow for large bodies, so Vectra has its own. It colours JSON |
 | D3 | How is HTML previewed? | Offer "Open in browser" with a warning that the page can run scripts. Don't embed a browser engine |
 | D4 | Are Blood's symbols good enough on all platforms? | Test the symbols Vectra needs on each one. Use text labels where one is missing |
