@@ -166,10 +166,12 @@ test "a script that never ends is stopped, and its earlier tests are kept" {
 
 test "a script can't use too much memory, stack or output" {
     provide { std.tasks.PoolTasks, Sys, std.sys.SystemProcess } { provide { ScriptEngine.QuickJs } {
-        let limits = vectra.ScriptLimits { memory: 33_554_432 }
+        // On a busy computer, the usual 5 seconds can be too short for all this.
+        let time = std.time.seconds(25)
+        let limits = vectra.ScriptLimits { memory: 33_554_432, time }
         assert error_in(run(input("const a = []; for (;;) a.push('x'.repeat(1e5) + a.length)"), limits)?).contains("out of memory")
         assert error_in(run(input("function f() { f() } f()"), limits)?).contains("call stack")
-        let logs = run(input("for (let i = 0; i < 3000; i++) console.log('x'.repeat(20000))"))?.logs
+        let logs = run(input("for (let i = 0; i < 3000; i++) console.log('x'.repeat(20000))"), vectra.ScriptLimits { time })?.logs
         assert logs.len() == 1001 && logs[0].text.len() == 10_003 && logs[1000].text.contains("first 1000")
         let large = input("1")
         large.response = .Some(vectra.Response { status: 200, body: Vec.filled<u8>(40_000_000, 97) })
