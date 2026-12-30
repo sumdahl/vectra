@@ -36,6 +36,8 @@ test "only a file that was picked for this host is read, and only while it is th
         assert why_not(one("../secret", work, [picked.clone()])) == "ask $top/secret false"
         let here = vectra.PickedFile { to: "https://a.test:443", ..picked.clone() }
         assert why_not(one("in/a", work, [here.clone()])).is_empty()
+        // Somebody between could read the file when nobody checks the certificate.
+        assert !why_not(vectra.Request { verify_tls: false, ..one("in/a", work, [here.clone()]) }).is_empty()
         let elsewhere = vectra.PickedFile { to: "https://b.test:443", ..picked.clone() }
         assert why_not(one("in/a", work, [elsewhere])) == "ask $work/in/a false"
         std.sys.write_text("$work/in/a", "longer")?

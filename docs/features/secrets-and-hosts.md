@@ -15,6 +15,10 @@ A secret may go to a host when one of these is true:
 Otherwise Vectra asks, once. A host is the scheme, name and port that the request really goes to, after variables, scripts and logins. An answer for `http` also
 counts for `https` on the usual port of the same name, because that is only safer.
 
+**A request that doesn't check the server's certificate** needs its own answer, also for a host that has one. Somebody between you and the server could read the secret then,
+and a `git pull` can turn the check off. The question says "without checking its certificate". The same counts for [files](body-files.md). When you turn the check off
+yourself, in a request that you wrote, Vectra doesn't ask.
+
 | What happens | Does it ask? |
 |---|---|
 | You make a request, type `https://api.shop.test/me`, and use `{{token}}` | No |
@@ -26,6 +30,7 @@ counts for `https` on the usual port of the same name, because that is only safe
 | A `git pull` changes the host, in the request, a folder or an environment | Yes, also for a request that you wrote |
 | A `git pull` changes a request so that it sends `{{admin_key}}` to a host that has only `token` | Yes, for `admin_key` |
 | The assistant offers a request, or you paste a cURL command, and it uses a secret | Once for each secret and host, until its tab closes |
+| A `git pull` turns off the check of the certificate, for a host that you allowed | Yes |
 | A request without a secret, or whose secrets are still empty | Never |
 
 A secret is a variable with the Secret tick, or a client secret or password that you typed into the login of a request. Both are found inside other variables, and after a
@@ -59,7 +64,7 @@ redirects a secret somewhere else. In a pipeline that runs other people's change
 An agent is different, because it may be able to write to the workspace itself. So it needs a flag of the user.
 
 `HOST` is a name, `name:port`, or an address such as `http://localhost:8080`, and can be repeated. A name without a port also allows other ports of the request's own host. A redirect
-needs its exact port. A value from `--var` is a secret when it replaces a secret variable. What you allowed in the window doesn't count here.
+needs its exact port. When a request doesn't check the certificate, a name is enough, and `https://NAME` isn't: it only counts with the check. A value from `--var` is a secret when it replaces a secret variable. What you allowed in the window doesn't count here.
 
 ## Try it
 

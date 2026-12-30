@@ -8,7 +8,8 @@ A path in a request says nothing about who wrote it: an imported collection or a
 
 - **In the window**, Send shows the real path of each file, with every link and `..` followed, its size, and the host that would get it. Nothing is
   sent to that host until you press "Allow and send".
-- The answer counts for this collection, this host and this version of the file. After the file's size or time of change differs, Vectra asks again.
+- The answer counts for this collection, this host and this version of the file. After the file's size or time of change differs, Vectra asks again. It also asks again when the
+  request stops checking the server's certificate.
   It is kept outside the workspace, in `trusted-scripts.json` beside the settings, so a folder can't bring its own answer. For a request that
   isn't saved, it counts until its tab closes.
 - Files inside the workspace are asked about too, because a link in it can lead anywhere.

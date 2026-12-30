@@ -25,7 +25,7 @@ priv fn check_files(request: vectra.Request) -> Vec<CheckedFile> needs { std.sys
     let checked: Vec<CheckedFile> = []
     if request.files.is_empty() { return checked }
     let .Picked { folder, home, files: picked } = request.file_use else { fail bad(request.files[0].path, .NotAllowed) }
-    let to = origin_of(request.url)
+    let to = vectra.site_as_reached(origin_of(request.url), request.verify_tls)
     let asked: Vec<vectra.AskedFile> = []
     for f in request.files {
         let found = look_at(f.path, f.at, folder, home)?

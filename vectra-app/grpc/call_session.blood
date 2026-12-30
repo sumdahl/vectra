@@ -62,6 +62,7 @@ pub struct CallSession {
     listing: bool = false,
     /// The server that the call goes to.
     priv to: str = "",
+    priv verify_tls: bool = true,
     /// Whether no worker is free for the call yet.
     priv waits: bool = false,
     order: Option<CallWork> = .None,
@@ -142,6 +143,7 @@ priv fn call_tab(mut tab: Tab, variables: vectra.Variables, inherited: vectra.Au
             let loaded: Option<SchemaId> = if tab.request.body.grpc.loaded is .Some(l) && l.from == from { .Some(l.id) } else { .None }
             let message = (try saved.prepare_call(variables, inherited).request.body.to_str()).ok() ?? ""
             tab.call.to = target.server.url.clone()
+            tab.call.verify_tls = target.server.verify_tls
             tab.call.order = .Some(.Call { target: target.clone(), loaded, method, message: message.clone() })
             tab.call.link = .Calling { started: now }
         }
@@ -369,7 +371,7 @@ fn Tab.speak(mut tab: Tab, finish: bool, variables: vectra.Variables, allowed: [
         return
     }
     // The first message was asked about when the call began. This one can have other secrets.
-    tab.call.asked = secrets_to_ask(vectra.Request { url: tab.call.to.clone(), secrets: filled.secrets, allowed: allowed.to_vec() })
+    tab.call.asked = secrets_to_ask(vectra.Request { url: tab.call.to.clone(), verify_tls: tab.call.verify_tls, secrets: filled.secrets, allowed: allowed.to_vec() })
     if tab.call.asked.is_empty() { tab.call.to_say.push(filled.text) }
 }
 

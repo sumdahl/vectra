@@ -100,6 +100,7 @@ priv fn State.login_of_tab(s: State) -> Option<ShownLogin> needs { vectra.oauth.
     if !(e.auth.kind is .OAuth2 || e.auth.kind is .Inherit) { return .None }
     let (variables, inherited) = s.library.context(s.tabs.current().node)
     let request = vectra.login_for(e.saved().auth, e.saved().url, variables, inherited)
+    request.verify_tls = e.verify_tls
     request.allowed = s.allowed_of(s.tabs.current())
     request.certificates.files = s.files_of(s.tabs.current())
     let vectra.Login.OAuth { settings } = request.login else { return .None }

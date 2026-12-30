@@ -231,7 +231,7 @@ fn draw_asked_files(files: [vectra.AskedFile], look: Look, mut v: ui.View<Msg>, 
     // All of it scrolls, so that the button can be reached in a low window, after the files.
     v.scroll("asking", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
         let them = if files.len() == 1 { "this file" } else { "these ${files.len()} files" }
-        let to = shown_path(files[0].file.to)
+        let to = shown_path(vectra.site_text(files[0].file.to))
         let site = vectra.marked_site(files[0].file.to)
         let (title, why) = if site is .Some(host) { ("Log in to ${shown_path(host)} with the client certificate in ${them}?", "The key isn't sent, only used to log in. Vectra uses") } else if reading.is_some() { ("Read ${them} for calls to ${to}?", "Vectra reads") } else { ("Send ${them} to ${to}?", "Vectra sends") }
         ui.kit.callout(mut v, "why", .Warn, title, "${why} a file only after you allowed it for this collection and host, because a request that came from somebody else can name any file.", look.theme)

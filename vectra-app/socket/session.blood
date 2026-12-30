@@ -48,6 +48,7 @@ pub struct Session {
     priv asked_files: Vec<vectra.AskedFile> = [],
     /// Where the connection goes.
     priv to: str = "",
+    priv verify_tls: bool = true,
     /// The URL as the user wrote it, with its variables not filled in.
     priv written_url: str = "",
     priv id: Option<SocketId> = .None,
@@ -67,6 +68,7 @@ pub fn Session.connect(mut s: Session, request: vectra.Request, url: str, now: u
     s.link = .Connecting { started: now }
     s.written_url = url.clone()
     s.to = request.url.clone()
+    s.verify_tls = request.verify_tls
     s.asked = []
     s.orders.push(.Connect { request: request.clone() })
 }
@@ -118,7 +120,7 @@ fn Session.say(mut s: Session, variables: vectra.Variables, allowed: [vectra.All
         s.problem = .Some(Problem { title: "The message is larger than ${size_text(vectra.MAX_SOCKET_MESSAGE)}", help: "" })
         return
     }
-    s.asked = secrets_to_ask(vectra.Request { url: s.to.clone(), secrets: filled.secrets, allowed: allowed.to_vec() })
+    s.asked = secrets_to_ask(vectra.Request { url: s.to.clone(), verify_tls: s.verify_tls, secrets: filled.secrets, allowed: allowed.to_vec() })
     if !s.asked.is_empty() { return }
     // The log shows the names of secret variables, not their values.
     let shown = if filled.has_secret { vectra.SocketMessage.Text { text: typed } } else { message.clone() }

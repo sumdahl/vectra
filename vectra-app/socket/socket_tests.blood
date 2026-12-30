@@ -249,6 +249,13 @@ test "a message fills its variables, and the log never has a secret value" {
     assert s.orders.is_empty() && s.asked.len() == 1 && s.asked[0].shown == "https://a.test"
     s.say(variables, [vectra.AllowedSecret { secret: "token", to: "https://a.test" }])
     assert s.asked.is_empty()
+    // An answer from before the check of the certificate was turned off doesn't count.
+    let open = Session {}
+    open.connect(vectra.Request { url: "wss://a.test/chat", verify_tls: false }, "wss://a.test/chat", 0)
+    open.link = .Open
+    open.composer.set_text("{{token}}")
+    open.say(variables, [vectra.AllowedSecret { secret: "token", to: "https://a.test" }])
+    assert open.asked.len() == 1 && open.asked[0].shown == "https://a.test, without checking its certificate"
     s.composer.set_text("{{who}}")
     s.say(variables)
     assert s.orders[0] is .Say { message } && message.message == text_message("ann hunter2") && message.shown == text_message("{{who}} {{token}}")
