@@ -224,7 +224,7 @@ fn draw_history(h: History, look: Look, mut v: ui.View<Msg>) {
             let short = std.text.strip_prefix(s.url, "https://") ?? std.text.strip_prefix(s.url, "http://") ?? s.url.clone()
             v.row_ix(KEPT + i, ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
                 v.col("open", ui.Box { w: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                    row(mut v, "sent", "${s.method}  ${short}", .Normal, look.theme, .Reopen { index: i })
+                    row(mut v, "sent", "${if s.method == GRPC { "gRPC" } else { kind_word_of(s.method, s.url) }}  ${short}", .Normal, look.theme, .Reopen { index: i })
                     v.text_box("when", "${clock_text(s.at + h.zone)[0..5]}  ${s.result}", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font(), pad: ui.Insets.xy(SPACING_3, 0.0) }))
                 }
                 ui.kit.button(mut v, "forget", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .ForgetSent { entry: s.clone() })

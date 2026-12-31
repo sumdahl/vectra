@@ -1,13 +1,14 @@
 # WebSocket
 
-Connect to a WebSocket server, send and receive messages, and read them in a log. Issue: #43.
+Connect to a WebSocket server, send and receive messages, and read them in a log. Issues: #43, #152.
 
 ## Try it
 
 Start the test server with `cd testserver && go run .`, and copy its `http` address. Below, `ADDRESS` is that address without
 `http://`. In another terminal, run `blood run vectra_app.main`.
 
-1. Type `ws://ADDRESS/websocket/echo` in the URL. The button says "Connect". Press Enter. The badge says "Connected", and the
+1. Type `http://ADDRESS/websocket/echo` in the URL, and pick WebSocket in the menu of methods. The URL now starts with `ws://`, and
+   the tab says `WS`. You can also type `ws://` yourself. The button says "Connect". Press Enter. The badge says "Connected", and the
    log has a line for it.
 2. Type `hello` in the message and press Ctrl+Enter, or "Send message". The log shows it going out and coming back, each with
    its size and time.
@@ -46,6 +47,20 @@ The protocol is in the `vectra` package. It has no network access, so every rule
 - **A fast server** has to wait. When the window is behind by 2,000 messages or 4 MB, Vectra stops reading.
 - **Time limit.** The timeout in Settings is for connecting only.
 
+### WebSocket in the menu of methods
+
+A request is a WebSocket when its URL starts with `ws://` or `wss://`. Nothing else is saved. Picking WebSocket changes only the
+start of the URL, and picking a method, gRPC or MCP turns it back:
+
+| URL | After picking WebSocket | After picking a method again |
+|---|---|---|
+| `http://a.test/x` | `ws://a.test/x` | `http://a.test/x` |
+| `https://a.test/x` | `wss://a.test/x` | `https://a.test/x` |
+| `a.test/x` | `wss://a.test/x` | `a.test/x` |
+| `{{base}}/x` | `wss://{{base}}/x` | `{{base}}/x` |
+
+In the last two, `wss://` goes away again only while the tab stays open and the host is the same. Otherwise it becomes `https://`.
+
 ## Checked
 
 On Linux with libcurl 8.23.0:
@@ -64,9 +79,13 @@ processor time an open connection uses while nothing happens.
 
 ## Known problems
 
+- Picking WebSocket for `{{base}}/x` works only when the variable holds a host without `https://`. Otherwise the URL has two
+  schemes, and doesn't connect. Remove `wss://` and give the variable a `wss://` address instead.
+- When the scheme is in a variable, as in `{{socket}}/x`, Vectra connects, but the menu, the tab and the tree show the method.
+- Picking WebSocket forgets the method that the request had. It is saved with GET, which opens every WebSocket.
 - While a connection is open, the window looks for news about 33 times a second, also when nothing arrives.
 - Messages aren't saved with the request. Closing a tab discards the message being written without asking.
-- The method and body of the request aren't used, but they are still shown.
+- The body of the request isn't used, but its section is still shown.
 - In a small window, there is no room for the log until you drag the line above it.
 - Compression (`permessage-deflate`) isn't offered. Servers then send plain messages.
 - The log can't be searched or saved to a file.

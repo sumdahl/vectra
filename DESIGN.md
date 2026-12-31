@@ -161,6 +161,9 @@ Coloured text in the mono font, semibold, 11px, never a filled badge. The method
 | PATCH | `violet` | `PTCH` |
 | DELETE | `danger` | `DEL` |
 | HEAD, OPTIONS, custom | `muted` | `HEAD`, `OPT`, first 4 letters |
+| gRPC, MCP, WebSocket | `muted` | `gRPC`, `MCP`, `WS` |
+
+In the menu of methods, each has an icon in its colour before its name, also while the menu is closed.
 
 This is the one place where status colours don't mean status. It keeps Postman's familiar scanning aid without adding
 more colours.
@@ -237,7 +240,7 @@ Never use `ButtonSize.Lg` in the workspace. Density never changes type or colour
 **Shadow:** only the one Blood's controls draw. Add none. Menus, dialogs, tooltips and
 toasts also have an edge, so they don't depend on it.
 
-**Icons:** Vectra's own, in `vectra-app/icons.blood`, drawn as lines of 1.5 on a grid of 16, in `muted`. They are the same on every
+**Icons:** Vectra's own, in `vectra-app/icons.blood`, drawn as lines of 1.5 on a grid of 16, in `muted`, or in the method's colour for a method. They are the same on every
 system and need no files. An icon without a label needs an accessible name. Arrows that open something are 14 wide. See D4.
 
 ## 6. App shell
@@ -316,7 +319,7 @@ Hyprland desktop was tiled to 749px wide. Never scale the whole interface down t
 `[Method ▾] [URL ...........................] [Send] [Save] [⋯]`
 
 - A breadcrumb above shows the collection, folder and request name. Click the name to rename it.
-- **Method:** GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, or type a custom one. The menu is searchable.
+- **Method:** GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, or type a custom one. After them come gRPC, MCP and WebSocket. The menu is searchable.
 - **URL** takes all spare width. Variables are coloured, and hovering one shows its value and scope. Secrets stay masked.
 - **Send** is the only primary button in the workspace. While sending it becomes **Cancel**, in the same place and width.
 - **More:** Save as, Duplicate, Copy as cURL, Generate code, Delete. Show each only when it works.
