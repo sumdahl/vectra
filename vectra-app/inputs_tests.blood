@@ -46,14 +46,16 @@ test "dragging, Shift and the word keys select in a field" {
             give(mut d, .Move { x: start + 20.0 * cell, y })
             assert chosen(d) == "://"
 
+            // Option on macOS, where Cmd goes to the end of the line.
+            let by_word = ui.Mods { cmd: !std.os.macos(), opt: std.os.macos(), shift: true }
             press(mut d, .End, ui.Mods {})
-            press(mut d, .Left, ui.Mods { cmd: true, shift: true })
+            press(mut d, .Left, by_word)
             assert chosen(d) == if text == long { "end" } else { "auths" }
-            press(mut d, .Left, ui.Mods { cmd: true, shift: true })
+            press(mut d, .Left, by_word)
             assert chosen(d) == if text == long { "part/end" } else { "api/auths" }
-            press(mut d, .Right, ui.Mods { cmd: true, shift: true })
+            press(mut d, .Right, by_word)
             press(mut d, .Home, ui.Mods {})
-            press(mut d, .Right, ui.Mods { cmd: true, shift: true })
+            press(mut d, .Right, by_word)
             assert chosen(d) == "https"
         }
     }
