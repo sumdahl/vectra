@@ -111,6 +111,20 @@ test "variables are read from the closest scope, and changes are reported" {
     } }
 }
 
+test "the old names for variables work" {
+    provide { std.tasks.PoolTasks, Sys, std.sys.SystemProcess } { provide { ScriptEngine.QuickJs } {
+        let outcome = run(input("""
+            postman.setEnvironmentVariable("token", "t"); postman.setGlobalVariable("g", 1);
+            console.log(postman.getEnvironmentVariable("token"), postman.getGlobalVariable("g"));
+        """))?
+        assert outcome.logs == [vectra.ScriptLog { level: "log", text: "t 1" }]
+        assert outcome.changes == [
+            vectra.VariableChange { scope: .Environment, name: "token", value: .Some("t") }
+            vectra.VariableChange { scope: .Global, name: "g", value: .Some("1") }
+        ]
+    } }
+}
+
 test "a secret's value stays away from a script when it must not be shown" {
     provide { std.tasks.PoolTasks, Sys, std.sys.SystemProcess } { provide { ScriptEngine.QuickJs } {
         let given = input("console.log(pm.environment.get('key'))")

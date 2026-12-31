@@ -1,0 +1,21 @@
+/// What scripts set, in `.vectra/script-values.toml`, which Git ignores and only the user can read.
+namespace vectra.store
+
+priv const SCRIPT_VALUES: str = ".vectra/script-values.toml"
+
+fn load_script_values(root: str) -> Vec<vectra.ScriptValue> needs { std.sys.Fs } fails { vectra.StoreError } {
+    let text = read_file(root, SCRIPT_VALUES)? ?? ""
+    vectra.read_script_values(SCRIPT_VALUES, text) catch { error => fail problem(SCRIPT_VALUES, .Broken { error }) }
+}
+
+/// Replaces all of them. A damaged file is replaced as well.
+// ponytail: of two windows with the same workspace, the last one to write wins. Merge by owner and name if that matters.
+fn write_script_values(root: str, values: [vectra.ScriptValue]) needs { std.sys.Fs } fails { vectra.StoreError } {
+    let lock = lock_workspace(root, "secrets")?
+    defer lock.release()
+    let in_git = is_in_git(root, SCRIPT_VALUES) catch { _ => fail problem(SCRIPT_VALUES, .Refused { message: "Vectra couldn't find out whether Git has this file, so what scripts set wasn't kept. Check that the repository's .git folder can be read" }) }
+    if values.len() > 0 && in_git {
+        fail problem(SCRIPT_VALUES, .Refused { message: "Git has this file already, so tokens would get into the next commit. Run git rm --cached .vectra/script-values.toml in the workspace" })
+    }
+    replace_file(root, SCRIPT_VALUES, vectra.write_script_values(values), .Private)?
+}

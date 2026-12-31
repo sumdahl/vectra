@@ -45,8 +45,18 @@ counts when it is saved. An unsaved one [comes back after a crash](keep-work.md)
 
 ## Variables in the window
 
-What a script sets with `pm.environment`, `pm.collectionVariables` or `pm.globals` is used by the next sends until Vectra closes or opens a workspace. It is
-never written to a file. Saving the environment, or the variables of a folder in the collection, brings the saved values back.
+What a script sets with `pm.environment`, `pm.collectionVariables` or `pm.globals` is used by the next sends, also after a
+restart. It counts instead of the saved value, which stays as it is. The old names, such as `postman.setEnvironmentVariable`, work too.
+
+It is kept in `.vectra/script-values.toml` in the workspace. Git ignores that folder, and only you can read the file. It isn't encrypted. It is never in
+a shared file, an export or the history. The screen of the environment, the globals or the collection lists the names under **Set by scripts**.
+**Use the saved values** there drops them. Saving that screen, or the variables of a folder in the collection, does the same.
+
+Known problems:
+
+- When two windows have the same workspace open, the one whose script ran last decides what is kept.
+- What scripts set in the collection runner, the CLI or a load test isn't kept after the run.
+
 `pm.variables` counts for one send.
 
 ## What a script can use

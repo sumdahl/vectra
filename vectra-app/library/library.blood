@@ -297,6 +297,8 @@ fn Library.delete_environment(mut l: Library, index: u64) needs { Keeper } {
     }
     let on_disk = l.environments[index].on_disk.clone()
     let _ = l.environments.try_remove(index)
+    // A new environment can get the same file, and must not get these values.
+    if !on_disk.path.is_empty() { l.forget_changes(.Environment { path: on_disk.path.clone() }) }
     l.settings = .None
     if l.active is .Some(a) { l.active = if a == index { .None } else if a > index { .Some(a - 1) } else { .Some(a) } }
     l.keep_choice()
@@ -474,6 +476,7 @@ pub fn Library.delete(mut l: Library, id: NodeId) needs { Keeper } {
     }
     let on_disk = l.collections[i].on_disk.clone()
     let _ = l.collections.try_remove(i)
+    l.forget_changes(.Collection { id })
     Keeper.give(.Tree(.Forget { root: id }))
     l.release(id)
     if !on_disk.path.is_empty() { l.give(.Delete { workspace: l.path.clone(), on_disk }) }
@@ -562,8 +565,10 @@ priv fn Library.take_result(mut l: Library, result: DiskResult) -> bool needs { 
             let .Some(i) = l.collections.find_index({ c => c.root.id == id }) else { return false }
             // This is kept also after a failure: it says what was written.
             let wrote = l.collections[i].on_disk != on_disk
+            let moved = l.collections[i].on_disk.path != on_disk.path
             l.collections[i].on_disk = on_disk.clone()
             l.collections[i].saving = false
+            if moved && l.kept.any({ k => k.place == .Collection { id } }) { l.write_kept() }
             if error is .Some(reason) {
                 if wrote { l.collections[i].half_written = true }
                 l.collections[i].changed = true
@@ -702,7 +707,6 @@ priv fn SecretOffer.mark(o: SecretOffer, mut variables: Vec<vectra.Variable>) ->
 priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, move roots: Vec<Node>, ids: NodeIds, trusted: [Trusted]) needs { Keeper } {
     l.path = path.clone()
     l.collections = []
-    l.kept = []
     l.tree_top = 0.0
     Keeper.give(.Tree(.Adopt { by: l.ids.adopt(mut roots, ids) }))
     let i: u64 = 0
@@ -712,6 +716,7 @@ priv fn Library.show(mut l: Library, path: str, workspace: vectra.Workspace, mov
     }
     l.environments = workspace.environments.clone()
     l.globals = workspace.globals.clone()
+    l.take_kept(workspace.script_values)
     l.active = .None
     l.settings = .None
     l.example = .None

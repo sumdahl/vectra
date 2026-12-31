@@ -8,6 +8,8 @@ pub struct Workspace {
     pub environments: Vec<SavedEnvironment> = [],
     /// The variables that count after all others. It is saved with `save_environment`.
     pub globals: SavedEnvironment = new_globals(),
+    /// What scripts set the last time, on this computer.
+    pub script_values: Vec<ScriptValue> = [],
     /// What couldn't be loaded. The rest is still here.
     pub problems: Vec<StoreError> = [],
 }
@@ -106,4 +108,6 @@ pub shareable service Collections {
     fn save_environment(workspace: str, mut saved: SavedEnvironment) fails { StoreError };
     /// Deletes a collection or an environment. Files in its folder that Vectra didn't load stay.
     fn delete(workspace: str, mut on_disk: OnDisk) fails { StoreError };
+    /// Keeps these instead of all that were kept before.
+    fn save_script_values(workspace: str, values: Vec<ScriptValue>) fails { StoreError };
 }

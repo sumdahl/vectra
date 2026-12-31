@@ -344,6 +344,12 @@
   };
   const define = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
   define("pm", pm);
+  // What scripts were written with before there was `pm`.
+  define("postman", Object.freeze({
+    getEnvironmentVariable: environment.get, setEnvironmentVariable: environment.set, clearEnvironmentVariable: environment.unset, clearEnvironmentVariables: environment.clear,
+    getGlobalVariable: globals.get, setGlobalVariable: globals.set, clearGlobalVariable: globals.unset, clearGlobalVariables: globals.clear,
+    setNextRequest: missing("postman.setNextRequest"),
+  }));
   define("console", { log: log("log"), info: log("info"), warn: log("warn"), error: log("error"), debug: log("log") });
   define("require", (name) => { throw new Error(`Vectra has no modules, so require(${show(name)}) doesn't work`); });
   define("setTimeout", missing("setTimeout"));

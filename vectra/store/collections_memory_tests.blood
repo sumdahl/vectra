@@ -400,3 +400,21 @@ test "the body of a request whose file is broken stays where it is" {
         assert std.sys.Fs.exists("$TOP/$PICTURE")? && std.sys.Fs.exists("$TOP/collections/Shop/Get.toml")?
     }
 }
+
+test "what scripts set is kept in the private folder, and a damaged file doesn't stop the workspace from opening" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let values: Vec<vectra.ScriptValue> = [
+            vectra.ScriptValue { owner: "environments/Staging.toml", name: "to\"ken", value: .Some("a\nb"), secret: true }
+            vectra.ScriptValue { owner: "", name: "gone", value: .None }
+        ]
+        vectra.Collections.save_script_values(TOP, values)?
+        assert vectra.Collections.load(TOP)?.script_values == values
+        assert std.sys.Fs.read_text("$TOP/.vectra/.gitignore")? == "*\n"
+        write(".vectra/script-values.toml", "values = [ { owner")?
+        let damaged = vectra.Collections.load(TOP)?
+        assert damaged.script_values.is_empty() && damaged.problems.len() == 1
+        vectra.Collections.save_script_values(TOP, values)?
+        assert vectra.Collections.load(TOP)?.problems.is_empty()
+    }
+}

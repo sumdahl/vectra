@@ -1,5 +1,5 @@
-/// The variables that scripts set. They count for later sends until Vectra closes, and no file ever gets them, because a value may be a
-/// secret.
+/// The variables that scripts set. They count for later sends, and are kept only in the private folder of the workspace, because a value may be
+/// a secret.
 namespace vectra_app
 
 /// How many bytes are kept in total.
@@ -42,25 +42,87 @@ fn changes_to_keep(changes: [vectra.VariableChange], sent: SentWith) -> Vec<Kept
 }
 
 /// Keeps newer changes instead of older ones of the same variables.
-fn Library.keep(mut l: Library, changes: [KeptChange]) {
+fn Library.keep(mut l: Library, changes: [KeptChange]) needs { Keeper } {
+    let news = false
     for new in changes {
         // Another workspace was opened while this was sent. Its requests can be somebody else's.
-        if new.workspace != l.path { continue }
+        if new.workspace != l.path || l.kept.any({ old => old == new }) { continue }
+        news = true
         l.kept.retain({ old => old.place != new.place || old.change.name != new.change.name })
         let size: u64 = 0
         for k in l.kept { size += size_of_change(k) }
         if size + size_of_change(new) > MAX_KEPT {
             l.trouble = .Some(Trouble { title: "Scripts have set too much", reason: "Vectra keeps up to 4 MB of variables that scripts set. The rest is lost." })
-            return
+            break
         }
         l.kept.push(new.clone())
     }
+    if news { l.write_kept() }
 }
 
 priv fn size_of_change(k: KeptChange) -> u64 { k.change.name.len() + (if k.change.value is .Some(v) { v.len() } else { 0 }) }
 
-/// The user saved the variables of this place, so those count again.
-fn Library.forget_changes(mut l: Library, place: ChangePlace) { l.kept.retain({ k => k.place != place }) }
+/// The saved variables of this place count again: the user saved them, asked for it, or deleted the place.
+fn Library.forget_changes(mut l: Library, place: ChangePlace) needs { Keeper } {
+    let before = l.kept.len()
+    l.kept.retain({ k => k.place != place })
+    if l.kept.len() != before { l.write_kept() }
+}
+
+/// Keeps them for the next start. A collection that isn't on the disk yet has no place there, so its values follow once it is saved.
+fn Library.write_kept(mut l: Library) needs { Keeper } {
+    if l.path.is_empty() { return }
+    let values: Vec<vectra.ScriptValue> = []
+    for k in l.kept {
+        let owner = match k.place {
+            .Global => vectra.GLOBALS_FILE.clone()
+            .Environment { path } => path.clone()
+            .Collection { id } => match l.collections.find_index({ c => c.root.id == id }) {
+                .Some(i) if !l.collections[i].on_disk.path.is_empty() => l.collections[i].on_disk.path.clone()
+                _ => continue
+            }
+        }
+        values.push(vectra.ScriptValue { owner, name: k.change.name.clone(), value: k.change.value.clone(), secret: k.change.secret })
+    }
+    l.give_quietly(.KeepScriptValues { workspace: l.path.clone(), values })
+}
+
+/// Takes what was kept the last time, once the collections and environments are there. What belongs to none of them is left out.
+fn Library.take_kept(mut l: Library, values: [vectra.ScriptValue]) {
+    l.kept = []
+    for v in values {
+        let (scope, place): (vectra.Scope, ChangePlace) = if v.owner == vectra.GLOBALS_FILE {
+            (.Global, .Global)
+        } else if v.owner.is_empty() || l.environments.any({ e => e.on_disk.path == v.owner }) {
+            (.Environment, .Environment { path: v.owner.clone() })
+        } else if l.collections.find_index({ c => c.on_disk.path == v.owner }) is .Some(i) {
+            (.Collection, .Collection { id: l.collections[i].root.id })
+        } else { continue }
+        l.kept.push(KeptChange { place, change: vectra.VariableChange { scope, name: v.name.clone(), value: v.value.clone(), secret: v.secret }, workspace: l.path.clone() })
+    }
+}
+
+/// Where scripts change what this screen shows. A folder inside a collection has no such place.
+fn Library.place_of_screen(l: Library, target: SettingsTarget) -> Option<ChangePlace> {
+    match target {
+        .Globals => .Some(.Global)
+        .Environment { index: .Some(i) } if i < l.environments.len() => .Some(.Environment { path: l.environments[i].on_disk.path.clone() })
+        .Folder { id } => if l.collections.any({ c => c.root.id == id }) { .Some(.Collection { id }) } else { .None }
+        _ => .None
+    }
+}
+
+/// How many names the variables screen lists.
+priv const MOST_NAMED: u64 = 20
+
+/// What scripts set in the place of this screen, in words and without the values, or nothing.
+fn Library.set_by_scripts(l: Library, target: SettingsTarget) -> Option<str> {
+    let place = l.place_of_screen(target)?
+    let names = [if k.change.value.is_some() { k.change.name.clone() } else { "${k.change.name} (removed)" } for k in l.kept if k.place == place]
+    if names.is_empty() { return .None }
+    let more = if names.len() > MOST_NAMED { " and ${names.len() - MOST_NAMED} more" } else { "" }
+    .Some("${std.text.join(names[0..std.num.min(names.len(), MOST_NAMED)].to_vec(), ", ")}$more")
+}
 
 /// What scripts changed in one environment, one collection and everywhere.
 fn Library.kept_for(l: Library, sent: SentWith) -> Vec<vectra.VariableChange> {

@@ -46,6 +46,8 @@ pub enum LibraryMsg {
     Example(ExampleMsg),
     /// Saves or closes the screen that lies over the tabs.
     SaveSettings,
+    /// Drops what scripts set in the place that the variables screen shows.
+    UseSavedValues,
     CloseSettings,
     /// Shows the runner for a folder or collection.
     OpenRunner { folder: NodeId },
@@ -151,6 +153,7 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         } else { edit_settings(mut s.library.settings, move m) }
         .Example(m) => on_example(mut s, move m)
         .SaveSettings => save_settings(mut s)
+        .UseSavedValues => if s.library.settings is .Some(shown) && s.library.place_of_screen(shown.target) is .Some(place) { s.library.forget_changes(place) }
         .RevealCookies => s.library.cookies_shown = !s.library.cookies_shown
         .DeleteCookie { index } => if index < s.library.cookies.len() {
             let c = s.library.cookies[index].clone()

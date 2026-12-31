@@ -236,7 +236,7 @@ test "a script that fails before sending stops the request, and its output is sh
     }
 }
 
-test "a script's variables are used by the next send, stay secret, and are in no file" {
+test "a script's variables are used by the next send, stay secret, and are still there after a restart" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory } {
         std.sys.Fs.make_dir_all("/work")?
         provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
@@ -268,12 +268,24 @@ test "a script's variables are used by the next send, stay secret, and are in no
                 assert variables.find("token") is .Some(found) && found.variable.secret && variables.find("l").is_none()
                 tell(mut d, .Save)
                 settle(mut d)
-                // Nothing under the workspace or the settings has it.
+                // Only the private file has it, not the shared ones, the history or the settings.
                 for folder in ["/work", "/config"] {
                     for entry in std.fs_ops.walk_dir(folder)? {
-                        if !entry.is_dir { assert !std.sys.Fs.read_text(entry.path)?.contains("n3w-s3cret") }
+                        if !entry.is_dir && !entry.path.ends_with("/.vectra/script-values.toml") { assert !std.sys.Fs.read_text(entry.path)?.contains("n3w-s3cret") }
                     }
                 }
+                // Opening the workspace again is what a restart does.
+                d.state.library.give(.Load { path: "/work" })
+                settle(mut d)
+                assert d.state.library.kept.len() == 3
+                assert d.state.library.context(.None).0.find("token") is .Some(back) && back.variable.secret && back.variable.value == "n3w-s3cret"
+                assert d.state.library.context(.None).0.find("g") is .Some(everywhere) && everywhere.variable.value == "glob"
+                // The screen names it without its value, and goes back to the saved one.
+                click(mut d, .OpenSettings(.Globals))
+                assert d.state.library.set_by_scripts(.Globals) == .Some("g")
+                click(mut d, .UseSavedValues)
+                settle(mut d)
+                assert d.state.library.set_by_scripts(.Globals).is_none() && !std.sys.Fs.read_text("/work/.vectra/script-values.toml")?.contains("glob")
                 // Another environment doesn't have it, and saving this one brings the saved value back.
                 click(mut d, .PickEnvironment { index: 0 })
                 assert d.state.library.context(.None).0.find("token").is_none()
@@ -518,16 +530,18 @@ test "the question starts with the scripts that run next: the request's, then th
 }
 
 test "what a script set doesn't come into a workspace that was opened before the send ended" {
-    let l = Library { path: "/work" }
-    // Another folder can have an environment with the same file name, and its requests can go anywhere.
-    let sent = SentWith { workspace: "/work", environment: "environments/local.toml" }
-    let set: Vec<vectra.VariableChange> = [vectra.VariableChange { scope: s, name: "session", value: .Some("mine") } for s in [vectra.Scope.Global, .Environment]]
-    l.path = "/other"
-    l.keep(changes_to_keep(set, sent))
-    assert l.kept_for(SentWith { workspace: "/other", ..sent.clone() }).is_empty()
-    l.path = "/work"
-    l.keep(changes_to_keep(set, sent))
-    assert l.kept_for(sent).len() == 2
+    provide { Keeper.Idle } {
+        let l = Library { path: "/work" }
+        // Another folder can have an environment with the same file name, and its requests can go anywhere.
+        let sent = SentWith { workspace: "/work", environment: "environments/local.toml" }
+        let set: Vec<vectra.VariableChange> = [vectra.VariableChange { scope: s, name: "session", value: .Some("mine") } for s in [vectra.Scope.Global, .Environment]]
+        l.path = "/other"
+        l.keep(changes_to_keep(set, sent))
+        assert l.kept_for(SentWith { workspace: "/other", ..sent.clone() }).is_empty()
+        l.path = "/work"
+        l.keep(changes_to_keep(set, sent))
+        assert l.kept_for(sent).len() == 2
+    }
 }
 
 test "the hash of the scripts changes when one changes or moves, and not with anything else" {
@@ -551,11 +565,13 @@ priv fn large_change(name: str) -> KeptChange {
 }
 
 test "variables from scripts have a limit" {
-    let l = Library {}
-    l.keep([large_change("a"), large_change("a")])
-    assert l.kept.len() == 1 && l.trouble.is_none()
-    l.keep([large_change("b")])
-    assert l.kept.len() == 1 && l.trouble.is_some()
+    provide { Keeper.Idle } {
+        let l = Library {}
+        l.keep([large_change("a"), large_change("a")])
+        assert l.kept.len() == 1 && l.trouble.is_none()
+        l.keep([large_change("b")])
+        assert l.kept.len() == 1 && l.trouble.is_some()
+    }
 }
 
 priv fn folder_editor(d: Driver) -> RequestEditor { if d.state.library.settings is .Some(s) { s.auth.clone() } else { RequestEditor.new() } }

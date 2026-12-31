@@ -28,6 +28,10 @@ pub layer vectra.Collections.Files: vectra.Collections needs { std.sys.Fs, vectr
             }
         }
         load_globals(root, groups, mut found)
+        match try load_script_values(root) {
+            .Ok(values) => found.script_values = values
+            .Err(error) => found.problems.push(error)
+        }
         found
     }
 
@@ -63,6 +67,8 @@ pub layer vectra.Collections.Files: vectra.Collections needs { std.sys.Fs, vectr
         save_files(root, on_disk.path.clone(), on_disk.name.clone(), vectra.CollectionFiles {}, mut on_disk)?
         on_disk = vectra.OnDisk {}
     }
+
+    fn save_script_values(workspace: str, values: Vec<vectra.ScriptValue>) fails { vectra.StoreError } { write_script_values(open_workspace(workspace)?, values)? }
 }
 
 priv fn hash(bytes: [u8]) -> [u8; 32] { std.hash.blake3(bytes) }

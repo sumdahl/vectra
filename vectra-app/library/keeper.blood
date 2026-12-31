@@ -47,6 +47,8 @@ pub enum DiskJob {
     /// Remembers which environment of this workspace is picked. `path` is its file, or empty for none.
     KeepEnvironment { workspace: str, path: str },
     KeepTheme { choice: ThemeChoice, theme: ui.tokens.Theme },
+    /// Keeps what scripts set, instead of all that was kept before.
+    KeepScriptValues { workspace: str, values: Vec<vectra.ScriptValue> },
 }
 
 pub enum DiskResult {
@@ -202,6 +204,10 @@ priv fn run_disk_job(move job: DiskJob, remembered: str, own: Option<u64>, trees
         } }
         .KeepEnvironment { workspace, path } => .Kept { trouble: keep_environment(environment_file(remembered), workspace, path) }
         .KeepTheme { choice, theme } => .Kept { trouble: keep_look(theme_file(remembered), choice, theme) }
+        .KeepScriptValues { workspace, values } => .Kept { trouble: match try vectra.Collections.save_script_values(workspace, values) {
+            .Ok(_) => .None
+            .Err(e) => .Some(Trouble { title: "What scripts set can't be kept", reason: "${store_text(e)}. It counts until Vectra closes." })
+        } }
         .ListCookies => cookies_result(.None)
         .DeleteCookie { domain, path, name } => {
             vectra.CookieControl.delete(domain, path, name)

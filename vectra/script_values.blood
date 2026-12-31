@@ -1,0 +1,43 @@
+/// The variables that scripts set, which stay on this computer and never get into a shared file.
+namespace vectra
+
+/// A variable that a script set, or removed when `value` is `.None`.
+@derive(std.Eq)
+pub struct ScriptValue {
+    /// The path of the collection's folder or the environment's file, from the top of the workspace. `GLOBALS_FILE` is for the globals, and an empty
+    /// text for sending without an environment.
+    pub owner: str,
+    pub name: str,
+    pub value: Option<str>,
+    /// Whether the value has one of a secret variable in it.
+    pub secret: bool = false,
+}
+
+pub fn write_script_values(values: [ScriptValue]) -> str {
+    let rows: Vec<str> = []
+    for v in values {
+        let value = if v.value is .Some(text) { ", value = ${toml.format_toml_string(text)}" } else { "" }
+        rows.push("owner = ${toml.format_toml_string(v.owner)}, name = ${toml.format_toml_string(v.name)}$value${if v.secret { ", secret = true" } else { "" }}")
+    }
+    let out = ""
+    write_tables(mut out, "values", rows)
+    out
+}
+
+/// Reads what `write_script_values` wrote. `path` is only used in errors, which never hold a value.
+pub fn read_script_values(path: str, text: str) -> Vec<ScriptValue> fails { CollectionError } {
+    let f = Fields.parse(path, text)?
+    let values: Vec<ScriptValue> = []
+    for table in f.take_tables("values")? {
+        let t = table.clone()
+        values.push(ScriptValue {
+            owner: t.take_text("owner")? ?? fail t.invalid("owner")
+            name: t.take_text("name")? ?? fail t.invalid("name")
+            value: t.take_text("value")?
+            secret: t.take_bool("secret")? ?? false
+        })
+        t.finish()?
+    }
+    f.finish()?
+    values
+}
