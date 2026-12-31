@@ -52,7 +52,8 @@ pub enum DiskJob {
 pub enum DiskResult {
     NoWorkspace,
     /// The contents of the collections are in `roots`, numbered by `ids`. `trusted` is what each may do. `environment` is the file of the one that was picked.
-    Loaded { path: str, workspace: vectra.Workspace, roots: Vec<Node>, ids: NodeIds, trusted: Vec<Trusted>, typed: Vec<str>, environment: str },
+    /// `exports` are files of Postman in it, when it has no collections.
+    Loaded { path: str, workspace: vectra.Workspace, roots: Vec<Node>, ids: NodeIds, trusted: Vec<Trusted>, typed: Vec<str>, environment: str, exports: Vec<str> },
     CollectionSaved { id: NodeId, on_disk: vectra.OnDisk, error: Option<str> },
     EnvironmentSaved { index: Option<u64>, screen: Option<NodeId>, saved: vectra.SavedEnvironment, error: Option<str> },
     CollectionImported { collection: vectra.Folder, left_out: Vec<str> },
@@ -223,7 +224,27 @@ priv fn load(path: str, remembered: str) -> DiskResult needs { vectra.Collection
     let ids = NodeIds {}
     let roots: Vec<Node> = []
     for c in mut workspace.collections { roots.push(Node.of_folder(std.mem.replace(mut c.collection, vectra.Folder {}), mut ids)) }
-    .Loaded { path: path.clone(), workspace, roots, ids, trusted, typed: typed_in(trust_file(remembered), path), environment: read_environment(environment_file(remembered), path) }
+    .Loaded { path: path.clone(), workspace, roots, ids, trusted, typed: typed_in(trust_file(remembered), path), environment: read_environment(environment_file(remembered), path), exports: if workspace.collections.is_empty() { exports_in(path) } else { [] } }
+}
+
+/// How many files of a folder are looked into, and how many of them are offered.
+priv const MOST_LOOKED_AT: u64 = 100
+priv const MOST_EXPORTS: u64 = 5
+
+/// The names of the files that Postman exported to this folder. Nothing is imported: only the user knows whether they want that.
+fn exports_in(path: str) -> Vec<str> needs { std.sys.Fs } {
+    // A folder or file that can't be read has nothing to offer.
+    let .Some(entries) = (try std.sys.Fs.list(path)).ok() else { return [] }
+    let names = [e.name.clone() for e in entries if e.kind is .File && !e.name.starts_with(".") && e.name.lower().ends_with(".json")]
+    names.sort()
+    let found: Vec<str> = []
+    for name in names[0..std.num.min(names.len(), MOST_LOOKED_AT)] {
+        if found.len() == MOST_EXPORTS { break }
+        let .Some(bytes) = (try std.sys.Fs.read("${path}/${name}")).ok() else { continue }
+        let .Some(text) = (try bytes.to_str()).ok() else { continue }
+        if text.contains("schema.getpostman.com/") || text.contains("\"_postman_variable_scope\"") { found.push(name.clone()) }
+    }
+    found
 }
 
 /// Whether the folder of the settings is `path` or inside it.

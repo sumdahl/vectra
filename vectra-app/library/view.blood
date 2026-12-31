@@ -19,7 +19,15 @@ fn draw_collections(l: Library, active: Option<NodeId>, look: Look, mut v: ui.Vi
         ui.kit.button(mut v, "folder", "Folder", quiet, look.theme, .Ask(.Workspace))
         draw_work(l, look, mut v)
     }
-    if l.collections.is_empty() { side_note("No collections yet. Make one, or import one from Postman or OpenAPI.", look, mut v) }
+    if !l.exports.is_empty() {
+        side_note("${if l.collections.is_empty() { "No collections yet, but this folder has files from Postman." } else { "This folder has more files from Postman." }} Import makes Vectra's own files from one. The file itself stays as it is.", look, mut v)
+        for i in 0..l.exports.len() {
+            v.row_ix(i, ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
+                v.text_box("name", l.exports[i], .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: body_font() }))
+                ui.kit.button(mut v, "import", "Import", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: l.importing }, look.theme, .ImportExport { name: l.exports[i].clone() })
+            }
+        }
+    } else if l.collections.is_empty() { side_note("No collections yet. Make one, or import one from Postman or OpenAPI.", look, mut v) }
     let query = std.text.trim(l.search.value)
     v.row("search", ui.Box { gap: SPACING_1 }) { mut v =>
         v.key(.Escape, ui.Mods {}, .ClearSearch)

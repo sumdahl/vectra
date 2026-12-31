@@ -31,6 +31,8 @@ pub enum LibraryMsg {
     Search(ui.FieldChange),
     ClearSearch,
     ToggleEnvironments,
+    /// Imports a file that lies in the workspace.
+    ImportExport { name: str },
     /// 0 is no environment.
     PickEnvironment { index: u64 },
     HideTrouble,
@@ -125,6 +127,11 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .Duplicate { id } => { let _ = s.library.duplicate(id) }
         .Search(change) => { let _ = edit_field(mut s.library.search, change) }
         .ClearSearch => s.library.search.set("")
+        .ImportExport { name } => {
+            s.learn_secrets()
+            s.library.give(.Import { path: "${s.library.path}/${name}", secrets: s.assistant.known_secrets() })
+            s.library.exports.retain({ e => e != name })
+        }
         .ToggleEnvironments => s.library.environments_open = !s.library.environments_open
         .PickEnvironment { index } => {
             s.library.environments_open = false

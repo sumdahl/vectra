@@ -101,6 +101,8 @@ pub struct Library {
     /// The file of the environment that the disk knows as picked.
     kept_choice: str = "",
     pub environments_open: bool = false,
+    /// Files of Postman in a workspace without collections, that can be imported.
+    exports: Vec<str> = [],
     /// The screen for variables, when it is open.
     pub settings: Option<Settings> = .None,
     /// The screen for an example, when it is open. Never together with `settings`.
@@ -525,10 +527,11 @@ pub fn Library.collect(mut l: Library) -> bool needs { Keeper } {
         l.waiting = l.waiting.saturating_sub(1)
         if result is .Failed { .. } || result is .CollectionImported { .. } || result is .EnvironmentImported { .. } || result is .GlobalsImported { .. } { l.importing = false }
         match move result {
-            .Loaded { path, workspace, roots, ids, trusted, typed, environment } => {
+            .Loaded { path, workspace, roots, ids, trusted, typed, environment, exports } => {
                 l.loading = false
                 l.show(path, workspace, move roots, ids, trusted)
                 l.typed = move typed
+                l.exports = move exports
                 l.active = if environment.is_empty() { .None } else { l.environments.find_index({ e => e.on_disk.path == environment }) }
                 l.kept_choice = environment
             }

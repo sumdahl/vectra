@@ -15,6 +15,7 @@ In Postman, export a collection as **Collection v2.1**, and an environment. Then
 | 4. `vectra-cli run work "Shop" --env Local` | The same status for each request as in Postman. Scripts don't run |
 | 5. Read the scripts, then add `--allow-scripts` | The same tests pass as in Postman's own runner |
 | 6. In the window, open the folder `work` | The same collection. "Import" in the sidebar does the same as step 1 |
+| 7. Press **Folder** and open a folder that has only files that Postman exported | The sidebar names them, each with **Import**. Press it: the collection appears, and the file stays as it was (Issue: #151) |
 
 Globals join those of the workspace. One that is there with another value stays, and is listed.
 
@@ -50,6 +51,7 @@ In saved [examples](examples.md), the value of such a variable becomes `{{its na
 
 ## Known problems
 
+- When a folder is opened, only the first 100 JSON files right in it are looked at, and 5 are offered. OpenAPI files and folders inside aren't. Use **Import** for those.
 - What looks like a secret and was typed in full, such as a password in a body, a token in a header or a login, is imported, because the request needs it. It is named, with its place and without its value.
   Make it a secret variable before you share the collection.
 - Many such values have harmless names, such as `x` with a random text. Those are not named.
