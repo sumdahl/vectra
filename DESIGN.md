@@ -82,6 +82,8 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 | On Linux: no screen reader support, and no input method on Wayland | Known accessibility gaps. State them in the release notes |
 | `ui.desktop` file dialogs return `Unsupported` on Linux | Use the XDG desktop portal |
 | Reduced motion reporting is reserved, not available | Offer our own Reduce motion setting |
+| A one-line field doesn't know where its letters are, and can't select by dragging | `text_input` in `vectra-app/inputs.blood` measures the letters and handles the mouse. Use it for every field |
+| Nothing can be scrolled to from code | Draw what was looked for first, or use a list that places its own rows |
 | Right and middle clicks work | Context menus and middle-click to close a tab are allowed |
 
 ## 3. Themes and colour

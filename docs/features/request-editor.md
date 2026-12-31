@@ -34,6 +34,10 @@ Start the test server and Vectra as in [Sending](sending.md). `HTTP` and `EXPIRE
 | 16. Paste `curl HTTP/anything -H @secret.txt`, then press Send | "The cURL command needs a file", with the option `-H`. Nothing is sent |
 | 17. Send `HTTP/anything?a&&b` | The URL in the response has `a&&b` |
 | 18. Drag the edge below the request to the bottom of the window | It stops while there is room for the response |
+| 19. Click between two letters of the URL, and type | The caret is between them, and the text goes there (Issue: #148) |
+| 20. Drag over the URL, also to the left and past its ends. Then double-click a word and drag | The text is selected, the second time by whole words |
+| 21. Press Ctrl+Left and Ctrl+Right, then the same with Shift. On macOS, use Option | The caret moves by word. With Shift, it selects |
+| 22. Open the menu of methods, or the one of environments, and click somewhere else | The menu closes, and the click does nothing else (Issue: #153) |
 
 ```sh
 curl -X PUT 'HTTP/anything' \
@@ -82,6 +86,9 @@ Not checked: the steps above by a person, using it with only the keyboard, a scr
 - A cURL command that needs a file in a way that Vectra can't send stays in the URL field. See [Files in a body](body-files.md).
 - Other notes from a pasted cURL command, such as options that Vectra ignores, aren't shown. A command with a binary body stays as text.
 - Generated headers are listed, but can't be switched off.
+- Dragging doesn't scroll a long text while the pointer rests past the end of the field. It goes on when the pointer moves.
+- A field with more than 4,096 bytes, or with text that is written from right to left, has no dragging, and its caret can be beside its letter.
+- The actions of a row in the sidebar lie in the list, not over it, so a click elsewhere doesn't close them. **More** or Escape does.
 
 ## Where it lives
 
