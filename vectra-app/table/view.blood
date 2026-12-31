@@ -4,7 +4,9 @@ namespace vectra_app
 /// In a `fixed` table, only values, descriptions and the ticks can change.
 fn draw_table(t: Table, name: str, look: Look, mut v: ui.View<TableMsg>, fixed: bool = false) {
     v.col("rows", ui.Box { gap: 4.0 }) { mut v =>
-        for i in 0..t.rows.len() {
+        let first = if t.first is .Some(id) { t.rows.find_index({ r => r.id == id }) } else { Option<u64>.None }
+        for at in 0..t.rows.len() {
+            let i = match first { .Some(f) => if at == 0 { f } else if at <= f { at - 1 } else { at }, .None => at }
             if fixed && i + 1 == t.rows.len() { break }
             draw_row(t.rows[i], name, i + 1 == t.rows.len(), t.secrets, t.files, t.notes, t.reveal, look, mut v, fixed)
         }

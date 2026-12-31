@@ -5,16 +5,26 @@ priv const LABEL_WIDTH: f32 = 120.0
 priv const WIDEST_USUAL: f32 = 8.0
 
 /// The method and the URL, about `width` points wide, with the variables that it uses. The caller puts Send beside it.
-fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>, used: [UsedVariable] = [], width: f32 = 0.0) {
+fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>, used: [UsedVariable] = [], width: f32 = 0.0, suggested: [Suggestion] = []) {
     draw_method(e, look, mut v)
     // A longer address scrolls in its field, where nothing can follow it.
     let coloured = used.len > 0 && e.url.value.len().to_f32() * WIDEST_USUAL < width
     let hovered = used.len > 0 && v.is_hovered(v.scope_id().child("url_box").child("url"))
     v.stack("url_box", ui.Box { h: .Fixed { pt: FIELD_HEIGHT } }) { mut v =>
         text_input(mut v, "url", if e.is_grpc() { "https:// and the server, or http:// without TLS" } else if e.is_mcp() { "Address of the server, such as https://example.com/mcp" } else { "Enter a URL or paste a cURL command" }, e.url, look.theme, |move change| .Url(move change), coloured)
-        v.on_key(.Enter, ui.Mods {}, .Submit)
+        if suggested.len > 0 {
+            let picked = std.num.min(e.suggestion, suggested.len - 1)
+            for key in [ui.KeyIn.Enter, .Tab] { v.on_key(key, ui.Mods {}, .PickVariable { name: suggested[picked].name.clone() }) }
+            v.on_key(.Down, ui.Mods {}, .Suggest { index: (picked + 1) % suggested.len })
+            v.on_key(.Up, ui.Mods {}, .Suggest { index: (picked + suggested.len - 1) % suggested.len })
+            v.on_key(.Escape, ui.Mods {}, .StopSuggesting)
+        } else { v.on_key(.Enter, ui.Mods {}, .Submit) }
         if coloured { draw_coloured_url(mut v, e.url.value, used, look.theme) }
-        if hovered {
+        if suggested.len > 0 {
+            let start = v.measure_text(e.url.value[0..e.url.selection.caret], ui.Font.body())
+            let left = std.f32.clamp(start, 0.0, std.f32.max(width - SUGGESTIONS_WIDTH, 0.0))
+            v.col("suggestions_box", ui.Box { h: .Hug, pad: ui.Insets { top: FIELD_HEIGHT + SPACING_1, left } }) { mut v => draw_suggestions(mut v, suggested, std.num.min(e.suggestion, suggested.len - 1), look.theme) }
+        } else if hovered {
             v.col("card_box", ui.Box { h: .Hug, pad: ui.Insets { top: FIELD_HEIGHT + SPACING_1 } }) { mut v => draw_variables_card(mut v, used, look.theme) }
         }
     }

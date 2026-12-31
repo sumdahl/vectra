@@ -197,7 +197,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 let request_height = std.f32.min(std.f32.max(s.request_height, tab.request.least_height()), tallest)
                 v.col_ix(tab.id.n, ui.Box { h: .Fill }) { mut v =>
                     v.col("request_area", ui.Box { h: .Fixed { pt: request_height } }) { mut v =>
-                        request_line(tab, s.look, mut v, s.library.used_variables(tab.node, tab.request.url.value), workspace - 440.0)
+                        let suggested: Vec<Suggestion> = if tab.request.suggesting && name_being_typed(tab.request.url) is .Some(typed) { s.library.suggestions(tab.node, typed) } else { [] }
+                        request_line(tab, s.look, mut v, s.library.used_variables(tab.node, tab.request.url.value), suggested, workspace - 440.0)
                         v.scope("editor", |move m| .Editor(move m)) { mut v => draw_editor(tab.request, s.look, workspace, mut v, s.choice_of(tab), s.login) }
                     }
                     divider(mut v, "request_edge", false, request_height, s.look.theme, |e, at| .RequestHeight(std.f32.min(if e is .Some(d) { d.y - TAB_BAR_HEIGHT } else { at }, tallest)))
@@ -290,9 +291,9 @@ priv fn divider(mut v: ui.View<Msg>, key: str, upright: bool, size: f32, theme: 
 }
 
 /// `width` is about what the address gets.
-priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>, used: [UsedVariable], width: f32) {
+priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>, used: [UsedVariable], suggested: [Suggestion], width: f32) {
     v.row("request", ui.Box { gap: SPACING_2, align: .Center, pad: ui.Insets.all(SPACING_3) }) { mut v =>
-        v.scope("line", |move m| .Editor(move m)) { mut v => draw_method_and_url(tab.request, look, mut v, used, width) }
+        v.scope("line", |move m| .Editor(move m)) { mut v => draw_method_and_url(tab.request, look, mut v, used, width, suggested) }
         if !tab.request.verify_tls { ui.kit.badge(mut v, "tls", "TLS not verified", .Warn, look.theme) }
         // Send and Cancel share one place and width, so the button doesn't move under the pointer.
         v.row("action", ui.Box { w: .Fixed(88.0) }) { mut v =>
@@ -368,6 +369,26 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
 }
 
 /// The line of `tab` with its method and URL, to move the focus there.
+/// Opens the table that has the variable `name`, at its row. Unsaved changes in another table are asked about first.
+priv fn open_variable(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
+    let target = s.library.table_of_variable(s.tabs.current().node, name)
+    if !leave_settings(mut s) { return }
+    open_settings(mut s, target)
+    s.covered = false
+    let .Some(opened) = std.mem.replace(mut s.library.settings, .None) else { return }
+    let rows = opened.variables.rows
+    // The last row is the empty one, for a variable that isn't there yet.
+    let i = rows.find_index({ r => r.enabled && r.key.value == name }) ?? rows.len() - 1
+    let id = rows[i].id
+    // A secret value has no field while it is hidden.
+    let column = if i + 1 == rows.len() || rows[i].secret { "key" } else { "value" }
+    opened.variables.first = .Some(id)
+    s.library.settings = .Some(move opened)
+    cmds.focus(variables_table().index(id).child("fields").child(column).child("field"))
+}
+
+priv fn variables_table() -> ui.Id { ui.key("window").child("root").child("workspace").child("library").child("settings").child("parts").child("all").child("variables").child("rows") }
+
 priv fn line_id(tab: Tab) -> ui.Id { ui.key("window").child("root").child("workspace").index(tab.id.n).child("request_area").child("request").child("line") }
 
 priv fn url_field(tab: Tab) -> ui.Id { line_id(tab).child("url_box").child("url") }
@@ -470,6 +491,11 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
             update_response(mut s.tabs.list[s.tabs.active], move m, mut s.save_folder)
             if save { cmds.focus(save_name_field(s.tabs.current())) }
             look_again(mut s, mut cmds)
+        }
+        .Editor(.Url(change)) if is_opening(change) => {
+            let name = variable_at(s.tabs.current().request.url.value, change.selection.caret)
+            s.tabs.edit(.Url(change.clone()))
+            if name is .Some(name) { open_variable(mut s, name, mut cmds) }
         }
         .Editor(m) => match move m {
             .Submit => send(mut s, mut cmds)

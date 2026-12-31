@@ -81,6 +81,10 @@ pub struct RequestEditor {
     pub methods_open: bool = false,
     /// The whole URL, with the params that are switched on.
     pub url: ui.TextField = ui.TextField {},
+    /// Whether the last thing that happened to the URL was typing, so that variables can be suggested.
+    pub suggesting: bool = false,
+    /// Which of the suggestions Enter picks.
+    pub suggestion: u64 = 0,
     pub section: Section = .Params,
     /// Whether it is what was sent for an example. That has no login, scripts or settings.
     pub example: bool = false,
@@ -102,6 +106,9 @@ pub enum EditorMsg {
     /// Enter in the method or URL field. The window sends the request.
     Submit,
     OpenMethods,
+    PickVariable { name: str },
+    Suggest { index: u64 },
+    StopSuggesting,
     PickMethod { index: u64 },
     Method(ui.FieldChange),
     Url(ui.FieldChange),
@@ -449,7 +456,22 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
             was_call || e.method.value != before
         }
         .Method(change) => edit_field(mut e.method, change)
+        .Suggest { index } => {
+            e.suggestion = index
+            false
+        }
+        .StopSuggesting => {
+            e.suggesting = false
+            false
+        }
+        .PickVariable { name } => {
+            let changed = if put_variable(e.url, name) is .Some(change) { e.apply(.Url(move change)) } else { false }
+            e.suggesting = false
+            changed
+        }
         .Url(change) => {
+            e.suggesting = !(change.operation is .Select | .Paste)
+            e.suggestion = 0
             let typed = !(change.operation is .Paste)
             if !edit_field(mut e.url, change) { return false }
             match_path(mut e.path, mut e.path_left, path_names(e.url.value), typed)

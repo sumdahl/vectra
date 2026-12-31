@@ -45,20 +45,115 @@ priv fn Library.home_of_variable(l: Library, node: Option<NodeId>, found: vectra
         .Environment => if l.active is .Some(i) && i < l.environments.len() { "Environment: ${l.environments[i].environment.name}" } else { "Environment" }
         .Global => "Globals"
         .Collection => {
-            let .Some(id) = node else { return "Collection" }
-            let .Some(i) = l.home_of(id) else { return "Collection" }
-            let home = "Collection: ${l.collections[i].root.name()}"
-            let .Some(path) = l.collections[i].root.path_to(id) else { return home }
-            // The closest folder wins.
-            let folder = l.collections[i].root.only(path)
-            while folder.items.get_view(0) is .Some(.Folder(inner)) {
-                folder = inner.clone()
-                if folder.variables.any({ v => v.enabled && v.name == found.variable.name }) { home = "Folder: ${folder.name}" }
-            }
-            home
+            let .Some(id) = l.folder_with(node, found.variable.name) else { return "Collection" }
+            let .Some(folder) = l.folder(id) else { return "Collection" }
+            "${if l.collections.any({ c => c.root.id == id }) { "Collection" } else { "Folder" }}: ${folder.name}"
         }
     }
 }
+
+/// The folder around `node` that says what the variable `name` is. The closest one wins.
+priv fn Library.folder_with(l: Library, node: Option<NodeId>, name: str) -> Option<NodeId> {
+    let id = node?
+    let i = l.home_of(id)?
+    l.collections[i].root.closest_with(l.collections[i].root.path_to(id)?, name)
+}
+
+priv fn Node.closest_with(n: Node, path: [u64], name: str) -> Option<NodeId> {
+    if path.len() > 0 && n.children[path[0]].closest_with(path[1..path.len()], name) is .Some(id) { return .Some(id) }
+    if n.kind is .Folder { folder } && folder.variables.any({ v => v.enabled && v.name == name }) { return .Some(n.id) }
+    .None
+}
+
+/// The table where somebody can change the variable `name`, or add it when it has no value.
+fn Library.table_of_variable(l: Library, node: Option<NodeId>, name: str) -> SettingsTarget {
+    let (variables, _) = l.context(node)
+    if variables.find(name) is .Some(found) {
+        if found.scope is .Global { return .Globals }
+        if found.scope is .Collection && l.folder_with(node, name) is .Some(id) { return .Folder { id } }
+    }
+    if l.active is .Some(i) && i < l.environments.len() { return .Environment { index: .Some(i) } }
+    if node is .Some(id) && l.home_of(id) is .Some(i) { return .Folder { id: l.collections[i].root.id } }
+    .Globals
+}
+
+/// The name of the variable around this byte of `text`.
+fn variable_at(text: str, at: u64) -> Option<str> {
+    for r in vectra.references(text) { if r.start <= at && at < r.end { return .Some(text[r.start + 2..r.end - 2].clone()) } }
+    .None
+}
+
+/// A variable that can stand where somebody is typing. `about` is without anything secret.
+@derive(Eq)
+struct Suggestion { name: str, value: str, home: str }
+
+/// ponytail: more than these don't fit, and another letter makes them fewer. A list that scrolls, if people browse instead of typing.
+priv const MOST_SUGGESTIONS: u64 = 8
+
+/// The ones that people know from Postman. The others work too, but would push the user's own out of the list.
+priv const USUAL_DYNAMIC: [str; 6] = ["$$guid", "$$timestamp", "$$isoTimestamp", "$$randomInt", "$$randomEmail", "$$randomFirstName"]
+
+/// What was typed of a name up to the caret, when that is after `{{`.
+fn name_being_typed(field: ui.TextField) -> Option<str> {
+    let before = field.value[0..std.num.min(field.selection.caret, field.value.len())]
+    let start = before.rfind("{{") ?? return .None
+    let name = before[start + 2..before.len()]
+    if name.contains("}") || name.contains("{") || name.contains("/") { return .None }
+    .Some(name.clone())
+}
+
+/// The variables with `typed` in their name, for a request at `node`. Those that start with it are first.
+fn Library.suggestions(l: Library, node: Option<NodeId>, typed: str) -> Vec<Suggestion> {
+    let (variables, _) = l.context(node)
+    let names: Vec<str> = []
+    for list in [variables.local.clone(), variables.environment.clone(), variables.collection.clone(), variables.global.clone()] {
+        for v in list { if v.enabled && !v.name.is_empty() && !names.contains(v.name) { names.push(v.name.clone()) } }
+    }
+    for name in USUAL_DYNAMIC { if !names.contains(name) { names.push(name.clone()) } }
+    let wanted = typed.lower()
+    let out: Vec<Suggestion> = []
+    for first in [true, false] {
+        for name in names {
+            let lower = name.lower()
+            if lower.starts_with(wanted) != first || !lower.contains(wanted) { continue }
+            if out.len() == MOST_SUGGESTIONS { return out }
+            out.push(if variables.find(name) is .Some(found) { Suggestion { name: name.clone(), value: value_to_show(variables, found.variable), home: l.home_of_variable(node, found) } }
+                else { Suggestion { name: name.clone(), value: "a new value for each send", home: "Built in" } })
+        }
+    }
+    out
+}
+
+/// Writes `name` and its closing braces in the place of what was typed of it.
+fn put_variable(field: ui.TextField, name: str) -> Option<ui.FieldChange> {
+    let typed = name_being_typed(field)?
+    let caret = field.selection.caret
+    // What is left of an older name goes too.
+    let rest = field.value[caret..field.value.len()]
+    let left = std.text.skip_bytes(rest, 0, { b => b != '{' && b != '}' && b != '/' && b != '?' && b != '&' })
+    let end = if std.text.matches_at(rest, left, "}}") { caret + left + 2 } else { caret }
+    .Some(ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: caret - typed.len(), caret: end }, text: "${name}}}" })
+}
+
+/// The list below the address. The keys belong to the field, which keeps the focus.
+fn draw_suggestions(mut v: ui.View<EditorMsg>, all: [Suggestion], picked: u64, theme: ui.tokens.Theme) {
+    let p = Palette.of(theme)
+    let card = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.base.surface), border_w: 1.0, border: .Some(p.base.border), radius: RADIUS, pad: ui.Insets.all(SPACING_1) })
+    v.col("suggestions", ui.Box { w: .Fixed { pt: SUGGESTIONS_WIDTH }, style: card }) { mut v =>
+        for i in 0..all.len {
+            let line = v.style(ui.Style { bg: .Some(if i == picked { p.pressed } else { ui.Color.clear() }), hover_bg: .Some(p.hover), radius: RADIUS, pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true })
+            v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style: line }) { mut v =>
+                v.on_click(.PickVariable { name: all[i].name.clone() })
+                v.describe(if i == picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                v.text_box("name", all[i].name, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.info), font: body_font() }))
+                v.text_box("value", all[i].value, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
+                v.text_box("home", all[i].home, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+            }
+        }
+    }
+}
+
+const SUGGESTIONS_WIDTH: f32 = 520.0
 
 /// What each variable stands for, under the address.
 fn draw_variables_card<Msg>(mut v: ui.View<Msg>, used: [UsedVariable], theme: ui.tokens.Theme) {
@@ -71,6 +166,7 @@ fn draw_variables_card<Msg>(mut v: ui.View<Msg>, used: [UsedVariable], theme: ui
             shown.push(used[i].about.clone())
             v.text("about${i}", used[i].about, v.style(ui.Style { color: .Some(if used[i].found { p.base.text } else { p.danger }), font: body_font() }))
         }
+        v.text("open", if std.os.macos() { "Cmd+click a name to change it" } else { "Ctrl+click a name to change it" }, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
     }
 }
 

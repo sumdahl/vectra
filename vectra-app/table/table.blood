@@ -40,6 +40,8 @@ pub struct Table {
     /// Whether a row can be a file.
     pub files: bool = false,
     pub reveal: bool = false,
+    /// The row that is drawn before the others, because Blood 0.0.26 can't scroll to one. It keeps its place in what is saved.
+    first: Option<u64> = .None,
     /// Whether a row has a description.
     pub notes: bool = true,
 }

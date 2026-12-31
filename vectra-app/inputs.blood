@@ -86,6 +86,7 @@ priv const PRESS_WORD: str = "word"
 priv const PRESS_ALL: str = "all"
 priv const DRAG: str = "drag"
 priv const RELEASE: str = "release"
+priv const OPEN: str = "open"
 priv const LEAVE: str = "leave"
 
 /// What `event` does to `field`, or nothing when that is up to Blood. The mouse and the keys that move the caret all go through the field's own
@@ -98,7 +99,8 @@ fn field_input(field: ui.TextField, letters: [Letter], event: ui.InputEvent) -> 
     let (what, selection): (str, ui.doc.Selection) = match event.kind {
         .Down { button: .Left, clicks } => {
             let at = nearest_letter(letters, x)
-            if event.mods.shift { (PRESS, ui.doc.Selection { anchor: selected.anchor, caret: at }) }
+            if event.mods.cmd { (OPEN, ui.doc.Selection { anchor: letter_under(letters, x), caret: letter_under(letters, x) }) }
+                else if event.mods.shift { (PRESS, ui.doc.Selection { anchor: selected.anchor, caret: at }) }
                 else if clicks % 3 == 2 { (PRESS_WORD, ui.doc.Selection { anchor: letter_under(letters, x), caret: letter_under(letters, x) }) }
                 else if clicks % 3 == 0 { (PRESS_ALL, ui.doc.Selection { anchor: 0, caret: field.value.len() }) }
                 else { (PRESS, ui.doc.Selection { anchor: at, caret: at }) }
@@ -122,6 +124,9 @@ fn field_input(field: ui.TextField, letters: [Letter], event: ui.InputEvent) -> 
     }
     .Some(ui.FieldChange { operation: .Select, selection, text: "${what} ${scroll} ${room}" })
 }
+
+/// Whether `change` is a click with Ctrl, or Cmd on macOS: at its caret is something to open.
+fn is_opening(change: ui.FieldChange) -> bool { change.operation is .Select && change.text.starts_with("${OPEN} ") }
 
 /// Applies what `field_input` made, and returns whether it was that.
 fn follow_pointer(mut field: ui.TextField, change: ui.FieldChange) -> bool {
