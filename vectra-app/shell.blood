@@ -542,6 +542,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
                 look_again(mut s, mut cmds)
             }
             .ReviewScripts => ask_trust(mut s, false)
+            .PickVariable { name } => {
+                s.tabs.edit(.PickVariable { name: name.clone() })
+                cmds.focus(url_field(s.tabs.current()))
+            }
             .PickMethod { index } => {
                 s.tabs.edit(.PickMethod { index })
                 if s.tabs.current().request.custom_method { cmds.focus(line_id(s.tabs.current()).child("custom_box").child("custom")) }

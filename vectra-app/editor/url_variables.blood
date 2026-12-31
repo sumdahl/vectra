@@ -149,6 +149,8 @@ fn draw_suggestions(mut v: ui.View<EditorMsg>, all: [Suggestion], picked: u64, t
                 v.text_box("value", all[i].value, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
                 v.text_box("home", all[i].home, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
             }
+            // Pressing takes the focus from the address, which closes the list before there is a click.
+            v.on_input_masked(ui.InputMask.of(.Down)) { move event => if event.kind is .Down { button: .Left, .. } { .Send(.PickVariable { name: all[i].name.clone() }) } else { .Pass } }
         }
     }
 }
