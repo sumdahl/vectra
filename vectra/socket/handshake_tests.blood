@@ -7,7 +7,7 @@ priv const YES: str = "HTTP/1.1 101 Switching Protocols\r\nupgrade: WebSocket\r\
 test "only ws and wss URLs are for a WebSocket" {
     assert http_url_of("ws://a.test/x?y=1") == .Some("http://a.test/x?y=1")
     assert http_url_of("WSS://a.test") == .Some("https://a.test")
-    for url in ["http://a.test", "a.test", "", "ftp://ws://a.test"] { assert !is_socket_url(url) }
+    for url in ["http://a.test", "a.test", "", "ftp://ws://a.test", "ws:/", "ééé", "wsé://a.test"] { assert !is_socket_url(url) }
 }
 
 test "the handshake keeps the user's headers, and writes its own only once" {
@@ -40,4 +40,8 @@ test "a variable with a scheme of its own works after wss://" {
     for (url, expected) in [("wss://{{tls}}/x?a=http://b", "wss://a.test/x?a=http://b"), ("wss://{{plain}}/x", "ws://localhost:80/x"), ("ws://{{socket}}", "wss://b.test"), ("wss://{{host}}/x?to=http://d.test", "wss://c.test/x?to=http://d.test"), ("{{tls}}/x", "https://a.test/x")] {
         assert SavedRequest { url: url.clone() }.prepare(variables, .NoAuth).request.url == expected
     }
+}
+
+test "the scheme of a WebSocket can be in capitals, and before any letter" {
+    for url in ["ws://é", "WSS://a.test", "Ws://"] { assert is_socket_url(url) && http_url_of(url).is_some() }
 }

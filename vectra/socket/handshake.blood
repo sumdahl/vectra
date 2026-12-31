@@ -9,7 +9,13 @@ priv const NOT_SENT: [str; 10] = [
 ]
 
 /// Whether `url` is for a WebSocket.
-pub fn is_socket_url(url: str) -> bool { http_url_of(url).is_some() }
+///
+/// The sidebar asks this for thousands of requests in one frame, so it makes no copies.
+pub fn is_socket_url(url: str) -> bool { starts_with_scheme(url, "ws://") || starts_with_scheme(url, "wss://") }
+
+priv fn starts_with_scheme(url: str, scheme: str) -> bool {
+    url.len() >= scheme.len() && url.is_char_boundary(scheme.len()) && std.text.eq_ignore_ascii_case(url[..scheme.len()], scheme)
+}
 
 /// The HTTP URL for the same place as a `ws://` or `wss://` URL.
 pub fn http_url_of(url: str) -> Option<str> {

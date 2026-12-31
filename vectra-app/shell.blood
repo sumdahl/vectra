@@ -446,12 +446,15 @@ fn note(look: Look, mut v: ui.View<Msg>, title: str, detail: str) {
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
     let before = s.library.dialogs
     let uncovers = shows_workspace(msg)
+    // While the message is handled, the tree changes.
+    s.library.found = Found {}
     apply(mut s, move msg, mut cmds)
     if uncovers { s.covered = false }
     if s.library.dialogs != before && s.library.dialog is .Some(d) { cmds.focus(first_focus(d.kind)) }
     if s.note_results() { look_again(mut s, mut cmds) }
     keep_unsaved(mut s, mut cmds)
     follow_desktop(mut s, mut cmds)
+    s.library.look_up()
 }
 
 /// Whether `msg` shows something in the workspace, so that a sidebar that covers it goes away.

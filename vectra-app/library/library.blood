@@ -101,6 +101,7 @@ pub struct Library {
     /// The file of the environment that the disk knows as picked.
     kept_choice: str = "",
     pub environments_open: bool = false,
+    found: Found = Found {},
     /// Files of Postman in a workspace without collections, that can be imported.
     exports: Vec<str> = [],
     /// The screen for variables, when it is open.

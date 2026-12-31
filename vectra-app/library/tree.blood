@@ -205,12 +205,13 @@ priv fn push_matches(n: Node, query: str, depth: u64, mut out: Vec<TreeRow>) -> 
         push_rows(n, depth, true, mut out)
         return true
     }
-    let at = out.len()
+    // Most of them have nothing that matches, so their rows are never made.
+    let inside: Vec<TreeRow> = []
+    for child in n.children { let _ = push_matches(child, query, depth + 1, mut inside) }
+    if inside.is_empty() { return false }
     out.push(row_of(n, depth, true))
-    let found = false
-    for child in n.children { if push_matches(child, query, depth + 1, mut out) { found = true } }
-    if !found { let _ = out.try_remove(at) }
-    found
+    for row in move inside { out.push(move row) }
+    true
 }
 
 /// Changes the node with this id. Returns whether it was found. `Remove` can't remove `n` itself.
