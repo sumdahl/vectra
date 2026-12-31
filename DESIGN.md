@@ -72,7 +72,8 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 | `ui.kit.field` draws its placeholder in the same colour as typed text | Every field has a visible label. Report it to Blood |
 | On Linux, the check mark of `ui.kit.callout` in its Ok tone is an empty box when the system font lacks it | Give Ok callouts a title that says it. Report it to Blood |
 | Blood 0.0.26 doesn't report whether the system is light or dark, on any platform | System mode asks a small program of the system. See D1 |
-| Custom fonts go in extra font slots, which `ui.kit` doesn't use | The interface uses the system font. Only the code font is ours, shipped as a file |
+| Custom fonts go in extra font slots, which `ui.kit` doesn't use | The interface uses the system font. Only the code font is ours, shipped as a file. On Linux, Blood draws with what Fontconfig calls `sans-serif`, so the installed program has a Fontconfig rule of its own for the desktop's font |
+| On Linux, a turn of the mouse wheel is 36 points, and Blood doesn't say whether it was a wheel or a touchpad | Vectra takes exact turns as a wheel, and scrolls three lines of code. See `vectra-app/wheel.blood` |
 | Icons are named after Apple's symbols. On Windows, a name Blood doesn't map becomes a dot | Check every icon on every platform. See D4 |
 | The editor slows with size: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB | Vectra has its own code editor for bodies, GraphQL and scripts, and a read-only viewer for responses. See `docs/features/code-editor.md` |
 | No syntax colouring found in the editor | Vectra's own editor colours JSON. See D2 |
@@ -180,7 +181,7 @@ more colours.
 ## 4. Typography
 
 **The system font** for the interface, because Blood's controls use it: San Francisco on macOS, Segoe UI on Windows, and the
-desktop's sans font on Linux. **JetBrains Mono** for technical content: URLs, methods, headers, keys and values, code, bodies.
+desktop's own font on Linux, which `scripts/install.sh` looks up. **JetBrains Mono** for technical content: URLs, methods, headers, keys and values, code, bodies.
 Ship its file and licence with Vectra. If it fails to load, use the system mono font. Use the edition without ligatures, so that
 `!=` in a response looks like the two characters that were sent.
 

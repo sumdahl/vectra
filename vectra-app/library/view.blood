@@ -36,7 +36,7 @@ fn draw_collections(l: Library, active: Option<NodeId>, look: Look, mut v: ui.Vi
     v.list("tree", ui.Box { h: .Fill }, at) { mut v =>
         for i in at.first..at.end { draw_node(rows[i], l.menu == .Some(rows[i].id), active == .Some(rows[i].id), room, look, mut v) }
     }
-    v.on_input { move event => if event.kind is .Wheel { dy, .. } { .Send(.ScrollTree { by: dy, room }) } else { .Pass } }
+    v.on_input { move event => if event.kind is .Wheel { dy, .. } { .Send(.ScrollTree { by: wheel_points(dy), room }) } else { .Pass } }
 }
 
 /// Beside the buttons, because a line of its own would move the tree each time.

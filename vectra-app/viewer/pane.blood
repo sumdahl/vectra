@@ -68,7 +68,7 @@ fn Pane.input(mut p: Pane, doc: Document, event: ui.InputEvent, grid: Grid) {
             .Nothing => {}
         }
         .Up { .. } | .Cancel => p.drag = .Nothing
-        .Wheel { dy, .. } => p.scroll_by(doc, dy, grid)
+        .Wheel { dy, .. } => p.scroll_by(doc, vectra_app.wheel_points(dy), grid)
         .Focus => p.focused = true
         .Blur => p.focused = false
         .Key { key, .. } => p.key(doc, key, event.mods, grid)

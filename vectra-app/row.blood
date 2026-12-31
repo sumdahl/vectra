@@ -50,7 +50,7 @@ fn list_input(event: ui.InputEvent, count: u64, picked: Option<u64>, mut top: u6
     let last = count - 1
     let row: u64 = match event.kind {
         .Wheel { dy, .. } => {
-            let far = std.num.max(std.f32.ceil(std.f32.abs(dy) / ROW_HEIGHT).to_u64(), 1)
+            let far = std.num.max(std.f32.ceil(std.f32.abs(wheel_points(dy)) / ROW_HEIGHT).to_u64(), 1)
             top = if dy < 0.0 { top.saturating_sub(far) } else { std.num.min(top + far, count.saturating_sub(rows)) }
             return .None
         }

@@ -13,7 +13,10 @@ while [ "$1" != -o ]; do shift; done
 printf '#!/bin/sh\necho "vectra %s"\n' "${VERSION:-1}" > "$2"
 EOF
 printf '#!/bin/sh\necho "clang version 19.1.0"\n' > "$work/tools/clang"
-chmod +x "$work/tools/blood" "$work/tools/clang"
+# A desktop whose font is $FONT, on a computer that only has Test Sans.
+printf '#!/bin/sh\necho "\047${FONT:-Test Sans} 11\047"\n' > "$work/tools/gsettings"
+printf '#!/bin/sh\nprintf "Test Sans"\n' > "$work/tools/fc-match"
+chmod +x "$work/tools/"*
 export PATH="$work/tools:$PATH"
 
 failed=0
@@ -47,6 +50,16 @@ install_it || bad "it didn't install"
 echo mine > "$PREFIX/lib/vectra/notes"
 install_it --remove || bad "--remove ended with an error"
 [ "$(files)" = "$PREFIX/lib/vectra/notes" ] || bad "it left $(files)"
+
+start "the font of the desktop" "a font"
+conf="$PREFIX/lib/vectra/fonts.conf"
+install_it || bad "it didn't install"
+grep -q '<string>Test Sans</string>' "$conf" || bad "it doesn't use the desktop's font"
+printf '#!/bin/sh\necho "$FONTCONFIG_FILE $*"\n' > "$PREFIX/lib/vectra/vectra-window"
+[ "$(env -u FONTCONFIG_FILE "$PREFIX/bin/vectra" a "b c")" = "$conf a b c" ] || bad "the window doesn't get the font"
+[ "$(FONTCONFIG_FILE=/mine "$PREFIX/bin/vectra")" = "/mine " ] || bad "it replaced the user's own Fontconfig file"
+FONT="Gone Sans" install_it || bad "it didn't install again"
+[ ! -e "$conf" ] || bad "it asks for a font that isn't installed"
 
 start "a slash at the end of PREFIX" slash
 PREFIX="$PREFIX/" install_it || bad "it didn't install"

@@ -1,0 +1,37 @@
+namespace vectra_app
+
+@target(os: "linux")
+test "a turn of the wheel scrolls three lines, and a touchpad follows the finger" {
+    for (dy, points) in [(36.0f32, 60.0f32), (-36.0, -60.0), (108.0, 180.0), (0.0, 0.0), (35.0, 35.0), (-4.5, -4.5), (36.0625, 36.0625)] {
+        assert wheel_points(dy) == points
+    }
+    // What is sent on isn't made longer again, also when it is a whole number of turns.
+    for points in [60.0f32, -60.0, 180.0, -180.0] {
+        let again = -sixteenths(points).to_f32() / 16.0
+        assert wheel_points(again) == again && std.f32.abs(again - points) < 0.1
+    }
+}
+
+@target(os: "linux")
+test "the tree scrolls by itself, and other parts get a longer turn" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.library.path = "/work"
+        let _ = d.state.library.add_collection(vectra.Folder { name: "Shop", items: [vectra.Item.Request { request: vectra.SavedRequest { name: "Item ${i}" } } for i in 0..200u64] })
+        let _ = shows(mut d)
+        let tree = ui.key("window").child("root").child("sidebar").child("library").child("tree")
+        let .Some(at) = d.scene.rect_of(tree) else { assert false; return }
+        give(mut d, .Wheel { x: at.x + 20.0, y: at.y + 20.0, dy: 36.0 })
+        assert d.state.library.tree_top == 60.0 && d.state.wheel == 0.0
+        let .Some(url) = d.scene.rect_of(url_box_id(d.state).child("url")) else { assert false; return }
+        give(mut d, .Wheel { x: url.x + 20.0, y: url.y + 80.0, dy: 36.0 })
+        give(mut d, .Wheel { x: url.x + 20.0, y: url.y + 80.0, dy: 36.0 })
+        assert d.state.wheel == 120.0
+        give(mut d, .Wheel { x: url.x + 20.0, y: url.y + 80.0, dy: 10.0 })
+        assert d.state.wheel == 120.0 && d.state.library.tree_top == 60.0
+        // A text field has a handler of its own.
+        give(mut d, .Wheel { x: url.x + 20.0, y: url.y + 10.0, dy: -36.0 })
+        assert d.state.wheel == 60.0
+    }
+}

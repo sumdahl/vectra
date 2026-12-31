@@ -56,6 +56,8 @@ pub enum Msg {
     /// Saves the active tab.
     Save,
     FocusUrl,
+    /// Turns of the wheel over something that Blood scrolls: how far it should go.
+    Wheel { points: f32 },
     /// Time to look for finished sends, prepared bodies and disk jobs.
     Look,
     /// Opens a request from the history in a new tab.
@@ -90,6 +92,8 @@ pub enum Area { Collections, Environments, History }
 pub struct State {
     pub look: Look = Look {},
     theme_watch: ThemeWatch = .Resting,
+    /// How far the wheel still has to scroll what Blood scrolls. See `scroll_further`.
+    wheel: f32 = 0.0,
     /// Whether a `CheckTheme` is on its way.
     theme_timer: bool = false,
     pub tabs: Tabs = Tabs.new(),
@@ -204,6 +208,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         v.scope("dialog", |move m| .Library(move m)) { mut v => draw_dialog(s.library, s.look, mut v) }
     }
+    catch_wheel(mut v, |points| .Wheel { points })
 }
 
 /// Whether the tabs can be seen, and not a screen that lies over them.
@@ -627,6 +632,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
         }
         .SidebarWidth(width) => s.sidebar_width = std.f32.clamp(width, SIDEBAR_MIN, SIDEBAR_MAX)
         .RequestHeight(height) => s.request_height = std.f32.max(height, REQUEST_MIN)
+        .Wheel { points } => s.wheel += points
         .FocusUrl => if s.shows_tabs() {
             s.tabs.list[s.tabs.active].request.url.select_all()
             cmds.focus(url_field(s.tabs.current()))

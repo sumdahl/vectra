@@ -1,0 +1,29 @@
+/// Makes one turn of a mouse wheel scroll three lines of code. Blood 0.0.26 makes it less than two.
+namespace vectra_app
+
+/// What Blood gives for one turn on Wayland. It doesn't say whether it was a wheel or a touchpad, but a touchpad's steps are almost never
+/// this long exactly. On macOS and Windows the system decides how far a turn goes.
+priv const NOTCH: f32 = 36.0
+priv const NOTCH_SCROLLS: f32 = 3.0 * CODE_LINE
+
+/// How far to scroll for a wheel event of `dy` points. A touchpad's stay as they are, so that the text follows the finger.
+fn wheel_points(dy: f32) -> f32 {
+    let turns = std.f32.round(dy / NOTCH)
+    if std.os.linux() && turns * NOTCH == dy { turns * NOTCH_SCROLLS } else { dy }
+}
+
+/// Catches turns of the wheel that nothing inside the last part used, because Blood's own scrolling parts can't be told how far to go.
+/// `send` gets how far, for `scroll_further`. A handler inside that only passes the wheel on hides it from this one.
+fn catch_wheel<Msg>(mut v: ui.View<Msg>, send: |f32| -> Msg) {
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move event =>
+        if event.kind is .Wheel { dy, .. } && wheel_points(dy) != dy { .Send(send(wheel_points(dy))) } else { .Pass }
+    }
+}
+
+/// Gives the window a wheel event of `points`. Blood counts in sixteenths, the other way round. One more keeps it from being taken for turns
+/// of the wheel again.
+fn scroll_further(window: ui.Window, points: f32) needs { ui.WindowHost } {
+    let _ = window.post_event(ui.engine.EV_SCROLL, 0, 0, sixteenths(points))
+}
+
+priv fn sixteenths(points: f32) -> i32 { -(points * 16.0).to_i32() - (if points < 0.0 { -1 } else { 1 }) }

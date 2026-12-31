@@ -108,6 +108,8 @@ priv fn run_window() -> u8 needs { DesktopTheme, PathPicker, vectra.DynamicSourc
         let served = false
         runner.with_window(ui.app.MAIN) { mut window =>
             served = state.tabs.serve_window(mut window)
+            let points = std.mem.replace(mut state.wheel, 0.0)
+            if points != 0.0 { scroll_further(window, points) }
             if state.library.serve_window(mut window) { served = true }
             if state.login.take_copied() is .Some(address) { let _ = window.clipboard_write(address) }
             if state.take_mock_address() is .Some(address) { let _ = window.clipboard_write(address) }

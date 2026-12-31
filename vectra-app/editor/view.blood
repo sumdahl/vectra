@@ -1,41 +1,12 @@
 namespace vectra_app
 
 priv const LABEL_WIDTH: f32 = 120.0
-priv const METHOD_WIDTH: f32 = 120.0
 /// More than most characters of an address take.
 priv const WIDEST_USUAL: f32 = 8.0
 
 /// The method and the URL, about `width` points wide, with the variables that it uses. The caller puts Send beside it.
 fn draw_method_and_url(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>, used: [UsedVariable] = [], width: f32 = 0.0) {
-    let p = Palette.of(look.theme)
-    let label = if e.is_grpc() { "gRPC" } else if e.is_mcp() { MCP } else if e.custom_method { "Custom" } else { e.method.value.clone() }
-    // A fixed height, so that the open menu lies over the page instead of pushing it down.
-    v.col("method_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH }, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1 }) { mut v =>
-        let button = v.style(ui.Style {
-            pad: ui.Insets.xy(SPACING_2, 0.0), radius: RADIUS, focus_for: v.scope_id().child("method"), clip_children: true
-            bg: .Some(p.base.bg), hover_bg: .Some(p.hover), border_w: 1.0, border: .Some(p.base.border)
-        })
-        v.row("method", ui.Box { w: .Fill, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1, align: .Center, style: button }) { mut v =>
-            v.on_click(.OpenMethods)
-            v.describe(if e.methods_open { ui.EXPANDED } else { 0u8 }, "")
-            v.text_box("name", label, .Fill, .Fixed { pt: CODE_LINE }, v.style(ui.Style { color: .Some(p.method(label)), font: code_font(look.code_face) }))
-            icon(mut v, "arrow", .Down, ARROW, p.base.muted)
-        }
-        if e.methods_open {
-            v.key(.Escape, ui.Mods {}, .OpenMethods)
-            let options: Vec<str> = [m.clone() for m in METHODS]
-            options.push("Custom...")
-            options.push("gRPC")
-            options.push(MCP.clone())
-            ui.kit.menu(mut v, "menu", options, look.theme, |i| .PickMethod { index: i })
-        }
-    }
-    if e.custom_method {
-        v.row("custom_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH } }) { mut v =>
-            text_input(mut v, "custom", "METHOD", e.method, look.theme, |move change| .Method(move change))
-            v.on_key(.Enter, ui.Mods {}, .Submit)
-        }
-    }
+    draw_method(e, look, mut v)
     // A longer address scrolls in its field, where nothing can follow it.
     let coloured = used.len > 0 && e.url.value.len().to_f32() * WIDEST_USUAL < width
     let hovered = used.len > 0 && v.is_hovered(v.scope_id().child("url_box").child("url"))

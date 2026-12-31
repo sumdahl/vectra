@@ -17,6 +17,9 @@ Opens a native window titled "Vectra". It is the base for every other screen. Is
 
 ## Known problems
 
+- With X11 instead of Wayland, a turn of the mouse wheel still scrolls little more than one line.
+- On Wayland, a touchpad step of exactly 36 points, or a multiple, scrolls as far as a turn of the wheel. That is rare.
+- At a scale such as 1.25, Blood draws the window at 2 and the desktop shrinks it, which may make text softer.
 - The window asks for at least 640 x 480. A tiling desktop can make it smaller, and then parts don't fit.
 
 ## Where it lives

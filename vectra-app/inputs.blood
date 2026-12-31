@@ -17,26 +17,165 @@ fn text_input<Msg>(mut v: ui.View<Msg>, key: str, hint: str, field: ui.TextField
         border_w: 1.0
         border: .Some(p.base.border)
     })
-    v.text_field(key, hint, field, ui.FieldSpec { h: .Fixed { pt: FIELD_HEIGHT }, style }, |move change| send(move change))
-    // Blood only places the caret. The first click already did that.
-    v.on_input { move event =>
-        if event.kind is .Down { button: .Left, clicks } && clicks % 3 != 1 && !event.mods.shift {
-            .Send(send(ui.FieldChange { operation: .Select, selection: if clicks % 3 == 2 { word_at_caret(field) } else { ui.doc.Selection { anchor: 0, caret: field.value.len() } } }))
-        } else { .Pass }
+    v.text_field(key, hint, field, ui.FieldSpec { h: .Fixed { pt: FIELD_HEIGHT }, style, font: .Some(ui.Font.body()) }, |move change| send(move change))
+    let letters = place_letters(mut v, field)
+    if letters.is_empty() { return }
+    // The wheel isn't in it, so that it reaches what the field is in.
+    let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Key).with(.Focus).with(.Blur)
+    v.on_input_masked(mask) { move event =>
+        if field_input(field, letters, event) is .Some(change) { .Send(send(move change)) } else { .Pass }
     }
 }
 
-/// The word at the caret of `field`. After a click on the right half of its last character the caret is behind the word.
-priv fn word_at_caret(field: ui.TextField) -> ui.doc.Selection {
+/// ponytail: longer text keeps Blood's own guess and has no dragging, because each frame looks at every letter.
+priv const LONGEST_PLACED: u64 = 4096
+
+/// Where a letter starts: its byte, and how far it is from the first one. The last one is the end of the text.
+@derive(Copy)
+struct Letter { byte: u64, x: f32 }
+
+/// Tells the field that was drawn last where its letters are, and returns them. Without it, Blood 0.0.26 takes every letter for equally wide,
+/// so the caret and clicks are beside the letter that they mean. Nothing for text that it can't place.
+priv fn place_letters<Msg>(mut v: ui.View<Msg>, field: ui.TextField) -> Vec<Letter> {
     let text = field.value
-    let at = field.selection.caret
-    if at > 0 && (at >= text.len() || !is_word_byte(text.byte(at))) && is_word_byte(text.byte(at - 1)) { at = std.text.prev_grapheme(text, at) }
-    let (from, to) = ui.edit_run(text, 0, text.len(), at)
-    ui.doc.Selection { anchor: from, caret: to }
+    // Text that is still being composed has places of its own.
+    if text.len() > LONGEST_PLACED || !field.marked_line.is_empty() || reads_leftwards(text) || v.fields.is_empty() { return [] }
+    let letters = letters_of(text) { from, to => v.measure_text(text[from..to], ui.Font.body()) }
+    // While Blood asks who takes an input, nothing is drawn.
+    let asking = v.is_probe || v.request is .Some(_) || v.input_request is .Some(_) || v.drag_request is .Some(_) || v.request_consumed || v.reply is .Some(_)
+    if !asking && !text.is_empty() {
+        for l in letters { v.field_stops.push(ui.authority.GlyphStop { byte: l.byte, x: l.x }) }
+        let last = v.fields.len() - 1
+        v.fields[last].stop_count = letters.len().to_u32()
+    }
+    letters
 }
 
-/// Letters of other alphabets have only bytes from 128 on.
-priv fn is_word_byte(b: u8) -> bool { b >= 128 || b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+/// The letters of `text`. They are measured in pairs, because some move closer together, and because there are few different pairs: Blood
+/// keeps only 1,024 widths. `width` measures the bytes between two places.
+fn letters_of(text: str, width: |u64, u64| -> f32) -> Vec<Letter> {
+    let letters: Vec<Letter> = [Letter { byte: 0, x: 0.0 }]
+    let x: f32 = 0.0
+    let at: u64 = 0
+    while at < text.len() {
+        let next = text.next_grapheme(at)
+        let after = if next < text.len() { text.next_grapheme(next) } else { next }
+        x += if after > next { width(at, after) - width(next, after) } else { width(at, next) }
+        letters.push(Letter { byte: next, x })
+        at = next
+    }
+    letters
+}
+
+/// Whether some of it is written from right to left. Then the order of the letters isn't the one on the screen.
+priv fn reads_leftwards(text: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let (scalar, size) = ui.utf8_scalar(text, at, text.len())
+        let kind = ui.tokens.bidi_class(scalar)
+        if kind == ui.tokens.BIDI_R || kind == ui.tokens.BIDI_AL || kind == ui.tokens.BIDI_AN { return true }
+        at += std.num.max(size, 1)
+    }
+    false
+}
+
+/// What the mouse did, or that the focus came or went. It travels as the text of a change that only selects, where Blood ignores it, so that
+/// every field's own message can carry it to `follow_pointer`.
+priv const PRESS: str = "press"
+priv const PRESS_WORD: str = "word"
+priv const PRESS_ALL: str = "all"
+priv const DRAG: str = "drag"
+priv const RELEASE: str = "release"
+priv const LEAVE: str = "leave"
+
+/// What `event` does to `field`, or nothing when that is up to Blood. The mouse and the keys that move the caret all go through the field's own
+/// selection, because Blood keeps what its keys select to itself.
+fn field_input(field: ui.TextField, letters: [Letter], event: ui.InputEvent) -> Option<ui.FieldChange> {
+    let selected = field.selection
+    let room = event.rect.w - 2.0 * SPACING_2
+    let scroll = shown_scroll(field, letters, room)
+    let x = event.x - SPACING_2 + scroll
+    let (what, selection): (str, ui.doc.Selection) = match event.kind {
+        .Down { button: .Left, clicks } => {
+            let at = nearest_letter(letters, x)
+            if event.mods.shift { (PRESS, ui.doc.Selection { anchor: selected.anchor, caret: at }) }
+                else if clicks % 3 == 2 { (PRESS_WORD, ui.doc.Selection { anchor: letter_under(letters, x), caret: letter_under(letters, x) }) }
+                else if clicks % 3 == 0 { (PRESS_ALL, ui.doc.Selection { anchor: 0, caret: field.value.len() }) }
+                else { (PRESS, ui.doc.Selection { anchor: at, caret: at }) }
+        }
+        .Move if field.pointer.down => {
+            let at = nearest_letter(letters, x)
+            (DRAG, ui.doc.Selection { anchor: at, caret: at })
+        }
+        .Up { .. } | .Cancel if field.pointer.down => (RELEASE, selected)
+        .Focus => (RELEASE, selected)
+        .Blur => (LEAVE, selected)
+        .Key { key, .. } => match ui.edit_key(key, event.mods) {
+            .Move { unit, right, extend } => {
+                let to = if !extend && unit is .Grapheme && !selected.is_empty() { if right { selected.end() } else { selected.start() } }
+                    else { ui.edit_step(field.value, 0, field.value.len(), selected.caret, right, unit) }
+                (RELEASE, ui.doc.Selection { anchor: if extend { selected.anchor } else { to }, caret: to })
+            }
+            _ => return .None
+        }
+        _ => return .None
+    }
+    .Some(ui.FieldChange { operation: .Select, selection, text: "${what} ${scroll} ${room}" })
+}
+
+/// Applies what `field_input` made, and returns whether it was that.
+fn follow_pointer(mut field: ui.TextField, change: ui.FieldChange) -> bool {
+    if !(change.operation is .Select) || change.text.is_empty() { return false }
+    let parts = change.text.split(" ")
+    if parts.len() != 3 { return false }
+    let what = parts[0]
+    let to = change.selection
+    if what == DRAG { field.drag(to.caret) } else {
+        field.select(to.anchor, to.caret)
+        field.pointer.down = what == PRESS || what == PRESS_WORD || what == PRESS_ALL
+        field.pointer.clicks = if what == PRESS_WORD { 2 } else if what == PRESS_ALL { 3 } else { 1 }
+        if what == PRESS_WORD {
+            let (from, end) = ui.edit_run(field.value, 0, field.value.len(), to.caret)
+            field.select(from, end)
+        }
+        field.pointer.origin = field.selection
+    }
+    // Blood doesn't say how far it scrolled a field, so it is worked out from where it was. A field without the focus isn't scrolled.
+    field.line.scroll = if what == LEAVE { 0.0 } else { (try std.num.parse_f32(parts[1])).ok() ?? 0.0 }
+    field.line.width = if what == LEAVE { 0.0 } else { (try std.num.parse_f32(parts[2])).ok() ?? 0.0 }
+    true
+}
+
+/// How far a field with `room` points for its text is scrolled, by Blood's own rule: just far enough to show the caret.
+priv fn shown_scroll(field: ui.TextField, letters: [Letter], room: f32) -> f32 {
+    let width = letters[letters.len - 1].x
+    // `line.width` is only set while the field has the focus.
+    if field.line.width == 0.0 || width <= room - CARET { return 0.0 }
+    let seen = room - CARET
+    let margin = std.f32.clamp(seen * 0.2, 0.0, 14.0)
+    let scroll = std.f32.clamp(field.line.scroll, 0.0, width - seen)
+    let caret = 0.0f32
+    for l in letters { if l.byte <= field.selection.caret { caret = l.x } }
+    if caret < scroll { scroll = caret - margin } else if caret > scroll + seen { scroll = caret - seen + margin }
+    std.f32.clamp(scroll, 0.0, width - seen)
+}
+
+/// The width of Blood's caret.
+priv const CARET: f32 = 1.5
+
+/// The place between two letters that is nearest to `x`.
+priv fn nearest_letter(letters: [Letter], x: f32) -> u64 {
+    let best = letters[0]
+    for l in letters { if std.f32.abs(l.x - x) < std.f32.abs(best.x - x) { best = l } }
+    best.byte
+}
+
+/// The start of the letter that `x` is on.
+priv fn letter_under(letters: [Letter], x: f32) -> u64 {
+    let best = letters[0]
+    for i in 1..letters.len { if letters[i - 1].x <= x { best = letters[i - 1] } }
+    best.byte
+}
 
 /// A box to tick, without visible text. `label` is for screen readers. The tick comes from Vectra's own font, because
 /// `ui.kit.checkbox` needs a system font that has one.
