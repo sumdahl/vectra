@@ -21,6 +21,18 @@ pub fn http_url_of(url: str) -> Option<str> {
     }
 }
 
+/// `url` with one scheme, when `{{base}}` in `wss://{{base}}/x` has one of its own. That one knows whether the server has TLS.
+fn without_second_scheme(url: str) -> str {
+    if !is_socket_url(url) { return url.clone() }
+    let rest = url[(url.find("://") ?? return url.clone()) + 3..]
+    let end = rest.find("://") ?? return url.clone()
+    match rest[..end].lower() {
+        "http" | "ws" => "ws${rest[end..]}"
+        "https" | "wss" => "wss${rest[end..]}"
+        _ => url.clone()
+    }
+}
+
 /// The headers of `request` that the handshake sends.
 pub fn socket_headers(request: Request) -> Vec<Header> {
     [h.clone() for h in request.headers if NOT_SENT.find_index({ name => std.text.eq_ignore_ascii_case(name, h.name) }).is_none()]

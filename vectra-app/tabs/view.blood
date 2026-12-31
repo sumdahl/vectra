@@ -50,6 +50,7 @@ priv fn draw_tab(tab: Tab, index: u64, active: bool, theme: ui.tokens.Theme, mut
     let p = Palette.of(theme)
     let id = tab.id
     let name = tab.name()
+    let word = tab.request.kind_word()
     let shape = v.style(ui.Style {
         bg: if active { .Some(p.base.bg) } else { .None }
         hover_bg: .Some(if active { p.base.bg } else { p.hover })
@@ -64,7 +65,7 @@ priv fn draw_tab(tab: Tab, index: u64, active: bool, theme: ui.tokens.Theme, mut
         }
         v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if tab.edited { "unsaved" } else { "" })
         if active { v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TAB_BAR_HEIGHT - MARK_WIDTH, TAB_WIDTH, MARK_WIDTH), fill: p.base.accent }) }
-        v.text("method", tab.request.method_word(), v.style(ui.Style { color: .Some(p.method(tab.request.method.value)), font: label_font() }))
+        v.text("method", word, v.style(ui.Style { color: .Some(p.method(word)), font: label_font() }))
         let ink = v.style(ui.Style { color: .Some(if active { p.base.text } else { p.base.muted }), font: body_font() })
         // One line high, so that a long name is cut with an ellipsis instead of wrapping.
         v.text_box("name", name, .Fill, .Fixed { pt: 20.0 }, ink)

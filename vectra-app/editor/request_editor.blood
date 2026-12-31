@@ -85,6 +85,8 @@ pub struct RequestEditor {
     pub suggesting: bool = false,
     /// Which of the suggestions Enter picks.
     pub suggestion: u64 = 0,
+    /// The host that got `wss://` because it had no scheme.
+    priv bare_host: str = "",
     pub section: Section = .Params,
     /// Whether it is what was sent for an example. That has no login, scripts or settings.
     pub example: bool = false,
@@ -300,8 +302,33 @@ pub fn RequestEditor.is_mcp(e: RequestEditor) -> bool { e.body.kind is .Mcp }
 /// Whether it is a call of a kind that isn't plain HTTP.
 pub fn RequestEditor.is_call(e: RequestEditor) -> bool { e.is_grpc() || e.is_mcp() }
 
+/// Whether its address is for a WebSocket.
+fn RequestEditor.is_socket(e: RequestEditor) -> bool { !e.is_call() && vectra.is_socket_url(std.text.trim(e.url.value)) }
+
+/// Changes the scheme of the address, so that it is for a WebSocket or for HTTP. Returns whether that changed it.
+priv fn RequestEditor.use_socket(mut e: RequestEditor, on: bool) -> bool {
+    let url = std.text.trim(e.url.value)
+    if vectra.is_socket_url(url) == on { return false }
+    if on {
+        match scheme_end(url) {
+            .Some(end) => e.url.set("${if url[..end].lower() == "http" { "ws" } else { "wss" }}${url[end..]}")
+            .None => {
+                e.bare_host = host_of(url)
+                e.url.set("wss://$url")
+            }
+        }
+    } else if vectra.http_url_of(url) is .Some(http) {
+        let bare = std.text.strip_prefix(http, "https://") ?? http.clone()
+        e.url.set(if host_of(bare) == e.bare_host { bare } else { http })
+    }
+    true
+}
+
 /// What stands in the place of the method.
 fn RequestEditor.method_word(e: RequestEditor) -> str { if e.is_grpc() { GRPC } else if e.is_mcp() { MCP } else { e.method.value.clone() } }
+
+/// The short name of its kind, for a tab.
+fn RequestEditor.kind_word(e: RequestEditor) -> str { if e.is_grpc() { "gRPC" } else { kind_word_of(e.method_word(), std.text.trim(e.url.value)) } }
 
 fn RequestEditor.sections(e: RequestEditor) -> Vec<Section> { if e.example { [s for s in EXAMPLE_SECTIONS] } else if e.is_call() { [s for s in CALL_SECTIONS] } else { [s for s in SECTIONS] } }
 
@@ -447,13 +474,16 @@ pub fn RequestEditor.apply(mut e: RequestEditor, move msg: EditorMsg) -> bool {
         }
         .PickMethod { index } => {
             e.methods_open = false
-            if index > METHODS.len() { return e.become_call(if index == METHODS.len() + 1 { .Grpc } else { .Mcp }) }
+            let to_socket = index == METHODS.len() + 3
+            let moved = e.use_socket(to_socket)
+            if index > METHODS.len() && !to_socket { return e.become_call(if index == METHODS.len() + 1 { .Grpc } else { .Mcp }) || moved }
             let was_call = e.is_call()
             if was_call { e.body.kind = e.body.before_call }
             e.custom_method = index == METHODS.len()
             let before = e.method.value.clone()
-            e.method.set(if e.custom_method { "" } else { METHODS[index] })
-            was_call || e.method.value != before
+            // A WebSocket opens with GET.
+            e.method.set(if e.custom_method { "" } else if to_socket { "GET" } else { METHODS[index] })
+            was_call || moved || e.method.value != before
         }
         .Method(change) => edit_field(mut e.method, change)
         .Suggest { index } => {

@@ -3,10 +3,13 @@
 namespace vectra_app
 
 @derive(Copy, Eq, Show)
-enum Icon { Collections, Environments, History, Assistant, Runner, Mock, Settings, Right, Down, More }
+enum Icon {
+    Collections, Environments, History, Assistant, Runner, Mock, Settings, Right, Down, More,
+    Get, Post, Put, Patch, Delete, Head, Options, Custom, Grpc, Mcp, Socket,
+}
 
 /// The side of the square that every icon is drawn in.
-priv const ICON_GRID: f32 = 16.0
+const ICON_GRID: f32 = 16.0
 /// The side of an arrow that opens something.
 const ARROW: f32 = 14.0
 priv const ICON_LINE: f32 = 1.5
@@ -76,6 +79,74 @@ priv fn paint_icon(icon: Icon, scale: f32, ink: ui.Color, mut c: ui.canvas.Ctx) 
         .Right => path([(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)], scale, line, mut c)
         .Down => path([(3.5, 6.0), (8.0, 10.5), (12.5, 6.0)], scale, line, mut c)
         .More => for x in [3.5f32, 8.0, 12.5] { c.line(at(x - 0.1, 8.0, scale), at(x + 0.1, 8.0, scale), ui.canvas.StrokeStyle { width: 2.2 * scale, ..line }) }
+        // Down to the reader.
+        .Get => {
+            path([(8.0, 2.0), (8.0, 10.5)], scale, line, mut c)
+            path([(4.2, 6.8), (8.0, 10.6), (11.8, 6.8)], scale, line, mut c)
+            path([(3.0, 14.0), (13.0, 14.0)], scale, line, mut c)
+        }
+        // Something new.
+        .Post => {
+            path([(8.0, 2.5), (8.0, 13.5)], scale, line, mut c)
+            path([(2.5, 8.0), (13.5, 8.0)], scale, line, mut c)
+        }
+        // One takes the place of the other.
+        .Put => {
+            c.arc(at(8.0, 8.0, scale), 5.5 * scale, TAU * 0.54, TAU * 0.92, line)
+            c.arc(at(8.0, 8.0, scale), 5.5 * scale, TAU * 0.04, TAU * 0.42, line)
+            path([(13.2, 2.4), (13.0, 5.7), (9.7, 5.5)], scale, line, mut c)
+            path([(2.8, 13.6), (3.0, 10.3), (6.3, 10.5)], scale, line, mut c)
+        }
+        // A pencil.
+        .Patch => {
+            path([(2.5, 13.5), (3.3, 10.2), (10.9, 2.6), (13.4, 5.1), (5.8, 12.7), (2.5, 13.5)], scale, line, mut c)
+            path([(8.9, 4.6), (11.4, 7.1)], scale, line, mut c)
+        }
+        // A bin.
+        .Delete => {
+            path([(2.5, 4.5), (13.5, 4.5)], scale, line, mut c)
+            path([(5.8, 4.5), (5.8, 2.2), (10.2, 2.2), (10.2, 4.5)], scale, line, mut c)
+            path([(3.9, 4.5), (4.6, 13.8), (11.4, 13.8), (12.1, 4.5)], scale, line, mut c)
+        }
+        // A page with only its top written.
+        .Head => {
+            path([(3.0, 2.0), (13.0, 2.0), (13.0, 14.0), (3.0, 14.0), (3.0, 2.0)], scale, line, mut c)
+            path([(5.8, 5.0), (10.2, 5.0)], scale, line, mut c)
+            path([(5.8, 7.8), (8.4, 7.8)], scale, line, mut c)
+        }
+        // Sliders.
+        .Options => for (y, x) in [(4.8f32, 10.2f32), (11.2, 5.8)] {
+            path([(2.0, y), (x - 1.9, y)], scale, line, mut c)
+            c.arc(at(x, y, scale), 1.9 * scale, 0.0, TAU, line)
+            path([(x + 1.9, y), (14.0, y)], scale, line, mut c)
+        }
+        // An asterisk, for anything.
+        .Custom => {
+            path([(8.0, 2.8), (8.0, 13.2)], scale, line, mut c)
+            path([(3.5, 5.4), (12.5, 10.6)], scale, line, mut c)
+            path([(3.5, 10.6), (12.5, 5.4)], scale, line, mut c)
+        }
+        // One computer that calls others.
+        .Grpc => {
+            for (x, y) in [(3.8f32, 8.0f32), (12.2, 3.8), (12.2, 12.2)] { c.arc(at(x, y, scale), 1.9 * scale, 0.0, TAU, line) }
+            path([(5.5, 7.1), (10.5, 4.7)], scale, line, mut c)
+            path([(5.5, 8.9), (10.5, 11.3)], scale, line, mut c)
+        }
+        // A plug.
+        .Mcp => {
+            path([(5.8, 1.8), (5.8, 5.2)], scale, line, mut c)
+            path([(10.2, 1.8), (10.2, 5.2)], scale, line, mut c)
+            path([(2.8, 5.2), (13.2, 5.2)], scale, line, mut c)
+            path([(4.0, 5.2), (4.0, 8.0), (6.0, 10.8), (10.0, 10.8), (12.0, 8.0), (12.0, 5.2)], scale, line, mut c)
+            path([(8.0, 10.8), (8.0, 14.2)], scale, line, mut c)
+        }
+        // Both ways at once.
+        .Socket => {
+            path([(2.0, 5.0), (14.0, 5.0)], scale, line, mut c)
+            path([(11.0, 2.0), (14.0, 5.0), (11.0, 8.0)], scale, line, mut c)
+            path([(14.0, 11.0), (2.0, 11.0)], scale, line, mut c)
+            path([(5.0, 8.0), (2.0, 11.0), (5.0, 14.0)], scale, line, mut c)
+        }
     }
 }
 

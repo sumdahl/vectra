@@ -34,3 +34,10 @@ test "only the right answer opens a connection" {
     ]
     for head in wrong { assert (try check_socket_answer(head, offered, KEY)).err() is .Some(.NotWebSocket { .. }) }
 }
+
+test "a variable with a scheme of its own works after wss://" {
+    let variables = Variables { environment: [Variable { name: "tls", value: "https://a.test" }, Variable { name: "plain", value: "HTTP://localhost:80" }, Variable { name: "socket", value: "wss://b.test" }, Variable { name: "host", value: "c.test" }] }
+    for (url, expected) in [("wss://{{tls}}/x?a=http://b", "wss://a.test/x?a=http://b"), ("wss://{{plain}}/x", "ws://localhost:80/x"), ("ws://{{socket}}", "wss://b.test"), ("wss://{{host}}/x?to=http://d.test", "wss://c.test/x?to=http://d.test"), ("{{tls}}/x", "https://a.test/x")] {
+        assert SavedRequest { url: url.clone() }.prepare(variables, .NoAuth).request.url == expected
+    }
+}

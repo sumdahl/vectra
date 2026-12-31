@@ -191,9 +191,21 @@ test "every section of the request editor is drawn" {
             })
             save_screen(move state, if w > 1000.0 { "editor-path" } else { "editor-path-narrow" }, w, 800.0)?
         }
-        let picking = with_url(url, .Idle)
-        picking.tabs.list[picking.tabs.active].request.methods_open = true
-        save_screen(move picking, "editor-methods", 1280.0, 800.0)?
+        for theme in [ui.tokens.Theme.Dark, .Light] {
+            let picking = with_library()
+            picking.library.menu = .None
+            let live = [
+                vectra.SavedRequest { name: "Chat", url: "wss://api.example.com/chat" }, vectra.SavedRequest { name: "Get an order", method: GRPC, body: .Grpc { method: "", message: "", schema: .Server } }
+                vectra.SavedRequest { name: "Find orders", method: MCP, body: .Mcp { kind: .Tool, name: "", arguments: "" } }
+            ]
+            let root = Node.of_folder(vectra.Folder { name: "Live", items: [vectra.Item.Request { request: r.clone() } for r in live] }, mut picking.library.ids)
+            root.open = true
+            picking.library.collections.push(OpenCollection { root: move root })
+            picking.look.theme = theme
+            picking.tabs.open_request(live[0])
+            picking.tabs.edit(.OpenMethods)
+            save_screen(move picking, if theme is .Dark { "editor-methods-dark" } else { "editor-methods-light" }, 1280.0, 800.0)?
+        }
     }
 }
 

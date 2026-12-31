@@ -251,7 +251,7 @@ priv fn add_missing_header(mut headers: Vec<Header>, name: str, value: str) {
 }
 
 priv fn prepare_url(saved: SavedRequest, mut p: Preparing) -> str {
-    let filled = p.fill(saved.url).trim()
+    let filled = without_second_scheme(p.fill(saved.url).trim())
     let path_end = std.text.skip_bytes(filled, 0, { b => b != '?' && b != '#' })
     let segments: Vec<str> = []
     for segment in filled[0..path_end].clone().split("/") {
