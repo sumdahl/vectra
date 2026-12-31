@@ -1,0 +1,38 @@
+namespace vectra_app
+
+/// A key press that also moves the focus where the window asks for it.
+fn press_and_follow(mut d: Driver, key: ui.KeyIn) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    let pressed = Pressed { state: std.mem.replace(mut d.state, State {}) }
+    d.scene.input_with(mut pressed, .Key { key, mods: ui.Mods {} }, show_pressed, collect_message)
+    let Pressed { state, messages } = move pressed
+    d.state = move state
+    let cmds = ui.Cmds.new<Msg>()
+    for msg in move messages { on(mut d.state, move msg, mut cmds) }
+    let _ = shows(mut d)
+    let to = ui.Id.none()
+    cmds.drain() { move e => if e is .Focus { key } { to = key } }
+    if !to.is_none() { give(mut d, .Focus { id: to }) }
+}
+
+test "the arrow keys and Tab move between the buttons of a dialog, and Enter presses one" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        tell(mut d, .Library(.Ask(.Quit { unsaved: 1 })))
+        let _ = shows(mut d)
+        give(mut d, .Focus { id: dialog_cancel() })
+        for (key, to) in [(ui.KeyIn.Left, "confirm"), (.Left, "save"), (.Left, "cancel"), (.Right, "save"), (.Down, "confirm"), (.Up, "save"), (.Tab, "confirm"), (.Right, "cancel")] {
+            press_and_follow(mut d, key)
+            assert d.scene.focused() == dialog_button(to)
+        }
+        press_and_follow(mut d, .Enter)
+        assert d.state.library.dialog.is_none() && !d.state.quitting
+
+        // Without a name there is nothing to confirm, so only Cancel is left.
+        tell(mut d, .Library(.Ask(.NewCollection)))
+        let _ = shows(mut d)
+        give(mut d, .Focus { id: dialog_cancel() })
+        press_and_follow(mut d, .Left)
+        assert d.scene.focused() == dialog_cancel()
+    }
+}

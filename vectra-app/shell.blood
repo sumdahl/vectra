@@ -481,6 +481,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
             s.tabs.stop_closed()
             if opened && s.shows_tabs() { cmds.focus(url_field(s.tabs.current())) }
         }
+        .Library(.FocusButton { key }) => cmds.focus(dialog_button(key))
         .Library(m) => {
             let added = m is .AddRequest { .. }
             on_library(mut s, move m)

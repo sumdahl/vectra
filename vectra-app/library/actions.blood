@@ -15,6 +15,8 @@ pub enum LibraryMsg {
     /// Another kind of file in the open dialog for an export.
     PickExport { what: ExportWhat },
     Confirm,
+    /// Moves the focus to another button of the open dialog.
+    FocusButton { key: str },
     /// Opens the system's dialog for the path.
     ChoosePath,
     /// Saves what the open dialog would lose, and then does what the user wanted.
@@ -92,6 +94,8 @@ priv fn apply_library(mut s: State, move msg: LibraryMsg) needs { Sender, Keeper
         .Pick { id, folder } => if folder { s.library.change(id, .Toggle) } else if !s.library.shows(id) && leave_settings(mut s) { if s.library.example_of(id).is_some() { open_example(mut s, id) } else { show_request(mut s, id) } }
         .ToggleMenu { id } => s.library.menu = if s.library.menu == .Some(id) { .None } else { .Some(id) }
         .ScrollTree { by, room } => s.library.scroll_tree(by, room)
+        // The window has the focus.
+        .FocusButton { .. } => ()
         .WalkTree { from, by, room } => s.library.walk_tree(from, by, room)
         .Ask(kind) => if kind is .Workspace { ask_workspace(mut s) } else {
             if kind is .Cookies { s.library.give_quietly(.ListCookies) }

@@ -190,21 +190,44 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
                 }
             }
         }
+        let buttons = dialog_buttons(d, action)
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
-            if d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .Quit { .. } {
-                ui.kit.button(mut v, "save", if d.kind is .Quit { .. } { "Save and quit" } else { "Save and close" }, ui.kit.ButtonStyle { kind: .Primary }, look.theme, .SaveFirst)
+            for i in 0..buttons.len() {
+                let b = buttons[i]
+                ui.kit.button(mut v, b.key, b.label, ui.kit.ButtonStyle { kind: b.kind, disabled: b.disabled }, look.theme, b.msg.clone())
+                for (key, by) in [(ui.KeyIn.Left, buttons.len() - 1), (.Up, buttons.len() - 1), (.Right, 1), (.Down, 1)] {
+                    v.on_key(key, ui.Mods {}, .FocusButton { key: next_button(buttons, i, by) })
+                }
             }
-            let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .AbandonFailed || d.kind is .Quit { .. } || d.kind is .ClearHistory { .Danger } else { .Primary }
-            ui.kit.button(mut v, "confirm", action, ui.kit.ButtonStyle { kind, disabled: !d.is_ready() }, look.theme, .Confirm)
-            if d.kind is .LeftOut { offer: .Some(offer), .. } {
-                let count = offer.names.len()
-                ui.kit.button(mut v, "secret", if count == 1 { "Make 1 variable secret" } else { "Make ${count} variables secret" }, ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .MakeSecret)
-            }
-            if d.kind is .TrustScripts { send, .. } && send { ui.kit.button(mut v, "without", "Send without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
-            if d.kind is .TrustRun { .. } { ui.kit.button(mut v, "without", "Run without scripts", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .SendWithoutScripts) }
-            if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies || d.kind is .Settings) { ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Dismiss) }
         }
     }
+}
+
+priv struct DialogButton { key: str, label: str, kind: ui.kit.ButtonKind = .Secondary, disabled: bool = false, msg: LibraryMsg }
+
+/// The buttons of a dialog, from left to right.
+priv fn dialog_buttons(d: Dialog, action: str) -> Vec<DialogButton> {
+    let all: Vec<DialogButton> = []
+    if d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .Quit { .. } {
+        all.push(DialogButton { key: "save", label: if d.kind is .Quit { .. } { "Save and quit" } else { "Save and close" }, kind: .Primary, msg: .SaveFirst })
+    }
+    let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .AbandonFailed || d.kind is .Quit { .. } || d.kind is .ClearHistory { .Danger } else { .Primary }
+    all.push(DialogButton { key: "confirm", label: action.clone(), kind, disabled: !d.is_ready(), msg: .Confirm })
+    if d.kind is .LeftOut { offer: .Some(offer), .. } {
+        let count = offer.names.len()
+        all.push(DialogButton { key: "secret", label: if count == 1 { "Make 1 variable secret" } else { "Make ${count} variables secret" }, msg: .MakeSecret })
+    }
+    if d.kind is .TrustScripts { send, .. } && send { all.push(DialogButton { key: "without", label: "Send without scripts", msg: .SendWithoutScripts }) }
+    if d.kind is .TrustRun { .. } { all.push(DialogButton { key: "without", label: "Run without scripts", msg: .SendWithoutScripts }) }
+    if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies || d.kind is .Settings) { all.push(DialogButton { key: "cancel", label: "Cancel", msg: .Dismiss }) }
+    all
+}
+
+/// The key of the button `by` places on from `from`, around the end, without those that can't be pressed.
+priv fn next_button(all: Vec<DialogButton>, from: u64, by: u64) -> str {
+    let i = (from + by) % all.len()
+    while i != from && all[i].disabled { i = (i + by) % all.len() }
+    all[i].key.clone()
 }
 
 priv fn draw_code(language: vectra.CodeLanguage, code: str, notes: Vec<str>, look: Look, mut v: ui.View<LibraryMsg>) {
@@ -282,7 +305,7 @@ priv fn site_lines(sites: [str]) -> u64 {
 /// The button that closes a dialog and does nothing else.
 fn dialog_cancel() -> ui.Id { dialog_button("cancel") }
 
-priv fn dialog_button(key: str) -> ui.Id { ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("buttons").child(key) }
+fn dialog_button(key: str) -> ui.Id { ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("buttons").child(key) }
 
 /// What gets the focus when `kind` opens. A question that can lose or allow something starts at the answer that does nothing.
 fn first_focus(kind: DialogKind) -> ui.Id {
