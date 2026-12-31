@@ -56,6 +56,8 @@ pub enum Msg {
     /// Saves the active tab.
     Save,
     FocusUrl,
+    /// A click outside of the open menu.
+    CloseMenus,
     /// Turns of the wheel over something that Blood scrolls: how far it should go.
     Wheel { points: f32 },
     /// Time to look for finished sends, prepared bodies and disk jobs.
@@ -151,6 +153,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let sidebar_shown = shows_sidebar(s, v.width())
     let workspace = workspace_width(s, v.width())
     v.stack("window", ui.Box.fill()) { mut v =>
+        // Under the menu and over everything else, so that this click does nothing more. Overlays that come later lie higher.
+        if s.has_open_menu() {
+            v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+                v.rect("all", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+                v.on_click(.CloseMenus)
+                v.decorative()
+            }
+        }
         v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.base.bg) }) }) { mut v =>
             rail(s, narrow, mut v)
             if narrow && s.covered {
@@ -210,6 +220,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.scope("dialog", |move m| .Library(move m)) { mut v => draw_dialog(s.library, s.look, mut v) }
     }
     catch_wheel(mut v, |points| .Wheel { points })
+}
+
+/// Whether a list of choices lies over the page. Dialogs take the clicks around them by themselves. A new menu has to be here and in `close_menus`.
+fn State.has_open_menu(s: State) -> bool { s.library.environments_open || (s.shows_tabs() && s.tabs.current().request.methods_open) }
+
+priv fn close_menus(mut s: State) {
+    s.library.environments_open = false
+    s.tabs.list[s.tabs.active].request.methods_open = false
 }
 
 /// Whether the tabs can be seen, and not a screen that lies over them.
@@ -659,6 +677,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
         .SidebarWidth(width) => s.sidebar_width = std.f32.clamp(width, SIDEBAR_MIN, SIDEBAR_MAX)
         .RequestHeight(height) => s.request_height = std.f32.max(height, REQUEST_MIN)
         .Wheel { points } => s.wheel += points
+        .CloseMenus => close_menus(mut s)
         .FocusUrl => if s.shows_tabs() {
             s.tabs.list[s.tabs.active].request.url.select_all()
             cmds.focus(url_field(s.tabs.current()))
