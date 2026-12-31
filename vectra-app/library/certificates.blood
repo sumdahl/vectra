@@ -1,0 +1,109 @@
+/// The client certificates in a collection's settings.
+namespace vectra_app
+
+@derive(Copy, Eq, Show)
+pub enum CertificateField { Host, File, Key, Password }
+
+pub enum CertificateMsg { Edit { row: u64, field: CertificateField, change: ui.FieldChange }, Add, Remove { row: u64 }, Reveal }
+
+/// `opened` is what the fields were filled from. A one-line field can't show all of it.
+pub struct CertificateRow {
+    pub id: u64,
+    pub host: ui.TextField = ui.TextField {},
+    pub file: ui.TextField = ui.TextField {},
+    pub key: ui.TextField = ui.TextField {},
+    pub password: ui.TextField = ui.TextField {},
+    priv opened: vectra.ClientCertificate = vectra.ClientCertificate {},
+}
+
+pub struct CertificateList { pub rows: Vec<CertificateRow> = [], pub reveal: bool = false, priv next: u64 = 0 }
+
+fn CertificateList.add(mut l: CertificateList, c: vectra.ClientCertificate) {
+    let row = CertificateRow { id: l.next, opened: c.clone() }
+    l.next += 1
+    row.host.set(c.host)
+    row.file.set(c.certificate)
+    row.key.set(c.key)
+    row.password.set(c.password)
+    l.rows.push(row)
+}
+
+/// The certificates as they are to be saved. An empty row is none.
+fn CertificateList.saved(l: CertificateList) -> Vec<vectra.ClientCertificate> {
+    let all: Vec<vectra.ClientCertificate> = [vectra.ClientCertificate {
+        host: std.text.trim(kept_text(r.host, r.opened.host)).clone(), certificate: std.text.trim(kept_text(r.file, r.opened.certificate)).clone()
+        key: std.text.trim(kept_text(r.key, r.opened.key)).clone(), password: kept_text(r.password, r.opened.password)
+    } for r in l.rows]
+    all.retain({ c => c != vectra.ClientCertificate {} })
+    all
+}
+
+/// Writes the paths inside the workspace so that they work on another computer.
+fn CertificateList.shorten_paths(mut l: CertificateList, workspace: str, home: str) {
+    for r in mut l.rows {
+        shorten_path(mut r.file, workspace, home)
+        shorten_path(mut r.key, workspace, home)
+    }
+}
+
+/// Returns whether something changed that has to be saved.
+fn CertificateList.apply(mut l: CertificateList, move msg: CertificateMsg) -> bool {
+    match move msg {
+        .Add => {
+            l.add(vectra.ClientCertificate {})
+            false
+        }
+        .Remove { row } => {
+            let before = l.saved().len()
+            l.rows.retain({ r => r.id != row })
+            l.saved().len() != before
+        }
+        .Reveal => {
+            l.reveal = !l.reveal
+            false
+        }
+        .Edit { row, field, change } => {
+            let .Some(i) = l.rows.find_index({ r => r.id == row }) else { return false }
+            match field {
+                .Host => edit_field(mut l.rows[i].host, change)
+                .File => edit_field(mut l.rows[i].file, change)
+                .Key => edit_field(mut l.rows[i].key, change)
+                .Password => {
+                    // What is typed now has to be seen.
+                    l.reveal = true
+                    edit_field(mut l.rows[i].password, change)
+                }
+            }
+        }
+    }
+}
+
+fn draw_certificates(l: CertificateList, look: Look, mut v: ui.View<CertificateMsg>) {
+    let small = ButtonStyle { kind: .Secondary, size: .Sm }
+    v.col("certificates", ui.Box { gap: SPACING_3 }) { mut v =>
+        for r in l.rows {
+            let id = r.id
+            v.col_ix(id, ui.Box { gap: SPACING_1 }) { mut v =>
+                certificate_line("Host", "api.example.com or api.example.com:8443", r.host, id, .Host, look, mut v)
+                if !r.host.value.is_empty() && vectra.certificate_site(r.host.value).is_none() {
+                    callout(mut v, "bad_host", .Warn, "This isn't one host", "Type a name such as api.example.com, with its port if that isn't 443. Until then, this certificate isn't used.", look.theme)
+                }
+                certificate_line("Certificate file", "Path of a .pem, .crt, .p12 or .pfx file", r.file, id, .File, look, mut v)
+                certificate_line("Key file", "Empty when the certificate's file has the key", r.key, id, .Key, look, mut v)
+                labelled("Password", look, mut v) { mut v =>
+                    if !l.reveal && !r.password.value.is_empty() {
+                        // Always the same length, so that it says nothing about the password.
+                        v.text_box("hidden", "••••••••", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: body_font() }))
+                    } else { text_input(mut v, "field", "Only if the key has one", r.password, look.theme, |move change| .Edit { row: id, field: .Password, change: move change }) }
+                    if !r.password.value.is_empty() { button(mut v, "reveal", if l.reveal { "Hide" } else { "Show" }, small, look.theme, .Reveal) }
+                }
+                v.row("actions", ui.Box {}) { mut v => button(mut v, "remove", "Remove this certificate", small, look.theme, .Remove { row: id }) }
+            }
+        }
+        v.row("add", ui.Box {}) { mut v => button(mut v, "add", "Add a client certificate", small, look.theme, .Add) }
+    }
+}
+
+priv fn certificate_line(label: str, hint: str, field: ui.TextField, row: u64, which: CertificateField, look: Look, mut v: ui.View<CertificateMsg>) {
+    labelled(label, look, mut v) { mut v => text_input(mut v, "field", hint, field, look.theme, |move change| .Edit { row, field: which, change: move change }) }
+}

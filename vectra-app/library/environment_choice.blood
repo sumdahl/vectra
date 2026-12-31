@@ -1,0 +1,30 @@
+/// The file that keeps which environment is picked, in Vectra's settings folder. It isn't in the workspace, because Git would give it to everybody.
+namespace vectra_app
+
+priv const MAX_CHOICE_FILE: u64 = 65_536
+
+fn environment_file(remembered: str) -> str { std.path.join(std.path.parent(remembered) ?? "", "environment") }
+
+/// The file of the environment that was picked in `workspace` the last time, or nothing.
+fn read_environment(file: str, workspace: str) -> str needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(file, MAX_CHOICE_FILE) else { return "" }
+    let lines = std.text.from_utf8_lossy(bytes).split("\n")
+    if lines.len() == 2 && lines[1] == workspace { lines[0].clone() } else { "" }
+}
+
+// ponytail: only the last workspace is remembered. Keep one line for each when people switch between them often.
+/// Returns why it couldn't be kept.
+fn keep_environment(file: str, workspace: str, path: str) -> Option<Trouble> needs { std.sys.Fs } {
+    match try write_private(file, "${path}\n${workspace}") {
+        .Ok(_) => .None
+        .Err(e) => .Some(Trouble { title: "The chosen environment can't be kept", reason: "${file}: ${e.kind.message()}. It counts until Vectra closes." })
+    }
+}
+
+/// Tells the disk which environment is picked, when that changed.
+fn Library.keep_choice(mut l: Library) needs { Keeper } {
+    let path = if l.active is .Some(i) && i < l.environments.len() { l.environments[i].on_disk.path.clone() } else { "" }
+    if path == l.kept_choice { return }
+    l.kept_choice = path.clone()
+    l.give_quietly(.KeepEnvironment { workspace: l.path.clone(), path })
+}

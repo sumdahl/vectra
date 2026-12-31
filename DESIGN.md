@@ -21,8 +21,8 @@ Contents: [1 Direction](#1-direction) · [2 Platform limits](#2-platform-limits)
 Vectra is a developer instrument: a native API client that Postman users understand at once, and that stays fast and
 comfortable through a full working day.
 
-It is built with **Blood's native UI**: the `ui` library and its ready-made controls in `ui.kit`, on Linux, macOS and Windows
-from one codebase. Blood's theme is Vectra's theme.
+It is built with **Blood's native UI**: the `ui` library, with controls of its own, on Linux, macOS and Windows
+from one codebase. How it looks is in `theme.blood` alone, see section 3.
 
 ### Principles
 
@@ -32,8 +32,9 @@ from one codebase. Blood's theme is Vectra's theme.
 4. **Precision.** Spacing, type, alignment and behaviour are deliberate.
 5. **Restraint.** Nothing is added without a reason.
 
-Learn from Apple's refinement, Google's consistency and accessibility, and Postman's workflow. Copy none of their visual
-identities.
+**Match Postman's interface:** its layout, panel positions, tab names, control order and workflow. Someone who knows Postman
+should find everything where they expect it. When this document leaves something open, do what Postman does. Never copy its
+name, logo, icons, illustrations or text. Learn refinement from Apple, and consistency and accessibility from Google.
 
 ### Look
 
@@ -66,18 +67,21 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 
 | Limit | Effect on design |
 |---|---|
-| `ui.kit` controls have fixed colours, heights and system fonts | Accept them. Vectra's own parts copy their look, so everything reads as one system |
-| The edge of `ui.kit.field` has low contrast against the background, below 3:1 | Every field has a visible label or placeholder, and Blood's focus ring. Report it to Blood |
-| No system light or dark reporting found for Linux | System mode needs our own reader for the XDG desktop portal. See D1 |
-| Custom fonts go in extra font slots, which `ui.kit` doesn't use | The interface uses the system font. Only the code font is ours, shipped as a file |
+| `ui.kit` controls have fixed colours and heights | Vectra has its own in `controls.blood`, with the same parts, so that keys and screen readers work the same |
+| On Linux, the check mark of `callout` in its Ok tone is an empty box when the system font lacks it | Give Ok callouts a title that says it. Report it to Blood |
+| Blood 0.0.26 doesn't report whether the system is light or dark, on any platform | System mode asks a small program of the system. See D1 |
+| Custom fonts go in extra font slots, which `ui.kit` doesn't use | On Linux, Blood draws with what Fontconfig calls `sans-serif`, and `vectra-app/fonts.conf` makes that Inter for Vectra alone. On macOS and Windows the interface uses the system font |
+| On Linux, a turn of the mouse wheel is 36 points, and Blood doesn't say whether it was a wheel or a touchpad | Vectra takes exact turns as a wheel, and scrolls three lines of code. See `vectra-app/wheel.blood` |
 | Icons are named after Apple's symbols. On Windows, a name Blood doesn't map becomes a dot | Check every icon on every platform. See D4 |
-| The editor slows with size: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB | Use it for request bodies. Responses use a separate read-only viewer |
-| No syntax colouring found in the editor | Body and script colouring is unproven. See D2 |
+| The editor slows with size: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB | Vectra has its own code editor for bodies, GraphQL and scripts, and a read-only viewer for responses. See `docs/features/code-editor.md` |
+| No syntax colouring found in the editor | Vectra's own editor colours JSON. See D2 |
 | No web page renderer found | HTML preview is unproven. See D3 |
 | On Linux: no horizontal scrolling | Wrap long lines by default. Never put content where only sideways scrolling reaches it |
 | On Linux: no screen reader support, and no input method on Wayland | Known accessibility gaps. State them in the release notes |
 | `ui.desktop` file dialogs return `Unsupported` on Linux | Use the XDG desktop portal |
 | Reduced motion reporting is reserved, not available | Offer our own Reduce motion setting |
+| A one-line field doesn't know where its letters are, and can't select by dragging | `text_input` in `vectra-app/inputs.blood` measures the letters and handles the mouse. Use it for every field |
+| Nothing can be scrolled to from code | Draw what was looked for first, or use a list that places its own rows |
 | Right and middle clicks work | Context menus and middle-click to close a tab are allowed |
 
 ## 3. Themes and colour
@@ -87,58 +91,51 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 Settings offers **Light**, **Dark** and **System**.
 
 - Store the choice (`System`) separately from the result (`Dark`).
-- System follows the operating system while Vectra runs. If the system gives no answer, use Dark and say so in Settings.
+- System follows the operating system while Vectra runs, within 5 seconds. If the system gives no answer, use Dark and say so in Settings.
 - A change applies on the next frame, without a restart. It must keep open tabs, unsaved changes, the environment, editor
   contents, cursor and scroll positions, panel sizes and the current screen.
 
 ### Tokens
 
-Read Blood's colours from `ui.Theme.dark()` and `ui.Theme.light()`. Never copy them as numbers. They are listed here only for
-reference. Vectra adds a few of its own, in one token file. No other file contains a colour.
+Every colour, size and font style is in `vectra-app/theme.blood`, and every shared control is in `vectra-app/controls.blood`.
 
-**From Blood**
+| To change | Edit |
+|---|---|
+| A colour | One number in `DARK` or `LIGHT`, at the top of `theme.blood` |
+| Corners, heights, spacing or a font style | Its constant or function in `theme.blood` |
+| How every button, tab, badge, note, menu, switch or dialog looks | Its function in `controls.blood` |
 
-| Token | Dark | Light | Use |
-|---|---|---|---|
-| `bg` | `#111113` | `#FFFFFF` | Workspace, editors, inputs |
-| `surface` | `#18181B` | `#F4F4F5` | Rail, sidebar, header, status bar, menus, dialogs |
-| `border` | `#27272A` | `#E4E4E7` | Separators, input edges |
-| `text` | `#F4F4F5` | `#18181B` | Main text |
-| `muted` | `#A1A1AA` | `#52525B` | Labels, metadata, placeholders |
-| `subtle` | `#71717A` | `#71717A` | Edges, decoration, disabled text. Never for text people must read |
-| `accent` | `#DC2626` | `#DC2626` | Send, the active tab's line, switches, selection marks |
-
-**Added by Vectra**
+A screen never has a colour, and never uses `ui.kit`: `scripts/check.sh` refuses both. Tests check the contrast of every colour on
+every surface, so a change that can't be read fails.
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `hover` | `#28282B` | `#E3E3E4` | Hovered or selected row. Blood's own 7% hover shade over `surface` |
-| `pressed` | `#38383B` | `#D2D2D3` | Pressed row. Blood's own 14% shade |
-| `selection` | `#2B333F` | `#E4ECF4` | Selected text, search matches |
-| `success` | `#7CCD8E` | `#206B38` | Success |
-| `warning` | `#E0AE57` | `#7E4F04` | Warning |
-| `danger` | `#FB9890` | `#8E3E3A` | Error, destructive action |
-| `info` | `#93BAED` | `#215DA5` | Information, links, resolved variables |
-| `violet` | `#C0ACE8` | `#5F4696` | PATCH and code literals only, never status |
+| `background` | `#17191D` | `#F7F8FA` | Workspace, editors, inputs |
+| `surface` | `#1E2127` | `#FFFFFF` | Rail, sidebar, header |
+| `raised` | `#242830` | `#F1F3F6` | Menus, dialogs, secondary buttons |
+| `hover` | `#2B303A` | `#E9EDF2` | Under the pointer |
+| `active` | `#303743` | `#E3EAF4` | Pressed or picked |
+| `selection` | `#2A3850` | `#D9E5F6` | Selected text, search matches |
+| `border` | `#343A45` | `#DCE1E8` | Separators, edges |
+| `text` | `#E6E8EC` | `#202630` | Main text |
+| `secondary` | `#A1A8B3` | `#596474` | Labels, metadata, hints |
+| `decoration` | `#747D8B` | `#84909E` | Edges and ornaments. Too weak for text |
+| `accent` | `#8AA7D8` | `#416CA9` | Send, the open tab's line, switches, marks |
+| `accent_hover` | `#A2B9E1` | `#345D95` | The same under the pointer |
+| `on_accent` | `#17191D` | `#FFFFFF` | Text on the accent |
+| `success` | `#67B58A` | `#25734C` | Success |
+| `warning` | `#D6AD69` | `#8A5C19` | Warning |
+| `danger` | `#DB8B8F` | `#AF3E46` | Error, destructive action |
+| `info` | `#7DA9D2` | `#356996` | Information, links, resolved variables |
+| `violet` | `#B9A1E0` | `#6A4FA3` | PATCH and code literals only, never status |
+| `teal` | `#6FB8B3` | `#1D706D` | OPTIONS only, never status |
 
-The four status colours are the ones `ui.kit` uses inside badges, callouts and toasts. Blood keeps them private, so
-Vectra has to repeat them. A test compares them with a rendered `ui.kit.badge`, so a Blood upgrade can't make them differ.
-
-### Red accent and danger
-
-Blood's accent is a strong red, so red can't mean danger by itself:
-
-- **Accent** is a solid fill or a line, and marks what is active or primary.
-- **Danger** is the softer red, always as text with an icon or a word such as "Delete" or "Failed", never a solid fill.
-- Never put a primary button and a danger button side by side. In a delete dialog, Cancel is secondary and Delete is danger.
-
-This replaces the teal palette in the first brief, because `ui.kit` can't be recoloured in Blood 0.0.26.
+Red is only for errors and for what destroys something. The accent is never red.
 
 ### Rules
 
-- `text`, `muted`, `violet` and the status colours reach 4.5:1 on `bg`, `surface`, `hover` and `selection`. On `pressed`, which only
-  shows while the mouse is down, light `success` and `info` drop to 4.3:1.
-- `accent` is too weak for text: 3.7:1 on dark `surface`. Use it for fills, lines and marks. White text on it reaches 4.8:1.
+- `text`, `secondary` and every colour that means something reach 4.5:1 on each surface, also under the pointer and while picked.
+- `accent` reaches 3:1 as a mark, and `on_accent` 4.5:1 on it.
 - `border` is only decorative. Never make it the only sign that something is a control.
 - Green is success, soft red is error or destruction, amber is warning, blue is information.
 - Status always has text or an icon as well as colour.
@@ -154,7 +151,11 @@ Coloured text in the mono font, semibold, 11px, never a filled badge. The method
 | PUT | `info` | `PUT` |
 | PATCH | `violet` | `PTCH` |
 | DELETE | `danger` | `DEL` |
-| HEAD, OPTIONS, custom | `muted` | `HEAD`, `OPT`, first 4 letters |
+| OPTIONS | `teal` | `OPT` |
+| HEAD, custom | `secondary` | `HEAD`, first 4 letters |
+| gRPC, MCP, WebSocket | `secondary` | `gRPC`, `MCP`, `WS` |
+
+In the menu of methods, each has an icon in its colour before its name, also while the menu is closed.
 
 This is the one place where status colours don't mean status. It keeps Postman's familiar scanning aid without adding
 more colours.
@@ -174,11 +175,12 @@ more colours.
 
 ## 4. Typography
 
-**The system font** for the interface, because Blood's controls use it: San Francisco on macOS, Segoe UI on Windows, and the
-desktop's sans font on Linux. **JetBrains Mono** for technical content: URLs, methods, headers, keys and values, code, bodies.
-Ship its file and licence with Vectra. If it fails to load, use the system mono font.
+**Inter** for the interface on Linux, and the system font on macOS and Windows, where Blood's controls can't use another: San Francisco
+and Segoe UI. **JetBrains Mono** for technical content: URLs, methods, headers, keys and values, code, bodies.
+Ship the files and licences of both with Vectra. If one fails to load, use the system's font. Use the edition without ligatures, so that
+`!=` in a response looks like the two characters that were sent.
 
-Inter from the first brief isn't used: `ui.kit` can't use it, and two similar sans fonts side by side look like a mistake.
+Regular is for text, medium for labels, tabs and buttons, and semibold for headings.
 
 Blood's buttons use 11.5, 13 or 14px text depending on their size. Everything Vectra draws uses this scale:
 
@@ -223,16 +225,15 @@ Blood's controls have fixed heights. Rows drawn by Vectra follow the density set
 
 Never use `ButtonSize.Lg` in the workspace. Density never changes type or colour.
 
-**Radius:** 6 for controls, 8 for dialogs and popovers, as in `ui.kit`. Regions of the shell have square corners.
+**Radius:** 5 for inputs, buttons and tabs, 7 for menus, notes and cards, 9 for dialogs and 4 for badges. Regions of the shell have square corners.
 
 **Border:** 1px.
 
 **Shadow:** only the one Blood's controls draw. Add none. Menus, dialogs, tooltips and
 toasts also have an edge, so they don't depend on it.
 
-**Icons:** Blood's symbols, through `ui.kit.icon_button` and `v.system_symbol`, in `muted`. An icon without a label needs a tooltip
-and an accessible name. If a symbol is
-missing on any platform, use a text label. See D4.
+**Icons:** Vectra's own, in `vectra-app/icons.blood`, drawn as lines of 1.5 on a grid of 16, in `muted`, or in the method's colour for a method. They are the same on every
+system and need no files. An icon without a label needs an accessible name. Arrows that open something are 14 wide. See D4.
 
 ## 6. App shell
 
@@ -256,7 +257,7 @@ missing on any platform, use a text label. See D4.
 | Region | Holds | Size |
 |---|---|---|
 | Header | Vectra name, workspace selector, search and command field, environment selector | 40 high |
-| Activity rail | One icon per area, Settings at the bottom | 48 wide |
+| Activity rail | One icon over its name per area, Settings at the bottom | 88 wide |
 | Sidebar | The selected area's list, with its own search and New button | 260 wide, 200 to 480 |
 | Tabs | Open requests and other documents | 36 high |
 | Request and response | Sections 7 and 8 | Each at least 160 high or 360 wide |
@@ -310,7 +311,7 @@ Hyprland desktop was tiled to 749px wide. Never scale the whole interface down t
 `[Method ▾] [URL ...........................] [Send] [Save] [⋯]`
 
 - A breadcrumb above shows the collection, folder and request name. Click the name to rename it.
-- **Method:** GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, or type a custom one. The menu is searchable.
+- **Method:** GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, or type a custom one. After them come gRPC, MCP and WebSocket. The menu is searchable.
 - **URL** takes all spare width. Variables are coloured, and hovering one shows its value and scope. Secrets stay masked.
 - **Send** is the only primary button in the workspace. While sending it becomes **Cancel**, in the same place and width.
 - **More:** Save as, Duplicate, Copy as cURL, Generate code, Delete. Show each only when it works.
@@ -376,7 +377,7 @@ don't run until the user reviews and allows them for that collection.
 ### Settings
 
 Per request: timeout, redirects, TLS verification, HTTP version, cookies. Each shows its inherited default. When
-verification is off, "TLS not verified" stays visible beside Send as a `ui.kit.badge` in its warning tone.
+verification is off, "TLS not verified" stays visible beside Send as a `badge` in its warning tone.
 
 ## 8. Response workspace
 
@@ -497,28 +498,28 @@ A tab with categories on the left and search. Changes apply immediately and are 
 
 ## 10. Components
 
-**Use Blood's control when one exists.** Draw one from `ui` primitives only when the table says so, or when a ticket explains
-why the native one can't do the job. Never restyle or copy a `ui.kit` control.
+**Use a control from `controls.blood` when one exists.** Blood's own controls have fixed colours, so Vectra never uses `ui.kit` itself: a control that is needed for the first time goes in `controls.blood`, with the parts that Blood's has.
 
-### Native controls
+### Shared controls
 
 | Need | Use |
 |---|---|
-| Button, icon button | `ui.kit.button`, `ui.kit.icon_button` |
-| Single-line input | `ui.kit.field` |
-| Multi-line editor | `v.editor` |
+| Button, icon button | `button`, `icon_button` |
+| Single-line input | `text_input` |
+| Multi-line editor | Vectra's `code_editor`, not `v.editor` |
 | Choice in a form | `ui.kit.select` |
-| Dropdown and context menu | `ui.kit.menu_with` with `MenuState`, opened by a button or `v.on_right_click` |
-| Checkbox, radio, switch | `ui.kit.checkbox`, `ui.kit.radio_group`, `ui.kit.switch_compact` |
-| Section tabs, such as Params and Headers | `ui.kit.tabs` with `.Underline` |
-| Two to four modes, such as Pretty and Raw | `ui.kit.segments` |
-| Dialog, popover, drawer | `ui.kit.dialog`, `ui.kit.popover`, `ui.kit.drawer` |
+| Dropdown and context menu | `menu`, opened by a button or `v.on_right_click`. With icons and shortcuts, as `draw_row_menu` |
+| Button of a sidebar | Vectra's `tool_button`: filled, with an icon before its name |
+| Checkbox, radio, switch | `checkbox`, `switch` |
+| Section tabs, such as Params and Headers | `tabs` with `.Underline` |
+| Two to four modes, such as Pretty and Raw | `segments` |
+| Dialog, popover, drawer | `dialog`, `ui.kit.popover`, `ui.kit.drawer` |
 | Tooltip | `ui.kit.tooltip_with` with `TooltipState` |
 | Notification | `ui.kit.toast_stack` with `ToastQueue` |
-| Inline message, empty state | `ui.kit.callout`, `ui.kit.empty_state` |
-| Status label, shortcut label | `ui.kit.badge`, `ui.kit.kbd` |
+| Inline message, empty state | `callout`, `ui.kit.empty_state` |
+| Status label, shortcut label | `badge`, `ui.kit.kbd` |
 | Progress | `ui.kit.progress_bar`, `ui.kit.spinner` |
-| Separator, settings section | `ui.kit.divider_h`, `ui.kit.divider_v`, `ui.kit.section_heading` |
+| Separator, settings section | `line`, `section_heading` |
 
 Don't use cards, avatars, accordions or skeletons: they add decoration this design avoids.
 
@@ -532,7 +533,7 @@ Don't use cards, avatars, accordions or skeletons: they add decoration this desi
 | Collection tree | No native tree |
 | Key and value table | No native table |
 | Response viewer | Must lay out only visible lines |
-| URL input with coloured variables | Start with `ui.kit.field`. Replace it only if colouring proves possible |
+| URL input with coloured variables | Start with `text_input`. Replace it only if colouring proves possible |
 | Activity rail, status bar, resize handles, breadcrumb | Shell parts |
 
 ### States of parts Vectra draws
@@ -562,7 +563,7 @@ Native controls bring their own states. Ours match them.
 
 - **Menu:** shows shortcuts beside items. Arrows, typing, Enter and Escape work. A destructive item is last, after a separator.
 - **Tooltip:** Blood's delay of 450 ms, and on keyboard focus. Never the only place for essential information.
-- **Dialog:** Blood's fixed width of 420. Focus moves in, stays in and returns. Escape cancels. The safe choice has focus for
+- **Dialog:** Blood's fixed width of 420. Focus moves in, stays in and returns. The arrow keys move between its buttons. Escape cancels. The safe choice has focus for
   destructive questions. Buttons name the action: "Delete 12 requests", not "OK".
 - **Toast:** at most 3, gone after 5 seconds, or 10 with an action. It waits while hovered or focused. Errors that need
   action stay in place near their cause, not in a toast.
@@ -713,8 +714,8 @@ follows the platform. Only Linux has been tested so far: see D6.
 | Primary modifier | Command | Ctrl | Ctrl |
 | Window controls | Native | Native, with snapping | The desktop's own. Don't assume there are any |
 | Menus | Native menu bar | In the app | In the app |
-| File dialogs | Native | Native | XDG portal, else a path field |
-| Appearance | System setting | System setting | XDG portal, else Dark |
+| File dialogs | A path field for now (#138) | A path field for now (#138) | XDG portal, else a path field |
+| Appearance | `defaults`, else Dark | `reg.exe`, else Dark | XDG portal through `busctl` or `dbus-send`, else Dark |
 | Scaling | Retina | Per monitor | Fractional, per monitor |
 
 Dialogs put the main action last on macOS and Linux, and first on Windows. On Linux, assume no particular desktop, tray
@@ -731,7 +732,7 @@ or window buttons.
 ### Rules
 
 - Write idiomatic Blood: follow Blood's style guide and lexicon, and the code rules in `SPEC.md`.
-- `ui.kit` first, then `ui` primitives. No other UI library, web view or second design system.
+- `controls.blood` first, then `ui` primitives. No other UI library, web view or second design system.
 - One token file and one shortcut registry.
 - No colour, size or shortcut written directly in a screen.
 - No control without working behaviour, and no removed behaviour during visual work.
@@ -741,7 +742,7 @@ or window buttons.
 
 ### Done when
 
-- [ ] Uses `ui.kit` where section 10 says so, and only tokens elsewhere
+- [ ] Uses `controls.blood` where section 10 says so, and only tokens elsewhere
 - [ ] Builds and passes its headless tests on Linux, macOS and Windows
 - [ ] Checked in Light, Dark and after a live switch between them
 - [ ] Works by keyboard alone, with visible focus
@@ -767,14 +768,14 @@ Create these when their content outgrows this file, then move the section and le
 
 ## 17. Decisions
 
-Approved by the maintainer on 2026-12-29, including Blood's native UI on all three platforms. D1, D2 and D4 still need a test before they are final.
+Approved by the maintainer on 2026-12-29, including Blood's native UI on all three platforms. D1 and D4 still need a test before they are final.
 
 | | Question | Decision |
 |---|---|---|
-| D1 | How does System mode work on Linux? | Read the XDG portal's colour setting in a small native package. Prove it before showing the option |
-| D2 | Can the request editor colour syntax? | Test in M0. If it can't, ship plain text first and say so. Don't write a second editor yet |
+| D1 | How does System mode work on Linux? | Settled in #134: ask the XDG portal with `busctl`, or `dbus-send` without systemd, on a thread of its own. Both come with the system, so no D-Bus code is needed. "No preference" counts as light, because GNOME says that in its light mode. macOS and Windows are asked in the same way |
+| D2 | Can the request editor colour syntax? | Settled in #29: Blood's editor can't, and is too slow for large bodies, so Vectra has its own. It colours JSON |
 | D3 | How is HTML previewed? | Offer "Open in browser" with a warning that the page can run scripts. Don't embed a browser engine |
-| D4 | Are Blood's symbols good enough on all platforms? | Test the symbols Vectra needs on each one. Use text labels where one is missing |
+| D4 | Are Blood's symbols good enough on all platforms? | No: on Linux they are small letters of a font. Vectra draws its own as lines |
 | D5 | When do OAuth 1.0, JWT, APIs and Monitoring arrive? | OAuth 1.0 and JWT in M3. APIs and Monitoring in M7, where monitoring means scheduled runs on this computer |
 | D6 | Which platforms? | Linux, macOS and Windows. CI builds and tests all three from the start. Try each by hand before its first release. Blood calls its Windows support experimental, so that release may come later |
 

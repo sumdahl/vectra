@@ -1,0 +1,39 @@
+/// Keeps large answers out of memory, because up to 100 users get one at the same time.
+namespace vectra.load
+
+/// How much of all answers together may be kept at once, when scripts read them. There are up to three copies of each.
+priv const KEPT_BYTES: u64 = 536_870_912
+
+/// What happens with the bodies of answers.
+@derive(Copy, std.Eq)
+enum Bodies { Drop, UpTo { bytes: u64 } }
+
+/// Only scripts read a body.
+priv fn bodies_of(plan: LoadPlan, users: u32) -> Bodies {
+    let read = plan.policy.scripts == .Trusted && plan.items.any({ i => !i.saved.scripts.is_empty() || i.around.scripts.any({ s => !s.is_empty() }) })
+    if read { .UpTo { bytes: KEPT_BYTES / std.num.max(users, 1).to_u64() } } else { .Drop }
+}
+
+/// The request's own limit for its answer counts in both cases.
+layer Transport.Lighter(bodies: Bodies): vectra.Transport needs { vectra.Transport } {
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } { vectra.Transport.send(request, cancel)? }
+    fn check_files(request: vectra.Request) fails { vectra.SendError } { vectra.Transport.check_files(request)? }
+    fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
+        if bodies is .UpTo { bytes } { return vectra.Transport.converse(vectra.Request { max_body: std.num.min(request.max_body, bytes), ..request.clone() }, cancel, tell)? }
+        let dropping = false
+        let size: u64 = 0
+        let response = vectra.Transport.converse(request, cancel) { news =>
+            if !dropping {
+                let reply = tell(news)
+                // An event stream is read in pieces already.
+                if !(news is .Began { .. }) || !(reply is .Go) { return reply }
+                dropping = true
+                return .InPieces { limit: .Some(request.timeout) }
+            }
+            if news is .Piece { bytes } { size += bytes.len() }
+            if size > request.max_body { .Stop } else { .Go }
+        }?
+        if size > request.max_body { fail .BodyTooLarge { limit: request.max_body } }
+        response
+    }
+}

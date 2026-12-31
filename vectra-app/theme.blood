@@ -1,0 +1,151 @@
+/// How Vectra looks: its colours, type, spacing and sizes. To change one, change it here. Everything that is drawn takes it from this file,
+/// and what several screens share is drawn by `controls.blood`.
+namespace vectra_app
+
+/// The colours of one theme, as they are written in DESIGN.md.
+priv struct Colours {
+    background: u32, surface: u32, raised: u32, hover: u32, active: u32, selection: u32
+    border: u32, text: u32, secondary: u32, decoration: u32
+    accent: u32, accent_hover: u32, on_accent: u32
+    success: u32, warning: u32, danger: u32, info: u32, violet: u32, teal: u32
+}
+
+priv const DARK: Colours = Colours {
+    background: 0x17191d, surface: 0x1e2127, raised: 0x242830, hover: 0x2b303a, active: 0x303743, selection: 0x2a3850
+    border: 0x343a45, text: 0xe6e8ec, secondary: 0xa1a8b3, decoration: 0x747d8b
+    accent: 0x8aa7d8, accent_hover: 0xa2b9e1, on_accent: 0x17191d
+    success: 0x67b58a, warning: 0xd6ad69, danger: 0xdb8b8f, info: 0x7da9d2, violet: 0xb9a1e0, teal: 0x6fb8b3
+}
+
+priv const LIGHT: Colours = Colours {
+    background: 0xf7f8fa, surface: 0xffffff, raised: 0xf1f3f6, hover: 0xe9edf2, active: 0xe3eaf4, selection: 0xd9e5f6
+    border: 0xdce1e8, text: 0x202630, secondary: 0x596474, decoration: 0x84909e
+    accent: 0x416ca9, accent_hover: 0x345d95, on_accent: 0xffffff
+    success: 0x25734c, warning: 0x8a5c19, danger: 0xaf3e46, info: 0x356996, violet: 0x6a4fa3, teal: 0x1d706d
+}
+
+/// The same, ready to draw with. `base` has the names that Blood uses: `muted` is text that matters less, and `subtle` is only for edges
+/// and decoration, because it is too weak to read.
+struct Palette {
+    base: ui.Theme,
+    /// What lies over the page or can be pressed: menus, dialogs and buttons.
+    raised: ui.Color,
+    hover: ui.Color,
+    /// Pressed or picked.
+    pressed: ui.Color,
+    /// Behind selected text and search matches.
+    selection: ui.Color,
+    accent_hover: ui.Color,
+    /// Ink on the accent colour.
+    on_accent: ui.Color,
+    success: ui.Color,
+    warning: ui.Color,
+    danger: ui.Color,
+    info: ui.Color,
+    /// PATCH and code literals, never a status.
+    violet: ui.Color,
+    /// OPTIONS, never a status.
+    teal: ui.Color,
+}
+
+priv fn opaque(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn Palette.of(theme: ui.tokens.Theme) -> Palette {
+    let c = match theme { .Dark => DARK, .Light => LIGHT }
+    Palette {
+        base: ui.Theme {
+            bg: opaque(c.background), surface: opaque(c.surface), border: opaque(c.border), text: opaque(c.text)
+            muted: opaque(c.secondary), subtle: opaque(c.decoration), accent: opaque(c.accent)
+        }
+        raised: opaque(c.raised), hover: opaque(c.hover), pressed: opaque(c.active), selection: opaque(c.selection)
+        accent_hover: opaque(c.accent_hover), on_accent: opaque(c.on_accent)
+        success: opaque(c.success), warning: opaque(c.warning), danger: opaque(c.danger), info: opaque(c.info), violet: opaque(c.violet), teal: opaque(c.teal)
+    }
+}
+
+fn Palette.tone(p: Palette, tone: Tone) -> ui.Color {
+    match tone { .Neutral => p.base.muted, .Info => p.info, .Ok => p.success, .Warn => p.warning, .Danger => p.danger }
+}
+
+/// A faint fill in the colour of its ink.
+fn tint(p: Palette, ink: ui.Color, strength: f32) -> ui.Color { ui.Color.over_srgb(p.base.surface, ink, strength) }
+
+/// What lies over the page behind a dialog.
+fn shade_of(theme: ui.tokens.Theme) -> ui.Color { opaque(0x000000).with_alpha(if theme is .Dark { 0.56 } else { 0.36 }) }
+
+/// What a piece of code is. The palette decides its colour.
+@derive(Copy, Eq, Show)
+enum CodePart { Plain, Key, Text, Number, Literal, Punctuation, Comment }
+
+fn Palette.code(p: Palette, part: CodePart) -> ui.Color {
+    match part {
+        .Plain => p.base.text
+        .Key => p.info
+        .Text => p.success
+        .Number => p.warning
+        .Literal => p.violet
+        .Punctuation | .Comment => p.base.muted
+    }
+}
+
+/// The spacing scale, in points.
+const SPACING_1: f32 = 4.0
+const SPACING_2: f32 = 8.0
+const SPACING_3: f32 = 12.0
+const SPACING_4: f32 = 16.0
+const SPACING_6: f32 = 24.0
+
+/// The corners of a field, button or tab, of a menu or card, of a dialog, and of a badge.
+const RADIUS: f32 = 5.0
+const MENU_RADIUS: f32 = 7.0
+const DIALOG_RADIUS: f32 = 9.0
+const BADGE_RADIUS: f32 = 4.0
+/// How high a control is, and a small one.
+const CONTROL_HEIGHT: f32 = 32.0
+const SMALL_HEIGHT: f32 = 26.0
+const ROW_HEIGHT: f32 = 28.0
+/// The mark on a selected part.
+const MARK_WIDTH: f32 = 2.0
+/// How well a control shows that can't be used.
+const DISABLED_OPACITY: f32 = 0.45
+
+const CODE_SIZE: f32 = 13.0
+const CODE_LINE: f32 = 20.0
+
+/// Body text.
+fn body_font() -> ui.Font { ui.Font { line_height: 20.0, trim_line_height: false, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }
+
+/// Body text that names something.
+fn strong_font() -> ui.Font { ui.Font { face: ui.FACE_MEDIUM, ..body_font() } }
+
+/// The title of a dialog or panel.
+fn title_font() -> ui.Font { ui.Font { line_height: 24.0, trim_line_height: false, ..ui.Font.sized(16.0, ui.FACE_SEMIBOLD) } }
+
+/// Times, sizes and other details.
+fn small_font() -> ui.Font { ui.Font { face: ui.FACE_REGULAR, ..label_font() } }
+
+fn label_font() -> ui.Font { ui.Font { line_height: 16.0, trim_line_height: false, ..ui.Font.sized(12.0, ui.FACE_MEDIUM) } }
+
+/// A method, status or direction in front of a row.
+fn mark_font(face: u8) -> ui.Font { ui.Font.sized(11.0, face) }
+
+/// Code, in `face`: Vectra's own code font, or the system's mono font when that didn't load.
+fn code_font(face: u8) -> ui.Font { ui.Font { line_height: CODE_LINE, trim_line_height: false, ..ui.Font.sized(CODE_SIZE, face) } }
+
+/// The colour of an HTTP method, as in DESIGN.md section 3.
+fn Palette.method(p: Palette, method: str) -> ui.Color {
+    match method {
+        "GET" => p.success
+        "POST" => p.warning
+        "PUT" => p.info
+        "PATCH" => p.violet
+        "DELETE" => p.danger
+        "OPTIONS" => p.teal
+        _ => p.base.muted
+    }
+}
+
+/// The colour of an HTTP status, by its first digit.
+fn Palette.status(p: Palette, status: str) -> ui.Color {
+    if status.starts_with("2") { p.success } else if status.starts_with("3") { p.info } else if status.starts_with("4") { p.warning } else if status.starts_with("5") { p.danger } else { p.base.muted }
+}

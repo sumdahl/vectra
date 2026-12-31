@@ -1,0 +1,262 @@
+/// Writes an MCP request: which tool, prompt or resource, and its arguments.
+///
+/// Handling an input only notes work in `orders`. `Tabs.serve_calls` gives it to the workers.
+namespace vectra_app
+
+/// What a saved MCP request, a tab and the history have in the place of an HTTP method.
+const MCP: str = "MCP"
+
+priv const MCP_KINDS: [vectra.McpKind; 3] = [.Tool, .Prompt, .Resource]
+
+/// The server that the editor knows. `to` is what reached it, without what differs between calls, and `target` is all of it.
+struct KnownServer { to: vectra.Request, target: McpTarget, link: vectra.mcp.Link }
+
+pub struct McpEditor {
+    pub kind: vectra.McpKind = .Tool,
+    /// The name of the tool or prompt, or the address of the resource.
+    pub name: ui.TextField = ui.TextField {},
+    pub arguments: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
+    /// Whether the list of what the server offers is shown.
+    pub browsing: bool = false,
+    pub search: ui.TextField = ui.TextField {},
+    server: Option<KnownServer> = .None,
+    /// What `server` offers, once it was asked.
+    offers: Option<vectra.mcp.Offers> = .None,
+    /// Which of them are listed.
+    listed: Vec<u64> = [],
+    priv marked: Option<u64> = .None,
+    priv top: u64 = 0,
+    priv rows: u64 = 1,
+    /// The example that was put in the arguments last. While they still are the same, another one may replace it.
+    priv example: str = "",
+    /// An example that waits for the user, because the arguments have something else.
+    pub offered: Option<str> = .None,
+    priv orders: Vec<McpWork> = [],
+    priv asking_example: Option<CallId> = .None,
+}
+
+pub enum McpMsg {
+    PickKind(vectra.McpKind),
+    Name(ui.FieldChange),
+    Arguments(vectra_app.code_editor.Msg),
+    /// Connects and asks what there is. The window does it.
+    Connect,
+    Browse,
+    Search(ui.FieldChange),
+    ClearSearch,
+    /// Scrolls the list, marks a row, or picks one with the pointer.
+    List { event: ui.InputEvent },
+    PickMarked,
+    /// Replaces the arguments with the example, or keeps them.
+    TakeExample,
+    KeepArguments,
+}
+
+pub fn McpEditor.open(kind: vectra.McpKind, name: str, arguments: str) -> McpEditor {
+    let m = McpEditor { kind, arguments: vectra_app.code_editor.CodeEditor.new(arguments, true) }
+    m.name.set(name)
+    m
+}
+
+/// `from` is the body that the editor was opened with.
+fn McpEditor.saved(m: McpEditor, from: vectra.Body) -> vectra.Body {
+    let name = if from is .Mcp { name, .. } { name.clone() } else { "" };
+    .Mcp { kind: m.kind, name: kept_text(m.name, name), arguments: if m.kind == .Resource { "" } else { m.arguments.text() } }
+}
+
+/// Applies one edit. Returns whether the request changed.
+fn McpEditor.apply(mut m: McpEditor, move msg: McpMsg) -> bool {
+    match move msg {
+        .PickKind(kind) => {
+            if !set_to(mut m.kind, kind) { return false }
+            m.list_offers()
+            return true
+        }
+        .Name(change) => return edit_field(mut m.name, change)
+        .Arguments(e) => return vectra_app.code_editor.update(mut m.arguments, move e)
+        .Connect => {}
+        .Browse => m.browsing = !m.browsing
+        .Search(change) => if edit_field(mut m.search, change) { m.list_offers() }
+        .ClearSearch => { m.search = ui.TextField {}; m.list_offers() }
+        .List { event } => {
+            let clicked = event.kind is .Down { .. }
+            if list_input(event, m.listed.len(), m.marked, mut m.top, mut m.rows) is .Some(row) {
+                m.marked = .Some(row)
+                if clicked { return m.pick(row) }
+            }
+        }
+        .PickMarked => if m.marked is .Some(row) { return m.pick(row) }
+        .TakeExample => if std.mem.replace(mut m.offered, .None) is .Some(text) { return m.use_example(text) }
+        .KeepArguments => m.offered = .None
+    }
+    false
+}
+
+/// Takes what is in a row, and asks for an example of its arguments.
+priv fn McpEditor.pick(mut m: McpEditor, row: u64) -> bool {
+    let .Some(offers) = m.offers else { return false }
+    if row >= m.listed.len() { return false }
+    let picked = offers.all[m.listed[row]].clone()
+    m.offered = .None
+    m.asking_example = .None
+    m.orders.retain({ o => !(o is .Example { .. }) })
+    if !picked.schema.is_empty() { m.orders.push(.Example { schema: picked.schema }) }
+    if m.name.value == picked.name { return false }
+    m.name.set(picked.name)
+    true
+}
+
+/// Puts an example in the arguments, unless the user wrote something there. Then it waits for an answer. Returns whether they changed.
+fn McpEditor.take_example(mut m: McpEditor, text: str) -> bool {
+    let now = m.arguments.text()
+    if now == text { return false }
+    if std.text.trim(now).is_empty() || now == m.example { return m.use_example(text) }
+    m.offered = .Some(text.clone())
+    false
+}
+
+/// Undo takes it back.
+priv fn McpEditor.use_example(mut m: McpEditor, text: str) -> bool {
+    m.offered = .None
+    m.example = text.clone()
+    m.arguments.put(0, m.arguments.len(), text, 0)
+}
+
+/// Forgets what the server before it offered, unless this is the same one.
+fn McpEditor.take_link(mut m: McpEditor, target: McpTarget, link: vectra.mcp.Link) {
+    let to = target.key()
+    if !m.knows(to) { m.offers = .None }
+    if m.leaving() is .Some(work) { m.orders.push(work) }
+    m.server = .Some(KnownServer { to, target: target.clone(), link: link.clone() })
+    m.list_offers()
+}
+
+/// The work that ends the session with the known server, if there is one.
+fn McpEditor.leaving(m: McpEditor) -> Option<McpWork> {
+    let server = m.server?
+    if server.link.has_session() { .Some(.Leave { target: server.target.clone(), link: server.link.clone() }) } else { .None }
+}
+
+fn McpEditor.take_offers(mut m: McpEditor, move offers: vectra.mcp.Offers) {
+    m.offers = .Some(move offers)
+    m.browsing = true
+    m.list_offers()
+}
+
+fn McpEditor.knows(m: McpEditor, to: vectra.Request) -> bool { if m.server is .Some(s) { s.to == to } else { false } }
+
+/// What the server at `to` said about the thing that is picked.
+fn McpEditor.offer_for(m: McpEditor, to: vectra.Request, name: str) -> Option<vectra.mcp.Offer> {
+    if !m.knows(to) { return .None }
+    let offers = m.offers?
+    offers.all.find({ o => o.kind == m.kind && o.name == name })
+}
+
+/// Lists what is of the picked kind and matches the search.
+priv fn McpEditor.list_offers(mut m: McpEditor) {
+    m.top = 0
+    m.marked = .None
+    m.listed.clear()
+    let .Some(offers) = m.offers else { return }
+    let wanted = std.text.trim(m.search.value)
+    let listed: Vec<u64> = []
+    for i in 0..offers.all.len() {
+        let o = offers.all[i]
+        if o.kind == m.kind && (wanted.is_empty() || has_words(o.name, wanted) || has_words(o.title, wanted) || has_words(o.about, wanted)) { listed.push(i) }
+    }
+    m.listed = move listed
+}
+
+priv fn has_words(text: str, wanted: str) -> bool { (try std.text.find_fold_from(text, wanted, 0)).is_ok() }
+
+fn McpEditor.is_busy(m: McpEditor) -> bool { m.asking_example.is_some() || !m.orders.is_empty() }
+
+/// The same height and widths as gRPC has.
+priv const MCP_SIDE_BY_SIDE: f32 = 760.0
+priv const OFFERS_WIDTH: f32 = 330.0
+
+/// Draws `m`, `width` points wide, in the height that is left.
+fn draw_mcp(m: McpEditor, look: Look, width: f32, mut v: ui.View<McpMsg>) {
+    let small = ButtonStyle { kind: .Secondary, size: .Sm }
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    v.row("kind_line", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        segments(mut v, "kind", ["Tool", "Prompt", "Resource"], MCP_KINDS.find_index({ k => k == m.kind }) ?? 0, 240.0, look.theme, |i| .PickKind(MCP_KINDS[i]))
+        v.row("space", ui.Box { w: .Fill }) { mut _v => }
+        button(mut v, "connect", if m.offers.is_some() { "Ask again" } else { "Connect" }, small, look.theme, .Connect)
+        if m.offers.is_some() { button(mut v, "browse", if m.browsing { "Hide list" } else { "Show list" }, small, look.theme, .Browse) }
+    }
+    v.row("name_line", ui.Box {}) { mut v => text_input(mut v, "name", if m.kind == .Resource { "Address, such as file:///notes.txt" } else { "Name of the ${kind_word(m.kind)}" }, m.name, look.theme, |move change| .Name(move change)) }
+    let (text, warn) = about_mcp(m)
+    v.text_box("state", text, .Fill, .Hug, v.style(ui.Style { color: .Some(if warn { p.warning } else { p.base.muted }), font: small_font() }))
+    v.describe_live_polite()
+    if m.offered.is_some() {
+        v.row("offer", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            v.text_box("ask", "Replace what you wrote with an example for this ${kind_word(m.kind)}?", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
+            v.describe_live_polite()
+            button(mut v, "keep", "Keep mine", small, look.theme, .KeepArguments)
+            button(mut v, "take", "Use the example", small, look.theme, .TakeExample)
+        }
+    }
+    let shown = m.browsing && m.offers.is_some()
+    let beside = width >= MCP_SIDE_BY_SIDE && shown
+    let room = if beside { width - OFFERS_WIDTH - SPACING_3 } else { width }
+    v.row("parts", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
+        // Without room for both, the first line says how to go back.
+        if beside || !shown {
+            v.col("arguments_part", ui.Box { w: .Fixed { pt: room }, h: .Fill }) { mut v =>
+                if m.kind == .Resource { v.text_box("none", "A resource has no arguments.", .Fill, .Hug, quiet) } else {
+                    v.scope("arguments", |move e: vectra_app.code_editor.Msg| -> McpMsg { .Arguments(move e) }) { mut v => vectra_app.code_editor.draw(m.arguments, look, room, mut v, "Arguments, as JSON") }
+                }
+            }
+        }
+        if shown { v.col("offers", ui.Box { w: .Fixed { pt: if beside { OFFERS_WIDTH } else { width } }, h: .Fill, gap: SPACING_1 }) { mut v => draw_offers(m, look, mut v) } }
+    }
+}
+
+/// What to say about the server and what is picked, and whether it is a problem.
+priv fn about_mcp(m: McpEditor) -> (str, bool) {
+    let .Some(server) = m.server else { return ("Connect asks the server what it offers. Vectra speaks MCP over HTTP, with http:// or https://.", false) }
+    let name = std.text.trim(m.name.value)
+    if m.offers is .Some(offers) {
+        if offers.all.find({ o => o.kind == m.kind && o.name == name }) is .Some(o) {
+            let about = one_line(std.text.trim("${o.title}. ${o.about}"))
+            return (if o.template { "Fill in what is in { }. ${about}" } else if about == "." { "No description." } else { std.text.strip_prefix(about, ". ") ?? about }, false)
+        }
+        if !offers.left_out.is_empty() { return ("The server has tools that can't be used. ${one_line(std.text.join(offers.left_out, "; "))}", true) }
+        if offers.cut { return ("The server offers more than Vectra reads. The rest isn't listed.", true) }
+    }
+    let who = if server.link.name.is_empty() { "The server" } else { one_line(server.link.name) };
+    ("${who} speaks ${server.link.version.to_str()}. ${one_line(server.link.instructions)}", false)
+}
+
+/// Only the rows that can be on the screen are drawn.
+priv fn draw_offers(m: McpEditor, look: Look, mut v: ui.View<McpMsg>) {
+    let .Some(offers) = m.offers else { return }
+    let p = Palette.of(look.theme)
+    v.row("search", ui.Box { gap: SPACING_1 }) { mut v =>
+        text_input(mut v, "field", "Search ${kind_word(m.kind)}s", m.search, look.theme, |move change| .Search(move change))
+        v.on_key(.Escape, ui.Mods {}, .ClearSearch)
+    }
+    if m.listed.is_empty() { v.text_box("none", if m.search.value.is_empty() { "The server has no ${kind_word(m.kind)}s." } else { "Nothing matches." }, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })) }
+    let id = v.scope_id().child("rows")
+    let shown = std.f32.ceil(v.height() / ROW_HEIGHT).to_u64()
+    v.col("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(p.base.bg), focus_for: id }) }) { mut v =>
+        for row in m.top..std.num.min(m.top + shown, m.listed.len()) { draw_offer_row(m, offers.all[m.listed[row]], row, look, mut v) }
+    }
+    v.describe_label("${kind_word(m.kind)}s. Use the arrow keys, and Enter to pick one.")
+    v.on_key(.Enter, ui.Mods {}, .PickMarked)
+    v.on_input { move event => if list_wants(event) { .Send(.List { event: move event }) } else { .Pass } }
+}
+
+priv fn draw_offer_row(m: McpEditor, o: vectra.mcp.Offer, row: u64, look: Look, mut v: ui.View<McpMsg>) {
+    let p = Palette.of(look.theme)
+    let picked = o.name == m.name.value
+    let style = v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true, bg: if m.marked == .Some(row) || picked { .Some(p.hover) } else { .None } })
+    v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style }) { mut v =>
+        v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        if picked { v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, MARK_WIDTH, ROW_HEIGHT), fill: p.base.accent }) }
+        v.text_box("name", one_line(o.name), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+        if o.template { v.text("kind", "to fill in", v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })) }
+    }
+}

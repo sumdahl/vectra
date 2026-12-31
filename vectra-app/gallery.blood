@@ -1,0 +1,98 @@
+/// A development program that shows the controls Vectra uses, in both themes. It isn't part of the app.
+/// Run it with `blood run vectra_app.gallery.main`.
+namespace vectra_app.gallery
+
+const TITLE: str = "Vectra controls"
+
+enum Msg { Quit, Press, SwitchTheme, Pick(u64), Edit(ui.FieldChange) }
+
+struct State {
+    look: vectra_app.Look = vectra_app.Look {},
+    name: ui.TextField = ui.TextField {},
+    picked: u64 = 0,
+    presses: u64 = 0,
+}
+
+/// One piece of a line of code.
+priv struct Piece { text: str, part: vectra_app.CodePart }
+
+priv const SAMPLE: [Piece; 9] = [
+    Piece { text: "{ ", part: .Punctuation }, Piece { text: "\"id\"", part: .Key }, Piece { text: ": ", part: .Punctuation },
+    Piece { text: "1.50", part: .Number }, Piece { text: ", ", part: .Punctuation }, Piece { text: "\"ok\"", part: .Key },
+    Piece { text: ": ", part: .Punctuation }, Piece { text: "true", part: .Literal }, Piece { text: " }", part: .Punctuation },
+]
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let theme = s.look.theme
+    let p = vectra_app.Palette.of(theme)
+    let root = v.style(ui.Style { bg: .Some(p.base.bg), pad: ui.Insets.all(vectra_app.SPACING_6) })
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    v.col("root", ui.Box { h: .Fill, gap: vectra_app.SPACING_4, style: root }) { mut v =>
+        draw_buttons(s, mut v)
+        v.col("form", ui.Box { gap: vectra_app.SPACING_1 }) { mut v =>
+            v.text("label", "Request name", v.style(ui.Style { font: vectra_app.label_font(), color: .Some(p.base.muted) }))
+            vectra_app.text_input(mut v, "name", "Request name", s.name, theme, { move change => .Edit(move change) })
+        }
+        v.col("callouts", ui.Box { gap: vectra_app.SPACING_2 }) { mut v =>
+            vectra_app.callout(mut v, "info", .Info, "", "This is how a note looks.", theme)
+            vectra_app.callout(mut v, "ok", .Ok, "Collection imported", "12 requests were added.", theme)
+            vectra_app.callout(mut v, "warn", .Warn, "TLS not verified", "The server's certificate isn't checked.", theme)
+            vectra_app.callout(mut v, "danger", .Danger, "Couldn't connect to localhost:8080", "Check that the server is running.", theme)
+        }
+        v.col("rows", ui.Box { w: .Fixed { pt: 260.0 } }) { mut v =>
+            for i in 0..3u64 {
+                let state: vectra_app.RowState = if i == s.picked { .Selected } else { .Normal }
+                vectra_app.row(mut v, "row${i}", "Request ${i + 1}", state, theme, .Pick(i))
+            }
+            vectra_app.row(mut v, "disabled", "Disabled request", .Disabled, theme, .Press)
+        }
+        v.row("code", ui.Box {}) { mut v =>
+            for i in 0..SAMPLE.len() {
+                let style = ui.Style { font: vectra_app.code_font(s.look.code_face), color: .Some(p.code(SAMPLE[i].part)) }
+                v.text_box("piece${i}", SAMPLE[i].text, .Hug, .Hug, v.style(style))
+            }
+        }
+    }
+}
+
+priv fn draw_buttons(s: State, mut v: ui.View<Msg>) {
+    let theme = s.look.theme
+    v.row("buttons", ui.Box.row(vectra_app.SPACING_2)) { mut v =>
+        vectra_app.button(mut v, "primary", "Pressed ${s.presses} times", vectra_app.ButtonStyle { kind: .Primary }, theme, .Press)
+        vectra_app.button(mut v, "theme", "Switch theme", vectra_app.ButtonStyle {}, theme, .SwitchTheme)
+        vectra_app.button(mut v, "ghost", "Low priority", vectra_app.ButtonStyle { kind: .Ghost }, theme, .Press)
+        vectra_app.button(mut v, "danger", "Delete", vectra_app.ButtonStyle { kind: .Danger }, theme, .Press)
+        vectra_app.button(mut v, "disabled", "Disabled", vectra_app.ButtonStyle { disabled: true }, theme, .Press)
+        vectra_app.button(mut v, "small", "Small", vectra_app.ButtonStyle { size: .Sm }, theme, .Press)
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Quit => cmds.quit()
+        .Press => s.presses += 1
+        .Pick(i) => s.picked = i
+        .Edit(change) => { let _ = s.name.apply_change(change) }
+        .SwitchTheme => s.look.theme = match s.look.theme { .Dark => .Light, .Light => .Dark }
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let state = State {}
+        let runner = vectra_app.open_window<Msg>(TITLE, mut state.look)
+        defer runner.close()
+        if !runner.is_open(ui.app.MAIN) {
+            std.sys.Stdio.eprintln(vectra_app.NO_WINDOW_HELP)
+            return vectra_app.NO_WINDOW
+        }
+        while runner.next(
+            mut state,
+            { s, mut shell => vectra_app.declare_window(mut shell, TITLE, s.look.theme) },
+            { _, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds => cmds = on(mut s, move msg, move cmds) },
+        ) {}
+        0
+    }
+}

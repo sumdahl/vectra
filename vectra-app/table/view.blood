@@ -1,0 +1,83 @@
+namespace vectra_app
+
+/// Draws `t` with one line for each row. `name` says what a row is, such as "Param", for the empty row and screen readers.
+/// In a `fixed` table, only values, descriptions and the ticks can change.
+fn draw_table(t: Table, name: str, look: Look, mut v: ui.View<TableMsg>, fixed: bool = false) {
+    v.col("rows", ui.Box { gap: 4.0 }) { mut v =>
+        let first = if t.first is .Some(id) { t.rows.find_index({ r => r.id == id }) } else { Option<u64>.None }
+        for at in 0..t.rows.len() {
+            let i = match first { .Some(f) => if at == 0 { f } else if at <= f { at - 1 } else { at }, .None => at }
+            if fixed && i + 1 == t.rows.len() { break }
+            draw_row(t.rows[i], name, i + 1 == t.rows.len(), t.secrets, t.files, t.notes, t.reveal, look, mut v, fixed)
+        }
+        if t.secrets && t.rows.find_index({ r => r.secret }).is_some() {
+            button(mut v, "reveal", if t.reveal { "Hide secret values" } else { "Show secret values" }, ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
+        }
+    }
+}
+
+priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, files: bool, notes: bool, reveal: bool, look: Look, mut v: ui.View<TableMsg>, fixed: bool) {
+    let id = row.id
+    let dim = v.style(ui.Style { opacity: if row.enabled { 1.0 } else { 0.45 } })
+    v.row_ix(id, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.row("enabled", ui.Box { w: .Fixed(28.0) }) { mut v =>
+            if !is_last { tick_box(mut v, "box", "Use ${row.key.value}", row.enabled, look, .Toggle { row: id }) }
+        }
+        v.row("fields", ui.Box { gap: 4.0, align: .Center, style: dim }) { mut v =>
+            v.row("key", ui.Box {}) { mut v =>
+                if fixed {
+                    let text = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: code_font(look.code_face) })
+                    v.text_box("name", ":${row.key.value}", .Fill, .Hug, text)
+                    return
+                }
+                text_input(mut v, "field", if is_last { "Add ${name.lower()}" } else { "${name} name" }, row.key, look.theme,
+                    |move change| .Edit { row: id, column: .Key, change: move change })
+                if !is_last && !fixed { move_keys(id, mut v) }
+            }
+            v.row("value", ui.Box {}) { mut v =>
+                if row.secret && !reveal && !row.value.value.is_empty() {
+                    // Always the same length, so that it says nothing about the secret.
+                    v.text_box("hidden", "••••••••", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: body_font() }))
+                } else {
+                    text_input(mut v, "field", if fixed { "Value of ${row.key.value}" } else if row.file { "Path of the file" } else { "Value" }, row.value, look.theme,
+                        |move change| .Edit { row: id, column: .Value, change: move change })
+                    if !is_last && !fixed { move_keys(id, mut v) }
+                }
+            }
+            if secrets {
+                v.row("secret", ui.Box { w: .Fixed(76.0), gap: 4.0, align: .Center }) { mut v =>
+                    if !is_last {
+                        tick_box(mut v, "box", "${row.key.value} is secret", row.secret, look, .ToggleSecret { row: id })
+                        v.text("label", "Secret", v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
+                    }
+                }
+            }
+            if files {
+                v.row("file", ui.Box { w: .Fixed(56.0), gap: 4.0, align: .Center }) { mut v =>
+                    if !is_last {
+                        tick_box(mut v, "box", "${row.key.value} is a file", row.file, look, .ToggleFile { row: id })
+                        v.text("label", "File", v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
+                    }
+                }
+            }
+            if notes {
+                v.row("note", ui.Box {}) { mut v =>
+                    text_input(mut v, "field", "Description", row.note, look.theme,
+                        |move change| .Edit { row: id, column: .Note, change: move change })
+                    if !is_last && !fixed { move_keys(id, mut v) }
+                }
+            }
+        }
+        v.row("remove", ui.Box { w: .Fixed(28.0) }) { mut v =>
+            if !is_last && !fixed {
+                button(mut v, "button", "×", ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Remove { row: id })
+            }
+        }
+    }
+}
+
+/// Alt with an arrow key moves the row whose field has the focus.
+priv fn move_keys(id: u64, mut v: ui.View<TableMsg>) {
+    v.on_key(.Up, ui.Mods { opt: true }, .Move { row: id, up: true })
+    v.on_key(.Down, ui.Mods { opt: true }, .Move { row: id, up: false })
+}

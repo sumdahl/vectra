@@ -1,0 +1,293 @@
+/// Runs one mock server at a time on a thread of its own. `vectra.MockBook` finds the answers.
+namespace vectra.mock
+
+/// The largest body of a request.
+priv const MAX_BODY: u64 = 4_194_304
+/// How many connections are open at once. More wait until one closes.
+priv const MAX_CONNECTIONS: u64 = 64
+/// How long a request may take to arrive, how long nothing of it may come, and how long an answer may take to be read.
+priv const MAX_REQUEST_MS: u64 = 15_000
+priv const MAX_SILENCE_MS: u64 = 5_000
+priv const MAX_READING_MS: u64 = 15_000
+/// How many answers can wait for their delay at once. More wait for one of these.
+priv const WAITING: u64 = 32
+/// How many requests are kept until somebody looks. The others are only counted.
+priv const MAX_LINES: u64 = 2_000
+/// How much of an address is listed.
+priv const MAX_TARGET: u64 = 2_000
+
+pub const MAX_DELAY_MS: u32 = 60_000
+
+/// What to serve, and how.
+pub struct MockPlan {
+    pub collection: vectra.Folder,
+    /// All but the collection's own.
+    pub variables: vectra.Variables = vectra.Variables {},
+    pub rules: vectra.MockRules = vectra.MockRules {},
+    /// 0 is any that is free.
+    pub port: u16 = 0,
+    pub delay_ms: u32 = 0,
+    /// Whether other computers can use it too.
+    pub anywhere: bool = false,
+}
+
+/// One request that came.
+@derive(Eq)
+pub struct MockLine {
+    pub method: str,
+    /// The path and query, as they were sent.
+    pub target: str,
+    pub status: u16,
+    /// The example that answered, such as `Shop/Users/Get/OK`.
+    pub example: Option<str>,
+}
+
+pub enum MockNews {
+    Listening { port: u16, examples: u64 },
+    Asked { line: MockLine },
+    /// So many requests came too fast to be listed.
+    Missed { count: u64 },
+    /// The port is free again. `problem` is why the server ended by itself or couldn't start, or an empty text.
+    Stopped { problem: str },
+}
+
+/// Starts and stops the server without waiting for it.
+pub shareable service MockServer {
+    /// Whether it will start. It doesn't while another one runs.
+    fn start(move plan: MockPlan) -> bool;
+    fn stop();
+    /// What happened since the last call.
+    fn take_news() -> Vec<MockNews>;
+    /// Waits for the next news. `.None` after `MockWork.finish`.
+    fn next_news() -> Option<MockNews>;
+}
+
+/// The thread behind `MockServer.Thread`. `main` runs `work` and calls `finish` when the program ends.
+pub shareable service MockWork {
+    fn work();
+    fn finish();
+}
+
+priv struct Running { busy: bool = false, stop: bool = false, handle: Option<http.ServerHandle> = .None }
+
+/// What the threads of one server share. Answers are made one after another, with `turn`: comparing a large body needs much memory for a moment.
+priv struct Desk { news: std.sync.Channel<MockNews>, waiting: std.sync.Atomic<u64>, missed: std.sync.Atomic<u64>, turn: std.sync.Mutex<bool> }
+
+pub layer MockServer.Thread: MockServer, MockWork needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<MockPlan> = new_plans()
+    defer drop_plans(move jobs)
+    let desk: Desk = new_desk()
+    defer drop_desk(move desk)
+    let running: std.sync.Mutex<Running> = new_running()
+    defer drop_running(move running)
+
+    fn start(move plan: MockPlan) -> bool {
+        let free = running.with { mut r =>
+            let free = !r.busy
+            if free { r.busy = true; r.stop = false }
+            free
+        }
+        free && jobs.try_send(move plan).is_ok()
+    }
+    fn stop() { stop_running(running) }
+    fn take_news() -> Vec<MockNews> {
+        let out: Vec<MockNews> = []
+        while move desk.news.try_recv().ok() is .Some(one) { out.push(desk.seen(move one)) }
+        let missed = desk.missed.swap(0, .AcqRel)
+        if missed > 0 { out.push(.Missed { count: missed }) }
+        out
+    }
+    fn next_news() -> Option<MockNews> {
+        let missed = desk.missed.swap(0, .AcqRel)
+        if missed > 0 { return .Some(.Missed { count: missed }) }
+        match try desk.news.recv() { .Ok(one) => .Some(desk.seen(move one)), .Err(_) => .None }
+    }
+    fn work() {
+        loop {
+            let plan = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let problem = serve(move plan, running, desk)
+            running.with { mut r => r.busy = false }
+            let _ = desk.news.send(.Stopped { problem })
+        }
+        desk.news.close()
+    }
+    fn finish() {
+        stop_running(running)
+        jobs.close()
+    }
+}
+
+priv fn stop_running(running: std.sync.Mutex<Running>) {
+    running.with { mut r =>
+        r.stop = true
+        if r.handle is .Some(h) { h.shutdown() }
+    }
+}
+
+priv fn Desk.seen(d: Desk, move news: MockNews) -> MockNews {
+    if news is .Asked { .. } { let _ = d.waiting.fetch_sub(1, .AcqRel) }
+    news
+}
+
+/// Lists a request, unless too many already wait. So somebody who sends very many can't fill the memory.
+priv fn Desk.list(d: Desk, method: str, target: str, status: u16, example: Option<str>) {
+    if d.waiting.fetch_add(1, .AcqRel) >= MAX_LINES {
+        let _ = d.waiting.fetch_sub(1, .AcqRel)
+        let _ = d.missed.fetch_add(1, .AcqRel)
+        return
+    }
+    let shown = if target.len() > MAX_TARGET { "${target[..target.floor_char_boundary(MAX_TARGET)]}..." } else { target.clone() }
+    let _ = d.news.send(.Asked { line: MockLine { method: method.clone(), target: shown, status, example: example.clone() } })
+}
+
+priv fn new_plans() -> std.sync.Channel<MockPlan> { std.sync.Channel.new<MockPlan>(1) }
+priv fn drop_plans(move plans: std.sync.Channel<MockPlan>) { std.sync.Channel.release(move plans) }
+priv fn new_running() -> std.sync.Mutex<Running> { std.sync.Mutex.new(Running {}) }
+priv fn new_desk() -> Desk { Desk { news: std.sync.Channel.new<MockNews>(0), waiting: std.sync.Atomic.new<u64>(0), missed: std.sync.Atomic.new<u64>(0), turn: std.sync.Mutex.new(false) } }
+
+priv fn drop_desk(move d: Desk) {
+    let Desk { news, turn, .. } = move d
+    let _ = std.sync.Mutex.into_inner(move turn)
+    std.sync.Channel.release(move news)
+}
+
+priv fn drop_running(move running: std.sync.Mutex<Running>) {
+    let Running { handle, .. } = std.sync.Mutex.into_inner(move running)
+    if move handle is .Some(h) { h.release() }
+}
+
+/// Listens until it is stopped. Why it ended by itself, or an empty text.
+priv fn serve(move plan: MockPlan, running: std.sync.Mutex<Running>, desk: Desk) -> str needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let book = vectra.MockBook.new(plan.collection, plan.variables, plan.rules)
+    let config = http.ServerConfig {
+        addr: if plan.anywhere { http.ANY_ADDR } else { http.LOOPBACK }, port: plan.port, max_conns: MAX_CONNECTIONS
+        // Stopping cuts off what is still being sent, so that the port is free at once.
+        drain_ms: 0
+        config: http.Config { max_body: MAX_BODY, idle_ms: MAX_REQUEST_MS, read_progress_ms: MAX_SILENCE_MS, write_ms: MAX_READING_MS, linger_ms: 500, linger_max_bytes: MAX_BODY, queue_at_cap: true }
+    }
+    let (server, handle) = http.BoundServer.bind(move config) catch { e => return bind_problem(plan.port, e) }
+    defer handle.release()
+    let shared = handle.share()
+    running.with { mut r =>
+        // It could have been stopped before there was something to stop.
+        if r.stop { handle.shutdown() }
+        if move std.mem.replace(mut r.handle, .Some(move shared)) is .Some(old) { old.release() }
+    }
+    defer { if move running.with({ mut r => std.mem.replace(mut r.handle, .None) }) is .Some(old) { old.release() } }
+    let _ = desk.news.send(.Listening { port: handle.port(), examples: book.count() })
+    let open = Open { access: vectra.MockAccess { other_computers: plan.anywhere, web_pages: plan.rules.web_pages }, delay_ms: std.num.min(plan.delay_ms, MAX_DELAY_MS) }
+    if open.delay_ms == 0 { run_now(move server, book, open, desk) } else { run_late(move server, book, open, handle, desk) }
+}
+
+@derive(Copy)
+priv struct Open { access: vectra.MockAccess, delay_ms: u32 }
+
+priv fn run_now(move server: http.BoundServer, book: vectra.MockBook, open: Open, desk: Desk) -> str needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    provide { http.SseHub.None, http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, Answers(book, open, desk) } { run_until_stopped(move server) }
+}
+
+/// Answers wait on threads of their own, so that one doesn't hold up the others.
+priv fn run_late(move server: http.BoundServer, book: vectra.MockBook, open: Open, handle: http.ServerHandle, desk: Desk) -> str needs { vectra.DynamicSource, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let options = http.WorkerConfig { workers: std.num.min(WAITING, http.WorkerPool.max_workers()), offload: http.OffloadOptions { max_in_flight: MAX_CONNECTIONS } }
+    let pool = http.WorkerPool.new(options) catch { http.WorkerLimitExceeded { .. } => { server.close(); return "There are too few threads for a delay" } }
+    defer pool.release()
+    provide { http.SseHub.None, http.PipeLane.None, http.Ticker.None, Answers(book, open, desk), LateAnswers(book, open, handle, desk) } {
+        scope {
+            let waiting = fork { pool.run() }
+            let ended = provide { http.WorkerLane.FromPool(pool) } { run_until_stopped(move server) }
+            pool.close()
+            waiting.join_ok()
+            ended
+        }
+    }
+}
+
+priv fn run_until_stopped(move server: http.BoundServer) -> str needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    server.run() catch {
+        std.sys.IoError { kind, .. } => return "The mock server ended: ${kind.message()}"
+        conflict => return "The mock server couldn't start: ${conflict}"
+    }
+    ""
+}
+
+priv fn bind_problem(port: u16, e: std.sys.IoError) -> str {
+    match e.kind {
+        .Other { code } if code == std.os.EADDRINUSE => "Another program uses the port ${port}. Pick another one, or 0 for any that is free"
+        .Denied => "This computer doesn't let Vectra use the port ${port}. Pick one above 1023"
+        _ => "The port ${port} can't be used: ${e.kind.message()}"
+    }
+}
+
+/// How many parts a path with `%2F` can have.
+priv const MAX_ENCODED_DEPTH: u64 = 12
+
+priv const METHODS: [http.Method; 9] = [.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Trace, .Query]
+
+priv layer Answers(book: vectra.MockBook, open: Open, desk: Desk): http.Exchange needs { vectra.DynamicSource } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        // The book finds the example. A delay needs routes, because they give a request to another thread. An encoded slash needs them too, and `/*rest` doesn't take one.
+        let body_plan: http.BodyPlan = if open.delay_ms == 0 { .Buffer {} } else { .Worker {} }
+        let id: u32 = 1
+        for m in METHODS {
+            for path in ["/", "/*rest"] {
+                b.add(m, path, id, http.RoutePolicy { body_plan })?
+                id += 1
+            }
+            let path = ""
+            for depth in 0..MAX_ENCODED_DEPTH {
+                path.push("/{p$depth}")
+                b.add(m, path, id, http.RoutePolicy { body_plan, encoding: .Encoded })?
+                id += 1
+            }
+        }
+    }
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let .Some(answer) = vectra.mock_refusal(headers_of(req), open.access) else { return .Proceed }
+        desk.list(req.method().name(), target_of(req), answer.status, .None)
+        .Reply(response_of(answer))
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { answer_one(book, req, desk) }
+}
+
+priv layer LateAnswers(book: vectra.MockBook, open: Open, server: http.ServerHandle, desk: Desk): http.WorkerHandler needs { vectra.DynamicSource } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        // It ends early when the server stops.
+        if server.wait_timeout(open.delay_ms.to_u64() * 1_000_000) { return .Abort }
+        answer_one(book, req, desk)
+    }
+}
+
+priv fn answer_one(book: vectra.MockBook, req: http.Request, desk: Desk) -> http.Outcome needs { vectra.DynamicSource } {
+    let method = req.method().name()
+    let asked = vectra.MockRequest {
+        method: method.clone(), path: std.text.from_utf8_lossy(req.path()), query: std.text.from_utf8_lossy(req.query()), headers: headers_of(req), body: req.body_bytes().to_vec()
+    }
+    let answer = desk.turn.with { mut _ => book.answer(asked, vectra.DynamicSource.fresh()) }
+    desk.list(method, target_of(req), answer.status, answer.example)
+    .Reply(response_of(answer))
+}
+
+priv fn target_of(req: http.Request) -> str {
+    let query = std.text.from_utf8_lossy(req.query())
+    "${std.text.from_utf8_lossy(req.path())}${if query.is_empty() { "" } else { "?" }}${query}"
+}
+
+/// `http` checked every line already.
+priv fn headers_of(req: http.Request) -> Vec<vectra.Header> {
+    let span = req.head().headers
+    let from = span.off.to_u64()
+    let lines = std.text.from_utf8_lossy(req.rx.view_of()[from..from + span.len.to_u64()])
+    let out: Vec<vectra.Header> = []
+    for line in lines.split("\r\n") {
+        let at = line.find(":") ?? continue
+        out.push(vectra.Header { name: line[..at].clone(), value: line[at + 1..].trim() })
+    }
+    out
+}
+
+priv fn response_of(a: vectra.MockAnswer) -> http.Response {
+    let headers = http.HeaderBuf.new()
+    // One that can't be sent, such as with a line break, is left out.
+    for h in a.headers { let _ = headers.push(h.name, h.value) }
+    http.Response.bytes(a.status, a.body.clone()).with_headers(move headers)
+}

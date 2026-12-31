@@ -1,0 +1,10 @@
+Workspace {
+    members: ["vectra", "vectra/curl", "vectra/agent", "vectra/assistant", "vectra/grpc", "vectra/load", "vectra/mcp", "vectra/mock", "vectra/oauth", "vectra/script", "vectra/store", "vectra-app", "vectra-cli"]
+    // Blood's `http`, for the mock server, has TLS and retries in it. The mock server uses neither.
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    toolchain: "0.0.26"
+}

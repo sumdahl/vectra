@@ -1,0 +1,95 @@
+/// Calls a tool, gets a prompt or reads a resource, and takes the answer apart.
+namespace vectra.mcp
+
+priv const MAX_BLOCKS: u64 = 1_000
+
+/// One part of an answer. `kind` is its MIME type, as the server says.
+@derive(std.Eq)
+pub struct Block { pub label: str, pub kind: str, pub body: Vec<u8> }
+
+@derive(std.Eq)
+pub struct Answer {
+    /// Whether the tool says that it failed.
+    pub failed: bool = false,
+    pub blocks: Vec<Block> = [],
+    /// How many parts there are too many.
+    pub left_out: u64 = 0,
+    /// What in the structured result doesn't fit the tool's own schema.
+    pub misfits: Vec<str> = [],
+}
+
+/// `offer` is what the server said about it, if that is known. `arguments` is JSON, or empty.
+pub fn Client.call(mut c: Client, kind: vectra.McpKind, name: str, arguments: str, offer: Option<Offer>, cancel: std.tasks.CancelSource, tell: |News| -> vectra.Watching) -> Answer needs { vectra.Transport } fails { CallError } {
+    if kind == .Resource {
+        let result = c.ask("resources/read", "\"uri\":${std.json.encode(name)}", name, [], cancel, tell) catch { e => fail e.plain() }
+        return read_contents(object_of(result)?)
+    }
+    let given = if std.text.trim(arguments).is_empty() { "{}" } else { arguments.clone() }
+    let value = std.json.Value.parse(given) catch { _ => fail .BadArguments { reason: "The arguments aren't JSON" } }
+    let headers: Vec<vectra.Header> = []
+    // Only a tool has them, and only since the version without sessions.
+    if kind == .Tool && c.link.version.era() is .Modern && offer is .Some(o) && (try vectra.parse_json(o.schema)).ok() is .Some(schema) {
+        headers = headers_for(param_headers(schema) catch { BadHeader { why } => fail .BadArguments { reason: why } }, value)?
+    }
+    let method = if kind == .Tool { "tools/call" } else { "prompts/get" }
+    let result = c.ask(method, "\"name\":${std.json.encode(name)},\"arguments\":${given}", name, headers, cancel, tell) catch { e => fail e.plain() }
+    let answer = object_of(result)?
+    if kind == .Tool { read_result(answer, if offer is .Some(o) { o.result_schema.clone() } else { "" }) } else { read_prompt(answer) }
+}
+
+priv fn Answer.add(mut a: Answer, label: str, kind: str, body: Vec<u8>) {
+    if a.blocks.len() == MAX_BLOCKS { a.left_out += 1 } else { a.blocks.push(Block { label: label.clone(), kind: kind.clone(), body: body.clone() }) }
+}
+
+priv fn read_result(result: std.json.Value, schema: str) -> Answer {
+    let a = Answer { failed: result.get_view("isError") is .Some(.Bool { value: true }) }
+    if result.get_view("structuredContent") is .Some(value) {
+        a.add("Structured", "application/json", std.bytes.of_str(value.encode()))
+        if (try vectra.parse_json(schema)).ok() is .Some(s) { a.misfits = vectra.schema_misfits(s, value) }
+    }
+    if result.get_view("content") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(one) { a.add_content(one, "") } } }
+    a
+}
+
+priv fn read_prompt(result: std.json.Value) -> Answer {
+    let a = Answer {}
+    if result.get_view("messages") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(m) = all.at_view(i) else { break }
+            let who = match text_at(m, "role") { "user" => "User: ", "assistant" => "Assistant: ", _ => "" }
+            if m.get_view("content") is .Some(one) { a.add_content(one, who) }
+        }
+    }
+    a
+}
+
+priv fn read_contents(result: std.json.Value) -> Answer {
+    let a = Answer {}
+    if result.get_view("contents") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(one) { a.add_resource(one, "") } } }
+    a
+}
+
+priv fn Answer.add_content(mut a: Answer, one: std.json.Value, before: str) {
+    match text_at(one, "type") {
+        "text" => a.add("${before}Text", "text/plain", std.bytes.of_str(text_at(one, "text")))
+        "image" => a.add_base64("${before}Image", text_at(one, "mimeType"), text_at(one, "data"), one)
+        "audio" => a.add_base64("${before}Audio", text_at(one, "mimeType"), text_at(one, "data"), one)
+        "resource" => if one.get_view("resource") is .Some(r) { a.add_resource(r, before) } else { a.add("${before}Unknown", "application/json", std.bytes.of_str(one.encode())) }
+        // It is shown, and never followed.
+        "resource_link" => a.add("${before}Link", "application/json", std.bytes.of_str(one.encode()))
+        _ => a.add("${before}Unknown", "application/json", std.bytes.of_str(one.encode()))
+    }
+}
+
+priv fn Answer.add_resource(mut a: Answer, r: std.json.Value, before: str) {
+    let kind = text_at(r, "mimeType")
+    if r.get_view("blob") is .Some(.Str { value }) { a.add_base64("${before}Resource", kind, value, r) } else { a.add("${before}Resource", if kind.is_empty() { "text/plain" } else { kind }, std.bytes.of_str(text_at(r, "text"))) }
+}
+
+/// What isn't Base64 is shown as it came.
+priv fn Answer.add_base64(mut a: Answer, label: str, kind: str, data: str, whole: std.json.Value) {
+    match try std.enc.base64_decode_vec(data, .Standard) {
+        .Ok(bytes) => a.add(label, if kind.is_empty() { "application/octet-stream" } else { kind }, bytes)
+        .Err(_) => a.add("${label}, broken", "application/json", std.bytes.of_str(whole.encode()))
+    }
+}

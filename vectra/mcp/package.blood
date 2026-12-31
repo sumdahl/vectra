@@ -1,0 +1,12 @@
+/// `vectra.mcp`: talks to MCP servers through `vectra.Transport`. It has no network or file access of its own.
+Package {
+    name: "vectra.mcp"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Scheduler]
+    deps: [
+        Dep { name: "vectra", caps: [] }
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+        Dep { name: "mcp", source: .Blood, caps: [] }
+    ]
+}

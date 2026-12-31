@@ -1,0 +1,233 @@
+/// Sends requests on worker threads, so the window never waits for the network.
+namespace vectra_app
+
+/// How many requests can be on the network at once. More wait in the queue.
+pub const WORKERS: u64 = 16
+
+/// How many of them can follow an event stream, which may never end. The others are always free for normal requests.
+pub const EVENT_STREAMS: u64 = 8
+
+/// How much of an event stream its scripts get.
+priv const STREAM_KEPT: u64 = 1_048_576
+
+/// How many sends can wait for a worker before a new one is refused.
+priv const QUEUE: u64 = 64
+
+/// Names one send, so that a late result can't be mistaken for a newer one.
+@derive(Copy, Eq, Show)
+pub struct SendId { priv n: u64 }
+
+pub struct Finished {
+    pub id: SendId,
+    pub result: Result<vectra.Response, vectra.SendError>,
+    /// For a send from `start_scripted`.
+    pub scripts: Option<ScriptsDone> = .None,
+}
+
+/// Starts and cancels sends without waiting for them.
+pub shareable service Sender {
+    /// Queues `request`. `.None` means that too many sends are already waiting.
+    fn start(request: vectra.Request) -> Option<SendId>;
+    /// Like `start`, with the scripts of the request and of what is around it. The caller has checked that the user trusts them.
+    /// `files` is what the request may read.
+    fn start_scripted(item: vectra.ScriptedRequest, files: vectra.FileUse) -> Option<SendId>;
+    /// Stops a send and its scripts soon. It still finishes, with `.Cancelled`. A send that has finished is left alone.
+    fn cancel(id: SendId);
+    /// The sends that no worker has started yet.
+    fn waiting() -> Vec<SendId>;
+    /// What the event streams brought since the last time, oldest first. Everything of a stream is here before its send is finished.
+    fn take_streamed() -> Vec<(SendId, Streamed)>;
+    /// Takes the next finished send, if there is one. Never waits.
+    fn next_finished() -> Option<Finished>;
+}
+
+/// The workers behind `Sender.Threads`. `main` runs `work` on each worker thread and calls `stop` when the window closes.
+pub shareable service SendWorkers {
+    /// Sends queued requests, one after another, until `stop` is called.
+    fn work();
+    /// Cancels every send and lets each `work` return.
+    fn stop();
+}
+
+priv enum Work { Plain(vectra.Request), Scripted { item: vectra.ScriptedRequest, files: vectra.FileUse } }
+
+priv struct Job { id: SendId, work: Work, cancel: std.tasks.CancelSource }
+
+/// A send that hasn't finished, and the handle that cancels it.
+struct Pending { n: u64, started: bool = false, cancel: std.tasks.CancelSource }
+
+struct Running { last: u64, sends: Vec<Pending> }
+
+pub layer Sender.Threads: Sender, SendWorkers needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.sys.Clock } {
+    let jobs: std.sync.Channel<Job> = new_jobs()
+    defer drop_jobs(move jobs)
+    // It has no limit, so that a worker never waits here when the window is closing.
+    let finished: std.sync.Channel<Finished> = new_finished()
+    defer drop_finished(move finished)
+    let streamed: std.sync.Channel<(SendId, Streamed)> = std.sync.Channel.new<(SendId, Streamed)>(0)
+    defer drop_streamed(move streamed)
+    let backlog: std.sync.Mutex<Backlog> = new_backlog()
+    defer drop_backlog(move backlog)
+    let running: std.sync.Mutex<Running> = new_running()
+    defer drop_running(move running)
+
+    fn start(request: vectra.Request) -> Option<SendId> { queue_work(jobs, running, .Plain(request.clone())) }
+    fn start_scripted(item: vectra.ScriptedRequest, files: vectra.FileUse) -> Option<SendId> { queue_work(jobs, running, .Scripted { item: item.clone(), files: files.clone() }) }
+    fn cancel(id: SendId) {
+        running.with { mut r => for send in r.sends { if send.n == id.n { send.cancel.cancel() } } }
+    }
+    fn waiting() -> Vec<SendId> { running.with { mut r => [SendId { n: send.n } for send in r.sends if !send.started] } }
+    fn take_streamed() -> Vec<(SendId, Streamed)> {
+        empty_backlog(backlog)
+        let out: Vec<(SendId, Streamed)> = []
+        while move streamed.try_recv().ok() is .Some(one) {
+            // Events that follow each other go into the log together, which is much quicker.
+            if one.1 is .Arrived { entries, end } && out.len() > 0 && out[out.len() - 1].0 == one.0 && out[out.len() - 1].1 is .Arrived { .. } {
+                let last = out.len() - 1
+                if move out.try_remove(last) is .Some((id, .Arrived { entries: before, .. })) {
+                    let all = move before
+                    all.append_cloned(entries)
+                    out.push((id, .Arrived { entries: move all, end }))
+                }
+                continue
+            }
+            out.push(move one)
+        }
+        out
+    }
+    fn next_finished() -> Option<Finished> {
+        match finished.try_recv() {
+            .Ok(done) => .Some(move done)
+            .Err(_) => .None
+        }
+    }
+    fn work() {
+        loop {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+            running.with { mut r => for i in 0..r.sends.len() { if r.sends[i].n == job.id.n { r.sends[i].started = true } } }
+            let (result, scripts) = do_work(job, streamed, backlog)
+            let id = job.id
+            close_job(move job)
+            forget(running, id.n)
+            let _ = finished.send(Finished { id, result: move result, scripts: move scripts })
+        }
+    }
+    fn stop() {
+        running.with { mut r => for send in r.sends { send.cancel.cancel() } }
+        jobs.close()
+    }
+}
+
+priv fn queue_work(jobs: std.sync.Channel<Job>, running: std.sync.Mutex<Running>, move work: Work) -> Option<SendId> {
+    let cancel = std.tasks.CancelSource.new()
+    let handle = cancel.share()
+    let n = running.with { mut r =>
+        r.last += 1
+        r.sends.push(Pending { n: r.last, cancel: move handle })
+        r.last
+    }
+    match jobs.try_send(Job { id: SendId { n }, work: move work, cancel: move cancel }) {
+        .Ok(_) => .Some(SendId { n })
+        .Err(.Full { item } | .Closed { item }) => {
+            close_job(move item)
+            forget(running, n)
+            .None
+        }
+    }
+}
+
+/// What a worker knows about the stream that it follows.
+@derive(Copy)
+priv struct StreamWatch { id: SendId, zone: i64, since: u64, open: bool = false, refused: bool = false }
+
+priv fn do_work(job: Job, streamed: std.sync.Channel<(SendId, Streamed)>, backlog: std.sync.Mutex<Backlog>) -> (Result<vectra.Response, vectra.SendError>, Option<ScriptsDone>) needs { vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.sys.Clock } {
+    let watch = StreamWatch { id: job.id, zone: std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0, since: std.sys.Clock.now() }
+    // Without a watcher's limits: the user sees the stream, and can stop it.
+    let limit = vectra.StreamLimit { events: .None, time: .None, keep: STREAM_KEPT }
+    let (result, scripts): (Result<vectra.Response, vectra.SendError>, Option<ScriptsDone>) = match job.work {
+        .Plain(request) => match move (try vectra.follow_events(request, limit, job.cancel, { news => watch.hear(news, streamed, backlog) })) {
+            .Ok(followed) => {
+                let vectra.Followed { response, .. } = move followed
+                (.Ok(move response), .None)
+            }
+            .Err(e) => (.Err(move e), .None)
+        }
+        .Scripted { item, files } => {
+            let policy = vectra.SendPolicy { allowed: true, scripts: .Trusted, files: files.clone(), certificates: files.clone(), cookies: .Keep, streams: limit }
+            let (result, scripts) = split_result(item.send_watched([], policy, job.cancel, { news => watch.hear(news, streamed, backlog) }))
+            (move result, .Some(move scripts))
+        }
+    }
+    if watch.open { backlog.with { mut b => b.streams -= 1 } }
+    if watch.refused { return (.Err(.Other { message: "${EVENT_STREAMS} event streams are open already. Cancel one, and send this again." }), move scripts) }
+    match move result {
+        .Ok(response) => {
+            if response.broke_off.is_some() { response.timings.download = std.time.Duration { ns: (std.sys.Clock.now() - watch.since).to_i64() } }
+            (.Ok(move response), move scripts)
+        }
+        .Err(error) => (.Err(move error), move scripts)
+    }
+}
+
+priv fn StreamWatch.hear(mut w: StreamWatch, news: vectra.StreamNews, streamed: std.sync.Channel<(SendId, Streamed)>, backlog: std.sync.Mutex<Backlog>) -> vectra.Watching needs { std.sys.Clock } {
+    let room = match news {
+        .Quiet => has_room(backlog)
+        .Began { status, headers, tokens } => {
+            w.open = backlog.with { mut b =>
+                let free = b.streams < EVENT_STREAMS
+                if free { b.streams += 1 }
+                free
+            }
+            w.refused = !w.open
+            if w.refused { return .Stop }
+            let response = completed(vectra.Response { status, headers: headers.clone(), tokens: tokens.clone() })
+            let _ = streamed.send((w.id, .Began { response }))
+            true
+        }
+        .Arrived { event } => {
+            let _ = streamed.send((w.id, .Arrived { entries: [event_entry(event, time_of_day(w.zone))], end: event.end }))
+            add_to_backlog(backlog, event.data.len() + event.kind.len() + event.id.len())
+        }
+    }
+    if room { .More } else { .Wait }
+}
+
+priv fn drop_streamed(move streamed: std.sync.Channel<(SendId, Streamed)>) { std.sync.Channel.release(move streamed) }
+
+priv fn new_jobs() -> std.sync.Channel<Job> { std.sync.Channel.new<Job>(QUEUE) }
+
+priv fn new_finished() -> std.sync.Channel<Finished> { std.sync.Channel.new<Finished>(0) }
+
+fn new_running() -> std.sync.Mutex<Running> {
+    std.sync.Mutex.new<Running>(Running { last: 0, sends: Vec.new_linear<Pending>() })
+}
+
+priv fn drop_finished(move finished: std.sync.Channel<Finished>) { std.sync.Channel.release(move finished) }
+
+priv fn close_job(move job: Job) {
+    let Job { cancel, .. } = move job
+    std.tasks.CancelSource.close(move cancel)
+}
+
+priv fn drop_jobs(move jobs: std.sync.Channel<Job>) { std.sync.Channel.close_drain(move jobs) { move job => close_job(move job) } }
+
+fn drop_running(move running: std.sync.Mutex<Running>) {
+    let Running { sends, .. } = std.sync.Mutex.into_inner(move running)
+    Vec.drain_with(move sends) { move send => close_pending(move send) }
+}
+
+fn close_pending(move send: Pending) {
+    let Pending { cancel, .. } = move send
+    std.tasks.CancelSource.close(move cancel)
+}
+
+fn forget(running: std.sync.Mutex<Running>, n: u64) {
+    running.with { mut r =>
+        for i in 0..r.sends.len() {
+            if r.sends[i].n == n {
+                if move r.sends.try_remove(i) is .Some(send) { close_pending(move send) }
+                break
+            }
+        }
+    }
+}

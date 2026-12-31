@@ -1,0 +1,121 @@
+/// What is sent to an authorization server, and what it answers (RFC 6749, 7636 and 6750). Nothing here uses the network.
+namespace vectra.oauth
+
+/// The largest answer to accept.
+priv const MAX_ANSWER: u64 = 1_048_576
+
+/// How much of a server's own words to show.
+priv const MAX_WORDS: u64 = 300
+
+/// A token from before this many seconds of its end isn't used any more, because it could end on its way.
+priv const SPARE_SECONDS: i64 = 10
+
+@derive(std.Eq)
+pub struct Token {
+    pub access: str,
+    pub refresh: str = "",
+    /// In seconds since 1970. `.None` when the server didn't say.
+    pub ends: Option<i64> = .None,
+}
+
+pub fn Token.is_good(t: Token, now: i64) -> bool { match t.ends { .Some(end) => now < end, .None => true } }
+
+/// What proves to the server that it may give a token.
+priv enum Proof { Client, Password, Code { code: str, verifier: str, redirect_uri: str }, Refresh { token: str } }
+
+/// The settings of the request that needs the token count for getting it too.
+priv struct How { timeout: std.time.Duration = std.time.seconds(30), certificates: vectra.CertificateUse = vectra.CertificateUse {} }
+
+priv fn token_request(s: vectra.OAuthSettings, proof: Proof, how: How, verify_tls: bool = true) -> vectra.Request {
+    let fields: Vec<(str, str)> = match proof {
+        .Client => [("grant_type", "client_credentials")]
+        .Password => [("grant_type", "password"), ("username", s.username.clone()), ("password", s.password.clone())]
+        .Code { code, verifier, redirect_uri } => [("grant_type", "authorization_code"), ("code", code.clone()), ("redirect_uri", redirect_uri.clone()), ("code_verifier", verifier.clone())]
+        .Refresh { token } => [("grant_type", "refresh_token"), ("refresh_token", token.clone())]
+    }
+    if !(proof is .Refresh { .. } || proof is .Code { .. }) {
+        if !s.scope.is_empty() { fields.push(("scope", s.scope.clone())) }
+        if !s.audience.is_empty() { fields.push(("audience", s.audience.clone())) }
+    }
+    let headers: Vec<vectra.Header> = [
+        vectra.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }
+        vectra.Header { name: "Accept", value: "application/json" }
+    ]
+    if s.client_secret.is_empty() || s.client_secret_in is .Body {
+        if !s.client_id.is_empty() { fields.push(("client_id", s.client_id.clone())) }
+        if !s.client_secret.is_empty() { fields.push(("client_secret", s.client_secret.clone())) }
+    } else {
+        // Both are encoded like a form's fields first (RFC 6749, section 2.3.1).
+        let pair = "${form_text(s.client_id)}:${form_text(s.client_secret)}"
+        headers.push(vectra.Header { name: "Authorization", value: "Basic ${std.enc.base64_str(std.bytes.of_str(pair), .Standard)}" })
+    }
+    // A redirect would take the secrets to another address.
+    vectra.Request { method: "POST", url: s.token_url.clone(), headers, body: std.bytes.of_str(form(fields)), follow_redirects: false, cookies: false, verify_tls, timeout: how.timeout, max_body: MAX_ANSWER, certificates: how.certificates.clone() }
+}
+
+priv fn form(fields: [(str, str)]) -> str { std.text.join(["${form_text(name)}=${form_text(value)}" for (name, value) in fields], "&") }
+
+priv fn form_text(text: str) -> str {
+    let out = ""
+    std.url.encode_form(mut out, text)
+    out
+}
+
+/// Why there is no token. `code` is one of RFC 6749, section 5.2, or empty.
+@derive(std.Eq, std.Show)
+priv struct NoToken { code: str = "", message: str }
+
+/// Reads the server's answer. `now` is in seconds since 1970. `mask` hides what was sent in the server's words.
+priv fn read_token(r: vectra.Response, now: i64, mask: vectra.SecretMask = vectra.SecretMask.of(vectra.Workspace {})) -> Token fails { NoToken } {
+    let json = if (try r.body.to_str()) is .Ok(text) { (try vectra.parse_json(text)).ok() } else { Option<std.json.Value>.None }
+    let fields = json ?? fail NoToken { message: if r.status == 200 { "The server's answer isn't JSON, so it isn't a token" } else { "The server answered with the status ${r.status}, and gave no reason" } }
+    if r.status != 200 || fields.get_view("error").is_some() {
+        let code = shown_words(mask.hide(text_in(fields, "error")))
+        if code.is_empty() { fail NoToken { message: "The server answered with the status ${r.status}, and gave no reason" } }
+        let words = shown_words(mask.hide(text_in(fields, "error_description")))
+        fail NoToken { code: code.clone(), message: if words.is_empty() { "The server says ${code}" } else { "The server says ${code}: ${words}" } }
+    }
+    let access = text_in(fields, "access_token")
+    if access.is_empty() { fail NoToken { message: "The server's answer has no access_token" } }
+    // It goes into a header.
+    if !is_plain(access) { fail NoToken { message: "The server's token has characters that a header can't hold" } }
+    let kind = text_in(fields, "token_type")
+    if !kind.is_empty() && kind.lower() != "bearer" { fail NoToken { message: "The server gave a token of the type ${shown_words(mask.hide(kind))}, and Vectra can only use bearer tokens" } }
+    let ends: Option<i64> = match seconds_in(fields) {
+        // One that lives very shortly is used for half of its time.
+        .Some(seconds) => .Some(now + std.num.max(seconds - SPARE_SECONDS, seconds / 2))
+        .None => .None
+    }
+    Token { access, refresh: text_in(fields, "refresh_token"), ends }
+}
+
+priv fn text_in(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+/// Some servers write the number as text.
+priv fn seconds_in(v: std.json.Value) -> Option<i64> {
+    let x = v.get_view("expires_in")?
+    let n = match x.as_i64() { .Some(n) => n, .None => (try std.num.parse_i64(x.as_str() ?? "")).ok()? }
+    .Some(std.num.min(std.num.max(n, 0), 3_153_600_000))
+}
+
+priv fn is_plain(text: str) -> bool { std.text.skip_bytes(text, 0, { b => b > 0x20 && b < 0x7F }) == text.len() }
+
+/// A server's own words on one short line, without characters that could hide or reorder others. Hide the secrets before, because this cuts, and a
+/// part of a secret can't be found.
+priv fn shown_words(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= MAX_WORDS { break }
+        let n: u32 = c
+        if n < 0x20 || (n >= 0x7F && n < 0xA0) || n == 0x61C || (n >= 0x200B && n <= 0x200F) || (n >= 0x2028 && n <= 0x202E) || (n >= 0x2060 && n <= 0x206F) || n == 0xFEFF { out.push(" ") } else { out.push_char(c) }
+    }
+    out.trim()
+}
+
+/// Hides what was sent in a server's words. A header has the client's secret encoded like a form's field.
+priv fn mask_of(s: vectra.OAuthSettings, others: [str]) -> vectra.SecretMask {
+    let mask = vectra.SecretMask.of(vectra.Workspace {})
+    mask.add([vectra.SecretValue { name: "client_secret", value: s.client_secret.clone() }, vectra.SecretValue { name: "client_secret", value: form_text(s.client_secret) }, vectra.SecretValue { name: "password", value: s.password.clone() }])
+    mask.add([vectra.SecretValue { name: "token", value: o.clone() } for o in others])
+    mask
+}

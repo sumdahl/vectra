@@ -1,0 +1,147 @@
+/// The messages of a WebSocket connection, a gRPC call or an event stream, newest first. The oldest are dropped when there are too many.
+namespace vectra_app
+
+priv const MAX_LOG_COUNT: u64 = 10_000
+priv const MAX_LOG_BYTES: u64 = 33_554_432
+
+/// How much of a message its row shows.
+priv const PREVIEW_CHARS: u64 = 200
+/// How much of a binary message can be looked at.
+priv const MAX_HEX_BYTES: u64 = 262_144
+
+@derive(Copy, Eq, Show)
+pub enum EntryKind { Sent, Received, Note }
+
+/// What a server-sent event has besides its data.
+pub struct EventName { pub kind: str, pub id: str }
+
+pub struct LogEntry {
+    pub n: u64,
+    pub kind: EntryKind,
+    pub at: str,
+    /// Of the message that was on the network, in bytes.
+    pub size: u64,
+    pub message: vectra.SocketMessage,
+    pub event: Option<EventName> = .None,
+}
+
+/// What the log counts for it.
+priv fn LogEntry.weight(e: LogEntry) -> u64 { e.message.len() + (match e.event { .Some(name) => name.kind.len() + name.id.len(), .None => 0 }) }
+
+pub struct SocketLog {
+    /// Oldest first.
+    priv entries: Vec<LogEntry> = [],
+    priv bytes: u64 = 0,
+    priv next: u64 = 0,
+    pub dropped: u64 = 0,
+    /// How many of the newest rows are scrolled out at the top. At 0 the newest stays in view.
+    pub top: u64 = 0,
+    pub picked: Option<u64> = .None,
+    /// How many whole rows fit, known from the first input on.
+    priv rows: u64 = 1,
+}
+
+pub fn SocketLog.len(l: SocketLog) -> u64 { l.entries.len() }
+
+/// The entry in a row, where row 0 is the newest.
+pub fn SocketLog.row(l: SocketLog, i: u64) -> Option<LogEntry> {
+    if i < l.entries.len() { .Some(l.entries[l.entries.len() - 1 - i].clone()) } else { .None }
+}
+
+/// Adds entries, oldest first. What the user looks at stays where it is.
+fn SocketLog.add(mut l: SocketLog, move entries: Vec<LogEntry>) {
+    let count = entries.len()
+    for e in entries {
+        l.bytes += e.weight()
+        l.next += 1
+        l.entries.push(LogEntry { n: l.next, ..e.clone() })
+    }
+    if l.top > 0 { l.top += count }
+    let old: u64 = 0
+    while l.entries.len() - old > MAX_LOG_COUNT || (l.bytes > MAX_LOG_BYTES && l.entries.len() - old > 1) {
+        l.bytes -= l.entries[old].weight()
+        old += 1
+    }
+    l.entries.drop_front(old)
+    l.dropped += old
+    l.top = std.num.min(l.top, l.entries.len().saturating_sub(l.rows))
+}
+
+/// Scrolls, or picks an entry. Returns whether another one is picked.
+fn SocketLog.input(mut l: SocketLog, event: ui.InputEvent) -> bool {
+    let at = l.picked_row()
+    let row = list_input(event, l.entries.len(), at, mut l.top, mut l.rows) ?? return false
+    l.pick(row)
+}
+
+fn SocketLog.pick(mut l: SocketLog, row: u64) -> bool {
+    let n = l.entries[l.entries.len() - 1 - row].n
+    if l.picked == .Some(n) { return false }
+    l.picked = .Some(n)
+    true
+}
+
+fn SocketLog.picked_row(l: SocketLog) -> Option<u64> {
+    let n = l.picked?
+    let i = l.entries.find_index({ e => e.n == n })?
+    .Some(l.entries.len() - 1 - i)
+}
+
+/// The type and id of the picked event, and when it arrived.
+fn SocketLog.picked_event(l: SocketLog) -> Option<(EventName, str)> {
+    let row = l.picked_row()?
+    let e = l.row(row)?
+    .Some((e.event?, e.at.clone()))
+}
+
+/// The picked message as the viewer shows it, and whether it looks like JSON.
+fn SocketLog.picked_body(l: SocketLog) -> (Vec<u8>, bool) {
+    let row = l.picked_row() ?? return ([], false)
+    match l.entries[l.entries.len() - 1 - row].message {
+        .Text { text } => {
+            let start = std.text.trim(text)
+            (std.bytes.of_str(text), start.starts_with("{") || start.starts_with("["))
+        }
+        .Binary { bytes } => (std.bytes.of_str(hex_lines(bytes)), false)
+    }
+}
+
+/// `00000010  68 65 6c 6c 6f`, 16 bytes on each line.
+priv fn hex_lines(bytes: [u8]) -> str {
+    let out = ""
+    let end = std.num.min(bytes.len(), MAX_HEX_BYTES)
+    for i in 0..end {
+        if i % 16 == 0 {
+            if i > 0 { out.push("\n") }
+            for shift in 0..4 { out.push(std.enc.hex_str([((i >> (24 - 8 * shift)) & 0xFF).to_u8()])) }
+            out.push(" ")
+        }
+        out.push(" ${std.enc.hex_str([bytes[i]])}")
+    }
+    if end < bytes.len() { out.push("\nThe other ${size_text(bytes.len() - end)} aren't shown.") }
+    out
+}
+
+/// The start of a message on one line, safe to draw.
+fn preview(message: vectra.SocketMessage) -> str {
+    match message {
+        .Text { text } => one_line(text)
+        .Binary { bytes } => std.enc.hex_str(bytes.view_of()[0..std.num.min(bytes.len(), PREVIEW_CHARS / 2)])
+    }
+}
+
+/// The start of a text from a server on one line. Characters that would be invisible or reorder the line are replaced.
+fn one_line(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < text.len() && count < PREVIEW_CHARS {
+        let char = std.text.decode_char(text, at)
+        if char.c == '\n' || char.c == '\t' || char.c == '\r' { out.push(" ") }
+        else if vectra_app.viewer.is_unsafe(char.c) { out.push("\u{fffd}") }
+        else { out.push(text[at..at + char.len]) }
+        at += char.len
+        count += 1
+    }
+    out
+}

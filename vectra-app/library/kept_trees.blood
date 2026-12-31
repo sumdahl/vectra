@@ -1,0 +1,48 @@
+/// The library's thread has its own copy of every collection, so that a save copies nothing on the window's thread. It gets each change that the
+/// window makes, in the same order.
+namespace vectra_app
+
+/// What the window did with its trees.
+pub enum TreeNews {
+    /// It shows the workspace that was just loaded, with ids that are `by` higher.
+    Adopt { by: u64 },
+    /// It made a collection from `folder`, and took the ids from `ids`.
+    Add { folder: vectra.Folder, ids: NodeIds },
+    /// It copied the collection `root`, and took the ids from `ids`.
+    Copy { root: NodeId, name: str, ids: NodeIds },
+    /// A change of a node in the collection `root`.
+    Change { root: NodeId, id: NodeId, change: NodeChange },
+    /// It doesn't have this collection any more.
+    Forget { root: NodeId },
+}
+
+struct KeptTrees {
+    priv trees: Vec<Node> = [],
+    /// Those of each load, until the window shows them. Until then it can still change the others.
+    priv loaded: Vec<Vec<Node>> = [],
+}
+
+fn KeptTrees.load(mut k: KeptTrees, roots: Vec<Node>) { k.loaded.push(roots.clone()) }
+
+fn KeptTrees.take(mut k: KeptTrees, move news: TreeNews) {
+    match move news {
+        .Adopt { by } => {
+            let .Some(roots) = move k.loaded.try_remove(0) else { return }
+            k.trees = move roots
+            for t in mut k.trees { t.shift(by) }
+        }
+        .Add { folder, ids } => k.trees.push(Node.of_folder(folder, mut ids))
+        .Copy { root, name, ids } => if k.trees.find_index({ t => t.id == root }) is .Some(i) {
+            let copy = move k.trees[i].clone().copied(name, mut ids)
+            k.trees.push(move copy)
+        }
+        .Change { root, id, change } => if k.trees.find_index({ t => t.id == root }) is .Some(i) { let _ = k.trees[i].change(id, change) }
+        .Forget { root } => k.trees.retain({ t => t.id != root })
+    }
+}
+
+/// The collection with everything in it, or nothing when the window never told about it.
+fn KeptTrees.folder(k: KeptTrees, root: NodeId) -> Option<vectra.Folder> {
+    let i = k.trees.find_index({ t => t.id == root })?;
+    .Some(k.trees[i].to_folder())
+}

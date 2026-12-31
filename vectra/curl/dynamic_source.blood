@@ -1,0 +1,16 @@
+namespace vectra.curl
+
+/// The system's clock and random numbers, for `{{$guid}}` and the other dynamic variables.
+pub layer DynamicSource.System: vectra.DynamicSource needs { std.sys.Clock, std.sys.Random } {
+    fn fresh() -> vectra.Dynamic {
+        // Without random numbers, nothing is sent instead of the same values each time.
+        let .Ok(bytes) = try std.sys.Random.bytes(16) else { return .Refused }
+        let (a, b): (u64, u64) = (0, 0)
+        for i in 0..8 {
+            a = (a << 8) | bytes[i].to_u64()
+            b = (b << 8) | bytes[i + 8].to_u64()
+        }
+        // Only zeros would stay zeros.
+        .Fill { dice: vectra.Dice { a, b: b | 1, ms: std.sys.Clock.wall().ns / 1_000_000 } }
+    }
+}

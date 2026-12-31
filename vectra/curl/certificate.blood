@@ -1,0 +1,80 @@
+/// Logging in with a client certificate. Vectra reads its files, and libcurl gets them from memory and does the TLS.
+namespace vectra.curl
+
+/// The largest file of a certificate to read.
+priv const MAX_CERTIFICATE: u64 = 1_048_576
+
+priv const TLS_LIBRARY: i32 = 7
+
+/// The certificate's file, and the key's if it is another one.
+priv struct CheckedCertificate { site: str, password: str, files: Vec<CheckedFile> }
+
+/// The certificate for the request's host. Fails unless the user picked its files for exactly this host, as they are now.
+priv fn check_certificate(request: vectra.Request) -> Option<CheckedCertificate> needs { std.sys.Fs } fails { vectra.SendError } {
+    let .Some(c) = request.certificates.for_url(request.url) else { return .None }
+    let site = vectra.secret_site(request.url)
+    let .Picked { folder, home, files: picked } = request.certificates.files else {
+        fail unusable(site, "only the user can allow that, with --allow-certificate HOST=FILE for each of its files")
+    }
+    if std.text.trim(c.certificate).is_empty() { fail unusable(site, "it has no file. Pick one in the collection's settings") }
+    let checked = CheckedCertificate { site: site.clone(), password: c.password.clone(), files: [] }
+    let asked: Vec<vectra.AskedFile> = []
+    for path in [c.certificate.clone(), c.key.clone()] {
+        if std.text.trim(path).is_empty() { continue }
+        let file = look_at(path, 0, folder, home) catch { e => fail about(site, e) }
+        if file.stat.len > MAX_CERTIFICATE { fail unusable(site, "${path} is larger than 1 MB") }
+        let now = picked_of(file, vectra.certificate_mark(site))
+        if !picked.contains(now) && !asked.any({ a => a.file == now }) {
+            asked.push(vectra.AskedFile { path: path.clone(), changed: picked.any({ p => p.real == now.real && p.to == now.to }), file: now })
+        }
+        checked.files.push(move file)
+    }
+    if !asked.is_empty() { fail .FilesNotPicked { files: asked } };
+    .Some(checked)
+}
+
+/// Gives libcurl the certificate for the request's host, if there is one. It never goes on without it. Returns a text that changes with
+/// anything in the certificate, its key and the password, and is empty without one.
+priv fn add_certificate(x: Handle, request: vectra.Request) -> str needs { Sys, std.sys.Fs } fails { vectra.SendError } {
+    let .Some(found) = check_certificate(request)? else { return "" }
+    let contents: Vec<std.bytes.Bytes> = []
+    for f in found.files {
+        let content = std.bytes.Bytes.new()
+        read_from(f, 0, f.stat.len, mut content) catch { e => fail about(found.site, e) }
+        if content.len() != f.stat.len || content.len() == 0 { fail unusable(found.site, "${f.path} is empty, or it changed while it was read") }
+        contents.push(move content)
+    }
+    let is_pem = has_pem(contents[0].view_of())
+    if tls_trouble(std.text.from_utf8_lossy(part(x, TLS_LIBRARY)), is_pem) is .Some(why) { fail unusable(found.site, why) }
+    if !is_pem && contents.len() > 1 { fail unusable(found.site, "a .p12 or .pfx file has its key in it, so leave the key's file empty") }
+    let nothing: Vec<u8> = []
+    let key: [u8] = if contents.len() > 1 { contents[1].view_of() } else { nothing.view_of() }
+    let code = Sys.use_certificate(x, contents[0].view_of(), key, found.password, flag(is_pem))
+    if code != 0 { fail unusable(found.site, "this libcurl can't take one (libcurl error ${code})") }
+    std.text.join([std.enc.hex_32(std.hash.blake3(part)) for part in [contents[0].view_of(), key, std.bytes.of_str(found.password).view_of()]], " ")
+}
+
+priv fn has_pem(content: [u8]) -> bool { std.bytes.find(content, 0, content.len(), "-----BEGIN ") < content.len() }
+
+/// Why a libcurl with this TLS library can't use the certificate. Some of them take it, and then connect without it and without an error. So only
+/// those are used whose code in libcurl has the certificate in it. libcurl puts the libraries that it doesn't use in parentheses.
+priv fn tls_trouble(libraries: str, is_pem: bool) -> Option<str> {
+    let used = ""
+    for name in libraries.split_whitespace() { if used.is_empty() && !name.starts_with("(") { used = name.clone() } }
+    for known in ["OpenSSL/", "LibreSSL/", "quictls/", "BoringSSL", "AWS-LC"] { if used.starts_with(known) { return .None } }
+    if used.starts_with("Schannel") {
+        return if is_pem { .Some("the TLS of Windows only reads .p12 and .pfx files. Put the certificate and its key into one") } else { .None }
+    };
+    .Some("libcurl uses ${if used.is_empty() { "no TLS library" } else { used }} here. Client certificates need a libcurl with OpenSSL or LibreSSL")
+}
+
+priv fn unusable(site: str, message: str) -> vectra.SendError { .BadCertificate { host: site.clone(), message: message.clone() } }
+
+/// The same problem with a file, in words for a file that isn't sent.
+priv fn about(site: str, e: vectra.SendError) -> vectra.SendError {
+    match e {
+        .BadFile { path, problem: .ChangedWhileSending } => unusable(site, "${path} changed while it was read. Try again")
+        .BadFile { path, problem } => unusable(site, "${path}: ${problem.message()}")
+        _ => e.clone()
+    }
+}

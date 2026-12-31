@@ -1,0 +1,151 @@
+/// Sends a body that has files in it, reading them in pieces. A file is opened again for each piece, and has to be the same one.
+namespace vectra.curl
+
+/// How much is read at once.
+priv const PIECE: u64 = 262_144
+
+/// A file that may be sent, as it was before sending.
+@derive(std.Eq)
+priv struct CheckedFile { path: str, at: u64, real: str, stat: std.sys.Stat }
+
+/// `text` is the body without its files, which are in the order of their places.
+priv struct Upload { text: Vec<u8>, files: Vec<CheckedFile> }
+
+/// The file at `path` as it is now, for the list of files that the user picked, for every host. `folder` is where a relative path starts.
+pub fn pick_file(path: str, folder: str, home: str) -> vectra.PickedFile needs { std.sys.Fs } fails { vectra.SendError } {
+    picked_of(look_at(path, 0, folder, home)?, "")
+}
+
+priv fn picked_of(f: CheckedFile, to: str) -> vectra.PickedFile {
+    vectra.PickedFile { real: f.real.clone(), size: f.stat.len, modified: f.stat.modified.ns, to: to.clone() }
+}
+
+/// Opens every file of the request once. Fails unless the user picked all of them, as they are now.
+priv fn check_files(request: vectra.Request) -> Vec<CheckedFile> needs { std.sys.Fs } fails { vectra.SendError } {
+    let checked: Vec<CheckedFile> = []
+    if request.files.is_empty() { return checked }
+    let .Picked { folder, home, files: picked } = request.file_use else { fail bad(request.files[0].path, .NotAllowed) }
+    let to = vectra.site_as_reached(origin_of(request.url), request.verify_tls)
+    let asked: Vec<vectra.AskedFile> = []
+    for f in request.files {
+        let found = look_at(f.path, f.at, folder, home)?
+        let now = picked_of(found, to)
+        if !picked.contains(now) && !picked.contains(picked_of(found, "")) && !asked.any({ a => a.file == now }) {
+            asked.push(vectra.AskedFile { path: f.path.clone(), changed: picked.any({ p => p.real == now.real && p.to == now.to }), file: now })
+        }
+        checked.push(move found)
+    }
+    if !asked.is_empty() { fail .FilesNotPicked { files: asked } }
+    checked
+}
+
+priv fn look_at(path: str, at: u64, folder: str, home: str) -> CheckedFile needs { std.sys.Fs } fails { vectra.SendError } {
+    let whole = whole_path(path, folder, home) ?? fail bad(path, .NoFolder)
+    let real = std.sys.Fs.resolve(whole) catch { e => fail unreadable(path, e) }
+    // Opening a device can already do something, so its kind comes first.
+    let stat = std.sys.Fs.stat(real) catch { e => fail unreadable(path, e) }
+    if !(stat.kind is .File) { fail bad(path, .NotAFile) }
+    let file = CheckedFile { path: path.clone(), at, real, stat }
+    let nothing = std.bytes.Bytes.new()
+    read_from(file, 0, 1, mut nothing)?
+    file
+}
+
+/// Where `path` is. A name that looks like a drive or a share is only one on Windows.
+priv fn whole_path(path: str, folder: str, home: str) -> Option<str> {
+    if path.starts_with("~/") || (std.os.windows() && path.starts_with("~\\")) { return .Some("${home}${path[1..]}") }
+    let drive = path.len() > 2 && path.byte(1) == ':' && (path.byte(2) == '/' || path.byte(2) == '\\')
+    if path.starts_with("/") || (std.os.windows() && (drive || path.starts_with("\\\\"))) { return .Some(path.clone()) }
+    if folder.is_empty() { .None } else { .Some("${folder}/${path}") }
+}
+
+/// Adds up to `most` bytes of the file from `from` to `out`. Fails when it isn't the file that was checked any more.
+priv fn read_from(file: CheckedFile, from: u64, most: u64, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { vectra.SendError } {
+    // The path has no links in it. If one took a place in it since, this either fails or opens a file that isn't the same one.
+    let fd = std.sys.Fs.open(file.real, .ReadNonBlockNoFollow) catch { e => fail unreadable(file.path, e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let now = std.sys.Fs.stat_fd(fd) catch { e => fail unreadable(file.path, e) }
+    if !is_same(now, file.stat) { fail bad(file.path, .ChangedWhileSending) }
+    let _ = std.sys.Fs.read_at(fd, from, std.num.min(most, file.stat.len - from), mut out) catch { e => fail unreadable(file.path, e) }
+}
+
+/// `changed` also moves when a program sets the time of the last change back.
+priv fn is_same(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.kind == b.kind && a.dev == b.dev && a.inode == b.inode && a.inode_hi == b.inode_hi && a.len == b.len && a.modified.ns == b.modified.ns && a.changed.ns == b.changed.ns
+}
+
+priv fn bad(path: str, problem: vectra.BodyFileProblem) -> vectra.SendError { .BadFile { path: path.clone(), problem: problem.clone() } }
+
+priv fn unreadable(path: str, e: std.sys.IoError) -> vectra.SendError {
+    bad(path, match e.kind { .NotFound | .NotDir => .NotFound, .IsDir => .NotAFile, _ => .Unreadable { reason: e.kind.message() } })
+}
+
+priv fn upload_size(u: Upload) -> u64 {
+    let total = u.text.len()
+    for f in u.files { total += f.stat.len }
+    total
+}
+
+/// The SHA-256 of the whole body, in hex. A file that changes before it is sent stops the send, so it is also that of what is sent.
+priv fn hash_of(u: Upload, cancel: std.tasks.CancelSource) -> str needs { std.sys.Fs } fails { vectra.SendError } {
+    let hash = std.crypto.Sha256.new()
+    let total = upload_size(u)
+    let at: u64 = 0
+    while at < total {
+        if cancel.is_cancelled() { fail .Cancelled }
+        let piece = piece_of(u, at)?
+        hash.update(piece.view_of())
+        at += piece.len()
+    }
+    std.enc.hex_str(hash.finish())
+}
+
+/// The part of the whole body that starts at `at`. It is never empty before the end.
+priv fn piece_of(u: Upload, at: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { vectra.SendError } {
+    let out = std.bytes.Bytes.new()
+    // Where in the whole body the next part starts, and how much of `text` is before it.
+    let start: u64 = 0
+    let used: u64 = 0
+    for f in u.files {
+        let text = f.at - used
+        push_part(mut out, u.text[used..f.at], start, at)
+        start += text
+        used = f.at
+        let next = at + out.len()
+        if out.len() < PIECE && next >= start && next < start + f.stat.len {
+            let before = out.len()
+            let most = std.num.min(PIECE - before, f.stat.len - (next - start))
+            read_from(f, next - start, most, mut out)?
+            if out.len() - before < most { fail bad(f.path, .ChangedWhileSending) }
+        }
+        start += f.stat.len
+        if at + out.len() < start { return out }
+    }
+    push_part(mut out, u.text[used..], start, at)
+    out
+}
+
+/// Adds what is left of `text`, which starts at `start` in the whole body, when the piece from `at` has reached it.
+priv fn push_part(mut out: std.bytes.Bytes, text: [u8], start: u64, at: u64) {
+    let next = at + out.len()
+    if next >= start && next < start + text.len() { out.push_bytes(text[next - start..]) }
+}
+
+/// Gives a form with files a boundary that nobody could have put into one of them. It has the same length, so the files keep their places.
+priv fn with_secret_boundary(request: vectra.Request) -> vectra.Request needs { std.sys.Random } fails { vectra.SendError } {
+    let old = request.form_boundary.clone()
+    let next = request.clone()
+    if old.is_empty() { return next }
+    let random = std.sys.Random.bytes(old.len()) catch { std.os.Errno { .. } => fail .Other { message: "the system gave no random numbers, which a form with files needs" } }
+    let new = std.enc.hex_str(random)[0..old.len()].clone()
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find(next.body, at, next.body.len(), old)
+        if at >= next.body.len() { break }
+        for i in 0..new.len() { next.body[at + i] = new.byte(i) }
+        at += new.len()
+    }
+    for h in mut next.headers { h.value = h.value.replace(old, new) }
+    next.form_boundary = new
+    next
+}

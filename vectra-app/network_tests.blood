@@ -1,0 +1,300 @@
+/// The whole path, from the window to a real server. `scripts/test-network.sh` starts the server.
+namespace vectra_app
+
+@derive(std.Json)
+priv struct TestServer { http: str }
+
+fn test_server() -> str needs { std.sys.Env } fails { std.json.Bad } {
+    std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?.http.clone()
+}
+
+@tag("network")
+test "a URL typed in the window is sent, and the answer is shown" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                defer { SendWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                send_to(mut d, "${http}/vectra/json?size=5000")
+                wait_until_done(mut d)
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 200 && response.size == 5000
+                send_to(mut d, "http://127.0.0.1:1/")
+                wait_until_done(mut d)
+                assert d.state.tabs.current().exchange is .Failed { problem } && problem.title == "Couldn't connect to the server"
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "closing the window during stalled sends takes less than a second" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            let started = scope {
+                let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
+                for _ in 0..WORKERS * 2 { assert Sender.start(vectra.Request { url: "${http}/vectra/stall/headers" }).is_some() }
+                let never = std.tasks.CancelSource.new()
+                let _ = never.token().wait_timeout(300_000_000)
+                std.tasks.CancelSource.close(move never)
+                let started = std.sys.Clock.now()
+                SendWorkers.stop()
+                Vec.drain_with(move workers) { move worker => worker.join_ok() }
+                started
+            }
+            assert std.sys.Clock.now() - started < 1_000_000_000
+        } }
+    }
+}
+
+@tag("network")
+test "each kind of request arrives at the server as it was edited" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let row = vectra.Row { name: "k", value: "a b&é" }
+                let base = vectra.SavedRequest { method: "POST", url: "${http}/anything" }
+                let form = echo_of(mut d, vectra.SavedRequest { body: .Form { fields: [vectra.FormField { name: "k", value: .Text { text: "a b&é" } }] }, ..base.clone() })
+                assert form.contains("multipart/form-data") && form.contains("a b") && form.contains("é")
+                let fields = echo_of(mut d, vectra.SavedRequest { body: .UrlEncoded { fields: [row.clone()] }, ..base.clone() })
+                assert fields.contains("application/x-www-form-urlencoded") && fields.contains("k=a+b%26%C3%A9")
+                let raw = echo_of(mut d, vectra.SavedRequest { method: "PUT", body: .Raw { format: .Json, text: "{\"n\":1.50}" }, ..base.clone() })
+                assert raw.contains("\"PUT\"") && raw.contains("application/json") && raw.contains("1.50")
+                let params = echo_of(mut d, vectra.SavedRequest { params: [row.clone()], ..base.clone() })
+                assert params.contains("k=a%20b%26%C3%A9")
+                let key = echo_of(mut d, vectra.SavedRequest { auth: .ApiKey { name: "X-Key", value: "k3y", place: .Header }, ..base.clone() })
+                assert key.contains("X-Key") && key.contains("k3y")
+
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/basic-auth/sam/pw", auth: .Basic { username: "sam", password: "pw" } })
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 200
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/redirect/1" })
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 200
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/redirect/1", settings: vectra.RequestSettings { follow_redirects: .Some(false) } })
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 302
+            }
+        } }
+    }
+}
+
+priv fn open_and_send(mut d: Driver, saved: vectra.SavedRequest) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    d.state.tabs.open_request(saved)
+    tell(mut d, .Send)
+    wait_until_done(mut d)
+}
+
+/// Sends a request to an address that answers with what it received.
+priv fn echo_of(mut d: Driver, saved: vectra.SavedRequest) -> str needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    open_and_send(mut d, saved)
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..2000 {
+        if !d.state.tabs.is_waiting() { break }
+        let _ = never.token().wait_timeout(1_000_000)
+        tell(mut d, .Look)
+    }
+    d.state.tabs.current().viewer.document().text.clone()
+}
+
+/// `scripts/budgets/send.py` reads these times.
+@tag("budget")
+test "time from Send to the result in the window" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        let runs = std.num.parse_u64(std.sys.Env.var("VECTRA_RUNS") ?? "10")?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                defer { SendWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                for i in 0..19 { d.state.tabs.open_request(vectra.SavedRequest { url: "${http}/anything/${i}" }) }
+                let never = std.tasks.CancelSource.new()
+                defer std.tasks.CancelSource.close(move never)
+                for _ in 0..runs {
+                    let started = std.sys.Clock.now()
+                    send_to(mut d, "${http}/get")
+                    while d.state.tabs.current().exchange is .Sending { .. } {
+                        let _ = never.token().wait_timeout(LOOK_EVERY.ns.to_u64())
+                        tell(mut d, .Look)
+                    }
+                    let took = std.sys.Clock.now() - started
+                    assert d.state.tabs.current().exchange is .Done { .. }
+                    std.sys.Stdio.eprintln("send-ns ${took}")
+                }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "an image, cookies and a compressed body from a real server are shown" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                for kind in ["png", "jpeg", "webp"] {
+                    send_to(mut d, "${http}/image/${kind}")
+                    settle_response(mut d)
+                    assert d.state.tabs.current().viewer.has_new_image() && d.state.tabs.current().response.name.starts_with(kind)
+                }
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/cookies/set?a=1", settings: vectra.RequestSettings { follow_redirects: .Some(false) } })
+                assert d.state.tabs.current().response.cookie_count == 1 && d.state.tabs.current().response.cookies.raw.text.starts_with("a = 1")
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/gzip" })
+                assert d.state.tabs.current().exchange is .Done { response } && response.received < response.size && response.head_size > 0
+                    && size_details(response).contains("compressed")
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a GraphQL API gives its schema, a query made from it is answered, and errors are counted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let base = vectra.SavedRequest { url: "${http}/graphql/private", body: .GraphQl { query: "", variables: "" } }
+                for (path, auth, detail) in [("private", vectra.Auth.NoAuth, "a token is needed"), ("hidden", .NoAuth, "")] {
+                    d.state.tabs.open_request(vectra.SavedRequest { url: "${http}/graphql/${path}", auth: auth.clone(), ..base.clone() })
+                    tell(mut d, .Editor(.GraphQl(.Fetch)))
+                    settle_response(mut d)
+                    assert d.state.tabs.current().request.body.graphql.state is .Failed { problem } && problem.detail.contains(detail)
+                }
+
+                d.state.tabs.open_request(vectra.SavedRequest { auth: .Bearer { token: "graphql-token" }, ..base.clone() })
+                tell(mut d, .Editor(.GraphQl(.Fetch)))
+                settle_response(mut d)
+                for (owner, field) in [("Query", "user"), ("User", "name"), ("Query", "search"), ("Post", "title"), ("User", "role")] {
+                    let (type_at, at) = if d.state.tabs.current().request.body.graphql.schema is .Some(schema) {
+                        let place = schema.place_of(owner) ?? 0
+                        (place, schema.field_of(place, field) ?? 99)
+                    } else { assert false; return }
+                    tell(mut d, .Editor(.GraphQl(.Add { type_at, field: at })))
+                }
+                assert d.state.tabs.current().request.body.graphql.query.marks.is_empty()
+                tell(mut d, .Send)
+                settle_response(mut d)
+                assert d.state.tabs.current().viewer.errors == 0 && d.state.tabs.current().viewer.raw.text.contains("\"search\":[")
+
+                let ask = "query ($$id: ID!) { user(id: $$id) { name } }"
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/graphql", body: .GraphQl { query: ask, variables: "{\"id\": \"1\"}" } })
+                settle_response(mut d)
+                assert d.state.tabs.current().viewer.raw.text.contains("Ada")
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/graphql", body: .GraphQl { query: "{ broken }", variables: "" } })
+                settle_response(mut d)
+                assert d.state.tabs.current().exchange is .Done { response } && response.status == 200 && d.state.tabs.current().viewer.errors == 1
+
+                d.state.tabs.open_request(vectra.SavedRequest { url: "${http}/graphql/large", ..base.clone() })
+                tell(mut d, .Editor(.GraphQl(.Fetch)))
+                settle_response(mut d)
+                assert d.state.tabs.current().request.body.graphql.schema is .Some(schema) && schema.types.len() > 5000
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "scripts change what is sent, and check the answer of a real server" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.DynamicSource.Nothing } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let scripts = vectra.Scripts {
+                    pre_request: "pm.globals.set('id', '7'); pm.request.headers.add({ key: 'X-Script', value: 'hello {{id}}' })"
+                    post_response: "pm.test('echoed', () => pm.expect(pm.response.text()).to.include('hello 7')); pm.test('teapot', () => pm.response.to.have.status(418))"
+                }
+                open_and_send(mut d, vectra.SavedRequest { method: "POST", url: "${http}/anything?q={{id}}", scripts })
+                let tab = d.state.tabs.current()
+                assert tab.exchange is .Done { response } && response.status == 200
+                assert tab.response.report.label == "Test Results (1/2)" && tab.response.report.text.contains("FAIL  teapot") && tab.response.report.text.contains("PASS  echoed")
+                assert d.state.library.context(.None).0.find("id") is .Some(found) && found.variable.value == "7"
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a login's cookie is sent by the next request, also with scripts, and not when it is turned off" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.script.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.InMemory(vectra.curl.public_suffixes()) } { provide { vectra.curl.Transport.Curl(""), vectra.script.ScriptEngine.QuickJs, vectra.DynamicSource.Nothing } { provide { Keeper.Idle, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                // The server sets it in an answer that redirects.
+                open_and_send(mut d, vectra.SavedRequest { url: "${http}/cookies/set?login=yes" })
+                let seen = echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies" })
+                assert seen.contains("\"login\"") && seen.contains("\"yes\"")
+                let scripts = vectra.Scripts { pre_request: "pm.request.headers.add({ key: 'X-A', value: '1' })" }
+                assert echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", scripts }).contains("\"yes\"")
+                assert !echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", settings: vectra.RequestSettings { cookies: .Some(false) } }).contains("yes")
+                let own = echo_of(mut d, vectra.SavedRequest { url: "${http}/cookies", headers: [vectra.Row { name: "Cookie", value: "mine=1" }] })
+                assert own.contains("mine") && !own.contains("login")
+            }
+        } } }
+    }
+}
+
+@tag("network")
+test "each place of a dynamic variable gets another value for each send, and the request and the history keep the name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl(""), vectra.ScriptEngine.Memory } { provide { Keeper.Idle, vectra.DynamicSource = vectra.curl.DynamicSource.System, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let saved = vectra.SavedRequest { method: "POST", url: "${http}/anything/{{$$guid}}", headers: [vectra.Row { name: "X-Id", value: "{{$$guid}}" }], body: .Raw { format: .Text, text: "{{$$guid}}" } }
+                let seen: Vec<str> = []
+                for scripts in [vectra.Scripts {}, vectra.Scripts { pre_request: "x" }] {
+                    let text = echo_of(mut d, vectra.SavedRequest { scripts: scripts.clone(), ..saved.clone() })
+                    assert !text.contains("{{")
+                    for part in text.split("\"") {
+                        let id = part[part.len() - std.num.min(part.len(), 36)..part.len()].clone()
+                        if id.len() == 36 && id[14..15] == "4" && id[8..9] == "-" && !seen.contains(id) { seen.push(id) }
+                    }
+                }
+                assert seen.len() == 6 && d.state.history.all()[0].url.contains("{{$$guid}}") && d.state.tabs.current().request.saved().url.contains("{{$$guid}}")
+                assert echo_of(mut d, vectra.SavedRequest { url: "${http}/anything/{{$$guidd}}" }).is_empty() && d.state.tabs.current().exchange is .Failed { problem, .. } && problem.title == "There is no dynamic variable $$guidd"
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "a path variable reaches a real server, encoded once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let http = test_server()?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { SendWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { SendWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                let d = open_driver()
+                let saved = vectra.SavedRequest { url: "${http}/anything/:id", path_variables: [vectra.Row { name: "id", value: "a/b 100%" }] }
+                assert echo_of(mut d, saved).contains("/anything/a%2Fb%20100%25\"")
+            }
+        } }
+    }
+}

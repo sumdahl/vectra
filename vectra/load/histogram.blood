@@ -1,0 +1,40 @@
+/// Counts times in a fixed amount of memory, however many there are.
+namespace vectra.load
+
+/// The buckets for each doubling. A time is at most 0.4 % away from the middle of its bucket.
+priv const STEPS: u64 = 128
+priv const DOUBLINGS: u64 = 28
+/// Longer times count as this one, which is about 19 hours.
+priv const LONGEST: u64 = 68_719_476_735
+
+/// Times in microseconds.
+struct Histogram { priv buckets: Vec<u64>, pub count: u64 = 0, pub max: u64 = 0 }
+
+fn Histogram.new() -> Histogram { Histogram { buckets: Vec.filled<u64>((DOUBLINGS + 2) * STEPS, 0) } }
+
+fn Histogram.add(mut h: Histogram, us: u64) {
+    let v = std.num.min(us, LONGEST)
+    let shift: u64 = 0
+    // Below 256 each number has its own bucket.
+    while v >> shift >= STEPS * 2 { shift += 1 }
+    h.buckets[shift * STEPS + (v >> shift)] += 1
+    h.count += 1
+    h.max = std.num.max(h.max, v)
+}
+
+/// The time that `percent` of all times don't exceed.
+fn Histogram.at(h: Histogram, percent: u64) -> u64 {
+    if h.count == 0 { return 0 }
+    let wanted = std.num.max((h.count * percent + 99) / 100, 1)
+    if wanted == h.count { return h.max }
+    let seen: u64 = 0
+    for i in 0..h.buckets.len() {
+        seen += h.buckets[i]
+        if seen < wanted { continue }
+        if i < STEPS * 2 { return i }
+        let shift = i / STEPS - 1
+        let start = (i - shift * STEPS) << shift
+        return std.num.min(start + (1u64 << shift) / 2, h.max)
+    }
+    h.max
+}

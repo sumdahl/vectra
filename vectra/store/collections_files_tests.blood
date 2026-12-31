@@ -1,0 +1,299 @@
+/// The real layer, in a temporary folder.
+namespace vectra.store
+
+priv fn collection(name: str) -> vectra.SavedCollection {
+    vectra.SavedCollection {
+        collection: vectra.Folder {
+            name: name.clone()
+            variables: [vectra.Variable { name: "token", value: "s3cret", secret: true }]
+            items: [request("Get"), .Folder(vectra.Folder { name: "Users", items: [request("Add")] })]
+        }
+    }
+}
+
+test "a workspace on the disk loads back the same, and leaves no temporary files" {
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        let saved = collection("Shop")
+        vectra.Collections.save_collection(top, mut saved)?
+        saved.collection.name = "Store"
+        vectra.Collections.save_collection(top, mut saved)?
+        let loaded = vectra.Collections.load(top)?
+        assert loaded.problems.is_empty()
+        assert loaded.collections.len() == 1 && loaded.collections[0].collection == saved.collection
+        assert [e.name.clone() for e in std.sys.Fs.list("$top/collections")?] == ["Store"]
+        assert [e.name.clone() for e in std.sys.Fs.list("$top/collections/Store")?] == ["Get.toml", "Users", "collection.toml"]
+        vectra.Collections.delete(top, mut saved.on_disk)?
+        assert std.sys.Fs.list("$top/collections")?.is_empty()
+    }
+}
+
+test "only the user can read the secret values" {
+    if std.os.target() is .Windows { return }
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        let saved = collection("Shop")
+        vectra.Collections.save_collection(top, mut saved)?
+        assert std.sys.Fs.stat("$top/.vectra")?.mode & 0o777 == 0o700
+        assert std.sys.Fs.stat("$top/.vectra/secrets.toml")?.mode & 0o777 == 0o600
+    }
+}
+
+test "nothing is read or written through a symbolic link" {
+    if std.os.target() is .Windows { return }
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.join("work")?
+        let outside = dir.join("outside")?
+        std.sys.Fs.make_dir_all("$top/collections")?
+        std.sys.Fs.create_dir(outside)?
+        std.sys.Fs.write_atomic("$outside/Get.toml", "name = \"Outside\"")?
+        std.sys.Fs.write_atomic("$outside/collection.toml", "name = \"Outside\"")?
+        std.sys.Fs.symlink(outside, "$top/collections/Linked")?
+
+        let saved = collection("Shop")
+        vectra.Collections.save_collection(top, mut saved)?
+        // A folder and a file of the saved collection become links.
+        std.sys.Fs.remove_tree("$top/collections/Shop/Users")?
+        std.sys.Fs.symlink(outside, "$top/collections/Shop/Users")?
+        std.sys.Fs.remove("$top/collections/Shop/Get.toml")?
+        std.sys.Fs.symlink("$outside/Get.toml", "$top/collections/Shop/Get.toml")?
+
+        let loaded = vectra.Collections.load(top)?
+        assert loaded.problems == [
+            problem("collections/Linked", .Link)
+            problem("collections/Shop/Get.toml", .Link)
+            problem("collections/Shop/Users", .Link)
+        ]
+        assert loaded.collections.len() == 1 && loaded.collections[0].collection.items.is_empty()
+
+        let edited = saved.clone()
+        edited.collection.items = [request("Get"), .Folder(vectra.Folder { name: "Users", items: [request("New")] })]
+        assert (try vectra.Collections.save_collection(top, mut edited)).err() == .Some(problem("collections/Shop/Users", .Link))
+        edited.collection.items = [.Request(vectra.SavedRequest { name: "Get", method: "PUT" })]
+        assert (try vectra.Collections.save_collection(top, mut edited)).err() == .Some(problem("collections/Shop/Get.toml", .Link))
+        assert (try vectra.Collections.delete(top, mut saved.on_disk)).err() is .Some(vectra.StoreError { reason: .Link, .. })
+        assert std.sys.Fs.list(outside)?.len() == 2
+        assert std.sys.Fs.read_text("$outside/Get.toml")? == "name = \"Outside\""
+    }
+}
+
+test "secret values aren't written through a linked private folder" {
+    if std.os.target() is .Windows { return }
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.join("work")?
+        let outside = dir.join("outside")?
+        std.sys.Fs.create_dir(top)?
+        std.sys.Fs.create_dir(outside)?
+        std.sys.Fs.symlink(outside, "$top/.vectra")?
+        let saved = collection("Shop")
+        assert (try vectra.Collections.save_collection(top, mut saved)).err() == .Some(problem(".vectra", .Link))
+        assert std.sys.Fs.list(outside)?.is_empty()
+    }
+}
+
+test "a lock isn't made through a symbolic link that a folder from somebody else brought" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        for name in ["workspace", "secrets"] {
+            let top = "${dir.path()}/$name"
+            std.sys.Fs.make_dir_all("$top/.vectra")?
+            std.sys.Fs.symlink("${dir.path()}/made by $name", "$top/.vectra/$name")?
+            let saved = staging()
+            let error = (try vectra.Collections.save_environment(top, mut saved)).err()
+            assert !std.sys.Fs.exists("${dir.path()}/made by $name")? && error is .Some(e) && e.path == ".vectra/$name"
+        }
+    }
+}
+
+priv fn index_with(path: str) -> Vec<u8> {
+    let out: Vec<u8> = b"DIRC".to_vec()
+    out.push(0)
+    out.push(path.len().to_u8())
+    for b in std.bytes.of_str(path) { out.push(b) }
+    out.push(0)
+    out
+}
+
+test "a secret isn't written into a file that Git already has" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        // The workspace is a folder of the repository, or the repository is a linked worktree.
+        for (name, workspace, linked) in [("whole", "", false), ("part", "/api", false), ("linked", "/api", true)] {
+            let top = "${dir.path()}/$name"
+            std.sys.Fs.make_dir_all("$top$workspace")?
+            let folder = if linked { "$top.git" } else { "$top/.git" }
+            std.sys.Fs.make_dir_all(folder)?
+            if linked { std.sys.write_text("$top/.git", "gitdir: ../${name}.git\n")? }
+            let place = if workspace.is_empty() { "" } else { "api/" }
+            // As in Git's own format, the length is before the path. Another folder's file isn't this one.
+            std.sys.Fs.write("$folder/index", index_with("other/${place}.vectra/secrets.toml"))?
+            let first = staging()
+            vectra.Collections.save_environment("$top$workspace", mut first)?
+            std.sys.Fs.write("$folder/index", index_with("${place}.vectra/secrets.toml"))?
+            let changed = first.clone()
+            for v in mut changed.environment.variables { if v.secret { v.value = "n3w" } }
+            assert (try vectra.Collections.save_environment("$top$workspace", mut changed)).err() is .Some(e) && e.path == ".vectra/secrets.toml" && e.reason is .Refused { message } && message.contains("git rm --cached")
+            assert !std.sys.Fs.read_text("$top$workspace/.vectra/secrets.toml")?.contains("n3w")
+            // When the list can't be read, nobody knows, so nothing is written.
+            std.sys.Fs.remove("$folder/index")?
+            std.sys.Fs.make_dir_all("$folder/index")?
+            assert (try vectra.Collections.save_environment("$top$workspace", mut changed)).err() is .Some(e) && e.path == ".vectra/secrets.toml" && e.reason is .Refused { message } && message.contains("couldn't find out")
+            assert !std.sys.Fs.read_text("$top$workspace/.vectra/secrets.toml")?.contains("n3w")
+        }
+    }
+}
+
+test "two saves at the same time keep both collections and all secret values" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.Secrets.Files, vectra.Collections.Files } {
+        // The first save in a new workspace also makes its folders, so each round starts with a new one.
+        for round in 0..30 {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let top = dir.path()
+            let results = scope {
+                let first = fork { save_new(top, "A")? }
+                let second = fork { save_new(top, "B")? }
+                (first.join(), second.join())
+            }
+            assert results.0.err() == .None && results.1.err() == .None
+            let loaded = vectra.Collections.load(top)?
+            assert loaded.problems.is_empty() && loaded.collections.len() == 2
+            assert loaded.collections.all({ c => c.collection.variables[0].value == "s3cret" })
+        }
+    }
+}
+
+priv fn save_new(top: str, name: str) needs { vectra.Collections } fails { vectra.StoreError } {
+    let saved = collection(name)
+    vectra.Collections.save_collection(top, mut saved)?
+}
+
+test "1,000 requests load in less than 200 ms" {
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.path()
+        let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Large" } }
+        for f in 0..10 {
+            let items = [request("Request $f-$i") for i in 0..100]
+            saved.collection.items.push(.Folder(vectra.Folder { name: "Folder $f", items }))
+        }
+        vectra.Collections.save_collection(top, mut saved)?
+        let written = std.sys.Clock.now()
+        let loaded = vectra.Collections.load(top)?
+        let ended = std.sys.Clock.now()
+        assert loaded.collections[0].collection == saved.collection
+        // CI prints it for each system, to compare them. Finding and reading the files is timed a second time by itself.
+        let found = find_files(std.sys.Fs.resolve(top)?, "collections/Large")
+        let again = std.sys.Clock.now()
+        assert found.files.len() == 1_011
+        std.sys.Stdio.eprintln("loading 1,000 requests: ${(ended - written) / 100_000} tenths of a ms, of which finding and reading them: ${(again - ended) / 100_000}")
+        assert ended - written < 200_000_000
+    }
+}
+
+test "many files are read in the same order as few, and each one that is broken is named" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
+        std.sys.Fs.make_dir_all("/work/collections/Shop/B/In")?
+        std.sys.Fs.write("/work/outside.toml", std.bytes.of_str("name = \"Outside\""))?
+        std.sys.Fs.write("/work/collections/Shop/collection.toml", std.bytes.of_str("name = \"Shop\""))?
+        for folder in ["A", "B", "B/In", "C"] {
+            std.sys.Fs.make_dir_all("/work/collections/Shop/$folder")?
+            for n in 10..60 { std.sys.Fs.write("/work/collections/Shop/$folder/$n.toml", std.bytes.of_str("name = \"$folder $n\""))? }
+        }
+        std.sys.Fs.write("/work/collections/Shop/A/15.toml", [0xff, 0xfe])?
+        std.sys.Fs.write("/work/collections/Shop/A/16.toml", std.bytes.of_str("name = "))?
+        std.sys.Fs.write("/work/collections/Shop/B/20.toml", std.bytes.of_str(" ".repeat(vectra.MAX_COLLECTION_FILE_BYTES + 1)))?
+        std.sys.Fs.remove("/work/collections/Shop/B/In/30.toml")?
+        std.sys.Fs.symlink("/work/outside.toml", "/work/collections/Shop/B/In/30.toml")?
+        std.sys.Fs.write("/work/collections/Shop/C/folder.toml", [0xff])?
+        for round in 0..5 {
+            let loaded = vectra.Collections.load("/work")?
+            // First those that can't be read, by place, and then those that can't be understood.
+            assert [p.path.clone() for p in loaded.problems] == [
+                "collections/Shop/A/15.toml", "collections/Shop/B/20.toml", "collections/Shop/B/In/30.toml", "collections/Shop/C/folder.toml", "collections/Shop/A/16.toml"
+            ]
+            assert loaded.problems[0].reason is .NotText && loaded.problems[1].reason is .Broken { error: .TooLarge { .. } } && loaded.problems[2].reason is .Link && loaded.problems[3].reason is .NotText
+            let names: Vec<str> = []
+            add_names(loaded.collections[0].collection, mut names)
+            let wanted: Vec<str> = []
+            for (folder, skipped) in [("A", [15u64, 16]), ("B", [20, 20]), ("B/In", [30, 30]), ("C", [0, 0])] {
+                for n in 10..60 { if !skipped.any({ s => s == n }) { wanted.push("$folder $n") } }
+            }
+            assert names == wanted
+        }
+    }
+}
+
+priv fn add_names(folder: vectra.Folder, mut names: Vec<str>) {
+    for item in folder.items {
+        match item {
+            .Request(request) => names.push(request.name.clone())
+            .Folder(inner) => add_names(inner, mut names)
+        }
+    }
+}
+
+test "an example's body isn't read or written through a symbolic link" {
+    if std.os.target() is .Windows { return }
+    provide { std.tasks.PoolTasks, std.sys.Host, vectra.Secrets.Files, vectra.Collections.Files } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let top = dir.join("work")?
+        std.sys.Fs.make_dir_all("$top/collections/Shop")?
+        std.sys.Fs.write_atomic("$top/private", "private")?
+        std.sys.Fs.write_atomic("$top/collections/Shop/collection.toml", "name = \"Shop\"")?
+        std.sys.Fs.write_atomic("$top/collections/Shop/Get.toml", "name = \"Get\"\n[[examples]]\nname = \"a\"\nbody_file = \"Get - a.example.txt\"")?
+        std.sys.Fs.symlink("$top/private", "$top/collections/Shop/Get - a.example.txt")?
+        let loaded = vectra.Collections.load(top)?
+        assert loaded.problems.any({ p => p.path == "collections/Shop/Get - a.example.txt" && p.reason is .Link })
+        let saved = loaded.collections[0].clone()
+        assert saved.collection.items[0] is .Request { request } && request.examples[0].body is .Unread { .. }
+        saved.collection.items = [.Request(vectra.SavedRequest { name: "Get", examples: [vectra.Example { name: "a", body: .Text { text: std.text.repeat("x", 70_000) } }] })]
+        assert (try vectra.Collections.save_collection(top, mut saved)).is_err()
+        assert std.sys.Fs.read_text("$top/private")? == "private"
+    }
+}
+
+test "one large body that many examples name can't fill the memory" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
+        std.sys.Fs.make_dir_all("/work/collections/Shop")?
+        std.sys.Fs.write("/work/collections/Shop/collection.toml", std.bytes.of_str("name = \"Shop\""))?
+        std.sys.Fs.write("/work/collections/Shop/a.example.txt", std.bytes.of_str("x".repeat(vectra.MAX_EXAMPLE_BODY)))?
+        // Two requests can share one, as after somebody copied a file.
+        for name in ["A", "B"] { std.sys.Fs.write("/work/collections/Shop/${name}.toml", std.bytes.of_str("[[examples]]\nbody_file = \"a.example.txt\""))? }
+        std.sys.Fs.write("/work/collections/Shop/C.toml", std.bytes.of_str("[[examples]]\nbody_file = \"a.example.txt\"\n".repeat(500)))?
+        let loaded = vectra.Collections.load("/work")?
+        let bytes: u64 = 0
+        for item in loaded.collections[0].collection.items { if item is .Request { request } { for e in request.examples { bytes += e.body.len() } } }
+        assert bytes >= 2 * vectra.MAX_EXAMPLE_BODY && bytes <= 64 * vectra.MAX_EXAMPLE_BODY
+        assert loaded.problems.any({ p => p.path == "collections/Shop/C.toml" })
+    }
+}
+
+test "a body file that a crash left behind is named with what to do about it" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, vectra.Secrets.Files, vectra.Collections.Files } {
+        std.sys.Fs.make_dir_all("/work")?
+        let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Shop" } }
+        vectra.Collections.save_collection("/work", mut saved)?
+        std.sys.Fs.write("/work/collections/Shop/Get - a.example.bin", b"left".to_vec())?
+        saved.collection.items = [.Request(vectra.SavedRequest { name: "Get", examples: [vectra.Example { name: "a", body: .Binary { bytes: [0xff] } }] })]
+        let error = (try vectra.Collections.save_collection("/work", mut saved)).err()
+        assert error is .Some(e) && e.path == "collections/Shop/Get - a.example.bin" && e.reason is .Refused { message } && message.contains("delete it")
+        assert std.sys.Fs.read("/work/collections/Shop/Get - a.example.bin")? == b"left".to_vec()
+        std.sys.Fs.remove("/work/collections/Shop/Get - a.example.bin")?
+        vectra.Collections.save_collection("/work", mut saved)?
+        assert vectra.Collections.load("/work")?.collections[0].collection == saved.collection
+    }
+}

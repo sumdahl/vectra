@@ -1,0 +1,363 @@
+namespace vectra_app.viewer
+
+/// The viewer without a screen: the real `draw` and `update`.
+struct Bench { viewer: Viewer, scene: ui.Scene<Msg>, shell: ui.Window }
+
+priv const WIDTH: f32 = 800.0
+priv const HEIGHT: f32 = 600.0
+
+fn show(s: Viewer, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { h: .Fill }) { mut v => draw(s, vectra_app.Look {}, v.width(), mut v) }
+}
+
+fn hear(mut s: Viewer, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg)
+    move cmds
+}
+
+fn prepared(body: [u8], json: bool = false, kind: str = "") -> Viewer { Viewer.prepared(body.to_vec(), if json { "application/json" } else { kind }) }
+
+/// The text that `v` shows.
+fn shown_text(v: Viewer) -> str { v.document().text.clone() }
+
+/// Selects `from..to` and scrolls it into view near the top.
+fn select(mut v: Viewer, from: u64, to: u64) {
+    v.pane.top = v.document().line_start(v.document().line_of(from).saturating_sub(3))
+    v.pane.anchor = from
+    v.pane.cursor = to
+    v.pane.focused = true
+}
+
+fn bench(move viewer: Viewer) -> Bench {
+    let b = Bench { viewer: move viewer, scene: ui.Scene.open<Msg>(256, WIDTH, HEIGHT), shell: ui.Window.headless(.Dark) }
+    b.scene.prefer(.Instant)
+    frame(mut b)
+    b
+}
+
+fn frame(mut b: Bench) { let _ = b.scene.step_with(b.viewer, mut b.shell, ui.OutlineText {}, show) }
+
+fn send(mut b: Bench, input: ui.Input) {
+    b.scene.input_with(mut b.viewer, input, show, hear)
+    frame(mut b)
+}
+
+fn area() -> ui.Id { ui.key("root").child("viewer").child("text") }
+
+fn press(mut b: Bench, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { send(mut b, .Key { key, mods }) }
+
+/// The middle of cell `col` of visible row `row`.
+priv fn point(b: Bench, row: u64, col: u64) -> (f32, f32) {
+    let .Some(at) = b.scene.rect_of(area()) else { assert false; return (0.0, 0.0) }
+    let digits = "${b.viewer.document().line_count()}".len().to_f32()
+    let cell = cell_width(b)
+    (at.x + digits * cell + vectra_app.SPACING_3 + col.to_f32() * cell + 1.0, at.y + row.to_f32() * vectra_app.CODE_LINE + 10.0)
+}
+
+priv fn cell_width(b: Bench) -> f32 {
+    // The first line number is painted against the right of the digits, and the first text after them.
+    let marks = b.scene.slab.v.decl.paint_texts
+    let digits = "${b.viewer.document().line_count()}".len().to_f32()
+    let text_x = marks[1].x
+    (text_x - vectra_app.SPACING_3) / digits
+}
+
+priv fn click(mut b: Bench, row: u64, col: u64) {
+    let (x, y) = point(b, row, col)
+    send(mut b, .Down { x, y })
+    send(mut b, .Up { x, y })
+}
+
+fn copied(mut b: Bench) -> str {
+    press(mut b, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    b.viewer.take_copied() ?? ""
+}
+
+test "JSON is shown formatted, and Raw shows it as it was received" {
+    let text = "{\"b\":1.50,\"b\":[true]}"
+    let b = bench(prepared(text))
+    assert b.viewer.document().text == "{\n  \"b\": 1.50,\n  \"b\": [\n    true\n  ]\n}"
+    assert vectra_app.name_of(b.scene, area()) == "Response body"
+    update(mut b.viewer, .Show(.Raw))
+    assert b.viewer.document().text == text
+}
+
+test "each kind of JSON token has its own colour, in both themes" {
+    let b = bench(prepared(b"{\"k\":[1,true,\"s\"]}"))
+    for theme in [ui.tokens.Theme.Dark, .Light] {
+        let p = vectra_app.Palette.of(theme)
+        let inks: Vec<ui.Color> = [p.code(part) for part in [vectra_app.CodePart.Key, .Text, .Number, .Literal, .Punctuation]]
+        for i in 0..inks.len() { for j in 0..i { assert inks[i] != inks[j] } }
+    }
+    let used: Vec<[u8; 3]> = []
+    for mark in b.scene.slab.v.decl.paint_texts { if !used.contains(mark.rgb) { used.push(mark.rgb) } }
+    // Line numbers and punctuation share one.
+    assert used.len() == 5
+}
+
+test "invalid JSON shows the line, the reason and the raw text" {
+    let text = "{\n  \"a\": 1,\n  \"b\" 2\n}"
+    let b = bench(prepared(text, true))
+    assert b.viewer.document().text == text
+    let .Some(error) = b.viewer.error else { assert false; return }
+    assert title_of(error) == "This isn't valid JSON: line 3, column 7"
+    assert help_for(error) == "The parser expected `:`. The text is shown as it was received."
+    assert b.scene.rect_of(ui.key("root").child("viewer").child("error")).is_some()
+    assert prepared(b"{ not json").error.is_none()
+}
+
+test "bytes that aren't UTF-8 are shown as replacement characters" (seed: u64) {
+    let b = bench(prepared([0xff, 'a', 0xc3, '\n', 0xe0, 0xa4], false, "text/plain"))
+    assert b.viewer.damaged && b.viewer.document().text == "\u{fffd}a\u{fffd}\n\u{fffd}"
+    let random = seed * 2 + 1
+    let bytes: Vec<u8> = []
+    for _ in 0..5000u64 {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        bytes.push(((random >> 40) & 0xff).to_u8())
+    }
+    let noise = bench(prepared(bytes))
+    send(mut noise, .Focus { id: area() })
+    press(mut noise, .End, ui.Mods { cmd: true })
+    press(mut noise, .PageUp, ui.Mods { shift: true })
+    assert !copied(mut noise).is_empty()
+}
+
+test "text is selected and copied with the mouse" {
+    let b = bench(prepared(b"first line\nsecond-word here\nthird"))
+    let (x, y) = point(b, 0, 6)
+    send(mut b, .Down { x, y })
+    let (x2, y2) = point(b, 1, 6)
+    send(mut b, .Move { x: x2, y: y2 })
+    send(mut b, .Up { x: x2, y: y2 })
+    assert copied(mut b) == "line\nsecond"
+    // Moving after the button is up changes nothing.
+    send(mut b, .Move { x, y })
+    assert copied(mut b) == "line\nsecond"
+}
+
+test "two clicks select a word, and three the line" {
+    let b = bench(prepared(b"first line\nsecond-word here\nthird"))
+    click(mut b, 1, 3)
+    click(mut b, 1, 3)
+    assert copied(mut b) == "second-word"
+    click(mut b, 1, 3)
+    assert copied(mut b) == "second-word here"
+}
+
+test "text is selected and copied with the keyboard alone" {
+    let b = bench(prepared(b"one two\nthree\nfour"))
+    send(mut b, .Focus { id: area() })
+    assert b.viewer.pane.focused
+    press(mut b, .Down)
+    press(mut b, .End, ui.Mods { shift: true })
+    assert copied(mut b) == "three"
+    press(mut b, .Left)
+    press(mut b, .Up, ui.Mods { shift: true })
+    assert copied(mut b) == "two\nthre"
+    press(mut b, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert copied(mut b) == "one two\nthree\nfour"
+}
+
+test "Tab reaches the text and leaves it" {
+    let b = bench(prepared(b"text"))
+    let reached = false
+    for _ in 0..6 {
+        press(mut b, .Tab)
+        if b.viewer.pane.focused { reached = true } else if reached { return }
+    }
+    assert false
+}
+
+test "scrolling stops at both ends, and End shows the last line" {
+    let text = ""
+    for i in 0..1000u64 { text.push("line ${i}\n") }
+    let b = bench(prepared(text))
+    let (x, y) = point(b, 2, 2)
+    send(mut b, .Wheel { x, y, dy: 50.0 })
+    assert b.viewer.document().line_of(b.viewer.pane.top) == 2 && b.viewer.pane.shift == 10.0
+    send(mut b, .Wheel { x, y, dy: -30.0 })
+    assert b.viewer.document().line_of(b.viewer.pane.top) == 1 && b.viewer.pane.shift == 0.0
+    send(mut b, .Wheel { x, y, dy: -1000.0 })
+    assert b.viewer.pane.top == 0 && b.viewer.pane.shift == 0.0
+    send(mut b, .Wheel { x, y, dy: 1_000_000.0 })
+    let bottom = b.viewer.pane.top
+    assert b.viewer.document().line_of(bottom) + b.viewer.pane.rows() == 1001
+    send(mut b, .Wheel { x, y, dy: -1_000_000.0 })
+    send(mut b, .Focus { id: area() })
+    press(mut b, .End, ui.Mods { cmd: true })
+    assert b.viewer.pane.top == bottom && b.viewer.pane.cursor == text.len()
+}
+
+test "dragging the scroll bar to the bottom shows the end" {
+    let text = "word ".repeat(20_000)
+    let b = bench(prepared(text))
+    let .Some(at) = b.scene.rect_of(area()) else { assert false; return }
+    let x = at.right() - 4.0
+    send(mut b, .Down { x, y: at.y + 4.0 })
+    send(mut b, .Move { x, y: at.bottom() })
+    send(mut b, .Up { x, y: at.bottom() })
+    let before = b.viewer.pane.top
+    send(mut b, .Wheel { x, y: at.y + 50.0, dy: 100_000.0 })
+    assert before > 0 && b.viewer.pane.top == before
+}
+
+test "a long line wraps and has one number" {
+    let b = bench(prepared("x".repeat(1000)))
+    let numbers: u64 = 0
+    let rows: u64 = 0
+    for mark in b.scene.slab.v.decl.paint_texts { if mark.x == 0.0 { numbers += 1 } else { rows += 1 } }
+    assert numbers == 1 && rows > 5
+}
+
+test "a character that could hide or reorder text is made visible" {
+    let b = bench(prepared("a\u{202e}b\u{7}c"))
+    let decl = b.scene.slab.v.decl
+    for mark in decl.paint_texts {
+        let bytes = decl.bytes.view_of()[mark.byte_off.to_u64()..(mark.byte_off + mark.byte_len).to_u64()]
+        assert !std.text.from_utf8_lossy(bytes).contains("\u{202e}")
+    }
+    // The copy is still exact.
+    update(mut b.viewer, .Copy)
+    assert b.viewer.take_copied() == .Some("a\u{202e}b\u{7}c")
+}
+
+/// Accepts parts until the viewer has them all.
+priv fn wait_until_ready(mut viewer: Viewer) needs { Preparer, std.tasks.Tasks } {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    for _ in 0..5000 {
+        while move Preparer.next_part() is .Some(part) { viewer.accept(move part) }
+        if !viewer.is_waiting() { return }
+        let _ = never.token().wait_timeout(1_000_000)
+    }
+    assert false
+}
+
+test "a replaced body stops being prepared, and only the newest one is shown" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, Preparer.Threads } {
+        let viewer = Viewer {}
+        for i in 0..5u64 { viewer.open(std.bytes.of_str("[${i}]"), "application/json") }
+        // The worker starts now, so the first four were already replaced.
+        scope {
+            let worker = fork { PrepareWorkers.work() }
+            defer { PrepareWorkers.stop(); worker.join_ok() }
+            wait_until_ready(mut viewer)
+            assert viewer.document().text == "[\n  4\n]"
+            assert Preparer.next_part() is .None
+        }
+    }
+}
+
+test "preparing hands over nothing after a cancel" {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let parts: u64 = 0
+    // Cancelled when the raw text is ready, so the formatter is what stops.
+    prepare(std.bytes.of_str("[1,2,3]"), "application/json", false, cancel) { move _ => { parts += 1; cancel.cancel() } }
+    assert parts == 1
+}
+
+test "a body that isn't text shows its type, its size and its first bytes" {
+    let bytes: Vec<u8> = [0, 1, 0xff, 'P', 'K', '~', 0x7f, 'a', 'b']
+    let b = bench(prepared(bytes, false, "application/x-thing"))
+    assert shown_text(b.viewer) == "0000  00 01 ff 50 4b 7e 7f 61  62                       ...PK~.ab"
+    assert about_binary(b.viewer) == "application/x-thing, 9 B"
+    assert b.viewer.body() == bytes && b.viewer.body_text() == "[9 B of application/x-thing]"
+    let large = prepared(Vec.filled<u8>(5_000_000, 0))
+    assert large.raw.line_count() == FIRST_BYTES / ROW && about_binary(large) == "application/octet-stream, 4.7 MB. The first 4096 bytes"
+}
+
+test "text stays text, also with a wrong type or a control character" {
+    for (body, kind) in [("plain", "application/octet-stream"), ("a\u{7}b", ""), ("<svg/>", "image/svg+xml"), ("{}", "application/json"), ("", "image/png")] {
+        let viewer = prepared(body, false, kind)
+        assert !viewer.binary && viewer.raw.text == body && viewer.body() == std.bytes.of_str(body)
+    }
+}
+
+test "a body that isn't valid UTF-8 is still saved as it was received" {
+    let bytes: Vec<u8> = ['c', 'a', 'f', 0xe9]
+    let viewer = prepared(bytes, false, "text/plain")
+    assert viewer.damaged && !viewer.binary && viewer.body() == bytes
+}
+
+priv fn picture(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    image.png_encode(image.Image { w, h, pixels: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 200) })?
+}
+
+test "an image is decoded, whatever its type says, and a very large one is made smaller" {
+    let small = prepared(picture(30, 20)?, false, "text/plain")
+    assert small.image_size == .Some((30, 20)) && small.has_new_image() && small.body() == picture(30, 20)?
+    let wide = prepared(picture(6000, 3)?)
+    assert wide.image_size == .Some((6000, 3))
+    let pixels = move std.mem.take(mut wide.pixels)
+    assert pixels is .Some(p) && p.w == 2048 && p.h == 1
+}
+
+test "a broken or hostile image shows its bytes" {
+    let good = picture(30, 20)?
+    let cut = good[0..good.len() / 2].to_vec()
+    let huge = good.clone()
+    // A header that asks for 2 billion by 2 billion pixels.
+    for i in 16..24u64 { huge[i] = 0x7f }
+    for bytes in [cut, huge] {
+        let viewer = prepared(bytes, false, "image/png")
+        assert viewer.binary && viewer.image_size.is_none() && !viewer.is_waiting()
+        assert about_binary(viewer).contains("can't show this image")
+    }
+}
+
+/// Types into the search field, as the field reports it.
+fn look_for(mut viewer: Viewer, text: str) {
+    let grid = Grid { cols: 80, cell: 8.0, gutter: 40.0 }
+    update(mut viewer, .Find)
+    let all = ui.doc.Selection { anchor: 0, caret: viewer.search.field.value.len() }
+    update(mut viewer, .Search { change: ui.FieldChange { operation: .Type, selection: all, text: text.clone() }, grid })
+}
+
+test "searching selects the first match, and Enter and Escape work in the field" {
+    let b = bench(prepared("one\n${"filler\n".repeat(500)}One more"))
+    look_for(mut b.viewer, "ONE")
+    assert b.viewer.pane.selection() == (0, 3) && b.viewer.search.status(b.viewer.raw.text) == "1 of 2"
+    b.scene.invalidate()
+    let _ = b.scene.step_with(b.viewer, mut b.shell, ui.OutlineText {}, show)
+    let field = ui.key("root").child("viewer").child("search").child("field")
+    b.scene.input_with(mut b.viewer, .Focus { id: field }, show, hear)
+    b.scene.input_with(mut b.viewer, .Key { key: .Enter }, show, hear)
+    assert b.viewer.pane.selection() == (3504, 3507) && b.viewer.pane.top > 3000
+    b.scene.input_with(mut b.viewer, .Key { key: .Enter, mods: ui.Mods { shift: true } }, show, hear)
+    assert b.viewer.pane.selection() == (0, 3) && b.viewer.pane.top == 0
+    b.scene.input_with(mut b.viewer, .Key { key: .Escape }, show, hear)
+    assert !b.viewer.search.open
+}
+
+test "a match is scrolled to only when it could be hidden" {
+    let viewer = prepared("one\ntwo\nthree\n${"filler\n".repeat(100)}last")
+    look_for(mut viewer, "three")
+    assert viewer.pane.top == 0
+    look_for(mut viewer, "last")
+    let grid = Grid { cols: 80, cell: 8.0, gutter: 40.0 }
+    let (from, _) = viewer.pane.selection()
+    let below = viewer.raw.line_of(from) - viewer.raw.row_of(viewer.pane.top, grid.cols).line
+    assert below.to_f32() * vectra_app.CODE_LINE < LEAST
+}
+
+test "the search follows the text when the way of showing changes" {
+    let viewer = prepared(b"{\"a\":[1,1]}", true)
+    look_for(mut viewer, "\"a\": [")
+    assert viewer.search.matches.len() == 1
+    update(mut viewer, .Show(.Raw))
+    while viewer.is_searching() { viewer.search_more() }
+    assert viewer.search.matches.is_empty() && viewer.search.status(viewer.raw.text) == "No matches"
+}
+
+test "every button of the viewer fits beside a list in a narrow window" {
+    for (width, body) in [(250.0f32, b"{\"a\":1}".to_vec()), (380.0, b"{\"a\":1}".to_vec()), (800.0, b"{\"a\":1}".to_vec())] {
+        let b = bench(prepared(body, true))
+        b.scene = ui.Scene.open<Msg>(256, width, HEIGHT)
+        b.scene.prefer(.Instant)
+        frame(mut b)
+        let copy = [ui.key("root").child("viewer").child(line).child("copy_box") for line in ["toolbar", "buttons"]]
+        let at = b.scene.rect_of(copy[0]) ?? b.scene.rect_of(copy[1]) ?? ui.Rect.new(0.0, 0.0, 9_999.0, 0.0)
+        assert at.x + at.w <= width
+    }
+}

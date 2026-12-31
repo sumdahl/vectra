@@ -1,0 +1,313 @@
+namespace vectra_app
+
+priv const INDENT: f32 = 16.0
+
+/// The room for the environment menu beside the tabs.
+const ENVIRONMENT_WIDTH: f32 = 170.0
+
+/// The tree of collections, or a way to open a workspace. `width` is what the sidebar has for it.
+fn draw_collections(l: Library, active: Option<NodeId>, width: f32, look: Look, mut v: ui.View<LibraryMsg>) {
+    if !l.is_open() {
+        side_note("Your collections are files in a folder that you choose. They work with Git.", look, mut v)
+        tool_button(mut v, "open", "Open a folder", .Collections, look.theme, .Ask(.Workspace))
+        return
+    }
+    v.row("actions", ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
+        tool_button(mut v, "new", "New", .Post, look.theme, .Ask(.NewCollection))
+        tool_button(mut v, "import", "Import", .Get, look.theme, .Ask(.Import))
+        tool_button(mut v, "folder", "Folder", .Collections, look.theme, .Ask(.Workspace))
+        draw_work(l, look, mut v)
+    }
+    if !l.exports.is_empty() {
+        side_note("${if l.collections.is_empty() { "No collections yet, but this folder has files from Postman." } else { "This folder has more files from Postman." }} Import makes Vectra's own files from one. The file itself stays as it is.", look, mut v)
+        for i in 0..l.exports.len() {
+            v.row_ix(i, ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
+                v.text_box("name", l.exports[i], .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: body_font() }))
+                button(mut v, "import", "Import", ButtonStyle { kind: .Primary, size: .Sm, disabled: l.importing }, look.theme, .ImportExport { name: l.exports[i].clone() })
+            }
+        }
+    } else if l.collections.is_empty() { side_note("No collections yet. Make one, or import one from Postman or OpenAPI.", look, mut v) }
+    let query = std.text.trim(l.search.value)
+    v.row("search", ui.Box { gap: SPACING_1 }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .ClearSearch)
+        text_input(mut v, "field", "Search collections", l.search, look.theme, |move change| .Search(move change))
+    }
+    let rows = l.rows()
+    if rows.is_empty() {
+        if !query.is_empty() { side_note("Nothing matches.", look, mut v) }
+        return
+    }
+    // A workspace can have thousands of rows, so only those in view are drawn.
+    let room = tree_room(v.height())
+    let at = tree_window(rows.len(), l.tree_top, room)
+    v.stack("tree_box", ui.Box { h: .Fill }) { mut v =>
+        v.list("tree", ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end { draw_node(rows[i], l.menu == .Some(rows[i].id), active == .Some(rows[i].id), room, look, mut v) }
+        }
+        v.on_input { move event => if event.kind is .Wheel { dy, .. } { .Send(.ScrollTree { by: wheel_points(dy), room }) } else { .Pass } }
+        if rows.find_index({ r => l.menu == .Some(r.id) }) is .Some(i) && i >= at.first && i < at.end {
+            // Beside the button, or further left when the window ends there. The files from Postman above the list take room below it.
+            let left = std.f32.max(std.f32.min(width - ICON_BUTTON, v.width() - RAIL_WIDTH - MENU_WIDTH - SPACING_4), 0.0)
+            let below = if l.exports.is_empty() { room } else { room - 60.0 - 30.0 * l.exports.len().to_f32() }
+            draw_row_menu(rows[i], left, (i - at.first).to_f32() * ROW_HEIGHT + at.top, below, look, mut v)
+        }
+    }
+}
+
+/// Beside the buttons, because a line of its own would move the tree each time.
+fn draw_work(l: Library, look: Look, mut v: ui.View<LibraryMsg>) { if l.at_work() is .Some(text) { side_note(text, look, mut v) } }
+
+priv fn side_note(text: str, look: Look, mut v: ui.View<LibraryMsg>) {
+    v.text_box("note", text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
+}
+
+/// Draws a row. A list takes one box for each.
+priv fn draw_node(r: TreeRow, menu: bool, active: bool, room: f32, look: Look, mut v: ui.View<LibraryMsg>) {
+    v.col_ix(r.id.n, ui.Box {}) { mut v =>
+        draw_line(r, menu, active, look, mut v)
+        row_keys(r.id, mut v)
+        // Rows out of view don't exist for the Tab key.
+        for (key, by) in [(ui.KeyIn.Up, -1i64), (.Down, 1), (.PageUp, -PAGE_ROWS), (.PageDown, PAGE_ROWS)] { v.on_key(key, ui.Mods {}, .WalkTree { from: r.id, by, room }) }
+    }
+}
+
+priv fn draw_line(r: TreeRow, menu: bool, active: bool, look: Look, mut v: ui.View<LibraryMsg>) {
+    let p = Palette.of(look.theme)
+    let id = r.id
+    let is_folder = r.kind == .Folder
+    let line = v.style(ui.Style { bg: if active { .Some(p.pressed) } else { .None }, hover_bg: .Some(p.hover), radius: RADIUS, clip_children: true, pad: ui.Insets { left: SPACING_1 + INDENT * r.depth.to_f32() } })
+    v.row("line", ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_1, align: .Center, style: line }) { mut v =>
+        v.on_click(.Pick { id, folder: is_folder })
+        v.on_right_click(.ToggleMenu { id })
+        v.describe(if is_folder && r.open { ui.SELECTABLE | ui.EXPANDED } else { ui.SELECTABLE }, "")
+        let ink = match r.kind { .Folder => p.base.muted, .Request => p.method(r.mark), .Example => p.status(r.mark) }
+        if is_folder { icon(mut v, "mark", if r.open { .Down } else { .Right }, ARROW, ink) } else { v.text_box("mark", short_method(r.mark), .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: mark_font(look.code_face) })) }
+        v.text_box("name", if r.name.is_empty() { "Untitled" } else { r.name.clone() }, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+        if r.count > 0 {
+            let examples = if r.count == 1 { "1 example" } else { "${r.count} examples" }
+            icon_button(mut v, "examples", if r.open { "Hide ${examples}" } else { examples }, if r.open { .Down } else { .Right }, look.theme, .Pick { id, folder: true })
+        }
+        // Faint until the pointer is on the row. It never goes away, because the keyboard needs it.
+        let near = menu || v.hover_within(v.scope_id())
+        v.col("more_box", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: if near { 1.0 } else { FAINT } }) }) { mut v => icon_button(mut v, "more", "More", .More, look.theme, .ToggleMenu { id }) }
+    }
+}
+
+/// The names in the tree, as in DESIGN.md section 3.
+fn short_method(method: str) -> str {
+    match method {
+        "PATCH" => "PTCH"
+        "DELETE" => "DEL"
+        "OPTIONS" => "OPT"
+        _ => method.clone()
+    }
+}
+
+/// The environment that is used when sending.
+fn draw_environment(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
+    let names: Vec<str> = ["No environment"]
+    for e in l.environments { names.push(e.environment.name.clone()) }
+    let picked = match l.active { .Some(i) => i + 1, .None => 0 }
+    v.col("environment", ui.Box { w: .Fixed { pt: ENVIRONMENT_WIDTH }, h: .Fixed { pt: 28.0 }, gap: SPACING_1 }) { mut v =>
+        let p = Palette.of(look.theme)
+        v.row("pick", ui.Box { w: .Fill, h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_1, align: .Center, style: v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed), radius: RADIUS, clip_children: true, pad: ui.Insets.xy(SPACING_2, 0.0), focus_for: v.scope_id().child("pick") }) }) { mut v =>
+            v.on_click(.ToggleEnvironments)
+            v.describe(if l.environments_open { ui.EXPANDED } else { 0u8 }, "")
+            v.text_box("name", names[picked], .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(p.base.text), font: label_font() }))
+            icon(mut v, "arrow", .Down, ARROW, p.base.muted)
+        }
+        if l.environments_open {
+            v.key(.Escape, ui.Mods {}, .ToggleEnvironments)
+            menu(mut v, "menu", names, look.theme, |i| .PickEnvironment { index: i })
+        }
+    }
+}
+
+/// The open dialog, over the whole window.
+fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
+    let .Some(d) = l.dialog else { return }
+    let (title, help, action) = dialog_words(l, d.kind)
+    dialog(mut v, "dialog", title, look.theme, .Dismiss) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        let p = Palette.of(look.theme)
+        v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+        match d.kind {
+            .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .Move { .. } | .ClearHistory | .ServeOthers { .. } => ()
+            .StartLoad { sites, .. } => v.scroll("sites", ui.Box { h: .Fixed { pt: std.num.min(site_lines(sites), 8).to_f32() * 20.0 + 4.0 } }) { mut v =>
+                v.text_box("text", safe_lines(std.text.join(sites, "\n")), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
+            }
+            .LeftOut { lines, .. } | .Exported { lines, .. } => if !lines.is_empty() { v.scroll("lines", ui.Box { h: .Fixed { pt: 200.0 } }) { mut v =>
+                v.text_box("text", std.text.join(lines, "\n"), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
+            } }
+            .Cookies => draw_cookies(l, look, mut v)
+            .Settings => draw_theme_choice(look, mut v)
+            .Code { language, code, notes } => draw_code(language, code, notes, look, mut v)
+            .TrustScripts { code, .. } | .TrustRun { code, .. } | .TrustCollection { code, .. } => v.scroll("code", ui.Box { h: .Fixed { pt: 220.0 } }) { mut v =>
+                v.text_box("text", code, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
+            }
+            _ => {
+                text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
+                // Only here: elsewhere, Enter presses the button that has the focus.
+                v.on_key(.Enter, ui.Mods {}, .Confirm)
+                if l.can_choose(d.kind) { v.row("choose", ui.Box {}) { mut v => button(mut v, "open", "Choose...", ButtonStyle { kind: .Secondary }, look.theme, .ChoosePath) } }
+            }
+        }
+        let collection: Option<(NodeId, u64)> = match d.kind {
+            .Export { what: .Collection { id } } => .Some((id, 0))
+            .Export { what: .Docs { id, format } } => .Some((id, if format is .Html { 1 } else { 2 }))
+            _ => .None
+        }
+        if collection is .Some((id, picked)) {
+            let kinds: Vec<ExportWhat> = [.Collection { id }, .Docs { id, format: .Html }, .Docs { id, format: .Markdown }]
+            tabs(mut v, "format", ["Postman", "Web page", "Markdown"], picked, .Pill, look.theme, |i| .PickExport { what: kinds[i] })
+        }
+        if (d.kind is .SaveAs { .. } || d.kind is .Move { .. }) && !l.collections.is_empty() {
+            v.scroll("folders", ui.Box { h: .Fixed { pt: 160.0 } }) { mut v =>
+                for c in l.collections {
+                    for f in c.root.folders() {
+                        let allowed = if d.kind is .Move { id } { l.can_move(id, f.id) } else { true }
+                        let state: RowState = if !allowed { .Disabled } else if d.parent == .Some(f.id) { .Selected } else { .Normal }
+                        row(mut v, "folder${f.id.n}", "${std.text.repeat("    ", f.depth)}${f.name}", state, look.theme, .PickParent { id: f.id })
+                    }
+                }
+            }
+        }
+        let buttons = dialog_buttons(d, action)
+        v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
+            v.spacer("before", .Fill, .Fixed { pt: 0.0 })
+            for i in 0..buttons.len() {
+                let b = buttons[i]
+                button(mut v, b.key, b.label, ButtonStyle { kind: b.kind, disabled: b.disabled }, look.theme, b.msg.clone())
+                for (key, by) in [(ui.KeyIn.Left, buttons.len() - 1), (.Up, buttons.len() - 1), (.Right, 1), (.Down, 1)] {
+                    v.on_key(key, ui.Mods {}, .FocusButton { key: next_button(buttons, i, by) })
+                }
+            }
+        }
+    }
+}
+
+priv struct DialogButton { key: str, label: str, kind: ButtonKind = .Secondary, disabled: bool = false, msg: LibraryMsg }
+
+/// The buttons of a dialog, from left to right: first the one that does nothing, and last what is meant to be pressed.
+priv fn dialog_buttons(d: Dialog, action: str) -> Vec<DialogButton> {
+    let all: Vec<DialogButton> = []
+    if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies || d.kind is .Settings) { all.push(DialogButton { key: "cancel", label: "Cancel", msg: .Dismiss }) }
+    let kind: ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .AbandonFailed || d.kind is .Quit { .. } || d.kind is .ClearHistory { .Danger } else { .Primary }
+    if d.kind is .LeftOut { offer: .Some(offer), .. } {
+        let count = offer.names.len()
+        all.push(DialogButton { key: "secret", label: if count == 1 { "Make 1 variable secret" } else { "Make ${count} variables secret" }, msg: .MakeSecret })
+    }
+    if d.kind is .TrustScripts { send, .. } && send { all.push(DialogButton { key: "without", label: "Send without scripts", msg: .SendWithoutScripts }) }
+    if d.kind is .TrustRun { .. } { all.push(DialogButton { key: "without", label: "Run without scripts", msg: .SendWithoutScripts }) }
+    all.push(DialogButton { key: "confirm", label: action.clone(), kind, disabled: !d.is_ready(), msg: .Confirm })
+    if d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .Quit { .. } {
+        all.push(DialogButton { key: "save", label: if d.kind is .Quit { .. } { "Save and quit" } else { "Save and close" }, kind: .Primary, msg: .SaveFirst })
+    }
+    all
+}
+
+/// The key of the button `by` places on from `from`, around the end, without those that can't be pressed.
+priv fn next_button(all: Vec<DialogButton>, from: u64, by: u64) -> str {
+    let i = (from + by) % all.len()
+    while i != from && all[i].disabled { i = (i + by) % all.len() }
+    all[i].key.clone()
+}
+
+priv fn draw_code(language: vectra.CodeLanguage, code: str, notes: Vec<str>, look: Look, mut v: ui.View<LibraryMsg>) {
+    let p = Palette.of(look.theme)
+    v.row("languages", ui.Box { gap: SPACING_1 }) { mut v =>
+        for (l, name) in [(vectra.CodeLanguage.Curl, "cURL"), (.JavaScript, "JavaScript"), (.Python, "Python"), (.Go, "Go"), (.Http, "HTTP")] {
+            button(mut v, name, name, ButtonStyle { kind: if l == language { .Primary } else { .Secondary }, size: .Sm }, look.theme, .ShowCode(l))
+        }
+    }
+    v.scroll("code", ui.Box { h: .Fixed { pt: 240.0 }, style: v.style(ui.Style { bg: .Some(p.base.bg), radius: RADIUS, pad: ui.Insets.all(SPACING_2) }) }) { mut v =>
+        v.text_box("text", safe_lines(code).replace("\t", "    "), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
+    }
+    if !notes.is_empty() { v.text_box("notes", safe_lines(std.text.join(notes, "\n")), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })) }
+}
+
+priv const SCRIPTS_CAN: str = "Scripts are programs. These can read your variables with their secret values, read responses, and change what is sent and where to. They can't open files or connect by themselves. Trust them only if you know who wrote them. When they change outside Vectra, it asks again."
+
+/// The title, the explanation and the button of a dialog.
+fn dialog_words(l: Library, kind: DialogKind) -> (str, str, str) {
+    match kind {
+        .Workspace => ("Open a workspace", "The folder that holds your collections. It is made if it doesn't exist.", "Open")
+        .Import => ("Import a file", "The path of a collection (v2.1), an environment or globals that Postman exported, or of an OpenAPI 3 description. Vectra asks before scripts run.", "Import")
+        .Export { what: .Docs { format, .. } } => ("Export documentation", "The folder for a new ${if format is .Html { "web page. It works without a network" } else { "Markdown file" }}. Secrets that Vectra knows, logins and scripts aren't in it. Saved examples are. Look at it before you share it.", "Export")
+        .Export { .. } => ("Export for Postman", "The folder for a new file that Postman can import. The values of secret variables aren't in it. What else looks like a secret is named afterwards.", "Export")
+        .Exported { path, lines } => ("Exported", if lines.is_empty() { path.clone() } else { "${path}\nNot in it, or good to know:" }, "OK")
+        .NewCollection => ("New collection", "Its name.", "Create")
+        .NewFolder { .. } => ("New folder", "Its name.", "Create")
+        .Rename { .. } => ("Rename", "The new name.", "Rename")
+        .Delete { id } => {
+            let (name, count) = l.about(id)
+            if l.example_of(id).is_some() { return ("Delete ${name}?", "This example is deleted from the collection's files.", "Delete") }
+            ("Delete ${name}?", if count == 1 { "It holds 1 request. Its file is deleted." } else { "It holds ${count} requests. Their files are deleted." }, "Delete")
+        }
+        .Move { id } => {
+            let (name, _) = l.about(id)
+            ("Move ${name}", "Pick the folder that it goes to.", "Move")
+        }
+        .SaveAs { .. } => ("Save request", if l.collections.is_empty() { "Its name. It goes in a new collection, My collection." } else { "Its name, and where to keep it." }, "Save")
+        .CloseTab { .. } => ("Save before you close it?", "The changes in this tab aren't saved.", "Close without saving")
+        .DeleteEnvironment { index } => ("Delete ${if index < l.environments.len() { l.environments[index].environment.name.clone() } else { "this" }}?", "Its variables and secret values are deleted.", "Delete")
+        .LeaveSettings => ("Save before you close it?", if l.example.is_some() { "The changes to this example aren't saved." } else if l.settings is .Some(open) && open.target is .Folder { .. } { "The changes to these settings aren't saved." } else { "The changes to these variables aren't saved." }, "Close without saving")
+        .AbandonFailed => ("Leave without saving?", "This workspace has changes that couldn't be saved. Opening another one loses them.", "Leave without saving")
+        .Quit { unsaved } => ("Save before you quit?", if unsaved == 1 { "One tab or screen has changes that aren't saved." } else { "${unsaved} tabs or screens have changes that aren't saved." }, "Quit without saving")
+        .LeftOut { .. } => ("Imported. Look at these", "They were left out or changed, unless it says that they were kept.", "OK")
+        .ClearHistory => ("Delete the history?", "The list of the requests that you sent is deleted, for every Vectra window.", "Delete")
+        .Settings => ("Settings", "Theme", "Close")
+        .Cookies => ("Cookies", "Servers set these, and Vectra sends them back to the same site. The values can be as good as a password.", "Close")
+        .Code { .. } => ("Code", "This request for another program. Secret variables are shown by name.", "Copy")
+        .TrustScripts { name, send, .. } => (
+            if name.is_empty() { "Run the scripts of this request?" } else { "Run the scripts of ${name}?" },
+            SCRIPTS_CAN,
+            if send { "Trust and send" } else { "Trust" }
+        )
+        .StartLoad { shape, sites } => (
+            "Start a load test with ${shape.users} ${if shape.users == 1 { "user" } else { "users" }}?",
+            "For ${shape.seconds} seconds, they send as much as they can to ${if sites.len() == 1 { "this address" } else { "these ${sites.len()} addresses" }}. That can slow a server down or cost money. Do this only with servers that are yours, or whose owner agreed.",
+            "Start the load test"
+        )
+        .ServeOthers { secrets } => ("Let other computers use it?", "Everybody in your network can then read the examples of this collection${if secrets { ", with your secret variables filled in" } else { "" }}. There is no password.", "Start for others")
+        .TrustRun { name, .. } => ("Run the scripts of ${name}?", SCRIPTS_CAN, "Trust and run")
+        .TrustCollection { name, .. } => ("Run the scripts of ${name}?", SCRIPTS_CAN, "Trust")
+    }
+}
+
+/// Where the text of a dialog is typed, to give it the focus.
+fn dialog_field() -> ui.Id { ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("text") }
+
+/// How many lines `sites` take in a dialog, or a few more. One line has room for about 48 characters, and a word that doesn't fit goes to the next.
+priv fn site_lines(sites: [str]) -> u64 {
+    let lines: u64 = 0
+    for s in sites { lines += 1 + s.len() / 40 }
+    lines
+}
+
+/// The button that closes a dialog and does nothing else.
+fn dialog_cancel() -> ui.Id { dialog_button("cancel") }
+
+fn dialog_button(key: str) -> ui.Id { ui.key("window").child("dialog").child("dialog").child("center").child("middle").child("panel").child("buttons").child(key) }
+
+/// What gets the focus when `kind` opens. A question that can lose or allow something starts at the answer that does nothing.
+fn first_focus(kind: DialogKind) -> ui.Id {
+    match kind {
+        .Delete { .. } | .DeleteEnvironment { .. } | .CloseTab { .. } | .LeaveSettings | .AbandonFailed | .Quit { .. } | .ClearHistory | .Move { .. } => dialog_cancel()
+        .TrustScripts { .. } | .TrustRun { .. } | .TrustCollection { .. } | .StartLoad { .. } | .ServeOthers { .. } => dialog_cancel()
+        .LeftOut { .. } | .Exported { .. } | .Cookies | .Settings | .Code { .. } => dialog_button("confirm")
+        _ => dialog_field()
+    }
+}
+
+/// A problem with the disk. It stays until the user hides it.
+fn draw_trouble(t: Trouble, look: Look, mut v: ui.View<LibraryMsg>) {
+    let p = Palette.of(look.theme)
+    v.row("bar", ui.Box { gap: SPACING_2, align: .Center, pad: ui.Insets.all(SPACING_2), style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.text_box("title", t.title, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+            v.text_box("reason", t.reason, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+        }
+        button(mut v, "hide", "Hide", ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .HideTrouble)
+    }
+}

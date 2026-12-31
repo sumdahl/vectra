@@ -1,0 +1,85 @@
+/// Asks the desktop whether it is dark or light. Blood 0.0.26 can't tell, so a small program of the system is asked, on a thread of its own.
+namespace vectra_app
+
+/// How long one program may take.
+priv const ANSWER_WITHIN: u64 = 1_000_000_000
+
+@derive(Copy)
+pub enum DesktopAnswer { Prefers(ui.tokens.Theme), Silent }
+
+pub shareable service DesktopTheme {
+    fn ask();
+    /// Takes the next answer, if there is one. Never waits.
+    fn answer() -> Option<DesktopAnswer>;
+}
+
+/// The thread behind `DesktopTheme.Thread`.
+pub shareable service DesktopThemeWork {
+    fn work();
+    fn finish();
+}
+
+pub layer DesktopTheme.Thread: DesktopTheme, DesktopThemeWork needs { std.sys.Process } {
+    let asks: std.sync.Channel<bool> = std.sync.Channel.new<bool>(0)
+    defer drop_asks(move asks)
+    let answers: std.sync.Channel<DesktopAnswer> = std.sync.Channel.new<DesktopAnswer>(0)
+    defer drop_answers(move answers)
+
+    fn ask() { let _ = asks.send(true) }
+    fn answer() -> Option<DesktopAnswer> { answers.try_recv().ok() }
+    fn work() {
+        loop {
+            let _ = try { asks.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let _ = answers.send(ask_desktop())
+        }
+    }
+    fn finish() { asks.close() }
+}
+
+priv fn drop_asks(move asks: std.sync.Channel<bool>) { std.sync.Channel.release(move asks) }
+priv fn drop_answers(move answers: std.sync.Channel<DesktopAnswer>) { std.sync.Channel.release(move answers) }
+
+fn ask_desktop() -> DesktopAnswer needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => mac_theme(output_of(["/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle"]))
+        .Windows => windows_theme(output_of(["reg.exe", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"]) ?? "")
+        _ => {
+            // The first comes with systemd, and the second with D-Bus.
+            let said = output_of(["busctl", "--user", "--timeout=1", "call", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read", "ss", "org.freedesktop.appearance", "color-scheme"]) ?? ""
+            let first = portal_theme(said)
+            if first is .Prefers(_) { return first }
+            portal_theme(output_of(["dbus-send", "--session", "--print-reply=literal", "--reply-timeout=1000", "--dest=org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings.Read", "string:org.freedesktop.appearance", "string:color-scheme"]) ?? "")
+        }
+    }
+}
+
+/// What the program wrote, which is empty when it failed. `.None` when it couldn't run to its end.
+priv fn output_of(words: [str]) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.command(words[0])
+    for w in words[1..] { std.sys.arg(mut command, w) }
+    command.timeout_ns = ANSWER_WITHIN
+    let out = std.sys.Process.run(command) catch {
+        std.sys.Nonzero { .. } => return .Some("")
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(out.stdout.clone())
+}
+
+/// `v v u 1` or `variant variant uint32 1`: 1 is dark, 2 light, and 0 no preference, which is what GNOME says in its light mode.
+priv fn portal_theme(said: str) -> DesktopAnswer {
+    let words = said.split_whitespace()
+    if words.len() < 2 || !["u", "uint32"].any({ kind => kind == words[words.len() - 2] }) { return .Silent }
+    match words[words.len() - 1] { "1" => .Prefers(.Dark), "0" | "2" => .Prefers(.Light), _ => .Silent }
+}
+
+/// The setting is only there in dark mode. Without it, `defaults` fails.
+priv fn mac_theme(ran: Option<str>) -> DesktopAnswer {
+    let .Some(said) = ran else { return .Silent }
+    if std.text.trim(said) == "Dark" { .Prefers(.Dark) } else { .Prefers(.Light) }
+}
+
+priv fn windows_theme(said: str) -> DesktopAnswer {
+    let words = said.split_whitespace()
+    if words.is_empty() { return .Silent }
+    match words[words.len() - 1] { "0x0" => .Prefers(.Dark), "0x1" => .Prefers(.Light), _ => .Silent }
+}

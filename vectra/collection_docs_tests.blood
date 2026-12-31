@@ -1,0 +1,346 @@
+namespace vectra
+
+/// A collection with `text` in every place that takes one, and with every kind of request and body.
+priv fn full_of(text: str) -> Folder {
+    let row = Row { name: text.clone(), value: text.clone(), description: text.clone() }
+    let rows: Vec<Row> = [row.clone(), Row { enabled: false, ..row.clone() }]
+    let base = SavedRequest { name: text.clone(), description: text.clone(), method: text.clone(), url: text.clone(), path_variables: rows.clone(), params: rows.clone(), headers: rows.clone() }
+    let bodies: Vec<Body> = [
+        .Empty, .Raw { format: .Json, text: text.clone() }, .UrlEncoded { fields: rows.clone() }, .File { path: text.clone() }, .GraphQl { query: text.clone(), variables: "x${text}" }
+        .Form { fields: [FormField { name: text.clone(), value: .Text { text: text.clone() }, content_type: text.clone(), description: text.clone() }, FormField { name: text.clone(), value: .File { path: text.clone() } }] }
+        .Grpc { method: text.clone(), message: "x${text}", schema: .Server }
+        .Mcp { kind: .Tool, name: text.clone(), arguments: "x${text}" }
+    ]
+    let items: Vec<Item> = [.Request { request: SavedRequest { body: body.clone(), ..base.clone() } } for body in bodies]
+    let logins: Vec<Auth> = [.ApiKey { name: text.clone(), value: text.clone(), place: .Header }, .OAuth2 { settings: OAuthSettings { scope: "x${text}" } }]
+    for auth in logins { items.push(.Folder { folder: Folder { name: text.clone(), description: text.clone(), auth: auth.clone(), items: [.Request { request: base.clone() }] } }) }
+    Folder { name: text.clone(), description: text.clone(), auth: .ApiKey { name: text.clone(), value: text.clone(), place: .Query }, items }
+}
+
+/// The tags of a page in their order, without attributes, and the attributes that load or link something. Paragraphs and line breaks are left
+/// out, because a text may have lines.
+priv fn skeleton(html: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = html.split("<")
+    for i in 1..parts.len() {
+        let part = parts[i]
+        // A tag that isn't closed swallows what follows.
+        let end = part.find(">") ?? { out.push("<${part}"); continue }
+        let tag = part[..end].clone()
+        let name = tag.split(" ")[0].replace("/", "")
+        if name == "p" || name == "br" { continue }
+        out.push(if tag.contains("href") || tag.contains("src") || tag.contains(" on") { tag.clone() } else { tag.split(" ")[0].clone() })
+    }
+    out
+}
+
+/// Where the tags aren't the expected ones, or nothing.
+priv fn change(text: str, found: Vec<str>, expected: Vec<str>) -> str {
+    for i in 0..std.num.min(found.len(), expected.len()) { if found[i] != expected[i] { return "${std.json.encode(text)}: tag ${i} is ${found[i]} and not ${expected[i]}" } }
+    if found.len() == expected.len() { "" } else { "${std.json.encode(text)}: ${found.len()} tags and not ${expected.len()}" }
+}
+
+priv fn rendered(markdown: str) -> str {
+    let options = md.Options.gfm()
+    options.unsafe_html = true
+    md.to_html_with(markdown, options)
+}
+
+priv fn no_secrets() -> SecretMask { SecretMask.of(Workspace {}) }
+
+test "no text of a collection becomes a tag, a link or a block of its own" {
+    let whole = [
+        "<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "\"><svg onload=alert(1)>", "' onclick='x", "</code></pre><b>x", "</title><script>x</script>", "<!--", "-->", "]]>"
+        "[a](javascript:alert(1))", "![a](https://evil.test/x.png)", "[a]: javascript:x", "<javascript:alert(1)>", "https://evil.test/a", "www.evil.test", "WWW.evil.test", "](x) [y](javascript:x)", "&lt;script&gt;", "&#106;avascript:"
+        "# a", "- a", "+ a", "1. a", "1) a", "123456789. a", "> a", "---", "===", "***", "```", "~~~", "    code", "\tcode", "a | b |", "|---|---|", "\\", "\\|", "\\`", "`a`", "**a**", "__a__", "_a_", "~a~", "a #", "[^1]", "[ ] a"
+        "a\n\n```\n<script>x</script>\n```\n\nb", "a\n===\nb", "a\n---\nb", "a\n# b", "a\n\n    b", "a\n- b\n- c", "a\n1. b", "a\r# b", "a\r\n| a | b |\r\n|---|---|\r\n| c | d |", "a\n<script>\nx\n</script>", "a\n[b]: javascript:x\n[b]", "a\\\nb", "a  \nb"
+    ]
+    let html = skeleton(export_docs(full_of("x"), .Html, no_secrets()).text)
+    let markdown = skeleton(rendered(export_docs(full_of("x"), .Markdown, no_secrets()).text))
+    assert markdown.contains("table") && markdown.contains("h1") && markdown.any({ t => t == "a href=\"#r1\"" }) && !markdown.any({ t => t.contains("href") && !t.contains("\"#r") })
+    for text in whole {
+        assert change(text, skeleton(export_docs(full_of(text), .Html, no_secrets()).text), html) == ""
+        let made = export_docs(full_of(text), .Markdown, no_secrets()).text
+        assert change(text, skeleton(rendered(made)), markdown) == ""
+    }
+    // The reader sees the text itself.
+    for text in ["&lt;b&gt;", "a_b_c 1.2 - {{x_y}} #1", "\\*", "1. [a](b)"] {
+        let made = rendered(export_docs(Folder { name: text.clone() }, .Markdown, no_secrets()).text)
+        assert made.contains("<h1>${text.replace("&", "&amp;")}</h1>")
+    }
+}
+
+test "pieces of Markdown in any order stay text" {
+    let pieces = ["<", ">", "!", "[", "]", "(", ")", "`", "``", "*", "_", "~", "|", "\\", "#", "-", "+", "=", "1", ".", ":", "/", "//", "http", "www", "&", ";", "amp", "\"", "'", " ", "    ", "\n", "\n\n", "\r", "\t", "a", "é", "{{x}}", "$", "@", "javascript:"]
+    let markdown = skeleton(rendered(export_docs(full_of("x"), .Markdown, no_secrets()).text))
+    let random = std.rand.seeded(121)
+    for _ in 0..400 {
+        let text = "a"
+        for _ in 0..1 + random.below(9) { text.push(pieces[random.below(pieces.len())]) }
+        if random.below(2) == 0 { text = text[1..text.len()].clone() }
+        let found = skeleton(rendered(export_docs(full_of(text), .Markdown, no_secrets()).text))
+        assert change(text, found, markdown) == ""
+    }
+}
+
+test "documentation has everything about each request, in order" {
+    let call = SavedRequest { name: "Get user_id", description: "Finds *one*.\nOr none.", method: "POST", url: "{{base_url}}/users/:id", path_variables: [Row { name: "id", value: "{{user_id}}" }]
+        params: [Row { name: "full", value: "true", description: "All of it" }, Row { name: "old", value: "1", enabled: false }], headers: [Row { name: "Accept", value: "a|b" }], body: .Raw { format: .Json, text: "{\n  \"a\": \"```\"\n}" } }
+    let shop = Folder { name: "Shop", description: "A shop.", auth: .Bearer { token: "{{token}}" }, items: [
+        .Folder { folder: Folder { name: "B first", auth: .NoAuth, items: [.Request { request: call }] } }
+        .Request { request: SavedRequest { name: "A second", method: "QUERY", url: "https://a.test/graphql", body: .GraphQl { query: "{ me }", variables: "{\"n\":1}" } } }
+        .Request { request: SavedRequest { name: "Order", url: "a.test:50051", headers: [Row { name: "k", value: "v" }], body: .Grpc { method: "shop.v1.Orders/Get", message: "{\"id\":1}", schema: .Server } } }
+        .Request { request: SavedRequest { name: "Watch", url: "wss://a.test/live" } }
+        .Request { request: SavedRequest { name: "Tool", url: "https://a.test/mcp", body: .Mcp { kind: .Tool, name: "add", arguments: "{\"a\":2}" } } }
+    ] }
+    let made = export_docs(shop, .Markdown, no_secrets())
+    assert made.left_out.is_empty()
+    assert made.text == SHOP_DOCS
+    let page = export_docs(shop, .Html, no_secrets()).text
+    // The same words in the same order.
+    let at: u64 = 0
+    for words in ["Shop</h1>", "Bearer token", "Contents</h2>", "#r1\">B first", "#r2\">POST Get user_id", "#r6\">MCP Tool", "B first</h2>", "POST</span> Get user_id</h3>", "Finds *one*.\nOr none.", "{{base_url}}/users/:id", "none, from the folder B first", "{{user_id}}", "old (off)", "a|b", "```", "A second</h2>", "{ me }", "gRPC</span>", "shop.v1.Orders/Get", "WebSocket</span>", "wss://a.test/live", "MCP</span>", "add</p>"] {
+        at = page.find_from(words, at) ?? { assert words == ""; return }
+    }
+}
+
+test "no secret value is in the documentation" {
+    let secrets = [SecretValue { name: "token", value: "hunter2-s3cret" }]
+    let mask = no_secrets()
+    mask.add(secrets)
+    let logins: Vec<Auth> = [
+        .Basic { username: "u", password: "typed-s3cret" }, .Bearer { token: "typed-s3cret" }, .ApiKey { name: "X-Key", value: "typed-s3cret", place: .Header }, .Digest { username: "u", password: "typed-s3cret" }
+        .OAuth2 { settings: OAuthSettings { client_secret: "typed-s3cret", password: "typed-s3cret", scope: "read" } }, .Aws { keys: AwsKeys { secret_key: "typed-s3cret", session_token: "typed-s3cret" } }
+        .Jwt { settings: JwtSettings { secret: "typed-s3cret" } }, .OAuth1 { settings: OAuth1Settings { consumer_secret: "typed-s3cret", token_secret: "typed-s3cret" } }
+    ]
+    let items: Vec<Item> = [.Request { request: SavedRequest { name: "L", auth: auth.clone() } } for auth in logins]
+    items.push(.Request { request: SavedRequest { name: "R", url: "https://u:typed-s3cret@a.test/hunter2-s3cret?a=hunter2-s3cret", body: .Raw { format: .Text, text: "hunter2-s3cret" }
+        headers: [Row { name: "authorization", value: "Bearer typed-s3cret" }, Row { name: "Cookie", value: "a=typed-s3cret" }, Row { name: "Authorization", value: "Bearer {{token}}" }, Row { name: "X", value: "hunter2-s3cret" }] } })
+    let shop = Folder { name: "Shop", variables: [Variable { name: "token", value: "hunter2-s3cret", secret: true }], items }
+    for format in [DocsFormat.Html, .Markdown] {
+        let made = export_docs(shop, format, mask)
+        assert !made.text.contains("s3cret") && !std.text.join(made.left_out, "").contains("s3cret")
+        assert made.text.contains("Bearer {{token}}") && made.text.contains("a.test/{{token}}") && made.text.contains("in the header X-Key") && made.text.contains("with the scope read")
+        assert made.left_out == ["R: a login or a token in the address", "R: the value of the header authorization", "R: the value of the header Cookie", "R: secrets of this workspace. Their names are in their place"]
+    }
+    // A password that is a variable can stay.
+    let kept = export_docs(Folder { items: [.Request { request: SavedRequest { url: "https://u:{{pw}}@a.test/x@y:z" } }] }, .Markdown, mask)
+    assert kept.text.contains("https://u:{{pw}}@a.test/x@y:z") && kept.left_out.is_empty()
+}
+
+test "what was typed in full and lets somebody in is left out of the documentation, and the user is told" {
+    let urls = ["https://typed-s3cret@a.test/x", "https:/u:typed-s3cret@a.test/x", "https:///u:typed-s3cret@a.test/x", "u:typed-s3cret@a.test/?next=http://b.test", "https://a.test/x?api_key=typed-s3cret&page=2", "https://a.test/x#access_token=typed-s3cret"]
+    let rows: Vec<Row> = [Row { name: "X-Api-Key", value: "typed-s3cret" }, Row { name: "page", value: "2" }]
+    let json = "{\"user\": \"sam\", \"password\": \"typed-s3cret\"}"
+    let bodies: Vec<Body> = [
+        .Raw { format: .Json, text: json.clone() }, .GraphQl { query: "{ me }", variables: json.clone() }, .UrlEncoded { fields: rows.clone() }, .Form { fields: [FormField { name: "password", value: .Text { text: "typed-s3cret" } }] }
+        .Grpc { method: "a.B/C", message: json.clone(), schema: .Server }, .Mcp { kind: .Tool, name: "t", arguments: json.clone() }
+    ]
+    let requests = [SavedRequest { name: "U", url: url.clone() } for url in urls]
+    requests.push(SavedRequest { name: "R", url: "https://a.test", params: rows.clone(), headers: rows.clone(), path_variables: rows.clone() })
+    for body in bodies { requests.push(SavedRequest { name: "B", url: "https://a.test", body: body.clone() }) }
+    for r in requests {
+        for format in [DocsFormat.Html, .Markdown] {
+            let made = export_docs(Folder { items: [.Request { request: r.clone() }] }, format, no_secrets())
+            assert !made.text.contains("s3cret") && !made.left_out.is_empty() && !std.text.join(made.left_out, "").contains("s3cret")
+            assert made.text.contains("a.test")
+        }
+    }
+    // Names of variables aren't secret, and nothing is said about them.
+    let fine = export_docs(Folder { items: [.Request { request: SavedRequest { url: "https://{{user}}:{{pw}}@a.test/?token={{t}}#part", headers: [Row { name: "X-Api-Key", value: "{{key}}" }], body: .Raw { format: .Json, text: "{\"password\":\"{{pw}}\"}" } } }] }, .Html, no_secrets())
+    assert fine.left_out.is_empty() && fine.text.contains("https://{{user}}:{{pw}}@a.test/?token={{t}}#part") && fine.text.contains("{{key}}")
+}
+
+test "a secret with several lines is hidden, also where the documentation makes one line of it" {
+    let key = "-----BEGIN KEY-----\nabcdef\n-----END KEY-----"
+    let mask = no_secrets()
+    mask.add([SecretValue { name: "pem", value: key.clone() }])
+    let made = export_docs(Folder { description: "Use ${key} here", items: [.Request { request: SavedRequest { headers: [Row { name: "X", value: key.clone() }], body: .Mcp { kind: .Tool, name: key.clone(), arguments: "" } } }] }, .Markdown, mask)
+    assert !made.text.contains("abcdef") && made.text.contains("Use {{pem}} here")
+}
+
+test "a token that was typed as a login is hidden where a body repeats it" {
+    let r = SavedRequest { name: "R", auth: .Bearer { token: "typed-s3cret" }, body: .Raw { format: .Text, text: "again typed-s3cret" } }
+    assert !export_docs(Folder { items: [.Request { request: r }] }, .Html, no_secrets()).text.contains("s3cret")
+}
+
+test "invisible characters are shown as such" {
+    for c in ["\u{200b}", "\u{2060}", "\u{ad}", "\u{e0041}"] { assert export_docs(Folder { name: "a${c}b" }, .Html, no_secrets()).text.contains("a\u{fffd}b") }
+}
+
+test "documentation shows the examples of a request, without their secrets" {
+    let sent = ExampleRequest { method: "GET", url: "https://a.test/x" }
+    let other = ExampleRequest { method: "POST", url: "https://a.test/other", headers: [Row { name: "Cookie", value: "sid=typed-s3cret" }] }
+    let json: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }, Header { name: "Set-Cookie", value: "sid=typed-s3cret" }]
+    let r = SavedRequest { name: "R", url: "https://a.test/x", examples: [
+        Example { name: "Found <b>", status: AnswerStatus(201), headers: json, body: .Text { text: "{\"id\":7,\"access_token\":\"typed-s3cret\",\"again\":\"typed-s3cret\",\"mine\":\"hunter2-s3cret\"}" }, request: sent.clone() }
+        Example { name: "Picture", body: .Binary { bytes: [0xff, 1, 2] }, request: other }
+        Example { name: "Gone", body: .Unread { file: "a.example.txt" }, request: sent }
+    ] }
+    let shop = Folder { variables: [Variable { name: "token", value: "hunter2-s3cret", secret: true }], items: [.Request { request: r }] }
+    for format in [DocsFormat.Html, .Markdown] {
+        let made = export_docs(shop, format, no_secrets())
+        assert !made.text.contains("s3cret") && !std.text.join(made.left_out, "").contains("s3cret") && !made.text.contains("<b>")
+        assert made.text.contains("201 Created") && made.text.contains("Picture") && made.text.contains("3 bytes") && made.text.contains("https://a.test/other") && made.text.contains("{{token}}")
+        assert made.left_out.any({ line => line.contains("access_token") }) && made.left_out.any({ line => line.contains("Set-Cookie") })
+        // What was sent is only shown when it isn't what the request has.
+        assert made.text.split("Sent with").len() == 2
+    }
+}
+
+test "folders deeper than six levels keep their level for a screen reader" {
+    let inner = Folder { name: "8", items: [.Request { request: SavedRequest { name: "last" } }] }
+    for n in ["7", "6", "5", "4", "3", "2"] { inner = Folder { name: n.clone(), items: [.Folder { folder: inner.clone() }] } }
+    let page = export_docs(Folder { name: "1", items: [.Folder { folder: inner }] }, .Html, no_secrets()).text
+    assert page.contains("<h6 id=\"r5\">6</h6>") && page.contains("<h6 id=\"r6\" aria-level=\"7\">7</h6>") && page.contains(" aria-level=\"9\">")
+    assert skeleton(export_docs(Folder {}, .Html, no_secrets()).text).contains("main") && export_docs(Folder {}, .Markdown, no_secrets()).text.starts_with("# Untitled\n")
+}
+
+priv const SHOP_DOCS: str = "# Shop
+
+A shop.
+
+**Login:** Bearer token
+
+<a id=\"contents\"></a>
+
+## Contents
+
+- [B first](#r1)
+  - [POST Get user_id](#r2)
+- [QUERY A second](#r3)
+- [gRPC Order](#r4)
+- [WebSocket Watch](#r5)
+- [MCP Tool](#r6)
+
+<a id=\"r1\"></a>
+
+## B first
+
+**Login:** none
+
+<a id=\"r2\"></a>
+
+### POST Get user_id
+
+Finds \\*one\\*.\\
+Or none.
+
+**Address:**
+
+```
+{{base_url}}/users/:id
+```
+
+**Login:** none, from the folder B first
+
+**Path:**
+
+| Name | Value | Description |
+|---|---|---|
+| id | {{user_id}} |  |
+
+**Params:**
+
+| Name | Value | Description |
+|---|---|---|
+| full | true | All of it |
+| old (off) | 1 |  |
+
+**Headers:**
+
+| Name | Value | Description |
+|---|---|---|
+| Accept | a\\|b |  |
+
+**Body, JSON:**
+
+````
+{
+  \"a\": \"```\"
+}
+````
+
+<a id=\"r3\"></a>
+
+## QUERY A second
+
+**Address:**
+
+```
+https://a.test/graphql
+```
+
+**Login:** Bearer token, from the collection
+
+**GraphQL query:**
+
+```
+{ me }
+```
+
+**GraphQL variables:**
+
+```
+{\"n\":1}
+```
+
+<a id=\"r4\"></a>
+
+## gRPC Order
+
+**Address:**
+
+```
+a.test:50051
+```
+
+**Method:** shop.v1.Orders/Get
+
+**Login:** Bearer token, from the collection
+
+**Metadata:**
+
+| Name | Value | Description |
+|---|---|---|
+| k | v |  |
+
+**Message:**
+
+```
+{\"id\":1}
+```
+
+<a id=\"r5\"></a>
+
+## WebSocket Watch
+
+**Address:**
+
+```
+wss://a.test/live
+```
+
+**Login:** Bearer token, from the collection
+
+<a id=\"r6\"></a>
+
+## MCP Tool
+
+**Address:**
+
+```
+https://a.test/mcp
+```
+
+**Tool:** add
+
+**Login:** Bearer token, from the collection
+
+**Arguments:**
+
+```
+{\"a\":2}
+```
+
+"

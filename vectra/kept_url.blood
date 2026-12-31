@@ -1,0 +1,77 @@
+/// Takes what lets somebody in out of a URL, before it is written down.
+namespace vectra
+
+/// `typed` as it may be written down: without the values of secret variables, a name and password, credentials in the query, and the part
+/// after `#`. What is in `{{ }}` stays, because it is only a name.
+pub fn kept_url(typed: str, mask: SecretMask) -> str {
+    let hidden = mask.hide(typed)
+    let url = hidden[0..hidden.find("#") ?? hidden.len()].clone()
+    let (scheme, start, host) = host_span(url)
+    let user = if start > scheme && is_only_names(url[scheme..start - 1]) { url[scheme..start].clone() } else { "" }
+    let query = std.text.skip_bytes(url, host, { b => b != '?' })
+    let out = "${url[0..scheme]}${user}${url[start..query]}"
+    if query == url.len() { return out }
+    let pairs: Vec<str> = []
+    for pair in url[query + 1..url.len()].clone().split("&") {
+        let equals = pair.find("=") ?? pair.len()
+        let hide = equals < pair.len() && is_credential(pair[0..equals]) && !is_only_names(pair[equals + 1..pair.len()])
+        pairs.push(if hide { pair[0..equals + 1].clone() } else { pair.clone() })
+    }
+    "${out}?${std.text.join(pairs, "&")}"
+}
+
+/// Where the scheme of a URL ends, where the name and password before its host end, and where the host ends.
+priv fn host_span(url: str) -> (u64, u64, u64) {
+    // Without a scheme, a `://` can still be in the query.
+    let colon = std.text.skip_bytes(url, 0, { b => b != ':' && b != '/' && b != '?' && b != '#' })
+    // One to three slashes are the same for libcurl.
+    let after = if colon < url.len() { std.text.skip_bytes(url, colon + 1, { b => b == '/' }) } else { 0 }
+    let scheme = if after > colon + 1 { after } else { 0 }
+    let host = std.text.skip_bytes(url, scheme, { b => b != '/' && b != '?' && b != '\\' && b != '#' })
+    let start = scheme
+    for i in scheme..host { if url.byte(i) == '@' { start = i + 1 } }
+    (scheme, start, host)
+}
+
+/// `url` with `filler` in place of what somebody typed in full and that lets its owner in: a password, a name without one, which can be a
+/// token, and credentials in the query or after `#`. Everything else stays.
+fn without_typed(url: str, filler: str) -> str {
+    let (scheme, start, host) = host_span(url)
+    let out = url[0..scheme].clone()
+    if start > scheme {
+        let login = url[scheme..start - 1].clone()
+        let secret = if (try login.find(":")).ok() is .Some(at) { at + 1 } else { 0 }
+        out.push(if is_only_names(login[secret..login.len()]) { "${login}@" } else { "${login[0..secret]}${filler}@" })
+    }
+    out.push(url[start..host])
+    let from = host
+    while from < url.len() {
+        let to = std.text.skip_bytes(url, from + 1, { b => b != '?' && b != '&' && b != '#' })
+        let part = url[from..to].clone()
+        let equals = part.find("=") ?? part.len()
+        let hide = equals < part.len() && !part.starts_with("/") && is_credential(part[1..equals]) && !is_only_names(part[equals + 1..part.len()])
+        out.push(if hide { "${part[0..equals + 1]}${filler}" } else { part })
+        from = to
+    }
+    out
+}
+
+/// Whether `text` is nothing but `{{names}}` and the `:` between them.
+fn is_only_names(text: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == ':' { at += 1; continue }
+        if !std.text.matches_at(text, at, "{{") { return false }
+        at = (text.find_from("}}", at) ?? return false) + 2
+    }
+    true
+}
+
+/// Whether a param is called like something that lets its owner in. This is a guess, so it rather takes too much.
+pub fn is_credential(name: str) -> bool {
+    let n = name.lower().replace("%5f", "_").replace("%2d", "-")
+    for part in ["token", "secret", "passw", "signature", "credential", "session", "jwt", "authoriz"] { if n.contains(part) { return true } }
+    for end in ["key", "auth", "pwd"] { if n.ends_with(end) { return true } }
+    for whole in ["pass", "pw", "sig", "sid", "otp", "pin"] { if n == whole { return true } }
+    false
+}

@@ -1,0 +1,70 @@
+namespace vectra_app.gallery
+
+priv const SIZE: f32 = 800.0
+
+/// A headless window showing the gallery.
+priv struct Bench { scene: ui.Scene<Msg>, state: State = State {} }
+
+priv fn Bench.open() -> Bench {
+    let b = Bench { scene: ui.Scene.open<Msg>(256, SIZE, SIZE) }
+    b.draw()
+    b
+}
+
+priv fn Bench.draw(mut b: Bench) {
+    let shell = ui.Window.headless(b.state.look.theme)
+    let _ = b.scene.step_with(b.state, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn Bench.send(mut b: Bench, input: ui.Input) {
+    b.scene.input_with(mut b.state, input, draw, on)
+    b.draw()
+}
+
+priv fn field_id() -> ui.Id { ui.key("root").child("form").child("name") }
+
+test "Tab reaches every control, and each has an accessible name" {
+    let b = Bench.open()
+    let seen: Vec<ui.Id> = []
+    for _ in 0..20u64 {
+        b.send(.Key { key: .Tab })
+        let at = b.scene.focused()
+        if seen.contains(at) { break }
+        assert vectra_app.name_of(b.scene, at) != ""
+        seen.push(at)
+    }
+    let root = ui.key("root")
+    for key in ["primary", "theme", "ghost", "danger", "small"] { assert seen.contains(root.child("buttons").child(key)) }
+    assert seen.contains(field_id())
+    for key in ["row0", "row1", "row2"] { assert seen.contains(root.child("rows").child(key)) }
+    assert !seen.contains(root.child("buttons").child("disabled")) && !seen.contains(root.child("rows").child("disabled"))
+    assert vectra_app.name_of(b.scene, field_id()) == "Request name"
+}
+
+test "Enter and Space press a focused button" {
+    let b = Bench.open()
+    b.send(.Focus { id: ui.key("root").child("buttons").child("primary") })
+    b.send(.Key { key: .Enter })
+    b.send(.Key { key: .Space })
+    assert b.state.presses == 2
+}
+
+test "switching theme keeps the text, the cursor and the focus" {
+    let b = Bench.open()
+    b.send(.Focus { id: field_id() })
+    b.send(.Commit { text: "Get user" })
+    let select = ui.FieldChange { operation: .Select, selection: .{ anchor: 4, caret: 8 } }
+    assert b.scene.edit_field_with(mut b.state, field_id(), select, draw, on)
+    b.draw()
+    assert b.state.name.value == "Get user" && b.state.name.selection == select.selection
+
+    ui.dispatch_with(mut b.scene, mut b.state, .SwitchTheme, draw, on)
+    b.draw()
+
+    assert b.state.look.theme is .Light
+    assert vectra_app.style_at(b.scene, ui.key("root")).bg == .Some(vectra_app.Palette.of(.Light).base.bg)
+    assert b.state.name.value == "Get user" && b.state.name.selection == select.selection
+    assert b.scene.focused() == field_id()
+    b.send(.Commit { text: "order" })
+    assert b.state.name.value == "Get order"
+}

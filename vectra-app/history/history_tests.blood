@@ -1,0 +1,71 @@
+namespace vectra_app
+
+priv const DAY: i64 = 86_400
+
+test "history lists the newest first, skips repeats and forgets the oldest" {
+    let h = History {}
+    h.add("GET", "http://a.test")
+    h.add("GET", "http://a.test")
+    h.add("POST", "http://a.test")
+    assert [s.method.clone() for s in h.all()] == ["POST", "GET"]
+    for i in 0..KEPT * 2 { h.add("GET", "http://a.test/${i}") }
+    assert h.all().len() == KEPT
+    assert h.all()[0].url == "http://a.test/${KEPT * 2 - 1}"
+    h.on = false
+    h.add("GET", "http://off.test")
+    assert h.all()[0].url != "http://off.test"
+}
+
+test "a URL is kept without passwords, tokens and secret values" {
+    let secrets: Vec<vectra.SecretGroup> = [vectra.SecretGroup { owner: "x", values: [vectra.SecretValue { name: "key", value: "hunter2" }] }]
+    let l = Library {}
+    l.globals.on_disk.secrets = secrets
+    let mask = l.mask()
+    for (typed, kept) in [
+        ("http://a.test/users/:id?page=2", "http://a.test/users/:id?page=2")
+        ("{{base}}/x?token={{token}}&q={{q}}1", "{{base}}/x?token={{token}}&q={{q}}1")
+        ("https://sam:pw@a.test/x", "https://a.test/x"), ("https://ghp_abc@a.test", "https://a.test"), ("sam:pw@a.test/x", "a.test/x")
+        ("https://{{user}}:{{pw}}@a.test/x", "https://{{user}}:{{pw}}@a.test/x"), ("https://a:p@w@a.test/", "https://a.test/")
+        ("http://a.test/x@y?mail=a@b.test", "http://a.test/x@y?mail=a@b.test")
+        ("http://a.test?API_KEY=1&page=2&access-token=3&X-Amz-Signature=4&clientSecret=5&author=6", "http://a.test?API_KEY=&page=2&access-token=&X-Amz-Signature=&clientSecret=&author=6")
+        ("http://a.test?key=a{{b}}", "http://a.test?key="), ("http://a.test/#access_token=1", "http://a.test/"), ("http://a.test?api%5Fkey=1", "http://a.test?api%5Fkey=")
+        ("http://a.test/hunter2/x?q=hunter2", "http://a.test/{{key}}/x?q={{key}}"), ("", ""), ("http://a.test?token", "http://a.test?token")
+        ("localhost:3000/cb?access_token=abc&next=https://x.test/", "localhost:3000/cb?access_token=&next=https://x.test/"), ("sam:pw@a.test/?u=http://b.test", "a.test/?u=http://b.test")
+        ("http:/sam:pw@a.test/", "http:/a.test/"), ("http:///sam:pw@a.test/", "http:///a.test/")
+    ] { assert vectra.kept_url(typed, mask) == kept }
+}
+
+test "entries leave the history after 30 days" {
+    let now = 100 * DAY
+    let sent = [Sent { method: "GET", url: "new", at: now - 29 * DAY }, Sent { method: "GET", url: "old", at: now - 31 * DAY }, Sent { method: "GET", url: "future", at: now + DAY }]
+    assert ["${s.url} ${s.at == now}" for s in still_kept(sent, now)] == ["new false", "future true"]
+}
+
+test "the search finds words in any order, in the method, the URL and the result" {
+    let h = History {}
+    for (method, url, result) in [("GET", "http://a.test/users", "200"), ("POST", "http://a.test/users", "404"), ("GET", "http://b.test/Orders", "failed")] {
+        h.add(method, url)
+        set_result(mut h.sent, Sent { method: method.clone(), url: url.clone(), result: result.clone() })
+    }
+    for (words, found) in [("", 3u64), ("users", 2), ("USERS get", 1), ("404", 1), ("orders FAILED", 1), ("  a.test   post ", 1), ("nothing", 0)] {
+        h.clear_search()
+        h.edit_search(typed(words))
+        assert h.found_count() == found
+    }
+}
+
+test "how a send went isn't written on an identical one of the same second" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Collections.Memory, Keeper.Idle } { provide { Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        let d = open_driver()
+        // Nobody sends them, so all three still wait.
+        for url in ["http://a.test/", "http://b.test/", "http://a.test/"] {
+            let _ = d.state.tabs.open()
+            send_to(mut d, url)
+        }
+        let first = d.state.tabs.list.len() - 3
+        assert d.state.tabs.list[first].request.url.value == "http://a.test/"
+        d.state.tabs.list[first].exchange = .Cancelled { after: std.time.seconds(0) }
+        assert d.state.note_results()
+        assert ["${s.url} ${s.result}" for s in d.state.history.all()] == ["http://a.test/ ", "http://b.test/ ", "http://a.test/ cancelled"]
+    } }
+}

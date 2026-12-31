@@ -1,0 +1,64 @@
+namespace vectra_app
+
+priv fn rgb_of(c: ui.Color) -> u32 {
+    (ui.linear_to_srgb_u8(c.r).to_u32() << 16u32) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8u32) | ui.linear_to_srgb_u8(c.b).to_u32()
+}
+
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 { ui.tokens.contrast_ratio(rgb_of(a), rgb_of(b)) }
+
+priv fn both() -> [ui.tokens.Theme; 2] { [.Dark, .Light] }
+
+test "text and every colour that means something are readable on every surface" {
+    for theme in both() {
+        let p = Palette.of(theme)
+        for ink in [p.base.text, p.base.muted, p.violet, p.teal, p.success, p.warning, p.danger, p.info] {
+            for ground in [p.base.bg, p.base.surface, p.raised, p.hover, p.pressed, p.selection] { assert contrast(ink, ground) >= 4.5 }
+        }
+    }
+}
+
+test "the accent stands out as a mark, and its ink is readable on it" {
+    for theme in both() {
+        let p = Palette.of(theme)
+        for ground in [p.base.accent, p.accent_hover] { assert contrast(p.on_accent, ground) >= 4.5 }
+        for ground in [p.base.bg, p.base.surface, p.raised, p.hover, p.pressed] { assert contrast(p.base.accent, ground) >= 3.0 }
+    }
+}
+
+priv fn draw_controls(theme: ui.tokens.Theme, mut v: ui.View<u8>) {
+    v.col("root", ui.Box {}) { mut v =>
+        for (key, tone) in [("ok", Tone.Ok), ("warn", .Warn), ("danger", .Danger), ("info", .Info), ("neutral", .Neutral)] { badge(mut v, key, key, tone, theme) }
+        for (key, kind) in [("primary", ButtonKind.Primary), ("secondary", .Secondary), ("risky", .Danger)] { button(mut v, key, key, ButtonStyle { kind }, theme, 0u8) }
+        callout(mut v, "note", .Danger, "Title", "Message", theme)
+    }
+}
+
+test "the words of badges, buttons and notes are readable on what the controls draw behind them" {
+    for theme in both() {
+        let scene = ui.Scene.open<u8>(64, 400.0, 400.0)
+        let shell = ui.Window.headless(theme)
+        let _ = scene.step_with(theme, mut shell, ui.OutlineText {}, draw_controls)
+        let root = ui.key("root")
+        for key in ["ok", "warn", "danger", "info", "neutral"] {
+            let .Some(ground) = style_at(scene, root.child(key)).bg else { assert false; return }
+            let .Some(ink) = style_at(scene, root.child(key).child("label")).color else { assert false; return }
+            assert contrast(ink, ground) >= 4.5
+        }
+        for key in ["primary", "secondary", "risky"] {
+            let look = style_at(scene, root.child(key))
+            let .Some(ink) = look.color else { assert false; return }
+            for ground in [look.bg, look.hover_bg, look.pressed_bg] {
+                let .Some(fill) = ground else { assert false; return }
+                assert contrast(ink, fill) >= 4.5
+            }
+        }
+    }
+}
+
+test "code is coloured as the design document lists" {
+    for theme in both() {
+        let p = Palette.of(theme)
+        assert p.code(.Key) == p.info && p.code(.Text) == p.success && p.code(.Number) == p.warning
+        assert p.code(.Literal) == p.violet && p.code(.Punctuation) == p.base.muted && p.code(.Comment) == p.base.muted
+    }
+}

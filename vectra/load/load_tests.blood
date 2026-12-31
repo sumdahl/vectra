@@ -1,0 +1,206 @@
+/// The histogram, the numbers of a report, and whole tests against the Go test server on this computer.
+namespace vectra.load
+
+@derive(std.Json)
+priv struct TestServer { http: str, https: str, ca: str }
+
+test "a time is found again with less than 1 % of error, in the same memory for any number of times" {
+    let h = Histogram.new()
+    let size = h.buckets.len()
+    assert h.at(50) == 0
+    for i in 1..100_001u64 { h.add(i * 10) }
+    for (percent, exact) in [(50u64, 500_000u64), (95, 950_000), (99, 990_000), (100, 1_000_000)] {
+        let found = h.at(percent)
+        assert (if found > exact { found - exact } else { exact - found }) * 100 < exact
+    }
+    let one = Histogram.new()
+    for v in [0u64, 255, 256, 257, 65_535, 68_719_476_735, 18_446_744_073_709_551_615] { one.add(v) }
+    assert one.count == 7 && one.at(1) == 0 && one.at(100) == LONGEST && h.buckets.len() == size && one.buckets.len() == size
+    let small = Histogram.new()
+    for v in [100u64, 100, 100, 200] { small.add(v) }
+    assert small.at(50) == 100 && small.at(75) == 100 && small.at(76) == 200
+}
+
+test "each way to fail has its own count, and a tested status isn't an error" {
+    let fine = vectra.ScriptTest { name: "is 404", passed: true, skipped: false, message: "" }
+    let b = Board { times: Histogram.new() }
+    b.count(vectra.RunStep { path: "A", iteration: 1, status: .Some(200), time_us: 900 }, 1_000)
+    b.count(vectra.RunStep { path: "A", iteration: 1, status: .Some(404), time_us: 900, tests: [fine.clone()] }, 1_000)
+    b.count(vectra.RunStep { path: "A", iteration: 1, status: .Some(503), time_us: 900 }, 1_000)
+    b.count(vectra.RunStep { path: "A", iteration: 1, status: .Some(200), tests: [vectra.ScriptTest { passed: false, ..fine }] }, 100)
+    for _ in 0..2 { b.count(vectra.RunStep { path: "A", iteration: 1, error: .Some(.NoResponse { error: .TimedOut { phase: .Wait } }) }, 5_000_000) }
+    assert b.requests == 6 && b.times.count == 4 && b.own_us == 400 && b.example.starts_with("A: ")
+    assert [(e.kind.clone(), e.count) for e in b.errors] == [("Status 503", 1u64), ("Test failed", 1), ("Time limit", 2)]
+}
+
+priv fn get(name: str, url: str) -> vectra.ScriptedRequest { vectra.ScriptedRequest { path: name.clone(), saved: vectra.SavedRequest { name: name.clone(), url: url.clone() } } }
+
+/// A plan whose addresses are confirmed.
+priv fn plan_of(items: Vec<vectra.ScriptedRequest>, users: u32, seconds: u32) -> LoadPlan fails { vectra.CommandError } {
+    let sites = [s.to.clone() for s in vectra.sites_of(items, [])?]
+    LoadPlan { items: items.clone(), users, seconds, policy: vectra.SendPolicy { allowed: true, sites: .Some(sites), cookies: .Keep, scripts: .Trusted, secret_hosts: .AsWritten } }
+}
+
+priv fn start_and_stop(plan: LoadPlan, after_ms: u64) -> (LoadReport, u64) needs { LoadTest, std.sys.Clock, std.tasks.Tasks } {
+    let cancel = std.tasks.CancelSource.new()
+    let since = std.sys.Clock.now()
+    let r = scope {
+        let stopping = fork {
+            let never = std.tasks.CancelSource.new()
+            let _ = never.token().wait_timeout(after_ms * 1_000_000)
+            std.tasks.CancelSource.close(move never)
+            cancel.cancel()
+        }
+        let r = LoadTest.run(plan, cancel, { _ => () })
+        stopping.join_ok()
+        r
+    }
+    std.tasks.CancelSource.close(move cancel)
+    (r, (std.sys.Clock.now() - since) / 1_000_000)
+}
+
+@tag("network")
+test "100 users wait at the same time, keep their connections, and Stop is quick" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        // There, only as many as there are places can wait.
+        if std.os.target() is .Windows { return }
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { LoadTest.Curl(at.ca) } {
+            let heard: u64 = 0
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            let r = LoadTest.run(plan_of([get("Slow", "${at.http}/delay/1")], 100, 3)?, never, { _ => heard += 1 })
+            // Two each, and a third that still waited.
+            assert r.users == 100 && r.requests == 200 && r.unfinished == 100 && r.failed() == 0 && r.middle_us > 1_000_000 && r.p99_us < 1_200_000 && heard >= 5
+            assert !r.held_back() && !r.cancelled
+
+            let (stopped, ms) = start_and_stop(plan_of([get("Hangs", "${at.https}/vectra/stall/headers")], 100, 60)?, 500)
+            assert stopped.cancelled && stopped.requests == 0 && stopped.unfinished == 100 && ms < 700
+        }
+    }
+}
+
+@tag("network")
+test "only confirmed hosts get requests, also after a redirect, and nothing starts without them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { LoadTest.Curl(at.ca) } {
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            let away = get("Away", "${at.http}/redirect-to?url=${at.https}/get")
+            let plan = plan_of([away], 1, 1)?
+            assert plan.policy.sites == .Some([vectra.secret_site(at.http)])
+            let r = LoadTest.run(plan, never, { _ => () })
+            assert r.answered > 0 && r.failed() == 0
+            plan.items = [get("Elsewhere", "${at.https}/get")]
+            let refused = LoadTest.run(plan, never, { _ => () })
+            assert refused.answered == 0 && refused.errors[0].kind == "Not sent: not allowed" && refused.example.contains("didn't confirm")
+            // It waits after each one.
+            assert refused.requests <= 11
+            plan.policy.sites = .None
+            assert LoadTest.run(plan, never, { _ => () }).requests == 0
+        }
+    }
+}
+
+@tag("network")
+test "a server that stops answering makes the times long, and a user who only pauses doesn't count as waiting" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        if std.os.target() is .Windows { return }
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { LoadTest.Curl(at.ca) } {
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            // Each user gets one quick answer, and then waits for one that never comes.
+            let hangs = LoadTest.run(plan_of([get("Quick", "${at.http}/status/200"), get("Hangs", "${at.http}/vectra/stall/headers")], 10, 2)?, never, { _ => () })
+            assert hangs.answered == 10 && hangs.requests == 10 && hangs.unfinished == 10 && hangs.failed() == 0
+            assert hangs.silent_ms == 0 && hangs.never_answered == "Hangs" && silence_text(hangs, false) == .Some("No answer to Hangs came")
+            assert hangs.p95_us > 1_000_000 && hangs.p99_us > 1_000_000 && hangs.max_us < 2_100_000 && hangs.middle_us < 1_000_000
+
+            let plan = plan_of([get("Quick", "${at.http}/status/200")], 10, 1)?
+            plan.delay = std.time.seconds(30)
+            let pauses = LoadTest.run(plan, never, { _ => () })
+            assert pauses.answered == 10 && pauses.unfinished == 0 && pauses.p99_us < 1_000_000
+        }
+    }
+}
+
+@tag("network")
+test "a server that hangs is named while the test runs and at the end, and a slow healthy one isn't" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        if std.os.target() is .Windows { return }
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { LoadTest.Curl(at.ca) } {
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            for users in [10u32, 1] {
+                let heard: Vec<u64> = []
+                let r = LoadTest.run(plan_of([get("Hangs", "${at.http}/vectra/hang?name=load${users}&after=200")], users, 4)?, never, { now => heard.push(now.silent_ms) })
+                assert r.answered == 200 && r.silent_ms > 1_500 && r.silent_ms < 4_000 && r.never_answered.is_empty()
+                assert (silence_text(r, false) ?? "").ends_with(" s before the end") && heard[0] == 0 && heard.any({ ms => ms > 0 })
+            }
+
+            // Always the same time, and a slow request between quick ones.
+            let slow = get("Slow", "${at.http}/delay/1.2")
+            let cases: Vec<(Vec<vectra.ScriptedRequest>, u32)> = [([slow.clone()], 20), ([slow.clone()], 1), ([get("Quick", "${at.http}/status/200"), slow.clone(), get("Quick 2", "${at.https}/get")], 5)]
+            for (items, users) in cases {
+                let heard: Vec<LoadReport> = []
+                let r = LoadTest.run(plan_of(items, users, 4)?, never, { now => heard.push(now.clone()) })
+                assert r.answered > 0 && silence_text(r, false).is_none() && heard.all({ now => now.silent_ms == 0 })
+            }
+            // An event stream may be quiet.
+            let quiet = LoadTest.run(plan_of([get("Quick", "${at.http}/status/200"), get("Events", "${at.http}/vectra/events?count=0&every=20000")], 2, 3)?, never, { _ => () })
+            assert silence_text(quiet, false).is_none()
+        }
+    }
+}
+
+@tag("network")
+test "the example of an error has the name of a secret, not its value" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.ScriptEngine.Memory, vectra.oauth.Tokens.InMemory } {
+        // Nothing listens there, and the error names the host.
+        let secret = vectra.Variables { local: [vectra.Variable { name: "server", value: "127.0.0.1", secret: true }] }
+        let plan = plan_of([vectra.ScriptedRequest { variables: secret, ..get("Down", "http://{{server}}:1/") }], 1, 1)?
+        provide { LoadTest.Curl("") } {
+            let never = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move never)
+            let heard = ""
+            let r = LoadTest.run(plan, never, { now => heard = now.example.clone() })
+            assert r.errors[0].kind == "No connection" && r.example == heard
+            assert r.example.starts_with("Down: ") && !r.example.contains("127.0.0.1") && r.example.contains("server")
+        }
+    }
+}
+
+@tag("network")
+test "large answers aren't kept without scripts, and with scripts all users share a limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys, vectra.oauth.Tokens.InMemory, vectra.Cookies.Off } {
+        let at = std.json.decode<TestServer>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let large = vectra.Request { url: "${at.http}/vectra/json?size=3000000", max_body: 4_000_000 }
+        provide { vectra.curl.Transport.Curl("") } {
+            provide { Transport.Lighter(.Drop) } {
+                let r = vectra.Transport.converse(large, cancel, { _ => vectra.ExchangeReply.Go })?
+                assert r.status == 200 && r.body.is_empty() && r.received >= 3_000_000
+                assert (try vectra.Transport.converse(vectra.Request { max_body: 2_000_000, ..large.clone() }, cancel, { _ => vectra.ExchangeReply.Go })) == .Err(.BodyTooLarge { limit: 2_000_000 })
+                let stalled = vectra.Request { url: "${at.http}/vectra/stall/body", timeout: std.time.millis(200) }
+                assert (try vectra.Transport.converse(stalled, cancel, { _ => vectra.ExchangeReply.Go })) == .Err(.TimedOut { phase: .Download })
+            }
+            provide { Transport.Lighter(.UpTo { bytes: 2_000_000 }) } { assert (try vectra.Transport.converse(large, cancel, { _ => vectra.ExchangeReply.Go })) == .Err(.BodyTooLarge { limit: 2_000_000 }) }
+            provide { Transport.Lighter(.UpTo { bytes: 3_500_000 }) } { assert vectra.Transport.converse(large, cancel, { _ => vectra.ExchangeReply.Go })?.body.len() == 3_000_000 }
+        }
+    }
+}
+
+test "the addresses of a test are known before it starts, with names in place of secrets" {
+    let v = vectra.Variables { local: [vectra.Variable { name: "host", value: "a.test" }, vectra.Variable { name: "key", value: "s3cret", secret: true }] }
+    let item = vectra.ScriptedRequest { variables: v.clone(), ..get("A", "https://{{host}}/x") }
+    let secret = vectra.ScriptedRequest { variables: v, ..get("B", "http://{{key}}.b.test:80/") }
+    assert vectra.sites_of([item.clone(), secret, item.clone()], [])? == [vectra.Site { to: "https://a.test", shown: "https://a.test", unchecked: false }, vectra.Site { to: "http://s3cret.b.test", shown: "http://{{key}}.b.test", unchecked: false }]
+    // One request that doesn't check the certificate is enough to say so.
+    let loose = vectra.ScriptedRequest { ..item.clone() }
+    loose.saved.settings.verify_tls = .Some(false)
+    assert [s.text() for s in vectra.sites_of([item.clone(), loose], [])?] == ["https://a.test, without checking its certificate"] && vectra.sites_of([item], [])?[0].text() == "https://a.test"
+    assert (try vectra.sites_of([get("C", "https://{{none}}/")], [])).is_err() && (try vectra.sites_of([get("D", "")], [])).is_err()
+}

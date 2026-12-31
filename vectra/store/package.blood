@@ -1,0 +1,8 @@
+/// `vectra.store`: keeps collections, environments and secret values on the disk. No other package touches files.
+Package {
+    name: "vectra.store"
+    version: "0.1.0"
+    caps: [.Fs]
+    test_caps: [.Clock, .Env, .Scheduler, .Stdio]
+    deps: [Dep { name: "vectra", caps: [] }]
+}

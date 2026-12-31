@@ -1,0 +1,66 @@
+/// Whether requests that wait for a server hold up the rest, with the real layers of the window.
+namespace vectra_app
+
+@derive(std.Json)
+priv struct SlowServers { http: str, grpc: str }
+
+/// Milliseconds until `ready`, and at most 20 seconds.
+priv fn ms_until(ready: || -> bool) -> u64 needs { std.sys.Clock, std.tasks.Tasks } {
+    let since = std.sys.Clock.now()
+    while !ready() && std.sys.Clock.now() - since < 20_000_000_000 { pause_for(1) }
+    (std.sys.Clock.now() - since) / 1_000_000
+}
+
+fn is_finished(id: SendId) -> bool needs { Sender } {
+    while move Sender.next_finished() is .Some(done) { if done.id == id { return true } }
+    false
+}
+
+@tag("network")
+test "slow requests, streams and calls hold up no other request, no save and no Cancel" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        // There, libcurl still waits by itself, because Blood can't wait for its sockets.
+        if std.os.target() is .Windows { return }
+        let at = std.json.decode<SlowServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        provide { vectra.Cookies.InMemory(""), vectra.curl.Transport.Curl("") } { provide { vectra.Secrets.Files, vectra.Collections.Files, vectra.ScriptEngine.Memory } {
+            provide { Keeper.Thread("${dir.path()}/remembered"), Sender.Threads, Caller.Threads } {
+                scope {
+                    let workers = [fork { SendWorkers.work() } for _ in 0..WORKERS]
+                    let calling = [fork { CallWorkers.work() } for _ in 0..CALLERS]
+                    let keeping = fork { KeeperWork.work() }
+                    defer {
+                        KeeperWork.finish()
+                        SendWorkers.stop()
+                        CallWorkers.stop()
+                        keeping.join_ok()
+                        Vec.drain_with(move calling) { move worker => worker.join_ok() }
+                        Vec.drain_with(move workers) { move worker => worker.join_ok() }
+                    }
+                    let slow = [Sender.start(vectra.Request { url: "${at.http}/delay/5" }) for _ in 0..8]
+                    for _ in 0..2 {
+                        assert Sender.start(vectra.Request { url: "${at.http}/vectra/events?every=60000" }).is_some()
+                        let target = CallTarget { server: vectra.grpc.Server { url: at.grpc.clone() }, schema: .Server, files: .Refused, written: at.grpc.clone(), mask: vectra.SecretMask.of(vectra.Workspace {}) }
+                        assert Caller.start(.Call { target, loaded: .None, method: "grpc.testing.TestService/FullDuplexCall", message: "{}" }).is_some()
+                    }
+                    pause_for(300)
+                    let .Some(fast) = Sender.start(vectra.Request { url: "${at.http}/vectra/json?size=100" }) else { assert false; return }
+                    let sending = ms_until(|| is_finished(fast))
+                    let ids = NodeIds {}
+                    let shop = vectra.Folder { name: "Shop" }
+                    let id = Node.of_folder(shop, mut ids).id
+                    Keeper.give(.Tree(.Add { folder: shop, ids: NodeIds {} }))
+                    Keeper.give(.SaveCollection { workspace: "${dir.path()}", id, on_disk: vectra.OnDisk {}, trusted: false, picked: [], known: vectra.KnownHosts {} })
+                    let saving = ms_until(|| Keeper.next_result() is .Some(.CollectionSaved { error: .None, .. }))
+                    let .Some(first) = slow[0] else { assert false; return }
+                    Sender.cancel(first)
+                    let cancelling = ms_until(|| is_finished(first))
+                    // On a computer with many processors this passes in any case. `taskset -c 0,1` leaves it two.
+                    let took = "on ${std.tasks.Tasks.width()} processors: a fast request ${sending} ms, a save ${saving} ms, Cancel ${cancelling} ms"
+                    assert (if sending < 500 && saving < 500 && cancelling < 500 { "" } else { took }) == ""
+                }
+            }
+        } }
+    }
+}

@@ -1,0 +1,75 @@
+/// The menu of a row in the sidebar. It lies over the page, so that the list stays where it is.
+namespace vectra_app
+
+priv const MENU_WIDTH: f32 = 208.0
+/// The room of a line between two groups.
+priv const MENU_LINE: f32 = 9.0
+
+/// `keys` also work on the row itself. `starts` is the first of a group, which has a line above it.
+priv struct RowAction { key: str, label: str, icon: Icon, msg: LibraryMsg, keys: str = "", starts: bool = false, danger: bool = false }
+
+/// What can be done with a row: first what adds or runs something, and last what deletes.
+fn row_actions(r: TreeRow) -> Vec<RowAction> {
+    let id = r.id
+    let all: Vec<RowAction> = []
+    let is_folder = r.kind == .Folder
+    if is_folder {
+        all.push(RowAction { key: "request", label: "Add request", icon: .Post, msg: .AddRequest { parent: id } })
+        all.push(RowAction { key: "folder", label: "Add folder", icon: .Collections, msg: .Ask(.NewFolder { parent: id }) })
+        all.push(RowAction { key: "run", label: "Run", icon: .Runner, msg: .OpenRunner { folder: id } })
+        if r.depth == 0 { all.push(RowAction { key: "mock", label: "Mock", icon: .Mock, msg: .OpenMock { collection: id } }) }
+        all.push(RowAction { key: "settings", label: "Settings", icon: .Settings, msg: .OpenSettings(.Folder { id }) })
+    }
+    let cmd = if std.os.macos() { "Cmd" } else { "Ctrl" }
+    all.push(RowAction { key: "rename", label: "Rename", icon: .Patch, msg: .Ask(.Rename { id }), keys: "${cmd}+E", starts: is_folder })
+    all.push(RowAction { key: "duplicate", label: "Duplicate", icon: .Copy, msg: .Duplicate { id }, keys: "${cmd}+D" })
+    if r.depth > 0 && r.kind != .Example { all.push(RowAction { key: "move", label: "Move", icon: .Move, msg: .Ask(.Move { id }) }) }
+    if r.depth == 0 { all.push(RowAction { key: "export", label: "Export", icon: .Export, msg: .Ask(.Export { what: .Collection { id } }) }) }
+    all.push(RowAction { key: "delete", label: "Delete", icon: .Delete, msg: .Ask(.Delete { id }), keys: "Delete", starts: true, danger: true })
+    all
+}
+
+/// The keys of the actions, for the row or the menu entry that was just drawn.
+fn row_keys(id: NodeId, mut v: ui.View<LibraryMsg>) {
+    let cmd = ui.Mods { cmd: true }
+    v.on_key(.Char { ch: 'e' }, cmd, .Ask(.Rename { id }))
+    v.on_key(.Char { ch: 'd' }, cmd, .Duplicate { id })
+    v.on_key(.Delete, ui.Mods {}, .Ask(.Delete { id }))
+}
+
+/// Where the menu starts, for a row that is `top` below the start of the list: below the row, or above it when there is no room.
+fn menu_top(top: f32, height: f32, room: f32) -> f32 {
+    if top + ROW_HEIGHT + height <= room { top + ROW_HEIGHT } else { std.f32.max(std.f32.min(top, room) - height, 0.0) }
+}
+
+/// Draws it at `left`. `top` and `room` are as in `menu_top`.
+fn draw_row_menu(r: TreeRow, left: f32, top: f32, room: f32, look: Look, mut v: ui.View<LibraryMsg>) {
+    let p = Palette.of(look.theme)
+    let all = row_actions(r)
+    let lines = [a.key.clone() for a in all if a.starts].len()
+    let height = all.len().to_f32() * ROW_HEIGHT + lines.to_f32() * MENU_LINE + 2.0 * SPACING_1
+    let sheet = v.style(sheet_style(p))
+    v.col("menu_at", ui.Box { w: .Fixed { pt: left + MENU_WIDTH }, h: .Hug, style: v.style(ui.Style { pad: ui.Insets { left, top: menu_top(top, height, room) } }) }) { mut v =>
+        v.col("menu", ui.Box { w: .Fixed { pt: MENU_WIDTH }, h: .Hug, style: sheet }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .ToggleMenu { id: r.id })
+            for i in 0..all.len() {
+                let a = all[i]
+                if a.starts { v.col("above_${a.key}", ui.Box { h: .Fixed { pt: MENU_LINE }, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) }) }) { mut v => v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.base.border) }) }) } }
+                let ink = if a.danger { p.danger } else { p.base.text }
+                let line = v.style(ui.Style { hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed), radius: RADIUS - 2.0, pad: ui.Insets.xy(SPACING_2, 0.0), focus_for: v.scope_id().index(i) })
+                v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style: line }) { mut v =>
+                    v.on_click(a.msg.clone())
+                    v.describe(ui.SELECTABLE, "")
+                    icon(mut v, "icon", a.icon, ARROW, if a.danger { p.danger } else { p.base.muted })
+                    v.text_box("name", a.label, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(ink), font: body_font() }))
+                    if !a.keys.is_empty() { v.text("keys", a.keys, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })) }
+                }
+                for (key, by) in [(ui.KeyIn.Up, all.len() - 1), (.Down, 1)] { v.on_key(key, ui.Mods {}, .FocusAction { index: (i + by) % all.len() }) }
+                row_keys(r.id, mut v)
+            }
+        }
+    }
+}
+
+/// An entry of the open menu, to move the focus there.
+fn row_action(index: u64) -> ui.Id { tree_box().child("menu_at").child("menu").index(index) }

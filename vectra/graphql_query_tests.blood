@@ -1,0 +1,106 @@
+namespace vectra
+
+priv fn field(name: str, kind: str) -> GraphQlField { GraphQlField { name: name.clone(), type_text: kind.clone(), type_name: kind.clone() } }
+
+priv fn need(name: str, kind: str) -> GraphQlField { GraphQlField { type_text: "${kind}!", required: true, ..field(name, kind) } }
+
+/// A small API: `Query` has `me: User`, `find(text: String!, kind: Kind!): Found` and `count: Int`.
+fn small_schema() -> GraphQlSchema {
+    GraphQlSchema.new([
+        GraphQlType { name: "Query", kind: .Object, fields: [
+            field("me", "User")
+            GraphQlField { name: "find", type_text: "Found", type_name: "Found", args: [need("text", "String"), need("kind", "Kind"), field("first", "Int")] }
+            field("count", "Int")
+        ] }
+        GraphQlType { name: "Mutation", kind: .Object, fields: [GraphQlField { name: "add", type_text: "User", type_name: "User", args: [need("input", "NewUser")] }] }
+        GraphQlType { name: "User", kind: .Object, fields: [field("name", "String"), field("friend", "User")] }
+        GraphQlType { name: "Post", kind: .Object, fields: [field("title", "String")] }
+        GraphQlType { name: "Found", kind: .Union, possible: ["User", "Post"] }
+        GraphQlType { name: "Kind", kind: .Enum, fields: [GraphQlField { name: "ANY" }] }
+        GraphQlType { name: "NewUser", kind: .Input, fields: [need("name", "String"), need("age", "Int"), field("note", "String")] }
+        GraphQlType { name: "String", kind: .Scalar }, GraphQlType { name: "Int", kind: .Scalar }
+    ], "Query", "Mutation")
+}
+
+/// The marked parts of `query`.
+priv fn marked(query: str) -> Vec<str> {
+    [query[m.from..m.to].clone() for m in check_graphql(query, small_schema())]
+}
+
+test "fields that the schema doesn't have are found" {
+    for query in [
+        "", "{", "{ me { name } }", "query A($$x: Int = 1, $$y: [Int!]) @live { me { n: name friend { name } } }", "{ me { __typename } __schema { types { name } } }"
+        "{ find(text: \"} wrong {\", kind: ANY) { ... on User { name } ... on Post { title } __typename } }"
+        "{ me { ...Parts } } fragment Parts on User { name }", "mutation { add(input: {name: \"a\", more: {x: 1}}) { name } }"
+        "{ me { ... @include(if: $$a) { name } } } # { wrong }", "{ me { {{fields}} name } }", "{ find(text: \"\"\" \" ) wrong \\\"\"\" \"\"\") { __typename } }"
+        "\u{feff}{ me, { name } }", "{ me { name", "}}}} { me { name } }"
+    ] { assert marked(query) == [] }
+    let wrong: Vec<(str, Vec<str>)> = [
+        ("{ you { any } count }", ["you"]), ("{ me { nme friend { a b: c } } }", ["nme", "a", "c"]), ("{ count { x } }", ["x"])
+        ("mutation { me }", ["me"]), ("query mutation { add }", ["add"]), ("{ find { name } }", ["name"])
+        ("{ find { ... on Usr { x } ... on User { x } } }", ["Usr", "x"]), ("fragment F on Nothing { a } { me { b } }", ["Nothing", "b"])
+        ("{ me { ... { b } } }", ["b"]), ("subscription { anything }", []), ("{ me { friend: name { x } } }", ["x"]), ("{ é me { b } }", ["b"])
+    ]
+    for (query, want) in wrong { assert marked(query) == want }
+    assert check_graphql("{ me { nme } }", small_schema())[0] == GraphQlMistake { from: 7, to: 10, message: "User has no field nme" }
+}
+
+/// `|` is the caret, before and after.
+priv fn inserted(query: str, parent: str, name: str) -> str {
+    let schema = small_schema()
+    let caret = query.find("|") ?? query.len()
+    let text = query.replace("|", "")
+    let place = schema.place_of(parent) ?? 0
+    let .Some(put) = insert_graphql_field(text, caret, schema, place, schema.field_of(place, name) ?? 0) else { return "no place" }
+    let after = "${text[..put.from]}${put.text}${text[put.to..]}"
+    assert check_graphql(after, schema) == []
+    "${after[..put.caret]}|${after[put.caret..]}"
+}
+
+test "a field goes where its type belongs, closest to the caret" {
+    assert inserted("|", "Query", "count") == "query {\n  count|\n}"
+    assert inserted("|", "Query", "me") == "query {\n  me {\n    |\n  }\n}"
+    assert inserted("|", "Mutation", "add") == "mutation {\n  add(input: {name: \"\", age: 0}) {\n    |\n  }\n}"
+    assert inserted("query {\n  me {\n    |\n  }\n}", "User", "name") == "query {\n  me {\n    name|\n  }\n}"
+    assert inserted("{ me { name| } }", "User", "friend") == "{ me { name\n  friend {\n    |\n  }\n} }"
+    // The caret is in the user, and the field goes around it.
+    assert inserted("{\n  me {\n    name|\n  }\n}", "Query", "count") == "{\n  me {\n    name\n  }\n  count|\n}"
+    // The second of two places, because the caret is there.
+    assert inserted("{\n  a: me {\n    friend {\n      name\n    }\n  }\n  b: me {\n    |\n  }\n}", "User", "name").ends_with("b: me {\n    name|\n  }\n}")
+    // Nowhere near the caret.
+    assert inserted("{\n  me {\n  }\n}\n|", "User", "name") == "{\n  me {\n    name|\n  }\n}\n"
+    assert inserted("{\n  find(text: \"\", kind: ANY) {\n    |\n  }\n}", "Post", "title")
+        == "{\n  find(text: \"\", kind: ANY) {\n    ... on Post {\n      title|\n    }\n  }\n}"
+    assert inserted("{\n  count # last }\n}|", "Query", "find") == "{\n  count # last }\n  find(text: \"\", kind: ANY) {\n    |\n  }\n}"
+    assert inserted("# note", "Query", "count") == "# note\nquery {\n  count|\n}"
+}
+
+test "a field that is already there isn't added again" {
+    assert inserted("{ |me { name } }", "Query", "me") == "{ me| { name } }"
+    assert inserted("{ find(text: \"a\", kind: ANY) { __typename }| }", "Query", "find") == "{ find(text: \"a\", kind: ANY)| { __typename } }"
+}
+
+test "a field without a place isn't added" {
+    assert inserted("{ count }", "User", "name") == "no place"
+    assert inserted("{ count }", "Mutation", "add") == "no place"
+    assert inserted("", "User", "name") == "no place"
+}
+
+test "any text can be read, and deep nesting doesn't use up the stack" {
+    let schema = small_schema()
+    let parts = ["{", "}", "(", ")", "me", "name", "...", " on ", "User", "\"", "\"\"\"", "\\", "#", "\n", ":", "@", "$$", "é", "{{", "}}", "fragment ", "query ", ","]
+    let random = std.rand.seeded(7)
+    for _ in 0..3000 {
+        let text = ""
+        for _ in 0..random.below(14) { text.push(parts[random.below(parts.len())]) }
+        for m in check_graphql(text, schema) { assert m.from < m.to && m.to <= text.len() && text.is_char_boundary(m.from) && text.is_char_boundary(m.to) }
+        let caret = text.floor_char_boundary(random.below(text.len() + 1))
+        for (parent, field) in [("Query", 1u64), ("User", 0), ("Post", 0)] {
+            if insert_graphql_field(text, caret, schema, schema.place_of(parent) ?? 0, field) is .Some(put) {
+                assert put.from <= put.to && text.is_char_boundary(put.from) && text.is_char_boundary(put.to) && put.caret <= text.len() + put.text.len()
+            }
+        }
+    }
+    assert check_graphql("{me${"{friend".repeat(200_000)}", schema) == []
+    assert check_graphql("{ ${"no ".repeat(1000)}", schema).len() == MAX_MISTAKES
+}

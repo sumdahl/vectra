@@ -1,0 +1,370 @@
+namespace vectra
+
+priv fn paths_of(items: Vec<Item>) -> Vec<str> {
+    let written = write_collection(Folder { name: "C", items: items.clone() }) ?? CollectionFiles {}
+    [f.path.clone() for f in written.files]
+}
+
+priv fn request(name: str) -> Item { .Request(SavedRequest { name: name.clone() }) }
+
+priv fn folder(name: str, items: Vec<Item>) -> Item { .Folder(Folder { name: name.clone(), items: items.clone() }) }
+
+priv fn files_of(files: Vec<(str, str)>) -> CollectionFiles {
+    CollectionFiles { files: [CollectionFile { path: f.0.clone(), text: f.1.clone() } for f in files] }
+}
+
+priv fn read_error(files: Vec<(str, str)>) -> Option<CollectionError> { (try read_collection(files_of(files))).err() }
+
+priv fn sample() -> Folder {
+    Folder {
+        name: "Shop"
+        description: "Orders\nand users"
+        variables: [
+            Variable { name: "host", value: "a.test", description: "Where" }
+            Variable { name: "token", value: "s3cret", secret: true, enabled: false }
+        ]
+        auth: .Bearer { token: "{{token}}" }
+        items: [
+            request("Zebra")
+            .Folder(Folder {
+                name: "Users"
+                auth: .Basic { username: "u", password: "{{p}}" }
+                items: [
+                    .Request(SavedRequest {
+                        name: "Add: user", method: "POST", url: "https://{{host}}/users", description: "Adds one"
+                        params: [Row { name: "q", value: "a \"b\"" }, Row { name: "r", enabled: false, description: "why" }]
+                        body: .Raw { format: .Json, text: "{\n  \"name\": \"Asha\"\n}" }
+                        scripts: Scripts { post_response: "pm.test('ok', () => {\n})" }
+                        settings: RequestSettings { timeout: .Some(TimeoutMs(1500)), http_version: .Some(.Http2), verify_tls: .Some(false) }
+                    })
+                    folder("Empty", [])
+                ]
+            })
+            request("Apple")
+        ]
+    }
+}
+
+test "a request is one readable TOML file" {
+    let files = write_collection(sample())?.files
+    assert [f.path.clone() for f in files] == [
+        "collection.toml", "Zebra.toml", "Users/folder.toml", "Users/Add- user.toml", "Users/Empty/folder.toml", "Apple.toml"
+    ]
+    assert files[3].text == r#"name = "Add: user"
+description = "Adds one"
+method = "POST"
+url = "https://{{host}}/users"
+params = [
+  { name = "q", value = "a \"b\"" },
+  { name = "r", value = "", description = "why", enabled = false },
+]
+
+[body]
+type = "raw"
+format = "json"
+text = '''
+{
+  "name": "Asha"
+}'''
+
+[scripts]
+post_response = '''
+pm.test('ok', () => {
+})'''
+
+[settings]
+timeout_ms = 1500
+verify_tls = false
+http_version = "2"
+"#
+    assert files[0].text == r#"name = "Shop"
+description = '''
+Orders
+and users'''
+order = [
+  "Zebra.toml",
+  "Users",
+  "Apple.toml",
+]
+variables = [
+  { name = "host", value = "a.test", description = "Where" },
+  { name = "token", secret = true, enabled = false },
+]
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+"#
+}
+
+test "a collection is read back the same, with its order, and written again as the same bytes" {
+    let written = write_collection(sample())?
+    assert read_collection(written)? == sample()
+    assert write_collection(read_collection(written)?)? == written
+}
+
+test "the value of a secret variable is kept apart from the files" {
+    let written = write_collection(sample())?
+    for file in written.files { assert !file.text.contains("s3cret") }
+    assert written.secrets == [SecretValue { name: "token", value: "s3cret" }]
+    let without = read_collection(CollectionFiles { files: written.files })?
+    assert without.variables[1] == Variable { name: "token", secret: true, enabled: false }
+}
+
+test "a client secret or digest password typed in full stays out of the files, and the name of a variable stays in" {
+    let typed = OAuthSettings { grant: .Password, token_url: "https://a.test/token", client_id: "i", client_secret: "s3cret", username: "u", password: "hunter2" }
+    let named = OAuthSettings { token_url: "https://a.test/token", client_id: "i", client_secret: "{{secret}}" }
+    let shop = Folder { name: "Shop", auth: .OAuth2 { settings: typed }, items: [
+        .Request { request: SavedRequest { name: "A", auth: .Digest { username: "u", password: "{{x}}hunter3" } } }
+        .Request { request: SavedRequest { name: "B", auth: .OAuth2 { settings: named } } }
+    ] }
+    let written = write_collection(shop)?
+    for file in written.files { assert !file.text.contains("s3cret") && !file.text.contains("hunter") }
+    assert written.files.any({ f => f.text.contains("{{secret}}") })
+    assert [s.value.clone() for s in written.secrets].len() == 3 && read_collection(written)? == shop
+}
+
+test "a file can't make its own scripts trusted" {
+    let trusted = Scripts { pre_request: "x", trust: .Trusted }
+    let written = write_collection(Folder { items: [.Request(SavedRequest { scripts: trusted })] })?
+    let .Request(read) = read_collection(written)?.items[0].clone() else { fail std.NotFound {} }
+    assert read.scripts == Scripts { pre_request: "x", trust: .NotTrusted }
+    assert read_error([("collection.toml", ""), ("a.toml", "[scripts]\ntrust = \"trusted\"")])
+        == .Some(.UnknownField { path: "a.toml", field: "trust" })
+}
+
+test "a folder changed by hand or by a merge is still read" {
+    let read = read_collection(files_of([
+        ("new/b.toml", "url = \"http://b.test\""), ("z.toml", ""), ("a.toml", "")
+        ("collection.toml", "order = [\"z.toml\", \"gone.toml\", \"../x.toml\", \"z.toml\"]"), ("README.md", "[not toml")
+    ]))?
+    assert read.items == [
+        request("z"), request("a")
+        folder("new", [.Request(SavedRequest { name: "b", url: "http://b.test" })])
+    ]
+}
+
+test "a file whose line ends Git changed for Windows is read the same" {
+    let written = write_collection(sample())?
+    for f in mut written.files { f.text = f.text.replace("\n", "\r\n") }
+    assert read_collection(written)? == sample()
+}
+
+test "file names are safe on Linux, macOS and Windows, and can't leave the folder" {
+    let names: Vec<str> = [
+        "../../etc/passwd", "/abs", "C:\\x", "..", ".", "", "  ", ".git", ".git\u{200C}", "GIT~1", "nul", "Com1.txt", "LPT¹"
+        "a.", "a ", "a\n\0b", "<>:\"|?*", "folder", "collection", "Ünï 日本"
+    ]
+    let paths = paths_of([request(name) for name in names])
+    assert paths == [
+        "collection.toml", "-..-etc-passwd.toml", "-abs.toml", "C--x.toml", "Untitled.toml", "Untitled 2.toml"
+        "Untitled 3.toml", "Untitled 4.toml", "git.toml", "git 2.toml", "GIT-1.toml", "_nul.toml", "_Com1.txt.toml"
+        "_LPT¹.toml", "a.toml", "a 2.toml", "a--b.toml", "-------.toml", "folder 2.toml", "collection 2.toml"
+        "Ünï 日本.toml"
+    ]
+}
+
+test "names that some systems see as equal get different files" {
+    assert paths_of([request("Get"), request("get"), request("GET 2"), folder("get.toml", []), request("É"), request("é")])
+        == ["collection.toml", "Get.toml", "get 2.toml", "GET 2 2.toml", "get.toml 3/folder.toml", "É.toml", "é 2.toml"]
+    let long = std.text.repeat("é", 300)
+    for path in paths_of([request(long), request(long)]) { assert path.len() < 120 }
+}
+
+test "broken or hostile files give an error that says where" {
+    assert read_error([]) == .Some(.NotACollection)
+    assert read_error([("a.toml", "")]) == .Some(.NotACollection)
+    for path in ["../a.toml", "/a.toml", "a//b.toml", "./a.toml", "a\\b.toml", "collection.toml", "collection.toml/a.toml"] {
+        assert read_error([("collection.toml", ""), (path.clone(), "")]) == .Some(.InvalidPath { path: path.clone() })
+    }
+    let cases: Vec<(str, CollectionError)> = [
+        ("a = \"s3cret", .InvalidToml { path: "a.toml", line: 1, column: 5 })
+        ("nmae = \"x\"", .UnknownField { path: "a.toml", field: "nmae" })
+        ("name = 5", .InvalidField { path: "a.toml", field: "name" })
+        ("params = [5]", .InvalidField { path: "a.toml", field: "params" })
+        ("body = 5", .InvalidField { path: "a.toml", field: "body" })
+        ("[body]\ntype = \"s3cret\"", .InvalidField { path: "a.toml", field: "body.type" })
+        ("[auth]\ntoken = \"s3cret\"", .InvalidField { path: "a.toml", field: "auth.type" })
+        ("[settings]\ntimeout_ms = 0", .InvalidField { path: "a.toml", field: "settings.timeout_ms" })
+        ("[settings]\ntimeout_ms = 4294967296", .InvalidField { path: "a.toml", field: "settings.timeout_ms" })
+    ]
+    for (text, error) in cases {
+        let found = read_error([("collection.toml", ""), ("a.toml", text.clone())])
+        if error is .InvalidToml { .. } { assert found is .Some(.InvalidToml { path: "a.toml", line: 1, .. }) }
+        else { assert found == .Some(error.clone()) }
+        assert !"$found".contains("s3cret")
+    }
+    let nested = "params = ${std.text.repeat("[", 100_000)}"
+    assert read_error([("collection.toml", ""), ("a.toml", nested)]) is .Some(.InvalidToml { .. })
+}
+
+test "folders that are too deep and files that are too large are refused, when read and when written" {
+    let deep = std.text.repeat("d/", MAX_FOLDER_DEPTH)
+    assert read_error([("collection.toml", ""), ("${deep}a.toml", "")]) == .None
+    assert read_error([("collection.toml", ""), ("${deep}d/a.toml", "")]) is .Some(.TooDeep { .. })
+    let nested = Folder { name: "d" }
+    for _ in 0..MAX_FOLDER_DEPTH { nested = Folder { name: "d", items: [.Folder(nested)] } }
+    assert read_collection(write_collection(nested)?)? == nested
+    assert (try write_collection(Folder { items: [.Folder(nested)] })).err() is .Some(.TooDeep { .. })
+
+    let long = std.text.repeat("a", MAX_COLLECTION_FILE_BYTES)
+    assert read_error([("collection.toml", long.clone()), ("a.toml", "")]) is .Some(.InvalidToml { .. })
+    assert read_error([("collection.toml", "${long}a")]) is .Some(.TooLarge { .. })
+    let large = Folder { items: [.Request(SavedRequest { url: long })] }
+    assert (try write_collection(large)).err() is .Some(.TooLarge { path: "Untitled.toml", .. })
+}
+
+test "the closest folder with its own auth and variables counts" {
+    let inner = Folder { variables: [Variable { name: "a", value: "inner" }], items: [folder("x", [])] }
+    let outer = Folder {
+        auth: .Bearer { token: "t" }, variables: [Variable { name: "a", value: "outer" }]
+        items: [request("r"), .Folder(inner)]
+    }
+    let context = outer.context_at([1, 0])
+    assert context.auth == .Bearer { token: "t" }
+    assert Variables { collection: context.variables }.fill("{{a}}").text == "inner"
+    assert Folder { items: [.Folder(outer)] }.context_at([]).auth == .NoAuth
+}
+
+priv fn draw_text(mut t: std.Tape) -> str {
+    let pieces: Vec<str> = ["a", "\n", "\r", "\r\n", "'", "'''", "\"\"\"", "\\", "\t", "\0", "\u{7F}", "é", " ", "#", "}", "]", "\\u0041"]
+    let out = ""
+    for _ in 0..t.pick(6) { out.push(pieces[t.pick(pieces.len())]) }
+    out
+}
+
+/// Some have to go to the private file, and some not.
+priv fn draw_secret(mut t: std.Tape) -> str { if t.bool() { "{{a}}" } else { draw_text(mut t) } }
+
+priv fn draw_name(mut t: std.Tape) -> str {
+    let names: Vec<str> = ["a", "A", "a 2", "a.toml", "..", "folder", "con", "é"]
+    if t.bool() { draw_text(mut t) } else { names[t.pick(names.len())].clone() }
+}
+
+priv fn draw_rows(mut t: std.Tape) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for _ in 0..t.pick(3) {
+        rows.push(Row {
+            name: draw_text(mut t), value: draw_text(mut t), description: draw_text(mut t), enabled: t.bool()
+        })
+    }
+    rows
+}
+
+priv fn draw_auth(mut t: std.Tape) -> Auth {
+    match t.pick(10) {
+        0 => .Inherit
+        7 => .Aws { keys: AwsKeys { access_key: draw_text(mut t), secret_key: draw_secret(mut t), session_token: draw_secret(mut t), region_code: draw_text(mut t), service_code: draw_text(mut t) } }
+        8 => .Jwt { settings: JwtSettings {
+            algorithm: JWT_ALGORITHMS[t.pick(3)], secret: draw_secret(mut t), secret_is_base64: t.bool(), header: draw_text(mut t), payload: draw_text(mut t)
+            place: if t.bool() { .Header } else { .Query }, prefix: draw_text(mut t), param: draw_text(mut t)
+        } }
+        9 => .OAuth1 { settings: OAuth1Settings {
+            hash: if t.bool() { .Sha1 } else { .Sha256 }, consumer_key: draw_text(mut t), consumer_secret: draw_secret(mut t), token: draw_text(mut t), token_secret: draw_secret(mut t), realm: draw_text(mut t)
+        } }
+        1 => .NoAuth
+        5 => .Digest { username: draw_text(mut t), password: draw_secret(mut t) }
+        6 => .OAuth2 { settings: OAuthSettings {
+            grant: [OAuthGrant.ClientCredentials, .Password, .AuthorizationCode][t.pick(3)], client_secret_in: if t.bool() { .Header } else { .Body }
+            token_url: draw_text(mut t), client_id: draw_text(mut t), client_secret: draw_secret(mut t), scope: draw_text(mut t), audience: draw_text(mut t)
+            username: draw_text(mut t), password: draw_secret(mut t), auth_url: draw_text(mut t), redirect_uri: draw_text(mut t)
+        } }
+        2 => .Basic { username: draw_text(mut t), password: draw_text(mut t) }
+        3 => .Bearer { token: draw_text(mut t) }
+        _ => .ApiKey {
+            name: draw_text(mut t), value: draw_text(mut t), place: if t.bool() { .Header } else { .Query }
+        }
+    }
+}
+
+priv fn draw_body(mut t: std.Tape) -> Body {
+    match t.pick(7) {
+        0 => .Empty
+        1 => {
+            let formats: Vec<RawFormat> = [.Json, .Text, .JavaScript, .Xml, .Html];
+            .Raw { format: formats[t.pick(5)], text: draw_text(mut t) }
+        }
+        2 => .UrlEncoded { fields: draw_rows(mut t) }
+        3 => {
+            let fields: Vec<FormField> = []
+            for row in draw_rows(mut t) {
+                let value: FormValue = if t.bool() { .Text { text: row.value.clone() } } else { .File { path: row.value.clone() } }
+                fields.push(FormField {
+                    name: row.name.clone(), value, content_type: draw_text(mut t)
+                    description: row.description.clone(), enabled: row.enabled
+                })
+            };
+            .Form { fields }
+        }
+        4 => .File { path: draw_text(mut t) }
+        5 => .GraphQl { query: draw_text(mut t), variables: draw_text(mut t) }
+        _ => .Grpc {
+            method: draw_text(mut t), message: draw_text(mut t)
+            schema: match t.pick(3) { 0 => .Server, 1 => .Proto { file: draw_text(mut t), root: draw_text(mut t) }, _ => .Descriptors { file: draw_text(mut t) } }
+        }
+    }
+}
+
+priv fn draw_flag(mut t: std.Tape) -> Option<bool> { if t.bool() { .Some(t.bool()) } else { .None } }
+
+priv fn draw_saved_request(mut t: std.Tape) -> SavedRequest {
+    let versions: Vec<HttpVersion> = [.Http1_0, .Http1_1, .Http2, .Http3]
+    SavedRequest {
+        name: draw_name(mut t), description: draw_text(mut t), method: draw_text(mut t), url: draw_text(mut t)
+        path_variables: draw_rows(mut t), params: draw_rows(mut t), headers: draw_rows(mut t)
+        body: draw_body(mut t), auth: draw_auth(mut t)
+        scripts: Scripts { pre_request: draw_text(mut t), post_response: draw_text(mut t) }
+        settings: RequestSettings {
+            timeout: if t.bool() { .Some(TimeoutMs(1500)) } else { .None }
+            follow_redirects: draw_flag(mut t), verify_tls: draw_flag(mut t), cookies: draw_flag(mut t)
+            http_version: if t.bool() { .Some(versions[t.pick(4)]) } else { .None }
+        }
+    }
+}
+
+priv fn draw_folder(mut t: std.Tape, depth: u64) -> Folder {
+    let variables: Vec<Variable> = []
+    for row in draw_rows(mut t) {
+        variables.push(Variable {
+            name: draw_name(mut t), value: row.value.clone(), description: row.description.clone(), enabled: row.enabled
+            secret: t.bool()
+        })
+    }
+    let items: Vec<Item> = []
+    for _ in 0..t.pick(4) {
+        if depth < 3 && t.bool() { items.push(.Folder(draw_folder(mut t, depth + 1))) }
+        else { items.push(.Request(draw_saved_request(mut t))) }
+    }
+    Folder {
+        name: draw_name(mut t), description: draw_text(mut t), variables, auth: draw_auth(mut t), items
+        scripts: Scripts { pre_request: draw_text(mut t), post_response: draw_text(mut t) }
+    }
+}
+
+test "any collection written and read back is the same, and writing it again gives the same bytes" {
+    verify.property(seed: 16, trials: 400) { mut t =>
+        let collection = draw_folder(mut t, 0)
+        let written = write_collection(collection) ?? CollectionFiles {}
+        let read = read_collection(written) ?? Folder { name: "failed" }
+        read == collection && (write_collection(read) ?? CollectionFiles {}) == written
+    }
+}
+
+test "a broken file is listed and the rest is still read" {
+    let read = read_intact_files(files_of([
+        ("collection.toml", "name = \"C\"")
+        ("Good.toml", "name = \"Good\"")
+        ("Bad.toml", "name = ")
+        ("Users/folder.toml", "auth = 1")
+        ("Users/In.toml", "name = \"In\"")
+    ]), [])?
+    assert [p.path.clone() for p in read.problems] == ["Bad.toml", "Users/folder.toml"]
+    let users: Item = .Folder(Folder { name: "Users", auth: .NoAuth, items: [request("In")] })
+    assert read.collection == (Folder { name: "C", items: [request("Good"), users] })
+}
+
+test "requests in a folder whose file couldn't be opened send no auth" {
+    let read = read_intact_files(files_of([("In.toml", "name = \"In\"")]), ["collection.toml"])?
+    assert read.collection.auth == .NoAuth
+    assert read.collection.items == [request("In")]
+}

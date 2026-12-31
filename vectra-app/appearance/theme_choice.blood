@@ -1,0 +1,91 @@
+/// The user's choice of a theme, and the file that keeps it in Vectra's settings folder.
+namespace vectra_app
+
+@derive(Copy, Eq, Show)
+pub enum ThemeChoice { Dark, Light, System }
+
+const THEME_CHOICES: [ThemeChoice; 3] = [.Dark, .Light, .System]
+
+/// How often the desktop is asked again while Vectra follows it.
+priv const FOLLOW_EVERY: std.time.Duration = std.time.millis(5_000)
+priv const MAX_THEME_FILE: u64 = 64
+
+/// Asking the desktop.
+@derive(Copy, Eq)
+pub enum ThemeWatch { Resting, Wanted, Asking }
+
+fn theme_file(remembered: str) -> str { std.path.join(std.path.parent(remembered) ?? "", "theme") }
+
+/// The look of the last time, also for `System`, so that the window doesn't open in the wrong theme. Without a readable file it is dark.
+fn read_look(file: str) -> Look needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(file, MAX_THEME_FILE) else { return Look {} }
+    match std.text.from_utf8_lossy(bytes) {
+        "light" => Look { theme: .Light, choice: .Light }
+        "system dark" => Look { choice: .System }
+        "system light" => Look { theme: .Light, choice: .System }
+        _ => Look {}
+    }
+}
+
+/// Returns why it couldn't be kept.
+fn keep_look(file: str, choice: ThemeChoice, theme: ui.tokens.Theme) -> Option<Trouble> needs { std.sys.Fs } {
+    let shown = match theme { .Dark => "dark", .Light => "light" }
+    let text = if choice is .System { "system ${shown}" } else { shown }
+    match try write_private(file, text) {
+        .Ok(_) => .None
+        .Err(e) => .Some(Trouble { title: "The theme can't be kept", reason: "${file}: ${e.kind.message()}. It counts until Vectra closes." })
+    }
+}
+
+fn State.pick_theme(mut s: State, choice: ThemeChoice) needs { Keeper } {
+    if s.look.choice == choice { return }
+    s.look.choice = choice
+    s.look.desktop_silent = false
+    match choice {
+        .Dark => s.look.theme = .Dark
+        .Light => s.look.theme = .Light
+        .System => s.theme_watch = .Wanted
+    }
+    s.library.give_quietly(.KeepTheme { choice, theme: s.look.theme })
+}
+
+/// Asks the desktop again after a while, as long as Vectra follows it. There is never more than one timer.
+fn follow_desktop(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.theme_timer || !(s.look.choice is .System) { return }
+    s.theme_timer = true
+    cmds.after(FOLLOW_EVERY, .CheckTheme)
+}
+
+/// Takes what the desktop said. Returns whether something changed that is shown. Call it after each turn of the runner.
+fn serve_theme(mut s: State) -> bool needs { DesktopTheme, Keeper } {
+    let (was_dark, was_silent) = (s.look.theme is .Dark, s.look.desktop_silent)
+    if DesktopTheme.answer() is .Some(said) {
+        s.theme_watch = .Resting
+        if s.look.choice is .System {
+            match said {
+                .Prefers(theme) => {
+                    s.look.theme = theme
+                    s.look.desktop_silent = false
+                }
+                .Silent => {
+                    s.look.theme = .Dark
+                    s.look.desktop_silent = true
+                }
+            }
+            if was_dark != (s.look.theme is .Dark) { s.library.give_quietly(.KeepTheme { choice: .System, theme: s.look.theme }) }
+        }
+    }
+    if s.theme_watch is .Wanted {
+        s.theme_watch = .Asking
+        DesktopTheme.ask()
+    }
+    was_dark != (s.look.theme is .Dark) || was_silent != s.look.desktop_silent
+}
+
+/// The theme's part of the settings dialog.
+fn draw_theme_choice(look: Look, mut v: ui.View<LibraryMsg>) {
+    let picked = THEME_CHOICES.find_index({ c => c == look.choice }) ?? 0
+    v.row("theme", ui.Box {}) { mut v => tabs(mut v, "choice", ["Dark", "Light", "System"], picked, .Pill, look.theme, |i| .PickTheme(THEME_CHOICES[i])) }
+    let help = if look.desktop_silent { "Your desktop doesn't say whether it is dark or light, so Vectra is dark." } else if look.choice is .System { "Vectra follows your desktop. A change there can take ${FOLLOW_EVERY.ns / 1_000_000_000} seconds." } else { "" }
+    if !help.is_empty() { v.text_box("about", help, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })) }
+}

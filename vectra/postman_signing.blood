@@ -1,0 +1,99 @@
+/// AWS Signature Version 4, JWT and OAuth 1.0 in Postman's collections. The names of the fields are those of github.com/postmanlabs/postman-runtime.
+namespace vectra
+
+priv fn import_signing(auth: std.json.Value, kind: str, mut im: Importing) -> Auth {
+    match kind {
+        "awsv4" => {
+            note_attributes(auth, kind, ["accessKey", "secretKey", "sessionToken", "region", "service", "addAuthDataToQuery"], mut im)
+            if auth_value(auth, kind, "addAuthDataToQuery", mut im) == "true" { im.note("the place of the AWS signature. It goes into headers now, not into the URL") }
+            // Postman sends these two when the fields are empty.
+            let keys = AwsKeys {
+                access_key: auth_value(auth, kind, "accessKey", mut im), secret_key: auth_value(auth, kind, "secretKey", mut im), session_token: auth_value(auth, kind, "sessionToken", mut im)
+                region_code: or_else(auth_value(auth, kind, "region", mut im), "us-east-1"), service_code: or_else(auth_value(auth, kind, "service", mut im), "execute-api")
+            };
+            .Aws { keys }
+        }
+        "jwt" => import_jwt(auth, kind, mut im)
+        _ => import_oauth1(auth, kind, mut im)
+    }
+}
+
+priv fn import_jwt(auth: std.json.Value, kind: str, mut im: Importing) -> Auth {
+    // `privateKey` is noted, because no algorithm here has one.
+    note_attributes(auth, kind, ["algorithm", "secret", "isSecretBase64Encoded", "payload", "header", "addTokenTo", "headerPrefix", "queryParamKey"], mut im)
+    let named = or_else(auth_value(auth, kind, "algorithm", mut im), "HS256")
+    let .Some(algorithm) = read_jwt_algorithm(named) else {
+        im.note(no_login("the jwt login with the algorithm ${short_name(named)}, which Vectra doesn't have"))
+        return .NoAuth
+    }
+    let prefix = if has_attribute(auth, kind, "headerPrefix") { auth_value(auth, kind, "headerPrefix", mut im) } else { "Bearer" };
+    .Jwt { settings: JwtSettings {
+        algorithm, prefix, secret: auth_value(auth, kind, "secret", mut im), secret_is_base64: auth_value(auth, kind, "isSecretBase64Encoded", mut im) == "true"
+        header: auth_value(auth, kind, "header", mut im), payload: or_else(auth_value(auth, kind, "payload", mut im), "{}")
+        place: if auth_value(auth, kind, "addTokenTo", mut im) == "queryParam" { .Query } else { .Header }, param: or_else(auth_value(auth, kind, "queryParamKey", mut im), "token")
+    } }
+}
+
+priv fn import_oauth1(auth: std.json.Value, kind: str, mut im: Importing) -> Auth {
+    // Vectra makes a new time and nonce for each request, and always writes the version.
+    note_attributes(auth, kind, [
+        "consumerKey", "consumerSecret", "token", "tokenSecret", "signatureMethod", "realm", "version", "timestamp", "nonce", "addParamsToHeader", "addEmptyParamsToSign"
+        "disableHeaderEncoding", "includeBodyHash", "callback", "verifier", "privateKey"
+    ], mut im)
+    for name in ["callback", "verifier"] { if !auth_value(auth, kind, name, mut im).is_empty() { im.note("the field ${name} of the oauth1 login, which Vectra doesn't use") } }
+    for name in ["includeBodyHash", "disableHeaderEncoding"] { if auth_value(auth, kind, name, mut im) == "true" { im.note("the field ${name} of the oauth1 login, which Vectra doesn't use") } }
+    let method = or_else(auth_value(auth, kind, "signatureMethod", mut im), "HMAC-SHA1")
+    let hash: OAuth1Hash = match method {
+        "HMAC-SHA1" => .Sha1
+        "HMAC-SHA256" => .Sha256
+        _ => {
+            im.note(no_login("the oauth1 login with the signature ${short_name(method)}, which Vectra doesn't have"))
+            return .NoAuth
+        }
+    }
+    if auth_value(auth, kind, "addParamsToHeader", mut im) != "true" { im.note("the place of the oauth1 fields. They go into a header now") };
+    .OAuth1 { settings: OAuth1Settings {
+        hash, consumer_key: auth_value(auth, kind, "consumerKey", mut im), consumer_secret: auth_value(auth, kind, "consumerSecret", mut im)
+        token: auth_value(auth, kind, "token", mut im), token_secret: auth_value(auth, kind, "tokenSecret", mut im), realm: auth_value(auth, kind, "realm", mut im)
+    } }
+}
+
+/// `auth` has no secrets that somebody typed.
+priv fn export_signing(auth: Auth) -> str {
+    match auth {
+        .Aws { keys: k } => auth_json("awsv4", [
+            ("accessKey", k.access_key.clone()), ("secretKey", k.secret_key.clone()), ("sessionToken", k.session_token.clone()), ("region", k.region_code.clone()), ("service", k.service_code.clone())
+        ])
+        .Jwt { settings: s } => {
+            let rows: Vec<str> = [attribute("algorithm", std.json.encode(s.algorithm.name())), attribute("secret", std.json.encode(s.secret)), attribute("payload", std.json.encode(s.payload))]
+            // Postman takes the text "false" for a yes.
+            rows.push(attribute("isSecretBase64Encoded", "${s.secret_is_base64}"))
+            if !s.header.is_empty() { rows.push(attribute("header", std.json.encode(s.header))) }
+            rows.push(attribute("addTokenTo", if s.place is .Query { "\"queryParam\"" } else { "\"header\"" }))
+            rows.push(attribute("headerPrefix", std.json.encode(s.prefix)))
+            rows.push(attribute("queryParamKey", std.json.encode(s.param)))
+            object([text_field("type", "jwt"), ("jwt", list(rows))])
+        }
+        .OAuth1 { settings: s } => {
+            let rows: Vec<str> = []
+            for (name, value) in [
+                ("consumerKey", s.consumer_key.clone()), ("consumerSecret", s.consumer_secret.clone()), ("token", s.token.clone()), ("tokenSecret", s.token_secret.clone())
+                ("signatureMethod", s.hash.name()), ("version", "1.0"), ("realm", s.realm.clone())
+            ] { if !value.is_empty() { rows.push(attribute(name, std.json.encode(value))) } }
+            // Without this, Postman writes them into the body or the URL.
+            rows.push(attribute("addParamsToHeader", "true"))
+            object([text_field("type", "oauth1"), ("oauth1", list(rows))])
+        }
+        _ => ""
+    }
+}
+
+priv fn attribute(name: str, json: str) -> str { object([text_field("key", name), ("value", json.clone()), text_field("type", if json.starts_with("\"") { "string" } else { "boolean" })]) }
+
+priv fn has_attribute(auth: std.json.Value, kind: str, name: str) -> bool {
+    let count = match auth.get_view(kind) { .Some(list) => list.len(), .None => 0 }
+    for i in 0..count { if element(auth, kind, i) is .Some(entry) && entry.get_view("key") is .Some(key) && key.as_str() == .Some(name.clone()) { return true } }
+    false
+}
+
+priv fn or_else(value: str, other: str) -> str { if value.trim().is_empty() { other.clone() } else { value.clone() } }

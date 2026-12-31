@@ -1,0 +1,47 @@
+namespace vectra_app
+
+test "a folder with only Postman's files offers them, and one press imports" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        let export = r#"{"info": {"name": "Shop", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"}, "item": [{"name": "Get", "request": {"method": "GET", "url": "http://a.test"}}]}"#
+        std.sys.Fs.write("/work/shop.JSON", std.bytes.of_str(export))?
+        std.sys.Fs.write("/work/local.json", std.bytes.of_str(r#"{"name": "Local", "values": [], "_postman_variable_scope": "environment"}"#))?
+        std.sys.Fs.write("/work/package.json", std.bytes.of_str(r#"{"name": "something else"}"#))?
+        std.sys.Fs.write("/work/notes.txt", std.bytes.of_str(export))?
+        provide { vectra.Cookies.InMemory(""), Keeper.Thread(REMEMBERED), vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let keeping = fork { KeeperWork.work() }
+                defer { KeeperWork.finish(); SendWorkers.stop(); keeping.join_ok() }
+                let d = open_driver()
+                d.state.library.give(.Load { path: "/work" })
+                settle(mut d)
+                assert d.state.library.exports == ["local.json", "shop.JSON"] && d.state.library.collections.is_empty()
+                click(mut d, .ImportExport { name: "shop.JSON" })
+                settle(mut d)
+                assert d.state.library.exports == ["local.json"]
+                assert [c.root.name() for c in d.state.library.collections] == ["Shop"]
+                // The file stays, and isn't offered again once there are collections.
+                assert std.sys.Fs.read_text("/work/shop.JSON")? == export
+                d.state.library.give(.Load { path: "/work" })
+                settle(mut d)
+                assert d.state.library.exports.is_empty() && d.state.library.collections.len() == 1
+            }
+        }
+    }
+}
+
+test "what a search found follows every change of the tree" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.library.path = "/work"
+        let shop = d.state.library.add_collection(vectra.Folder { name: "Shop" })
+        let get = d.state.library.add_item(shop, .Request { request: vectra.SavedRequest { name: "Get item" } })
+        tell(mut d, .Library(.Search(typed_over(d.state.library.search, "item"))))
+        assert [r.name.clone() for r in d.state.library.rows()] == ["Shop", "Get item"]
+        tell(mut d, .Library(.Duplicate { id: get }))
+        assert d.state.library.rows().len() == 3
+        tell(mut d, .Library(.ClearSearch))
+        assert d.state.library.found.rows.is_empty() && d.state.library.rows()[0].name == "Shop"
+    }
+}

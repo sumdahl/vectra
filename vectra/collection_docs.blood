@@ -1,0 +1,436 @@
+/// Writes a collection as documentation: one page of HTML, or Markdown.
+///
+/// Every text in a collection can come from a stranger. In HTML it is only ever text between tags, and the page allows no scripts and loads
+/// nothing. In Markdown each character that means something is escaped. Neither has a link to anywhere but itself.
+namespace vectra
+
+@derive(Copy, std.Eq, std.Show)
+pub enum DocsFormat { Html, Markdown }
+
+/// The end of a file's name.
+pub fn DocsFormat.ending(f: DocsFormat) -> str { match f { .Html => ".html", .Markdown => ".md" } }
+
+/// The documentation of a collection. No secret value is in it: of a login only its kind and what isn't private, and `mask` hides values that
+/// were typed somewhere else too. What only looks like a secret is left out as well. `left_out` says what was taken out, and what may be left.
+pub fn export_docs(collection: Folder, format: DocsFormat, mask: SecretMask) -> PostmanExport {
+    let d = Docs { format, mask: mask.with_collection(collection, true), page: std.bytes.Bytes.new(), logins: [(.NoAuth, "")] }
+    let name = title_of(collection.name)
+    if format is .Html {
+        let policy = "default-src 'none'; style-src 'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(STYLE)), .Standard)}'; base-uri 'none'; form-action 'none'"
+        d.page.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"${policy}\">\n")
+        d.page.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>")
+        d.text(name)
+        d.page.push_str("</title>\n<style>${STYLE}</style>\n</head>\n<body>\n<a class=\"skip\" href=\"#docs\">Skip the contents</a>\n<header>\n")
+    }
+    d.heading(name, 1, "", .None)
+    d.description(collection.description)
+    d.push_login(collection.auth, "the collection")
+    if format is .Html { d.page.push_str("</header>\n<nav aria-labelledby=\"contents\">\n") }
+    d.heading("Contents", 2, "contents", .None)
+    let last: u64 = 0
+    d.contents(collection.items, 0, mut last)
+    if format is .Html { d.page.push_str("</nav>\n<main id=\"docs\">\n") }
+    d.items(collection.items, 2)
+    if format is .Html { d.page.push_str("</main>\n</body>\n</html>\n") }
+    PostmanExport { text: std.bytes.Bytes.into_str_lossy(move d.page), left_out: d.notes.left_out }
+}
+
+/// The page so far. `last` counts the folders and requests, whose numbers are the targets of the links.
+priv struct Docs {
+    format: DocsFormat, mask: SecretMask, page: std.bytes.Bytes, last: u64 = 0, notes: Exporting = Exporting {},
+    /// The login of each folder around this place that has its own, and what to call the folder.
+    logins: Vec<(Auth, str)>,
+}
+
+priv fn title_of(name: str) -> str { if std.text.trim(name).is_empty() { "Untitled" } else { one_line_of(name) } }
+
+priv fn one_line_of(text: str) -> str { std.text.trim(text.replace("\r", " ").replace("\n", " ").replace("\t", " ")) }
+
+/// Writes text of the collection, or anything else, so that it can only be text. A line break stays one.
+priv fn Docs.text(mut d: Docs, text: str) {
+    let shown = visible(d.mask.hide(text))
+    match d.format { .Html => push_html(mut d.page, shown), .Markdown => push_markdown(mut d.page, shown) }
+}
+
+/// Text without characters that are invisible, or that turn around the text after them. Each becomes a replacement character.
+priv fn visible(text: str) -> str {
+    if !std.bytes.of_str(text).any({ b => b >= 0x80 || b == 0x7F || (b < 0x20 && b != '\n' && b != '\t') }) { return text.clone() }
+    let out = ""
+    for c in text.replace("\r\n", "\n").replace("\r", "\n").chars() {
+        let hidden = (c < 0x20 && c != '\n' && c != '\t') || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x061C || c == 0x200B || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF || (c >= 0xE0000 && c <= 0xE007F)
+        std.text.push_scalar(mut out, if hidden { 0xFFFD } else { c })
+    }
+    out
+}
+
+priv fn push_html(mut page: std.bytes.Bytes, text: str) {
+    for b in std.bytes.of_str(text) {
+        match b { '&' => page.push_str("&amp;"), '<' => page.push_str("&lt;"), '>' => page.push_str("&gt;"), '"' => page.push_str("&quot;"), '\'' => page.push_str("&#39;"), _ => page.push_byte(b) }
+    }
+}
+
+/// Escapes what CommonMark, and GitHub's tables and links, could read as something else than text.
+priv fn push_markdown(mut page: std.bytes.Bytes, text: str) {
+    let bytes = std.bytes.of_str(text)
+    // Whether only spaces, or the digits of a number, are before this place in its line.
+    let (starts, number) = (true, false)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let next: u8 = if i + 1 < bytes.len() { bytes[i + 1] } else { ' ' }
+        if b == '\n' {
+            page.push_byte(b)
+            starts = true
+            number = false
+            continue
+        }
+        // Four spaces would start a block of code.
+        if starts && !number && (b == ' ' || b == '\t') { continue }
+        let special = match b {
+            '\\' | '`' | '*' | '[' | ']' | '<' | '>' | '|' | '~' | '&' | '$' | '#' => true
+            // Inside a word it is only a character, and the names of variables stay readable.
+            '_' => i == 0 || !is_letter(bytes[i - 1]) || !is_letter(next)
+            ':' => next == '/'
+            '-' | '+' | '=' => starts && !number
+            ')' => number
+            '.' => number || (i >= 3 && std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(bytes[i - 3..i]), "www"))
+            _ => false
+        }
+        if special { page.push_byte('\\') }
+        page.push_byte(b)
+        number = (starts || number) && b >= '0' && b <= '9'
+        starts = false
+    }
+}
+
+priv fn is_letter(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// `id` is empty, or made here. `method` is shown before the name.
+priv fn Docs.heading(mut d: Docs, name: str, level: u64, id: str, method: Option<str>) {
+    let shown = std.num.min(level, 6)
+    match d.format {
+        .Html => {
+            let deeper = if level > 6 { " aria-level=\"${level}\"" } else { "" }
+            d.page.push_str("<h${shown}${if id.is_empty() { "" } else { " id=\"${id}\"" }}${deeper}>")
+            if method is .Some(m) {
+                d.page.push_str("<span class=\"method\">")
+                d.text(m)
+                d.page.push_str("</span> ")
+            }
+            d.text(name)
+            d.page.push_str("</h${shown}>\n")
+        }
+        .Markdown => {
+            if !id.is_empty() { d.page.push_str("<a id=\"${id}\"></a>\n\n") }
+            d.page.push_str("${std.text.repeat("#", shown)} ")
+            if method is .Some(m) {
+                d.text(m)
+                d.page.push_str(" ")
+            }
+            d.text(name)
+            d.page.push_str("\n\n")
+        }
+    }
+}
+
+/// It is shown as it was typed. Markdown in it isn't used, because it could have links and pictures.
+priv fn Docs.description(mut d: Docs, text: str) {
+    if std.text.trim(text).is_empty() { return }
+    if d.format is .Html {
+        d.page.push_str("<p class=\"text\">")
+        d.text(std.text.trim(text))
+        d.page.push_str("</p>\n")
+        return
+    }
+    // Before it is cut into lines, because a secret can have several.
+    let lines = std.text.trim(d.mask.hide(text).replace("\r\n", "\n").replace("\r", "\n")).split("\n")
+    for i in 0..lines.len() {
+        d.text(lines[i])
+        // A backslash at the end keeps the line break inside of a paragraph.
+        let goes_on = i + 1 < lines.len() && !std.text.trim(lines[i]).is_empty() && !std.text.trim(lines[i + 1]).is_empty()
+        d.page.push_str(if goes_on { "\\\n" } else { "\n" })
+    }
+    d.page.push_str("\n")
+}
+
+/// One line with a name for what it says.
+priv fn Docs.line(mut d: Docs, label: str, text: str) {
+    d.page.push_str(if d.format is .Html { "<p><strong>${label}:</strong> " } else { "**${label}:** " })
+    d.text(one_line_of(d.mask.hide(text)))
+    d.page.push_str(if d.format is .Html { "</p>\n" } else { "\n\n" })
+}
+
+/// A block of text that stays exactly as it is.
+priv fn Docs.code(mut d: Docs, label: str, text: str) {
+    if d.format is .Html {
+        d.page.push_str("<p><strong>${label}:</strong></p>\n<pre><code>")
+        d.text(text)
+        d.page.push_str("</code></pre>\n")
+        return
+    }
+    let shown = visible(d.mask.hide(text))
+    // Only a longer row of backticks ends the block.
+    let (longest, now): (u64, u64) = (2, 0)
+    for b in std.bytes.of_str(shown) {
+        now = if b == '`' { now + 1 } else { 0 }
+        longest = std.num.max(longest, now)
+    }
+    let fence = std.text.repeat("`", longest + 1)
+    d.page.push_str("**${label}:**\n\n${fence}\n${shown}\n${fence}\n\n")
+}
+
+/// Rows of texts. The first column names the row.
+priv fn Docs.table(mut d: Docs, label: str, columns: [str], rows: Vec<Vec<str>>) {
+    if rows.is_empty() { return }
+    if d.format is .Html {
+        d.page.push_str("<table>\n<caption>${label}</caption>\n<thead><tr>")
+        for c in columns { d.page.push_str("<th scope=\"col\">${c}</th>") }
+        d.page.push_str("</tr></thead>\n<tbody>\n")
+        for row in rows {
+            d.page.push_str("<tr>")
+            for i in 0..row.len() {
+                d.page.push_str(if i == 0 { "<th scope=\"row\">" } else { "<td>" })
+                d.text(row[i])
+                d.page.push_str(if i == 0 { "</th>" } else { "</td>" })
+            }
+            d.page.push_str("</tr>\n")
+        }
+        d.page.push_str("</tbody>\n</table>\n")
+        return
+    }
+    d.page.push_str("**${label}:**\n\n| ${std.text.join(columns.to_vec(), " | ")} |\n|${std.text.repeat("---|", columns.len)}\n")
+    for row in rows {
+        d.page.push_str("|")
+        for cell in row {
+            d.page.push_str(" ")
+            d.text(one_line_of(d.mask.hide(cell)))
+            d.page.push_str(" |")
+        }
+        d.page.push_str("\n")
+    }
+    d.page.push_str("\n")
+}
+
+priv fn Docs.contents(mut d: Docs, items: Vec<Item>, depth: u64, mut last: u64) {
+    let html = d.format is .Html
+    if items.is_empty() { return }
+    if html { d.page.push_str("<ul>\n") }
+    for item in items {
+        last += 1
+        let (name, method) = match item { .Folder { folder } => (folder.name.clone(), ""), .Request { request } => (request.name.clone(), kind_of(request)) }
+        d.page.push_str(if html { "<li><a href=\"#r${last}\">" } else { "${std.text.repeat("  ", depth)}- [" })
+        if !method.is_empty() { d.text("${method} ") }
+        d.text(title_of(name))
+        d.page.push_str(if html { "</a>" } else { "](#r${last})\n" })
+        if item is .Folder { folder } { d.contents(folder.items, depth + 1, mut last) }
+        if html { d.page.push_str("</li>\n") }
+    }
+    if html { d.page.push_str("</ul>\n") } else if depth == 0 { d.page.push_str("\n") }
+}
+
+priv fn Docs.items(mut d: Docs, items: Vec<Item>, level: u64) {
+    for item in items {
+        d.last += 1
+        let id = "r${d.last}"
+        if d.format is .Html { d.page.push_str("<section aria-labelledby=\"${id}\">\n") }
+        match item {
+            .Folder { folder } => {
+                d.notes.place.push(folder.name.clone())
+                d.heading(title_of(folder.name), level, id, .None)
+                d.description(folder.description)
+                let before = d.logins.len()
+                d.push_login(folder.auth, "the folder ${title_of(folder.name)}")
+                d.items(folder.items, level + 1)
+                d.logins.truncate(before)
+            }
+            .Request { request } => {
+                d.notes.place.push(request.name.clone())
+                d.heading(title_of(request.name), level, id, .Some(kind_of(request)))
+                d.request(request, level)
+            }
+        }
+        d.notes.place.truncate(d.notes.place.len() - 1)
+        if d.format is .Html { d.page.push_str("</section>\n") }
+    }
+}
+
+/// Says the login of a folder, and keeps it for what is inside.
+priv fn Docs.push_login(mut d: Docs, auth: Auth, owner: str) {
+    if auth is .Inherit { return }
+    d.line("Login", login_words(auth))
+    d.logins.push((auth.clone(), owner.clone()))
+}
+
+/// The method, or the word for something that has none.
+priv fn kind_of(r: SavedRequest) -> str {
+    match r.body {
+        .Grpc { .. } => "gRPC"
+        .Mcp { .. } => "MCP"
+        _ => if is_socket_url(r.url) { "WebSocket" } else { one_line_of(r.method) }
+    }
+}
+
+priv fn Docs.request(mut d: Docs, r: SavedRequest, level: u64) {
+    d.description(r.description)
+    d.address(r)
+    let auth = r.auth.clone()
+    let owner = ""
+    if auth is .Inherit {
+        let (kept, from) = d.logins[d.logins.len() - 1]
+        auth = kept.clone()
+        owner = from.clone()
+    }
+    d.line("Login", "${login_words(auth)}${if owner.is_empty() { "" } else { ", from ${owner}" }}")
+    d.parts(r)
+    if r.examples.is_empty() { return }
+    let usual = d.mask.clean(Example { request: ExampleRequest.of(r.as_sent()) }, true).example.request.clone()
+    for e in r.examples { d.example(e, usual, level + 1) }
+}
+
+/// Where a request goes.
+priv fn Docs.address(mut d: Docs, r: SavedRequest) {
+    let url = without_typed(r.url, HIDDEN)
+    if url != r.url { d.notes.note("a login or a token in the address") }
+    d.code("Address", url)
+    match r.body {
+        .Grpc { method, .. } => d.line("Method", method)
+        .Mcp { kind, name, .. } => d.line(match kind { .Tool => "Tool", .Prompt => "Prompt", .Resource => "Resource" }, name)
+        _ => ()
+    }
+}
+
+/// What goes with a request: params, headers and the body.
+priv fn Docs.parts(mut d: Docs, r: SavedRequest) {
+    let columns = ["Name", "Value", "Description"]
+    d.table("Path", columns, rows_of(d.shown_rows("path value", r.path_variables)))
+    d.table("Params", columns, rows_of(d.shown_rows("param", r.params)))
+    d.table(if r.body is .Grpc { .. } { "Metadata" } else { "Headers" }, columns, rows_of(d.shown_rows("header", r.headers)))
+    // What was commented out isn't sent, and can be an old password. It goes first, because secrets are only found in JSON that can be read.
+    let body = r.body.clone()
+    if r.body is .Raw { format: .Json, text } && without_comments(text) is .Some(left) { body = .Raw { format: .Json, text: left } }
+    match d.shown_body(body) {
+        .Empty => ()
+        .Raw { format, text } => d.code("Body, ${raw_format_words(format)}", text)
+        .UrlEncoded { fields } => d.table("Body, a form", columns, rows_of(fields))
+        .Form { fields } => d.table("Body, a multipart form", ["Name", "Value", "Type", "Description"], [form_row(f) for f in fields])
+        .File { path } => d.line("Body, a file", path)
+        .GraphQl { query, variables } => {
+            d.code("GraphQL query", query)
+            if !std.text.trim(variables).is_empty() { d.code("GraphQL variables", variables) }
+        }
+        .Grpc { message, .. } => if !std.text.trim(message).is_empty() { d.code("Message", message) }
+        .Mcp { arguments, .. } => if !std.text.trim(arguments).is_empty() { d.code("Arguments", arguments) }
+    }
+}
+
+/// An answer that was saved with a request, cleaned once more. What was sent is only there when it isn't `usual`, which the request has.
+priv fn Docs.example(mut d: Docs, e: Example, usual: ExampleRequest, level: u64) {
+    d.notes.place.push(e.name.clone())
+    let c = d.mask.clean(e, true)
+    d.note_clean(c)
+    let x = c.example
+    d.heading("Example: ${title_of(x.name)}", level, "", .None)
+    if x.request != usual && x.request != (ExampleRequest {}) {
+        let r = x.request.saved()
+        d.line("Sent with", r.method)
+        d.address(r)
+        d.parts(r)
+    }
+    d.line("Answer", std.text.trim("${x.status.number()} ${reason_of(x.status.number())}"))
+    d.table("Headers of the answer", ["Name", "Value"], [[h.name.clone(), h.value.clone()] for h in x.headers])
+    match x.body {
+        .Text { text } => if !text.is_empty() { d.code("Body of the answer", text) }
+        .Binary { bytes } => d.line("Body of the answer", "${bytes.len()} bytes that aren't text")
+        .Unread { .. } => d.line("Body of the answer", "its file couldn't be read")
+    }
+    d.notes.place.truncate(d.notes.place.len() - 1)
+}
+
+priv fn raw_format_words(f: RawFormat) -> str { match f { .Json => "JSON", .Text => "text", .JavaScript => "JavaScript", .Xml => "XML", .Html => "HTML" } }
+
+priv fn name_words(name: str, enabled: bool) -> str { if enabled { name.clone() } else { "${name} (off)" } }
+
+/// Rows without a name or a value are left out.
+priv fn rows_of(rows: Vec<Row>) -> Vec<Vec<str>> {
+    [[name_words(r.name, r.enabled), r.value.clone(), r.description.clone()] for r in rows if !(r.name.is_empty() && r.value.is_empty())]
+}
+
+priv fn form_row(f: FormField) -> Vec<str> {
+    let (kind, value) = match f.value { .Text { text } => ("text", text.clone()), .File { path } => ("file", path.clone()) }
+    [name_words(f.name, f.enabled), value, if f.content_type.is_empty() { kind } else { "${kind}, ${f.content_type}" }, f.description.clone()]
+}
+
+/// The kind of a login, and what a reader needs to use it. Never a password, a key or a token, also when it was typed in full.
+priv fn login_words(auth: Auth) -> str {
+    match auth {
+        .Inherit | .NoAuth => "none"
+        .Basic { .. } => "Basic, with a user name and a password"
+        .Bearer { .. } => "Bearer token"
+        .ApiKey { name, place, .. } => "API key, in the ${if place == .Query { "param" } else { "header" }} ${name}"
+        .Digest { .. } => "Digest, with a user name and a password"
+        .OAuth2 { settings: o } => {
+            let grant = match o.grant { .ClientCredentials => "client credentials", .Password => "password", .AuthorizationCode => "authorization code" }
+            "OAuth 2.0, ${grant}${if o.scope.is_empty() { "" } else { ", with the scope ${o.scope}" }}"
+        }
+        .Aws { .. } => "AWS Signature"
+        .Jwt { .. } => "JWT"
+        .OAuth1 { .. } => "OAuth 1.0"
+    }
+}
+
+/// Rows without the values that let somebody in, unless they are a variable, such as `Bearer {{token}}`. `what` says what they are.
+priv fn Docs.shown_rows(mut d: Docs, what: str, rows: Vec<Row>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for r in rows {
+        let hide = is_typed(r.name, r.value)
+        if hide { d.notes.note("the value of the ${what} ${r.name}") }
+        out.push(if hide { Row { value: HIDDEN, ..r.clone() } } else { r.clone() })
+    }
+    out
+}
+
+/// The body without JSON fields that look like secrets.
+priv fn Docs.shown_body(mut d: Docs, body: Body) -> Body {
+    let c = d.mask.clean(Example { request: ExampleRequest { body: body.clone() } }, true)
+    d.note_clean(c)
+    c.example.request.body.clone()
+}
+
+priv fn Docs.note_clean(mut d: Docs, c: CleanExample) {
+    for line in c.removed { d.notes.note(line) }
+    for name in c.doubtful { d.notes.note("the value of ${name} is in the file, and looks like a secret") }
+}
+
+priv const HIDDEN: str = "[left out]"
+
+/// Text has a contrast of at least 10 to 1 in both themes. Paper gets the light ones.
+priv const STYLE: str = "
+:root { color-scheme: light dark; --text: #1a1a1a; --back: #ffffff; --soft: #f2f2f2; --line: #8a8a8a; --link: #0b3d91; }
+@media screen and (prefers-color-scheme: dark) { :root { --text: #ececec; --back: #161616; --soft: #242424; --line: #7d7d7d; --link: #a9c7ff; } }
+* { box-sizing: border-box; }
+body { margin: 0 auto; padding: 1.5rem; max-width: 60rem; font: 1rem/1.5 system-ui, sans-serif; color: var(--text); background: var(--back); overflow-wrap: anywhere; }
+a { color: var(--link); }
+a:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+.skip { position: absolute; left: -100rem; }
+.skip:focus { position: static; }
+.text { white-space: pre-wrap; }
+.method { font-family: ui-monospace, monospace; font-size: 0.8em; padding: 0.1em 0.4em; border: 1px solid var(--line); border-radius: 0.3em; }
+nav ul { padding-left: 1.25rem; }
+main section { margin-top: 2rem; }
+main section section { padding-left: 1rem; border-left: 1px solid var(--line); }
+pre { padding: 0.75rem; background: var(--soft); border-radius: 0.3em; white-space: pre-wrap; font: 0.9rem/1.45 ui-monospace, monospace; }
+code { font: inherit; }
+table { width: 100%; margin: 1rem 0; border-collapse: collapse; }
+caption { text-align: left; font-weight: bold; }
+th, td { padding: 0.35rem 0.5rem; border: 1px solid var(--line); text-align: left; vertical-align: top; white-space: pre-wrap; }
+thead th { background: var(--soft); }
+tbody th { font-weight: normal; font-family: ui-monospace, monospace; }
+@media print {
+  :root { color-scheme: light; }
+  body { max-width: none; padding: 0; font-size: 10pt; }
+  .skip { display: none; }
+  a { color: inherit; text-decoration: none; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+  tr { break-inside: avoid; }
+  main section section { border-left: 0; padding-left: 0; }
+}
+"

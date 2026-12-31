@@ -1,0 +1,26 @@
+namespace vectra.agent
+
+test "a long body is read in parts that never cut a character" {
+    let text = std.text.repeat("aé€😀", 9000)
+    let whole = ""
+    let at: u64 = 0
+    loop {
+        let (part, next) = part_of(text, at)
+        assert part.len() <= PART
+        whole.push(part)
+        let .Some(n) = next else { break }
+        assert n > at
+        at = n
+    }
+    assert whole == text
+    assert part_of("short", 0) == ("short", .None)
+    assert part_of("short", 99) == ("", .None)
+}
+
+test "a gRPC message that had a part of a secret stays one text in the list of messages" {
+    let mask = vectra.SecretMask.of(vectra.Workspace {})
+    mask.add([vectra.SecretValue { name: "key", value: "s3cr3t-value" }])
+    let shown = [shown_message(text) for text in mask.hide_spread([("", "{\"t\":\"s3cr3t\"}"), ("", "{\"t\":\"-value\"}"), ("", "{\"t\":\"end\"}")])]
+    assert (try std.json.Value.parse("[${std.text.join(shown, ",")}]")).is_ok() && shown[2] == "{\"t\":\"end\"}"
+    assert shown[0].contains("{{key}}") && shown[1].contains("{{key}}") && !shown[0].contains("s3c") && !shown[1].contains("-value")
+}

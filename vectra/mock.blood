@@ -1,0 +1,521 @@
+/// A mock server's answers: which saved example fits a request, and what is sent for it. `vectra.mock` listens, and has nothing to decide.
+/// The order is the one that Postman documents for its mock servers. `docs/features/mock-server.md` says where Vectra differs.
+namespace vectra
+
+/// What the user chose for a mock server.
+@derive(Eq)
+pub struct MockRules {
+    /// The names of headers that have to be the same as in the example.
+    pub headers: Vec<str> = [],
+    /// Whether the body has to be the same as in the example.
+    pub body: bool = false,
+    /// Whether secret variables are filled into what is sent.
+    pub secrets: bool = false,
+    /// Whether web pages may read the answers.
+    pub web_pages: bool = false,
+}
+
+pub struct MockRequest {
+    pub method: str = "GET",
+    /// As it was sent, without the query.
+    pub path: str = "/",
+    /// As it was sent, without `?`.
+    pub query: str = "",
+    pub headers: Vec<Header> = [],
+    pub body: Vec<u8> = [],
+}
+
+pub struct MockAnswer {
+    pub status: u16,
+    pub headers: Vec<Header> = [],
+    pub body: Vec<u8> = [],
+    /// Where the example is, such as `Shop/Users/Get/OK`. `.None` when no example answered.
+    pub example: Option<str> = .None,
+}
+
+/// The examples of a collection, ready to be compared.
+pub struct MockBook {
+    priv rules: MockRules,
+    priv entries: Vec<MockEntry> = [],
+    /// The variables in each folder that has requests.
+    priv scopes: Vec<Variables> = [],
+}
+
+priv struct MockEntry {
+    /// The request, such as `Shop/Users/Get`.
+    place: str,
+    example: Example,
+    scope: u64,
+    method: str,
+    /// The path as it was written, to show it.
+    shown: str,
+    /// Its path. Also the path after the variable that the URL starts with, because that variable gets the mock server's address.
+    paths: Vec<Vec<MockPart>>,
+    params: Vec<MockParam>,
+}
+
+/// One part of a path, between two slashes.
+priv enum MockPart {
+    Is { text: str },
+    /// Everything fits: a variable that isn't defined, or `:id`. `usual` is the value that `:id` has in the example.
+    Any { name: str, usual: Option<str> },
+}
+
+/// `value` is `.None` for a variable that isn't defined.
+priv struct MockParam { name: str, value: Option<str> }
+
+/// How well an example fits. A higher `score` is better, and a lower `off` too.
+priv enum Fit { Fits { score: u64, taken: Vec<Variable> }, Not { off: u64, why: Miss } }
+
+priv enum Miss { Method, Path, Status, Header { name: str }, Body }
+
+/// How two paths are compared.
+@derive(Copy)
+priv struct PathCheck { points: u64, slashes: bool = false, case: bool = false, any: bool = false, ids: bool = false }
+
+/// The first one that fits counts. The points are Postman's, times ten.
+priv const PATH_CHECKS: [PathCheck; 7] = [
+    PathCheck { points: 1_000 }, PathCheck { points: 950, slashes: true }, PathCheck { points: 900, case: true }, PathCheck { points: 850, slashes: true, case: true }
+    PathCheck { points: 800, any: true }, PathCheck { points: 790, any: true, ids: true }, PathCheck { points: 750, slashes: true, any: true, ids: true }
+]
+
+/// What all params together, and the same body, add. Postman doesn't say its numbers. These can't make up for a worse path by themselves, except
+/// for a slash at the end.
+priv const PARAM_POINTS: u64 = 40
+priv const BODY_POINTS: u64 = 20
+
+/// How many examples a refusal names.
+priv const CLOSEST: u64 = 3
+
+/// Headers that belong to the connection or to how the body was sent, which Vectra doesn't keep. Those for other web pages are the user's choice for
+/// this server, and not the example's.
+/// `Clear-Site-Data` would clear the cookies of all programs on this computer.
+priv const NEVER_ANSWERED: [str; 15] = ["clear-site-data", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "content-length", "content-encoding", "trailer", "upgrade", "te", "date", "alt-svc", "strict-transport-security", "content-range", "cross-origin-resource-policy"]
+
+/// `variables` has everything but the collection's own.
+pub fn MockBook.new(collection: Folder, variables: Variables, rules: MockRules) -> MockBook {
+    let book = MockBook { rules: rules.clone() }
+    book.add_folder(collection, collection.name, [], variables)
+    book
+}
+
+pub fn MockBook.count(b: MockBook) -> u64 { b.entries.len() }
+
+priv fn MockBook.add_folder(mut b: MockBook, folder: Folder, place: str, around: [Variable], others: Variables) {
+    let known = around.to_vec()
+    known.append_cloned(folder.variables)
+    let scope: Option<u64> = .None
+    for item in folder.items {
+        match item {
+            .Folder { folder: inner } => b.add_folder(inner, "$place/${inner.name}", known, others)
+            .Request { request } => {
+                if request.examples.is_empty() { continue }
+                let at = scope ?? b.scopes.len()
+                if scope.is_none() {
+                    b.scopes.push(Variables { collection: known.clone(), secrets: if b.rules.secrets { .Fill } else { .KeepName }, ..others.clone() })
+                    scope = .Some(at)
+                }
+                for example in request.examples { b.entries.push(MockEntry.of(example, "$place/${request.name}", at, b.scopes[at])) }
+            }
+        }
+    }
+}
+
+priv fn MockEntry.of(example: Example, place: str, scope: u64, variables: Variables) -> MockEntry {
+    let r = example.request
+    let method = if r.body is .GraphQl { .. } { "POST" } else { variables.fill(r.method).text }
+    // Without the values of `:id`, so that it can still be seen.
+    let url = SavedRequest { url: r.url.clone(), params: r.params.clone() }.prepare(variables, .NoAuth).request.url
+    let (whole, _) = split_url_query(url)
+    let path_end = whole.find("#") ?? whole.len()
+    let paths: Vec<Vec<MockPart>> = [parts_of(path_after_host(whole[0..path_end].clone()), r.path_variables, variables)]
+    let shown = path_after_host(split_url_query(r.url).0)
+    if r.url.trim().starts_with("{{") && !shown.is_empty() {
+        let (after, _) = split_url_query(SavedRequest { url: "{{}}$shown" }.prepare(variables, .NoAuth).request.url)
+        let short = parts_of(path_after_host(after), r.path_variables, variables)
+        if short.len() != paths[0].len() { paths.push(short) }
+    }
+    let params: Vec<MockParam> = [MockParam { name: decoded(p.name, true), value: if p.value.contains("{{") { .None } else { .Some(decoded(p.value, true)) } } for p in split_url_query(url).1]
+    MockEntry { place: place.clone(), example: example.clone(), scope, method, shown: if shown.is_empty() { "/" } else { shown }, paths, params }
+}
+
+/// What follows the host in a URL, which can start with a scheme, a variable or the host itself.
+priv fn path_after_host(url: str) -> str {
+    let text = url.trim()
+    let from = match (try text.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
+    let at = std.text.skip_bytes(text, from, { b => b != '/' })
+    text[at..text.len()].clone()
+}
+
+priv fn parts_of(path: str, given: [Row], variables: Variables) -> Vec<MockPart> {
+    let parts: Vec<MockPart> = []
+    for text in split_path(path) {
+        if text.starts_with("{{") && text.ends_with("}}") && text.len() > 4 && !text[2..text.len() - 2].contains("{") {
+            parts.push(.Any { name: text[2..text.len() - 2].clone(), usual: .None })
+        } else if text.starts_with(":") && text.len() > 1 {
+            let name = text[1..text.len()].clone()
+            let usual: Option<str> = .None
+            for row in given {
+                let value = variables.fill(row.value).text
+                if row.enabled && row.name == name && !value.is_empty() && !value.contains("{{") { usual = .Some(value) }
+            }
+            parts.push(.Any { name, usual })
+        } else { parts.push(.Is { text: decoded(text, false) }) }
+    }
+    parts
+}
+
+/// The parts between slashes. The first slash belongs to no part, and one at the end makes an empty part.
+priv fn split_path(path: str) -> Vec<str> {
+    let rest = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+    if rest.is_empty() { [] } else { rest.split("/") }
+}
+
+priv fn decoded(text: str, in_query: bool) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, if in_query { text.replace("+", " ") } else { text.clone() })
+    out
+}
+
+priv fn MockRequest.header(r: MockRequest, name: str) -> Option<str> { value_of_header(r.headers, name) }
+
+/// The answer for a request that `mock_refusal` lets through.
+/// `dynamic` is for the dynamic variables in the answer.
+pub fn MockBook.answer(b: MockBook, r: MockRequest, dynamic: Dynamic = .Refused) -> MockAnswer {
+    if b.rules.web_pages && r.method == "OPTIONS" && r.header("Access-Control-Request-Method").is_some() { return with_web_headers(MockAnswer { status: 204 }, r) }
+    let answer = b.find(r, dynamic)
+    // A page among the examples runs its scripts as a site of its own. As 127.0.0.1 it could read the cookies of other programs on this computer.
+    answer.headers.push(Header { name: "Content-Security-Policy", value: "sandbox allow-scripts" })
+    if b.rules.web_pages { return with_web_headers(move answer, r) }
+    // For a browser that doesn't say which site a request is from.
+    answer.headers.push(Header { name: "Cross-Origin-Resource-Policy", value: "same-origin" })
+    answer
+}
+
+priv fn MockBook.find(b: MockBook, r: MockRequest, dynamic: Dynamic) -> MockAnswer {
+    if r.header("x-mock-response-id").is_some() { return refused(404, "Examples have no ids in Vectra. Use the header x-mock-response-name instead", []) }
+    if r.header("x-mock-response-name") is .Some(name) { return b.named(r, name, dynamic) }
+    let parts = [decoded(p, false) for p in split_path(r.path)]
+    let params = [(decoded(p.name, true), decoded(p.value, true)) for p in split_url_query("?${r.query}").1]
+    let best: Option<u64> = .None
+    let (top, taken): (u64, Vec<Variable>) = (0, [])
+    let near: Vec<(u64, u64, Miss)> = []
+    let kind = plain_type(r.header("Content-Type") ?? "")
+    // Read once, and not for a body that no example can have.
+    let json: Option<std.json.Value> = if is_json(kind) && r.body.len() <= MAX_EXAMPLE_BODY && (try std.bytes.to_str(r.body)) is .Ok(text) { (try parse_json(text)).ok() } else { .None }
+    for i in 0..b.entries.len() {
+        match b.fit(b.entries[i], r, parts, params, json) {
+            .Fits { score, taken: names } => {
+                // The first one counts, unless only a later one has the status 200.
+                let better = score > top || best.is_none() || (score == top && best is .Some(old) && !b.entries[old].is_ok() && b.entries[i].is_ok())
+                if better {
+                    best = .Some(i)
+                    top = score
+                    taken = names
+                }
+            }
+            .Not { off, why } => add_near(mut near, off, i, why)
+        }
+    }
+    if best is .Some(i) { return b.send(b.entries[i], taken, dynamic) }
+    refused(404, "No example answers ${r.method} ${r.path}", [b.miss_text(b.entries[i], why) for (_, i, why) in near])
+}
+
+priv fn add_near(mut near: Vec<(u64, u64, Miss)>, off: u64, i: u64, why: Miss) {
+    let at = near.find_index({ n => n.0 > off }) ?? near.len()
+    if at >= CLOSEST { return }
+    // `at` is inside the list or at its end.
+    near.insert(at, (off, i, why.clone())) ?? ()
+    near.truncate(CLOSEST)
+}
+
+priv fn MockEntry.is_ok(e: MockEntry) -> bool { e.example.status.number() == 200 }
+
+/// The example that the request names. Only its method and status have to fit too.
+priv fn MockBook.named(b: MockBook, r: MockRequest, name: str, dynamic: Dynamic) -> MockAnswer {
+    let found: Option<u64> = .None
+    for i in 0..b.entries.len() {
+        let e = b.entries[i]
+        if e.example.name != name || e.method != r.method || !has_wanted_status(e, r) { continue }
+        if found.is_none() || (found is .Some(old) && !b.entries[old].is_ok() && e.is_ok()) { found = .Some(i) }
+    }
+    let .Some(i) = found else {
+        let same = [b.miss_text(e, if e.method != r.method { .Method } else { .Status }) for e in b.entries if e.example.name == name]
+        return refused(404, "No example for ${r.method} is called $name", same[0..std.num.min(same.len(), CLOSEST)])
+    }
+    let e = b.entries[i]
+    let parts = [decoded(p, false) for p in split_path(r.path)]
+    let taken: Vec<Variable> = []
+    for path in e.paths { if fits_path(path, parts) is .Some((_, names)) { taken = names } }
+    b.send(e, taken, dynamic)
+}
+
+priv fn has_wanted_status(e: MockEntry, r: MockRequest) -> bool {
+    let .Some(code) = r.header("x-mock-response-code") else { return true }
+    code.trim() == "${e.example.status.number()}"
+}
+
+priv fn MockBook.fit(b: MockBook, e: MockEntry, r: MockRequest, parts: [str], params: [(str, str)], json: Option<std.json.Value>) -> Fit {
+    let best: Option<(u64, Vec<Variable>)> = .None
+    for path in e.paths {
+        if fits_path(path, parts) is .Some((points, taken)) && (best.is_none() || (best is .Some((old, _)) && points > old)) { best = .Some((points, taken)) }
+    }
+    let .Some((points, taken)) = best else {
+        let off: u64 = 0
+        for i in 0..std.num.max(e.paths[0].len(), parts.len()) {
+            if i >= parts.len() || i >= e.paths[0].len() || !fits_part(e.paths[0][i], parts[i], PathCheck { points: 0, case: true, any: true, ids: true }) { off += 1 }
+        }
+        return .Not { off: 10 + off * 2 + (if e.method == r.method { 0 } else { 1 }), why: .Path }
+    }
+    if e.method != r.method { return .Not { off: 4, why: .Method } }
+    if !has_wanted_status(e, r) { return .Not { off: 3, why: .Status } }
+    let headers = match r.header("x-mock-match-request-headers") { .Some(names) => [n.trim() for n in names.split(",")], .None => b.rules.headers.clone() }
+    let needs_body = match r.header("x-mock-match-request-body") { .Some(wanted) => wanted.trim().lower() == "true", .None => b.rules.body }
+    let score = points + param_points(e.params, params)
+    if headers.is_empty() && !needs_body && r.body.is_empty() { return .Fits { score, taken } }
+    let sent = e.example.request.saved().prepare(b.scopes[e.scope], .NoAuth).request
+    for name in headers {
+        if name.is_empty() { continue }
+        let fits = match (value_of_header(sent.headers, name), r.header(name)) {
+            (.Some(wanted), .Some(got)) => wanted.contains("{{") || wanted.trim().lower() == got.trim().lower()
+            (.None, .None) => true
+            _ => false
+        }
+        if !fits { return .Not { off: 1, why: .Header { name: name.clone() } } }
+    }
+    let kind = plain_type(value_of_header(sent.headers, "Content-Type") ?? "")
+    let same = kind == plain_type(r.header("Content-Type") ?? "") && is_same_body(kind, sent.body, r.body, json)
+    if needs_body && !same { return .Not { off: 2, why: .Body } }
+    .Fits { score: if same && !r.body.is_empty() { score + BODY_POINTS } else { score }, taken }
+}
+
+/// The points for a path, and what its variables stand for.
+priv fn fits_path(path: [MockPart], parts: [str]) -> Option<(u64, Vec<Variable>)> {
+    for check in PATH_CHECKS {
+        let (wanted, got) = (path.len(), parts.len())
+        while check.slashes && wanted > 0 && path[wanted - 1] is .Is { text } && text.is_empty() { wanted -= 1 }
+        while check.slashes && got > 0 && parts[got - 1].is_empty() { got -= 1 }
+        if wanted != got || count_fits(path, parts, got, check) < got { continue }
+        let taken: Vec<Variable> = []
+        for i in 0..got { if path[i] is .Any { name, .. } { taken.push(Variable { name: name.clone(), value: parts[i].clone() }) } }
+        return .Some((check.points, taken))
+    }
+    .None
+}
+
+/// How many parts fit, from the first until one doesn't.
+priv fn count_fits(path: [MockPart], parts: [str], len: u64, check: PathCheck) -> u64 {
+    for i in 0..len { if !fits_part(path[i], parts[i], check) { return i } }
+    len
+}
+
+priv fn fits_part(part: MockPart, got: str, check: PathCheck) -> bool {
+    match part {
+        .Any { usual, .. } => (check.any && !got.is_empty()) || usual == .Some(got.clone())
+        .Is { text } => text == got || (check.case && std.text.eq_ignore_ascii_case(text, got)) || (check.ids && is_id(text) && is_id(got))
+    }
+}
+
+/// Whether a part of a path looks like the id of something: it has a digit, and isn't a version such as `v2`.
+priv fn is_id(part: str) -> bool {
+    let bytes: [u8] = part
+    if !bytes.any({ b => b >= '0' && b <= '9' }) || !bytes.all({ b => std.text.is_ascii_alnum(b) || b == '-' || b == '_' }) { return false }
+    !((bytes[0] == 'v' || bytes[0] == 'V') && bytes[1..].all({ b => b >= '0' && b <= '9' }))
+}
+
+/// The share of the params that are the same in both, as points. Without any, that is all of them.
+priv fn param_points(wanted: [MockParam], got: [(str, str)]) -> u64 {
+    // Marks instead of a list that gets shorter: a request can have thousands, and every example is compared with it.
+    let used: Vec<bool> = [false for _ in 0..got.len()]
+    let (same, partly): (u64, u64) = (0, 0)
+    let other: Vec<u64> = []
+    for i in 0..wanted.len() {
+        let w = wanted[i]
+        if param_at(got, used, w.name, w.value) is .Some(at) {
+            used[at] = true
+            same += 1
+        } else { other.push(i) }
+    }
+    // One that is in both with another value counts once.
+    for i in other {
+        if param_at(got, used, wanted[i].name, .None) is .Some(at) {
+            used[at] = true
+            partly += 1
+        }
+    }
+    let all = wanted.len() + got.len() - same - partly
+    if all == 0 { PARAM_POINTS } else { PARAM_POINTS * same / all }
+}
+
+/// The first param with this name that isn't used yet. Without a value, any fits.
+priv fn param_at(got: [(str, str)], used: [bool], name: str, value: Option<str>) -> Option<u64> {
+    for i in 0..got.len() {
+        if used[i] || got[i].0 != name { continue }
+        if value is .Some(v) && v != got[i].1 { continue }
+        return .Some(i)
+    }
+    .None
+}
+
+/// Whether two bodies say the same. In JSON, spaces and the order of names don't count.
+priv fn is_same_body(kind: str, wanted: [u8], got: [u8], json: Option<std.json.Value>) -> bool {
+    if wanted == got { return true }
+    let .Some(value) = json else { return false }
+    if !is_json(kind) { return false }
+    let .Ok(text) = try std.bytes.to_str(wanted) else { return false }
+    match try parse_json(text) { .Ok(mine) => is_same_json(mine, value), .Err(_) => false }
+}
+
+priv fn is_json(kind: str) -> bool { kind == "application/json" || kind.ends_with("+json") }
+
+priv fn is_same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.List { items: x }, .List { items: y }) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !is_same_json(x[i], y[i]) { return false } }
+            true
+        }
+        (.Object { keys: ka, values: x }, .Object { keys: kb, values: y }) => {
+            if ka.len() != kb.len() { return false }
+            // Sorted, so that a body with very many names doesn't take long.
+            let (m, n) = (sorted_places(ka), sorted_places(kb))
+            for i in 0..m.len() { if ka[m[i]] != kb[n[i]] || !is_same_json(x[m[i]], y[n[i]]) { return false } }
+            true
+        }
+        _ => a == b
+    }
+}
+
+priv fn sorted_places(keys: buf<str>) -> Vec<u64> {
+    let places: Vec<u64> = [i for i in 0..keys.len()]
+    places.sort_by({ a, b => keys[a].cmp(keys[b]) })
+    places
+}
+
+priv fn MockBook.miss_text(b: MockBook, e: MockEntry, why: Miss) -> str {
+    let reason = match why {
+        .Method => "it answers ${e.method}"
+        .Path => "its path is ${e.shown}"
+        .Status => "its status is ${e.example.status.number()}"
+        .Header { name } => "its header $name is different"
+        .Body => "its body is different"
+    }
+    "${e.place}/${e.example.name}: ${reason}"
+}
+
+/// What Vectra answers itself, as JSON.
+priv fn refused(status: u16, problem: str, closest: [str]) -> MockAnswer {
+    let lines = [std.json.encode(c) for c in closest]
+    let body = "{\"error\":${std.json.encode(problem)},\"closest\":[${std.text.join(lines, ",")}]}\n"
+    MockAnswer { status, headers: [Header { name: "Content-Type", value: "application/json" }, Header { name: "X-Content-Type-Options", value: "nosniff" }], body: std.bytes.of_str(body) }
+}
+
+/// Fills an example. `taken` is what the request had in place of the variables in the path.
+priv fn MockBook.send(b: MockBook, e: MockEntry, taken: [Variable], dynamic: Dynamic) -> MockAnswer {
+    let name = "${e.place}/${e.example.name}"
+    let variables = b.scopes[e.scope].clone()
+    variables.dynamic = dynamic
+    // HTTP sends these before an answer, and never as one.
+    if e.example.status.number() < 200 || e.example.status.number() > 599 { return refused(500, "The status ${e.example.status.number()} of $name can't be sent as an answer", []) }
+    let headers: Vec<Header> = []
+    for h in e.example.headers {
+        let lower = h.name.lower()
+        if NEVER_ANSWERED.any({ n => n == lower }) || lower.starts_with("access-control-") { continue }
+        headers.push(Header { name: h.name.clone(), value: put_taken(fill_next(mut variables, h.value), taken, .Plain) })
+    }
+    let kind = plain_type(e.example.header("Content-Type"))
+    let as_kind: TakenAs = if is_json(kind) { .Json } else if kind == "text/html" || kind.ends_with("xml") { .Markup } else { .Plain }
+    let body = match e.example.body {
+        .Text { text } => std.bytes.of_str(put_taken(fill_next(mut variables, text), taken, as_kind))
+        .Binary { bytes } => bytes.clone()
+        .Unread { file } => return refused(500, "The body of $name is in $file, which can't be read", [])
+    }
+    MockAnswer { status: e.example.status.number(), headers, body, example: .Some(name) }
+}
+
+/// Fills `text`, and leaves other dynamic values for the next one.
+priv fn fill_next(mut v: Variables, text: str) -> str {
+    let next = v.dynamic.another()
+    let filled = v.fill(text).text
+    v.dynamic = next
+    filled
+}
+
+/// How text from the request goes into an answer. It could be from anybody, such as from a link that somebody clicked, so it can only be text there.
+@derive(Copy)
+priv enum TakenAs { Plain, Json, Markup }
+
+/// Puts the parts of the path in place of their names. A name in them stays a name: a request can't ask for the value of a variable.
+priv fn put_taken(text: str, taken: [Variable], how: TakenAs) -> str {
+    if taken.len() == 0 { return text.clone() }
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while next_reference(text, at) is .Some(n) {
+        out.push_str(text[at..n.start])
+        let name = text[n.start + 2..n.end - 2]
+        if taken.find_index({ t => t.name == name }) is .Some(i) {
+            match how {
+                .Plain => out.push_str(taken[i].value)
+                .Json => {
+                    let quoted = std.json.encode(taken[i].value)
+                    out.push_str(quoted[1..quoted.len() - 1])
+                }
+                .Markup => push_html(mut out, taken[i].value)
+            }
+        } else { out.push_str(text[n.start..n.end]) }
+        at = n.end
+    }
+    out.push_str(text[at..text.len()])
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Lets any web page read the answer. Without this, a browser keeps it from all others.
+priv fn with_web_headers(move a: MockAnswer, r: MockRequest) -> MockAnswer {
+    let add: Vec<(str, str)> = [("Access-Control-Allow-Origin", "*"), ("Access-Control-Expose-Headers", "*")]
+    if r.header("Access-Control-Request-Method") is .Some(method) {
+        add.push(("Access-Control-Allow-Methods", method))
+        add.push(("Access-Control-Allow-Headers", r.header("Access-Control-Request-Headers") ?? "*"))
+        if r.header("Access-Control-Request-Private-Network").is_some() { add.push(("Access-Control-Allow-Private-Network", "true")) }
+    }
+    for (name, value) in move add { a.headers.push(Header { name: move name, value: move value }) }
+    a
+}
+
+/// Who may use a mock server, besides the programs on this computer.
+@derive(Copy)
+pub struct MockAccess {
+    pub other_computers: bool = false,
+    pub web_pages: bool = false,
+}
+
+/// Why nobody gets an answer to this request, or nothing.
+///
+/// A web page could have its own name point to this computer and then read what the server sends, because it has the same name as the page. So the
+/// request has to be for this computer by a name that nobody else can give out: an address, or `localhost`. And a browser says which site a request
+/// is from, so one from another site gets nothing, not even as a picture, a script or a link.
+pub fn mock_refusal(headers: [Header], access: MockAccess) -> Option<MockAnswer> {
+    let host = value_of_header(headers, "Host") ?? ""
+    let colon = host.find(":") ?? host.len()
+    let name = host[0..colon].lower()
+    let port_ok = colon + 1 != host.len() && std.text.skip_bytes(host, std.num.min(colon + 1, host.len()), { b => b >= '0' && b <= '9' }) == host.len()
+    let own = name == "localhost" || (if access.other_computers { (try std.sys.Ipv4Addr.parse(name)).is_ok() } else { name == "127.0.0.1" })
+    if !own || !port_ok { return .Some(refused(421, "This mock server only answers for ${if access.other_computers { "the address of its computer" } else { "127.0.0.1 and localhost" }}, and not for the Host that was asked for", [])) }
+    if access.web_pages { return .None }
+    let site = (value_of_header(headers, "Sec-Fetch-Site") ?? "none").trim().lower()
+    let page = value_of_header(headers, "Origin")
+    if (site != "none" && site != "same-origin") || (page is .Some(origin) && origin.lower() != "http://${host.lower()}") {
+        return .Some(refused(403, "Web pages can't use this mock server. Turn on Let web pages use it, or start vectra-cli mock with --allow-web-pages", []))
+    }
+    .None
+}
+
+/// What to serve, from a workspace that was loaded: the collection called `name`, and the variables around it.
+pub fn Workspace.mocked(w: Workspace, name: str, environment: Option<str>, given: [Variable]) -> (Folder, Variables) fails { CommandError } {
+    let wanted = name.trim()
+    let found = [c.collection.clone() for c in w.collections if c.collection.name == wanted]
+    if found.len() > 1 { fail .BadInput { message: "${found.len()} collections are called $wanted. Rename one" } }
+    if found.is_empty() { fail .BadInput { message: "there is no collection $wanted. Use list to see them" } }
+    let variables = Variables { local: given.to_vec(), global: w.globals.environment.variables.clone() }
+    if environment is .Some(e) { variables.environment = find_environment(w, e)? }
+    (found[0].clone(), variables)
+}

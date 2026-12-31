@@ -1,0 +1,133 @@
+/// The tokens that are kept, in memory only: they are gone when the program ends, and no file ever has one.
+namespace vectra.oauth
+
+/// What a token is for: one login, with all its settings, and one site. A request to another site, or from a collection that only copied a
+/// part of the settings, never gets it. Without `verify_tls`, somebody between could have given the token, so requests that check the server's
+/// certificate don't use it.
+@derive(std.Eq)
+pub struct TokenKey { pub settings: vectra.OAuthSettings, pub site: str, pub verify_tls: bool = true }
+
+/// The key for a request to `url`. `.None` when it isn't clear where that goes.
+pub fn TokenKey.of(settings: vectra.OAuthSettings, url: str, verify_tls: bool) -> Option<TokenKey> {
+    .Some(TokenKey { settings: settings.clone(), site: vectra.site_of(url)?, verify_tls })
+}
+
+/// What the user sees of a kept token.
+@derive(Copy, std.Eq)
+pub struct TokenStatus { pub good: bool, pub ends: Option<i64>, pub refreshes: bool }
+
+pub enum Turn {
+    Ready { token: Token },
+    /// Another request is getting it.
+    Wait,
+    /// The one that this request waited for couldn't get it. Trying the same again could lock the user out.
+    Failed { error: vectra.SendError },
+    /// The caller has to get it, and to call `Tokens.done` after that. `refresh` is empty without a refresh token.
+    Yours { refresh: str },
+}
+
+pub enum Done {
+    Got { token: Token },
+    /// The old one is worth nothing any more after `.LoginNeeded`. After anything else it is as it was before.
+    Failed { error: vectra.SendError },
+}
+
+/// Keeps tokens, and lets only one request at a time get the same one. Times are seconds since 1970.
+pub shareable service Tokens {
+    /// With `fresh`, a kept token isn't good enough. `waited` is whether the turn before was `.Wait`.
+    fn turn(key: TokenKey, now: i64, fresh: bool, waited: bool) -> Turn;
+    fn done(key: TokenKey, what: Done);
+    /// Keeps the token of a login in the browser.
+    fn put(key: TokenKey, token: Token);
+    /// The server refused this token. The next request gets a new one.
+    fn refused(key: TokenKey, access: str);
+    fn status(key: TokenKey, now: i64) -> Option<TokenStatus>;
+    fn forget(key: TokenKey);
+    /// Every access token to hide: the kept ones, and the last ones that aren't kept any more.
+    fn all_access() -> Vec<str>;
+}
+
+/// `newer` is whether a login in the browser brought a token while another request was getting one. `failed`
+/// is why the last try didn't work, for those that waited for it.
+priv struct Kept { key: TokenKey, token: Option<Token> = .None, busy: bool = false, newer: bool = false, failed: Option<vectra.SendError> = .None }
+
+/// How many tokens that aren't kept any more are still hidden. Each makes hiding slower.
+priv const OLD_TOKENS: u64 = 50
+
+/// `old` has access tokens that a server can still repeat, oldest first.
+priv struct TokenList { all: Vec<Kept> = [], old: Vec<str> = [] }
+
+priv fn TokenList.replace(mut l: TokenList, i: u64, token: Option<Token>) {
+    if l.all[i].token is .Some(before) {
+        l.old.push(before.access.clone())
+        if l.old.len() > OLD_TOKENS { l.old.drop_front(1) }
+    }
+    l.all[i].token = token.clone()
+}
+
+pub layer Tokens.InMemory: Tokens {
+    let kept: std.sync.Shared<std.sync.Mutex<TokenList>> = std.sync.Shared.new_mutex<TokenList>(TokenList {})
+
+    fn turn(key: TokenKey, now: i64, fresh: bool, waited: bool) -> Turn {
+        std.sync.Shared.with_mutex(kept, |mut l: TokenList| {
+            let i = l.place_of(key)
+            if !fresh && l.all[i].token is .Some(t) && t.is_good(now) { return Turn.Ready { token: t.clone() } }
+            if l.all[i].busy { return Turn.Wait }
+            if waited && l.all[i].failed is .Some(error) { return Turn.Failed { error: error.clone() } }
+            l.all[i].busy = true
+            l.all[i].newer = false
+            l.all[i].failed = .None
+            Turn.Yours { refresh: if l.all[i].token is .Some(t) { t.refresh.clone() } else { "" } }
+        })
+    }
+    fn done(key: TokenKey, what: Done) {
+        std.sync.Shared.with_mutex(kept, |mut l: TokenList| {
+            let i = l.place_of(key)
+            l.all[i].busy = false
+            match what {
+                .Got { token } => if !l.all[i].newer { l.replace(i, .Some(token.clone())) }
+                .Failed { error } => {
+                    if error is .LoginNeeded && !l.all[i].newer { l.replace(i, .None) }
+                    // Cancel and the question about files are only about that request, so the next one tries.
+                    if !(error is .Cancelled) && !(error is .FilesNotPicked { .. }) { l.all[i].failed = .Some(error.clone()) }
+                }
+            }
+            if l.all[i].token.is_none() && l.all[i].failed.is_none() { let _ = l.all.try_remove(i) }
+        })
+    }
+    fn put(key: TokenKey, token: Token) {
+        std.sync.Shared.with_mutex(kept, |mut l: TokenList| {
+            let i = l.place_of(key)
+            l.replace(i, .Some(token.clone()))
+            l.all[i].newer = true
+        })
+    }
+    fn refused(key: TokenKey, access: str) {
+        std.sync.Shared.with_mutex(kept, |mut l: TokenList| {
+            for k in mut l.all { if k.key == key && k.token is .Some(t) && t.access == access { k.token = .Some(Token { ends: .Some(0), ..t.clone() }) } }
+        })
+    }
+    fn status(key: TokenKey, now: i64) -> Option<TokenStatus> {
+        std.sync.Shared.with_mutex(kept, |mut l: TokenList| {
+            let found: Option<TokenStatus> = .None
+            for k in l.all { if k.key == key && k.token is .Some(t) { found = .Some(TokenStatus { good: t.is_good(now), ends: t.ends, refreshes: !t.refresh.is_empty() }) } }
+            found
+        })
+    }
+    fn forget(key: TokenKey) {
+        std.sync.Shared.with_mutex(kept, |mut l: TokenList| { if l.all.find_index({ k => k.key == key }) is .Some(i) { l.replace(i, .None) } })
+    }
+    fn all_access() -> Vec<str> {
+        std.sync.Shared.with_mutex(kept, |mut l: TokenList| {
+            let found = l.old.clone()
+            for k in l.all { if k.token is .Some(t) { found.push(t.access.clone()) } }
+            found
+        })
+    }
+}
+
+priv fn TokenList.place_of(mut l: TokenList, key: TokenKey) -> u64 {
+    if l.all.find_index({ k => k.key == key }) is .Some(i) { return i }
+    l.all.push(Kept { key: key.clone() })
+    l.all.len() - 1
+}

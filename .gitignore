@@ -6,7 +6,11 @@
 *.exp
 *.o
 *.obj
-/vectra
+/build/
 .claude/worktrees/
 .claude/settings.local.json
 .env
+__pycache__/
+/vectra/*/vendor/
+# What the screen tests draw.
+/*.ppm

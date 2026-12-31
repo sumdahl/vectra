@@ -1,0 +1,399 @@
+/// Asks a Linux desktop for its own file dialog, through the XDG desktop portal. The answer comes later, as a signal to the connection that
+/// asked, so `busctl` and `dbus-send` can't be used: they close theirs. This has only the part of D-Bus that the portal needs.
+namespace vectra_app
+
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+priv const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+/// The longest message to read. The portal's are far shorter.
+priv const MAX_MESSAGE: u64 = 1_048_576
+/// How deep a variant can be in another one.
+priv const MAX_DEPTH: u64 = 8
+/// How long the bus may take for its own answers. The user may take any time.
+priv const BUS_WITHIN: u64 = 5_000_000_000
+/// How often to look whether the window still wants an answer.
+priv const LOOK_PORTAL_EVERY: u64 = 100_000_000
+
+@derive(Copy, Eq, Show)
+enum PathKind { Folder, File }
+
+@derive(Eq, Show)
+enum PathAnswer {
+    Picked { path: str },
+    Cancelled,
+    /// There is no dialog here, so the user has to type.
+    NoDialog,
+}
+
+@derive(Copy, Eq, Show)
+struct BusProblem {}
+
+/// Opens the dialog and waits for the user. `gone` is asked now and then, and ends it: the dialog closes with the connection.
+fn ask_portal(bus: str, kind: PathKind, title: str, start: str, gone: || -> bool) -> PathAnswer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if bus.is_empty() { return .NoDialog }
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(bus) catch { std.sys.IoError { .. } => return .NoDialog } }
+    defer { let _ = (try std.sys.Net.close(move fd)).ok() }
+    try { talk_to_portal(fd, kind, title, start, gone)? } catch {
+        BusProblem {} => .NoDialog
+        std.sys.IoError { .. } => .NoDialog
+    }
+}
+
+/// The socket of the user's own bus.
+fn session_bus() -> str needs { std.sys.Env } { bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") ?? "" }
+
+/// The bus's socket in an address such as `unix:path=/run/user/1000/bus,guid=...`.
+fn bus_path(address: str, runtime: str) -> Option<str> {
+    if address.is_empty() { return if runtime.is_empty() { .None } else { .Some("${runtime}/bus") } }
+    for one in address.split(";") {
+        let rest = (try std.text.strip_prefix(one, "unix:")).ok() ?? continue
+        for pair in rest.split(",") { if (try std.text.strip_prefix(pair, "path=")).ok() is .Some(path) { return .Some("$path") } }
+    }
+    .None
+}
+
+/// One conversation with the bus. `heard` has the bytes that aren't read as a message yet.
+priv struct BusTalk { heard: std.bytes.Bytes, serial: u32 = 0 }
+
+priv fn talk_to_portal(fd: std.os.Fd, kind: PathKind, title: str, start: str, gone: || -> bool) -> PathAnswer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BusProblem, std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let t = BusTalk { heard: std.bytes.Bytes.new() }
+    let soon = std.sys.Clock.now() + BUS_WITHIN
+    // The bus knows the user from the socket, so no number has to be said.
+    send_all(fd, b"\0AUTH EXTERNAL\r\nDATA\r\n", soon)?
+    if !(t.line(fd, soon)?.starts_with("DATA") && t.line(fd, soon)?.starts_with("OK ")) { fail BusProblem {} }
+    send_all(fd, b"BEGIN\r\n", soon)?
+    let hello = t.call(fd, BusCall { to: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "Hello" }, soon)?
+    let _ = t.answer_to(fd, hello, soon)?
+
+    let asked = t.call(fd, open_file_call(kind, title, start), soon)?
+    let said = t.answer_to(fd, asked, soon)?
+    let answer = BusReader { bytes: said.body }
+    let handle = answer.text()?
+    // From here on the user decides how long it takes.
+    loop {
+        if gone() { return .Cancelled }
+        let m = t.message(fd, std.sys.Clock.now() + LOOK_PORTAL_EVERY)? ?? continue
+        if m.kind == 4 && m.member == "Response" && m.path == handle && m.signature == "ua{sv}" { return read_response(m.body)? }
+    }
+}
+
+priv fn send_all(fd: std.os.Fd, bytes: [u8], until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BusProblem, std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes)
+    let sent: u64 = 0
+    while sent < out.len() {
+        sent += std.sys.Net.send_from(fd, out, sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                if !wait_for_bus(fd, .Writable, until)? { fail BusProblem {} }
+                0
+            }
+            _ => ?
+        }
+    }
+}
+
+/// Whether the bus was ready before `until`.
+priv fn wait_for_bus(fd: std.os.Fd, what: std.sys.InterestFlag, until: u64) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    if now >= until { return false }
+    let queue = std.sys.Poll.open()?
+    defer { let _ = (try std.sys.Poll.close(mut queue)).ok() }
+    std.sys.Poll.register_fd(mut queue, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(what))?
+    let news: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut queue, mut news, .Some(until - now))? > 0
+}
+
+/// Reads more. `false` when nothing came before `until`.
+priv fn BusTalk.hear(mut t: BusTalk, fd: std.os.Fd, until: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BusProblem, std.sys.IoError } {
+    if !wait_for_bus(fd, .Readable, until)? { return false }
+    let count = std.sys.Net.recv_upto(fd, mut t.heard, 65_536) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return true
+        _ => ?
+    }
+    if count == 0 { fail BusProblem {} }
+    true
+}
+
+/// A line of the greeting.
+priv fn BusTalk.line(mut t: BusTalk, fd: std.os.Fd, until: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BusProblem, std.sys.IoError } {
+    loop {
+        let bytes = t.heard.view_of()
+        let end = std.bytes.find(bytes, 0, bytes.len(), "\r\n")
+        if end < bytes.len() {
+            let line = std.text.from_utf8_lossy(bytes[0..end])
+            t.take(end + 2)
+            return line
+        }
+        if bytes.len() > 4096 || !t.hear(fd, until)? { fail BusProblem {} }
+    }
+}
+
+/// Forgets the first `count` bytes.
+priv fn BusTalk.take(mut t: BusTalk, count: u64) {
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(t.heard.view_of()[count..])
+    t.heard = move rest
+}
+
+/// Calls a method, and returns the number of the call.
+priv fn BusTalk.call(
+    mut t: BusTalk, fd: std.os.Fd, call: BusCall, until: u64,
+) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BusProblem, std.sys.IoError } {
+    t.serial += 1
+    send_all(fd, write_call(t.serial, call), until)?
+    t.serial
+}
+
+/// The answer to the call `serial`. An error is a failure.
+priv fn BusTalk.answer_to(mut t: BusTalk, fd: std.os.Fd, serial: u32, until: u64) -> BusMessage needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BusProblem, std.sys.IoError } {
+    loop {
+        let m = t.message(fd, until)? ?? fail BusProblem {}
+        if m.reply_to == serial { return if m.kind == 2 { m } else { fail BusProblem {} } }
+    }
+}
+
+/// The next message, or nothing when none came before `until`.
+priv fn BusTalk.message(mut t: BusTalk, fd: std.os.Fd, until: u64) -> Option<BusMessage> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BusProblem, std.sys.IoError } {
+    loop {
+        let bytes = t.heard.view_of()
+        if message_length(bytes)? is .Some(length) && bytes.len() >= length {
+            let m = read_message(bytes[0..length])?
+            t.take(length)
+            return .Some(m)
+        }
+        if !t.hear(fd, until)? { return .None }
+    }
+}
+
+/// What this needs of a message. `kind` is 2 for an answer, 3 for an error and 4 for a signal.
+@derive(Eq, Show)
+priv struct BusMessage { kind: u8, reply_to: u32 = 0, path: str = "", member: str = "", signature: str = "", body: Vec<u8> = [] }
+
+/// The length of the message that `bytes` starts with, when enough of it is there.
+priv fn message_length(bytes: [u8]) -> Option<u64> fails { BusProblem } {
+    if bytes.len() < 16 { return .None }
+    // Every bus that Linux has today uses the byte order of its computer.
+    if bytes[0] != 'l' || bytes[3] != 1 { fail BusProblem {} }
+    let length = aligned(16 + std.bytes.load_u32_le(bytes, 12).to_u64(), 8) + std.bytes.load_u32_le(bytes, 4).to_u64()
+    if length > MAX_MESSAGE { fail BusProblem {} }
+    .Some(length)
+}
+
+priv fn read_message(bytes: [u8]) -> BusMessage fails { BusProblem } {
+    let m = BusMessage { kind: bytes[1] }
+    let r = BusReader { bytes: bytes.to_vec(), at: 12 }
+    let end = r.number()?.to_u64() + 16
+    while r.at < end {
+        r.align(8)?
+        let field = r.byte()?
+        let signature = r.signature()?
+        match signature {
+            "u" => { let value = r.number()?; if field == 5 { m.reply_to = value } }
+            "s" | "o" => {
+                let value = r.text()?
+                if field == 1 { m.path = value } else if field == 3 { m.member = value }
+            }
+            "g" => { let value = r.signature()?; if field == 8 { m.signature = value } }
+            _ => fail BusProblem {}
+        }
+    }
+    r.align(8)?
+    m.body = r.bytes[r.at..].to_vec()
+    m
+}
+
+/// `(ua{sv})`: 0 and the picked files, 1 when the user cancelled, or 2 when it ended in another way.
+priv fn read_response(body: [u8]) -> PathAnswer fails { BusProblem } {
+    let r = BusReader { bytes: body.to_vec() }
+    match r.number()? { 0 => (), 1 => return .Cancelled, _ => return .NoDialog }
+    let length = r.number()?.to_u64()
+    r.align(8)?
+    let end = r.at + length
+    while r.at < end {
+        r.align(8)?
+        let key = r.text()?
+        let signature = r.signature()?
+        if key == "uris" && signature == "as" {
+            let size = r.number()?
+            if size == 0 { return .Cancelled }
+            return .Picked { path: file_of(r.text()?) ?? fail BusProblem {} }
+        }
+        let at: u64 = 0
+        r.skip(signature, mut at, 0)?
+    }
+    fail BusProblem {}
+}
+
+/// The path in `file:///a%20b`. A file on another computer has none.
+priv fn file_of(uri: str) -> Option<str> {
+    let rest = (try std.text.strip_prefix(uri, "file://")).ok()?
+    let path = ""
+    if !rest.starts_with("/") || (try std.enc.push_percent_decode(mut path, rest)).is_err() || path.contains("\0") { return .None }
+    .Some(path)
+}
+
+priv fn aligned(at: u64, to: u64) -> u64 { (at + to - 1) / to * to }
+
+/// Reads values in D-Bus's own format. Each starts at a multiple of its size.
+struct BusReader { bytes: Vec<u8>, at: u64 = 0 }
+
+priv fn BusReader.align(mut r: BusReader, to: u64) fails { BusProblem } { r.pass(aligned(r.at, to) - r.at)? }
+
+priv fn BusReader.pass(mut r: BusReader, count: u64) fails { BusProblem } {
+    if count > r.bytes.len() - r.at { fail BusProblem {} }
+    r.at += count
+}
+
+priv fn BusReader.byte(mut r: BusReader) -> u8 fails { BusProblem } {
+    r.pass(1)?
+    r.bytes[r.at - 1]
+}
+
+priv fn BusReader.number(mut r: BusReader) -> u32 fails { BusProblem } {
+    r.align(4)?
+    r.pass(4)?
+    std.bytes.load_u32_le(r.bytes, r.at - 4)
+}
+
+priv fn BusReader.text(mut r: BusReader) -> str fails { BusProblem } {
+    let length = r.number()?.to_u64()
+    r.text_of(length)?
+}
+
+priv fn BusReader.signature(mut r: BusReader) -> str fails { BusProblem } {
+    let length = r.byte()?.to_u64()
+    r.text_of(length)?
+}
+
+/// Text of `length` bytes, with a zero after it.
+priv fn BusReader.text_of(mut r: BusReader, length: u64) -> str fails { BusProblem } {
+    let from = r.at
+    r.pass(length + 1)?
+    r.bytes[from..from + length].to_str() catch { _ => fail BusProblem {} }
+}
+
+/// Goes past one value of the type that starts at `at` in `signature`, and moves `at` past the type.
+fn BusReader.skip(mut r: BusReader, signature: str, mut at: u64, depth: u64) fails { BusProblem } {
+    if at >= signature.len() || depth > MAX_DEPTH { fail BusProblem {} }
+    let kind = signature.byte(at)
+    at += 1
+    match kind {
+        'y' => r.pass(1)?
+        'n' | 'q' => { r.align(2)?; r.pass(2)? }
+        'b' | 'i' | 'u' | 'h' => { let _ = r.number()? }
+        'x' | 't' | 'd' => { r.align(8)?; r.pass(8)? }
+        's' | 'o' => { let _ = r.text()? }
+        'g' => { let _ = r.signature()? }
+        'v' => {
+            let inner = r.signature()?
+            let from: u64 = 0
+            r.skip(inner, mut from, depth + 1)?
+        }
+        '(' | '{' => {
+            r.align(8)?
+            let close: u8 = if kind == '(' { ')' } else { '}' }
+            while at < signature.len() && signature.byte(at) != close { r.skip(signature, mut at, depth + 1)? }
+            at += 1
+        }
+        'a' => {
+            let length = r.number()?.to_u64()
+            if at < signature.len() && (signature.byte(at) == '(' || signature.byte(at) == '{' || signature.byte(at) == 'x' || signature.byte(at) == 't' || signature.byte(at) == 'd') { r.align(8)? }
+            r.pass(length)?
+            pass_type(signature, mut at)?
+        }
+        _ => fail BusProblem {}
+    }
+}
+
+/// Moves `at` past one whole type.
+priv fn pass_type(signature: str, mut at: u64) fails { BusProblem } {
+    let open: u64 = 0
+    while at < signature.len() {
+        let c = signature.byte(at)
+        at += 1
+        if c == 'a' { continue }
+        if c == '(' || c == '{' { open += 1 } else if c == ')' || c == '}' { open = open.saturating_sub(1) }
+        if open == 0 { return }
+    }
+    fail BusProblem {}
+}
+
+priv fn push_aligned(mut out: std.bytes.Bytes, to: u64) { while out.len() % to != 0 { out.push_byte(0) } }
+
+priv fn push_bus_text(mut out: std.bytes.Bytes, text: str) {
+    push_aligned(mut out, 4)
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+    out.push_byte(0)
+}
+
+priv fn push_signature(mut out: std.bytes.Bytes, signature: str) {
+    out.push_byte(signature.len().to_u8())
+    out.push_str(signature)
+    out.push_byte(0)
+}
+
+/// Puts the length of what follows `from` at `at`.
+priv fn close_array(mut out: std.bytes.Bytes, at: u64, from: u64) { out.put_u32_le(at, (out.len() - from).to_u32()) }
+
+/// A call of a method. `signature` has the types in `body`.
+priv struct BusCall { to: str, path: str, interface: str, member: str, signature: str = "", body: Vec<u8> = [] }
+
+priv fn open_file_call(kind: PathKind, title: str, start: str) -> BusCall {
+    BusCall { to: PORTAL.clone(), path: PORTAL_PATH.clone(), interface: "org.freedesktop.portal.FileChooser", member: "OpenFile", signature: "ssa{sv}", body: open_file_body(kind, title, start) }
+}
+
+priv fn write_call(serial: u32, call: BusCall) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"l\x01\x00\x01")
+    out.push_u32_le(call.body.len().to_u32())
+    out.push_u32_le(serial)
+    out.push_u32_le(0)
+    for (field, kind, value) in [(1u8, "o", call.path.clone()), (2, "s", call.interface.clone()), (3, "s", call.member.clone()), (6, "s", call.to.clone())] {
+        push_aligned(mut out, 8)
+        out.push_byte(field)
+        push_signature(mut out, kind)
+        push_bus_text(mut out, value)
+    }
+    if !call.signature.is_empty() {
+        push_aligned(mut out, 8)
+        out.push_byte(8)
+        push_signature(mut out, "g")
+        push_signature(mut out, call.signature)
+    }
+    close_array(mut out, 12, 16)
+    push_aligned(mut out, 8)
+    out.push_bytes(call.body)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `(ssa{sv})`: no parent window, the title, and the options.
+priv fn open_file_body(kind: PathKind, title: str, start: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_bus_text(mut out, "")
+    push_bus_text(mut out, title)
+    push_aligned(mut out, 4)
+    let at = out.len()
+    out.push_u32_le(0)
+    push_aligned(mut out, 8)
+    let from = out.len()
+    for (key, on) in [("modal", true), ("directory", kind is .Folder)] {
+        push_aligned(mut out, 8)
+        push_bus_text(mut out, key)
+        push_signature(mut out, "b")
+        push_aligned(mut out, 4)
+        out.push_u32_le(if on { 1 } else { 0 })
+    }
+    if start.starts_with("/") {
+        push_aligned(mut out, 8)
+        push_bus_text(mut out, "current_folder")
+        push_signature(mut out, "ay")
+        push_aligned(mut out, 4)
+        // The zero at its end counts here.
+        out.push_u32_le((start.len() + 1).to_u32())
+        out.push_str(start)
+        out.push_byte(0)
+    }
+    close_array(mut out, at, from)
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -1,0 +1,45 @@
+namespace vectra_app
+
+/// A window whose focus Tab brought to the control that a screen reader calls `name`.
+priv fn tabbed_to(name: str) -> (Driver, ui.Id) needs { vectra.DynamicSource, Sender, Keeper, vectra_app.viewer.Preparer, std.sys.Clock } {
+    let d = open_driver()
+    d.state.library.path = "/work"
+    let shop = d.state.library.add_collection(vectra.Folder { name: "Shop" })
+    let get = d.state.library.add_item(shop, .Request { request: vectra.SavedRequest { name: "Get" } })
+    let _ = d.state.library.add_item(get, .Example { example: vectra.Example { name: "200 OK" } })
+    let _ = shows(mut d)
+    for _ in 0..60 {
+        press(mut d, .Tab, ui.Mods {})
+        let _ = shows(mut d)
+        let at = d.scene.focused()
+        if name_of(d.scene, at) == name { return (move d, at) }
+    }
+    assert false
+    (move d, ui.Id.none())
+}
+
+priv fn is_expanded(d: Driver, id: ui.Id) -> bool { d.scene.a11y.node(id) is .Some(node) && (node.flags & ui.EXPANDED) != 0 }
+
+test "what has an icon works with the keyboard, shows its focus, and has a name" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        for name in ["Environments", "History", "Assistant", "Settings", "GET", "No environment", "Hide 1 example", "More"] {
+            for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+                let (d, at) = tabbed_to(name)
+                assert style_at(d.scene, at).focus_for == at && !is_expanded(d, at)
+                press(mut d, key, ui.Mods {})
+                let _ = shows(mut d)
+                assert match name {
+                    "Environments" => d.state.area is .Environments
+                    "History" => d.state.area is .History
+                    "Assistant" => d.state.assistant.shown
+                    "Settings" => d.state.library.dialog is .Some(dialog) && dialog.kind is .Settings
+                    "GET" => d.state.tabs.current().request.methods_open && is_expanded(d, at)
+                    "No environment" => d.state.library.environments_open && is_expanded(d, at)
+                    "Hide 1 example" => name_of(d.scene, at) == "1 example"
+                    _ => d.state.library.menu.is_some()
+                }
+            }
+        }
+    }
+}

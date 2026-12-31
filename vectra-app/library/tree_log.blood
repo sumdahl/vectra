@@ -1,0 +1,102 @@
+/// What changed in a collection since the disk had it. It holds only the nodes that changed, because a copy of a large collection takes longer than a
+/// frame.
+namespace vectra_app
+
+priv enum TreeEntry {
+    /// The node as it was, without what is in it.
+    Edited { was: Node },
+    /// It had this node, with everything in it.
+    Removed { was: Node },
+    /// It got these nodes.
+    Added { ids: Vec<NodeId> },
+}
+
+struct TreeLog {
+    /// From the oldest to the newest.
+    priv entries: Vec<TreeEntry> = [],
+    /// How many of them the running save writes, or the last one that failed.
+    priv sent: u64 = 0,
+}
+
+/// What the disk has for a node.
+enum DiskNode {
+    /// The same as the tree.
+    Same,
+    Was { node: Node },
+    /// Nothing, because it was added since.
+    Missing,
+}
+
+/// Changes the tree and writes down how it was. Returns whether the node was found.
+fn TreeLog.change(mut log: TreeLog, mut root: Node, id: NodeId, change: NodeChange) -> bool {
+    match change {
+        // Only the window shows which folders are open.
+        .Toggle | .Open => ()
+        .Add { node } => if root.has(id) {
+            let ids: Vec<NodeId> = []
+            push_ids(node, mut ids)
+            log.entries.push(.Added { ids })
+        }
+        .Remove => {
+            let .Some(was) = move root.take_out(id) else { return false }
+            log.entries.push(.Removed { was: move was })
+            return true
+        }
+        .Rename { .. } | .Replace { .. } | .ReplaceExample { .. } | .Settings { .. } => {
+            let known = log.entries[log.sent..].any({ e => e is .Edited { was } && was.id == id })
+            if !known && root.bare(id) is .Some(was) { log.entries.push(.Edited { was }) }
+        }
+    }
+    root.change(id, change)
+}
+
+/// A save of the tree as it is now begins.
+fn TreeLog.send(mut log: TreeLog) { log.sent = log.entries.len() }
+
+/// That save is on the disk.
+fn TreeLog.written(mut log: TreeLog) {
+    let kept: Vec<TreeEntry> = []
+    let i: u64 = 0
+    for e in move std.mem.take(mut log.entries) {
+        if i >= log.sent { kept.push(move e) }
+        i += 1
+    }
+    log.entries = move kept
+    log.sent = 0
+}
+
+fn TreeLog.on_disk(log: TreeLog, id: NodeId) -> DiskNode {
+    for e in log.entries {
+        match e {
+            .Edited { was } => if was.id == id { return .Was { node: was.clone() } }
+            .Removed { was } => if was.bare(id) is .Some(node) { return .Was { node } }
+            .Added { ids } => if ids.contains(id) { return .Missing }
+        }
+    }
+    .Same
+}
+
+/// Whether `root` is what the disk has again. Something that was removed doesn't get its place back, so that never counts.
+fn TreeLog.is_undone(log: TreeLog, root: Node) -> bool {
+    // The first entry of a node counts.
+    let seen: std.Set<u64> = std.Set.new<u64>()
+    for e in log.entries {
+        match e {
+            .Added { ids } => {
+                if root.has(ids[0]) { return false }
+                for id in ids { let _ = seen.insert(id.n) }
+            }
+            .Removed { was } => if !seen.contains(was.id.n) { return false }
+            .Edited { was } => if seen.insert(was.id.n) {
+                let .Some(now) = root.bare(was.id) else { return false }
+                if now.kind != was.kind { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn push_ids(n: Node, mut ids: Vec<NodeId>) {
+    ids.push(n.id)
+    for child in n.children { push_ids(child, mut ids) }
+}

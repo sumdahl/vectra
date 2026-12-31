@@ -1,0 +1,420 @@
+namespace vectra.store
+
+priv const TOP: str = "/work"
+
+priv fn request(name: str) -> vectra.Item { .Request(vectra.SavedRequest { name: name.clone(), url: "https://a.test" }) }
+
+priv fn shop() -> vectra.SavedCollection {
+    let users = vectra.Folder {
+        name: "Users"
+        variables: [vectra.Variable { name: "key", value: "inner", secret: true }]
+        items: [request("Add")]
+    }
+    vectra.SavedCollection {
+        collection: vectra.Folder {
+            name: "Shop"
+            variables: [vectra.Variable { name: "token", value: "s3cret", secret: true }]
+            items: [request("Get"), .Folder(users)]
+        }
+    }
+}
+
+priv fn staging() -> vectra.SavedEnvironment {
+    vectra.SavedEnvironment {
+        environment: vectra.Environment {
+            name: "Staging"
+            variables: [
+                vectra.Variable { name: "host", value: "a.test" }
+                vectra.Variable { name: "token", value: "hidden", secret: true }
+            ]
+        }
+    }
+}
+
+/// Every file in the folder that isn't hidden, sorted.
+priv fn files_in(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(path)? {
+        if entry.name.starts_with(".") { continue }
+        if entry.kind is .Dir {
+            for inner in files_in("$path/${entry.name}")? { found.push("${entry.name}/$inner") }
+        } else {
+            found.push(entry.name.clone())
+        }
+    }
+    found.sort()
+    found
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$TOP/$path", text)?
+}
+
+priv fn changed(path: str) -> Option<vectra.StoreError> { .Some(problem(path, .ChangedOutside)) }
+
+test "a saved workspace loads back the same, with its secret values" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        assert vectra.Collections.load(TOP)? == (vectra.Workspace {})
+        let collection = shop()
+        let environment = staging()
+        vectra.Collections.save_collection(TOP, mut collection)?
+        vectra.Collections.save_environment(TOP, mut environment)?
+        assert files_in(TOP)? == [
+            "collections/Shop/Get.toml", "collections/Shop/Users/Add.toml", "collections/Shop/Users/folder.toml"
+            "collections/Shop/collection.toml", "environments/Staging.toml"
+        ]
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.problems.is_empty()
+        assert loaded.collections[0].collection == collection.collection
+        assert loaded.collections[0].on_disk.secrets == collection.on_disk.secrets
+        assert loaded.environments[0] == environment
+    }
+}
+
+test "secret values are only in the secrets file" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let collection = shop()
+        let environment = staging()
+        vectra.Collections.save_collection(TOP, mut collection)?
+        vectra.Collections.save_environment(TOP, mut environment)?
+        for file in files_in(TOP)? {
+            let text = std.sys.Fs.read_text("$TOP/$file")?
+            assert !text.contains("s3cret") && !text.contains("inner") && !text.contains("hidden")
+        }
+        assert std.sys.Fs.read_text("$TOP/.vectra/secrets.toml")?.contains("s3cret")
+        assert std.sys.Fs.read_text("$TOP/.vectra/.gitignore")? == "*\n"
+    }
+}
+
+test "secrets aren't written if the ignore rule was changed" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("$TOP/.vectra")?
+        write(".vectra/.gitignore", "!secrets.toml\n")?
+        let collection = shop()
+        assert (try vectra.Collections.save_collection(TOP, mut collection)).err() == changed(".vectra/.gitignore")
+        assert !std.sys.Fs.exists("$TOP/.vectra/secrets.toml")?
+    }
+}
+
+test "saving one request writes only its file" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = shop()
+        vectra.Collections.save_collection(TOP, mut saved)?
+        // This would fail the save if the file was compared or written.
+        write("collections/Shop/Users/Add.toml", "name = \"By hand\"\n")?
+        saved.collection.items[0] = .Request(vectra.SavedRequest { name: "Get", url: "https://b.test" })
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert std.sys.Fs.read_text("$TOP/collections/Shop/Get.toml")?.contains("b.test")
+        assert std.sys.Fs.read_text("$TOP/collections/Shop/Users/Add.toml")? == "name = \"By hand\"\n"
+    }
+}
+
+test "a deleted request loses its file, and an emptied folder goes" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = shop()
+        vectra.Collections.save_collection(TOP, mut saved)?
+        saved.collection.items = [request("Get")]
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert files_in(TOP)? == ["collections/Shop/Get.toml", "collections/Shop/collection.toml"]
+        assert !std.sys.Fs.exists("$TOP/collections/Shop/Users")?
+        assert !std.sys.Fs.read_text("$TOP/.vectra/secrets.toml")?.contains("inner")
+    }
+}
+
+test "a rename moves the files and the secret values, and leaves other files alone" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = shop()
+        vectra.Collections.save_collection(TOP, mut saved)?
+        write("collections/Shop/notes.md", "mine")?
+        write("collections/Shop/Users/other.toml", "[tool]\nx = 1\n")?
+        saved.collection.name = "Store"
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert files_in(TOP)? == [
+            "collections/Shop/Users/other.toml", "collections/Shop/notes.md", "collections/Store/Get.toml"
+            "collections/Store/Users/Add.toml", "collections/Store/Users/folder.toml", "collections/Store/collection.toml"
+        ]
+        let secrets = std.sys.Fs.read_text("$TOP/.vectra/secrets.toml")?
+        assert secrets.contains("collections/Store") && !secrets.contains("collections/Shop")
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.collections.len() == 1 && loaded.collections[0].collection == saved.collection
+    }
+}
+
+test "deleting removes the files and secret values, and leaves other files alone" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let collection = shop()
+        let environment = staging()
+        vectra.Collections.save_collection(TOP, mut collection)?
+        vectra.Collections.save_environment(TOP, mut environment)?
+        write("collections/Shop/notes.md", "mine")?
+        vectra.Collections.delete(TOP, mut collection.on_disk)?
+        vectra.Collections.delete(TOP, mut environment.on_disk)?
+        assert files_in(TOP)? == ["collections/Shop/notes.md"]
+        assert std.sys.Fs.read_text("$TOP/.vectra/secrets.toml")? == ""
+        assert vectra.Collections.load(TOP)? == (vectra.Workspace {})
+        assert collection.on_disk == (vectra.OnDisk {})
+    }
+}
+
+test "two collections with one name get two folders" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let first = vectra.SavedCollection { collection: vectra.Folder { name: "Shop" } }
+        let second = vectra.SavedCollection { collection: vectra.Folder { name: "shop" } }
+        vectra.Collections.save_collection(TOP, mut first)?
+        vectra.Collections.save_collection(TOP, mut second)?
+        assert first.on_disk.path == "collections/Shop"
+        assert second.on_disk.path == "collections/shop 2"
+    }
+}
+
+test "a broken file is a problem with its name, and the rest loads" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let collection = shop()
+        vectra.Collections.save_collection(TOP, mut collection)?
+        std.sys.Fs.create_dir("$TOP/environments")?
+        write("environments/Bad.toml", "name = 1")?
+        write("environments/Good.toml", "name = \"Good\"")?
+        write("collections/Shop/Get.toml", "name = ")?
+        std.sys.Fs.write_atomic("$TOP/collections/Shop/Binary.toml", [0xFF, 0xFE])?
+        let loaded = vectra.Collections.load(TOP)?
+        assert [p.path.clone() for p in loaded.problems]
+            == ["collections/Shop/Binary.toml", "collections/Shop/Get.toml", "environments/Bad.toml"]
+        assert loaded.problems[0].reason == .NotText
+        assert loaded.collections[0].collection.items.len() == 1
+        assert [e.environment.name.clone() for e in loaded.environments] == ["Good"]
+    }
+}
+
+test "a save never replaces or removes a file that couldn't be loaded" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let collection = shop()
+        vectra.Collections.save_collection(TOP, mut collection)?
+        write("collections/Shop/Get.toml", "name = ")?
+        let loaded = vectra.Collections.load(TOP)?.collections[0].clone()
+        loaded.collection.description = "New"
+        vectra.Collections.save_collection(TOP, mut loaded)?
+        assert std.sys.Fs.read_text("$TOP/collections/Shop/Get.toml")? == "name = "
+        loaded.collection.items.push(request("Get"))
+        assert (try vectra.Collections.save_collection(TOP, mut loaded)).err() == changed("collections/Shop/Get.toml")
+        assert std.sys.Fs.read_text("$TOP/collections/Shop/Get.toml")? == "name = "
+    }
+}
+
+test "a password of a request whose file can't be read is kept until the file is good again" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let login = vectra.SavedRequest { name: "Login", auth: .Digest { username: "u", password: "hunter2" } }
+        let saved = vectra.SavedCollection { collection: vectra.Folder { name: "Shop", items: [.Request { request: login }] } }
+        vectra.Collections.save_collection(TOP, mut saved)?
+        let good = std.sys.Fs.read_text("$TOP/collections/Shop/Login.toml")?
+        assert !good.contains("hunter2")
+        write("collections/Shop/Login.toml", "<<<<<<< ours")?
+        let loaded = vectra.Collections.load(TOP)?.collections[0].clone()
+        loaded.collection.description = "New"
+        vectra.Collections.save_collection(TOP, mut loaded)?
+        write("collections/Shop/Login.toml", good)?
+        assert vectra.Collections.load(TOP)?.collections[0].collection.items == saved.collection.items
+    }
+}
+
+test "broken secrets are a problem, and a save doesn't replace them" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let collection = shop()
+        vectra.Collections.save_collection(TOP, mut collection)?
+        let good = std.sys.Fs.read_text("$TOP/.vectra/secrets.toml")?
+        write(".vectra/secrets.toml", "secrets = 1")?
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.problems[0].path == ".vectra/secrets.toml"
+        // The file is repaired, but this collection was loaded without its values.
+        write(".vectra/secrets.toml", good)?
+        let saved = loaded.collections[0].clone()
+        saved.collection.variables[0].value = "new"
+        assert (try vectra.Collections.save_collection(TOP, mut saved)).err() == changed(".vectra/secrets.toml")
+        assert std.sys.Fs.read_text("$TOP/.vectra/secrets.toml")? == good
+    }
+}
+
+test "a file that another program changed, removed or added isn't overwritten" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = shop()
+        vectra.Collections.save_collection(TOP, mut saved)?
+        let edited = saved.clone()
+        edited.collection.items[0] = .Request(vectra.SavedRequest { name: "Get", url: "https://b.test" })
+        write("collections/Shop/Get.toml", "name = \"Theirs\"")?
+        assert (try vectra.Collections.save_collection(TOP, mut edited)).err() == changed("collections/Shop/Get.toml")
+        assert std.sys.Fs.read_text("$TOP/collections/Shop/Get.toml")? == "name = \"Theirs\""
+        assert (try vectra.Collections.delete(TOP, mut saved.on_disk)).err() == changed("collections/Shop/Get.toml")
+
+        std.sys.Fs.remove("$TOP/collections/Shop/Get.toml")?
+        assert (try vectra.Collections.save_collection(TOP, mut edited)).err() == changed("collections/Shop/Get.toml")
+
+        write("collections/Shop/New.toml", "name = \"New\"")?
+        let more = saved.clone()
+        more.collection.items.push(request("New"))
+        assert (try vectra.Collections.save_collection(TOP, mut more)).err() == changed("collections/Shop/New.toml")
+    }
+}
+
+test "a file edited by hand is only rewritten when it is changed here" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("$TOP/collections/api")?
+        write("collections/api/collection.toml", "# Mine\nname = \"Shop\"\norder = [\"Get.toml\"]\n")?
+        write("collections/api/Get.toml", "# Keep this\nname = \"Get\"\n")?
+        write("collections/api/Put.toml", "name = \"Put\"\n")?
+        let saved = vectra.Collections.load(TOP)?.collections[0].clone()
+        saved.collection.items[1] = .Request(vectra.SavedRequest { name: "Put", method: "PUT" })
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert saved.on_disk.path == "collections/api"
+        assert std.sys.Fs.read_text("$TOP/collections/api/Get.toml")?.starts_with("# Keep this")
+        assert std.sys.Fs.read_text("$TOP/collections/api/Put.toml")?.contains("PUT")
+    }
+}
+
+test "a workspace that isn't there is an error, not an empty workspace" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        assert (try vectra.Collections.load("/nowhere")).err() is .Some(vectra.StoreError { path: "/nowhere", reason: .Refused { .. } })
+    }
+}
+
+test "globals have a file of their own, which isn't there until they are saved" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let g = vectra.Collections.load(TOP)?.globals
+        assert g.environment.variables.is_empty() && files_in(TOP)?.is_empty()
+        g.environment.variables = [vectra.Variable { name: "a", value: "1" }, vectra.Variable { name: "t", value: "s3cret", secret: true }]
+        vectra.Collections.save_environment(TOP, mut g)?
+        assert files_in(TOP)? == ["globals.toml"] && !std.sys.Fs.read_text("$TOP/globals.toml")?.contains("s3cret")
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.globals == g && loaded.environments.is_empty() && loaded.problems.is_empty()
+        // Another program's change isn't lost, and a broken file is a problem that nothing can overwrite.
+        write("globals.toml", "name = \"Other\"\nvariables = [{ name = \"b\", value = \"2\" }]\n")?
+        g.environment.variables = []
+        assert (try vectra.Collections.save_environment(TOP, mut g)).err() == changed("globals.toml")
+        assert vectra.Collections.load(TOP)?.globals.environment.name == "Globals"
+        write("globals.toml", "nope")?
+        let broken = vectra.Collections.load(TOP)?
+        assert broken.problems.len() == 1 && broken.globals.environment.variables.is_empty()
+        assert (try vectra.Collections.save_environment(TOP, mut broken.globals)).err() == changed("globals.toml")
+    }
+}
+
+priv const PICTURE: str = "collections/Shop/Get - Logo.example.png"
+
+/// A collection with one request that has a picture as its example.
+priv fn pictured(byte: u8, name: str = "Logo") -> vectra.SavedCollection {
+    let logo = vectra.Example { name: name.clone(), headers: [vectra.Header { name: "Content-Type", value: "image/png" }], body: .Binary { bytes: [0xff, byte] } }
+    vectra.SavedCollection { collection: vectra.Folder { name: "Shop", items: [.Request(vectra.SavedRequest { name: "Get", examples: [logo] })] } }
+}
+
+test "an example's body has a file of its own, which follows its name and goes with it" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = pictured(1)
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert std.sys.Fs.read("$TOP/$PICTURE")? == [0xffu8, 1u8]
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.problems.is_empty() && loaded.collections[0].collection == saved.collection
+
+        saved.collection = pictured(2, "Icon").collection
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert files_in("$TOP/collections/Shop")? == ["Get - Icon.example.png", "Get.toml", "collection.toml"]
+        saved.collection.items = []
+        vectra.Collections.save_collection(TOP, mut saved)?
+        assert files_in("$TOP/collections/Shop")? == ["collection.toml"]
+    }
+}
+
+test "a body that another program changed isn't overwritten or removed" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = pictured(1)
+        vectra.Collections.save_collection(TOP, mut saved)?
+        write(PICTURE, "theirs")?
+        let edited = vectra.SavedCollection { collection: pictured(2).collection, on_disk: saved.on_disk.clone() }
+        assert (try vectra.Collections.save_collection(TOP, mut edited)).err() == changed(PICTURE)
+        assert (try vectra.Collections.delete(TOP, mut saved.on_disk)).err() == changed(PICTURE)
+        assert std.sys.Fs.read_text("$TOP/$PICTURE")? == "theirs"
+    }
+}
+
+test "a body that is missing or too large is a problem, and a save keeps what the request's file says" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        for large in [false, true] {
+            let saved = pictured(1)
+            if large { write(PICTURE, std.text.repeat("x", vectra.MAX_EXAMPLE_BODY + 1))? } else {
+                vectra.Collections.save_collection(TOP, mut saved)?
+                std.sys.Fs.remove("$TOP/$PICTURE")?
+            }
+            let loaded = vectra.Collections.load(TOP)?
+            assert [p.path.clone() for p in loaded.problems] == [PICTURE]
+            let kept = loaded.collections[0].clone()
+            assert kept.collection.items[0] is .Request { request } && request.examples[0].body == .Unread { file: "Get - Logo.example.png" }
+            kept.collection.description = "Changed"
+            vectra.Collections.save_collection(TOP, mut kept)?
+            assert std.sys.Fs.read_text("$TOP/collections/Shop/Get.toml")?.contains("body_file = \"Get - Logo.example.png\"")
+            assert std.sys.Fs.exists("$TOP/$PICTURE")? == large
+        }
+    }
+}
+
+test "a request's file that somebody wrote by hand keeps its example when Vectra renames the body" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.make_dir_all("$TOP/collections/api")?
+        write("collections/api/collection.toml", "name = \"api\"\n")?
+        write("collections/api/Get.toml", "# Mine\nname = \"Get\"\n[[examples]]\nname = \"One\"\nbody_file = \"mine.example.bin\"\n")?
+        std.sys.Fs.write("$TOP/collections/api/mine.example.bin", [0xff])?
+        write("collections/api/notes.example.txt", "not named by a request")?
+        let saved = vectra.Collections.load(TOP)?.collections[0].clone()
+        saved.collection.description = "Changed"
+        vectra.Collections.save_collection(TOP, mut saved)?
+        let loaded = vectra.Collections.load(TOP)?
+        assert loaded.problems.is_empty() && loaded.collections[0].collection == saved.collection
+        assert loaded.collections[0].collection.items[0] is .Request { request } && request.examples[0].body == .Binary { bytes: [0xff] }
+        assert files_in("$TOP/collections/api")? == ["Get - One.example.bin", "Get.toml", "collection.toml", "notes.example.txt"]
+    }
+}
+
+test "the body of a request whose file is broken stays where it is" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let saved = pictured(1)
+        vectra.Collections.save_collection(TOP, mut saved)?
+        let text = std.sys.Fs.read_text("$TOP/collections/Shop/Get.toml")?
+        write("collections/Shop/Get.toml", "${text}\nother = 1\n")?
+        let loaded = vectra.Collections.load(TOP)?.collections[0].clone()
+        assert loaded.collection.items.is_empty()
+        loaded.collection.description = "Changed"
+        vectra.Collections.save_collection(TOP, mut loaded)?
+        assert std.sys.Fs.exists("$TOP/$PICTURE")? && std.sys.Fs.exists("$TOP/collections/Shop/Get.toml")?
+    }
+}
+
+test "what scripts set is kept in the private folder, and a damaged file doesn't stop the workspace from opening" {
+    provide { std.tasks.PoolTasks, vectra.Collections.Memory } {
+        std.sys.Fs.create_dir(TOP)?
+        let values: Vec<vectra.ScriptValue> = [
+            vectra.ScriptValue { owner: "environments/Staging.toml", name: "to\"ken", value: .Some("a\nb"), secret: true }
+            vectra.ScriptValue { owner: "", name: "gone", value: .None }
+        ]
+        vectra.Collections.save_script_values(TOP, values)?
+        assert vectra.Collections.load(TOP)?.script_values == values
+        assert std.sys.Fs.read_text("$TOP/.vectra/.gitignore")? == "*\n"
+        write(".vectra/script-values.toml", "values = [ { owner")?
+        let damaged = vectra.Collections.load(TOP)?
+        assert damaged.script_values.is_empty() && damaged.problems.len() == 1
+        vectra.Collections.save_script_values(TOP, values)?
+        assert vectra.Collections.load(TOP)?.problems.is_empty()
+    }
+}

@@ -1,0 +1,214 @@
+/// A login in the user's browser: the authorization code of RFC 6749 with PKCE (RFC 7636), and an answer that comes to this computer
+/// (RFC 8252). The user sees the address first, and nothing opens by itself.
+namespace vectra.oauth
+
+/// How long to wait for the user.
+priv const LOGIN_TIME_NS: u64 = 600_000_000_000
+priv const STEP_NS: u64 = 10_000_000
+/// How many connections to listen to at once. A browser opens some that it doesn't use.
+priv const MAX_VISITORS: u64 = 16
+/// How long one of them may take to say what it wants.
+priv const VISIT_NS: u64 = 10_000_000_000
+priv const MAX_HEAD: u64 = 32_768
+
+/// Opens web pages for the user.
+pub shareable service Browser { fn open(url: str) fails { BrowserError }; }
+
+pub struct BrowserError { pub message: str }
+
+pub layer Browser.System: Browser needs { std.sys.Process } {
+    fn open(url: str) fails { BrowserError } {
+        // It becomes an argument of another program, never a command.
+        if !is_web_url(url) { fail BrowserError { message: "this isn't an address for a browser" } }
+        let words: Vec<str> = match std.os.target() { .Windows => ["rundll32.exe", "url.dll,FileProtocolHandler"], .MacOs => ["/usr/bin/open"], _ => ["xdg-open"] }
+        let command = std.sys.command(words[0])
+        for w in words[1..] { std.sys.arg(mut command, w) }
+        std.sys.arg(mut command, url)
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+        let child = std.sys.spawn_io(command, options) catch { _ => fail BrowserError { message: "no program to open a browser was found" } }
+        match move std.sys.IoChild.detach(move child) {
+            .Ok(_) => ()
+            .Err(e) => {
+                let std.sys.IoDetachError { child, .. } = move e
+                std.sys.IoChild.abort(move child)
+                fail BrowserError { message: "the browser couldn't be started" }
+            }
+        }
+    }
+}
+
+priv fn is_web_url(url: str) -> bool { (url.lower().starts_with("https://") || url.lower().starts_with("http://")) && is_plain(url) && !url.contains("\"") && !url.contains("\\") }
+
+/// The place on this computer where the answer comes.
+priv struct Callback { host: str, port: u16, path: str }
+
+/// Reads the redirect URI that the user wrote. An empty one is `http://127.0.0.1/callback`. Port 0 is any that is free.
+priv fn read_callback(uri: str) -> Callback fails { vectra.SendError } {
+    if uri.is_empty() { return Callback { host: "127.0.0.1", port: 0, path: "/callback" } }
+    let wrong: vectra.SendError = .LoginFailed { message: "The redirect URI has to be on this computer, such as http://127.0.0.1/callback" }
+    if !uri.starts_with("http://") || !is_plain(uri) || uri.contains("?") || uri.contains("#") { fail wrong }
+    let rest = uri[7..uri.len()].clone()
+    let (authority, path) = if (try rest.find("/")).ok() is .Some(at) { (rest[..at].clone(), rest[at..].clone()) } else { (rest.clone(), "") }
+    let parts = authority.split(":")
+    let host = parts[0].lower()
+    if (host != "127.0.0.1" && host != "localhost") || parts.len() > 2 { fail wrong }
+    let port: u16 = if parts.len() == 2 { (try std.num.parse_u16(parts[1])).ok() ?? fail wrong } else { 0 }
+    Callback { host, port, path }
+}
+
+/// Everything that belongs to one login.
+priv struct Login { state: str, verifier: str, redirect_uri: str, path: str }
+
+priv fn random_text() -> str needs { std.sys.Random } fails { vectra.SendError } {
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail .LoginFailed { message: "The system gave no random numbers, which a login needs" } }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+priv fn challenge_of(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad) }
+
+/// The page where the user logs in.
+priv fn login_url(s: vectra.OAuthSettings, l: Login) -> str fails { vectra.SendError } {
+    if !is_web_url(s.auth_url) { fail .LoginFailed { message: "The auth URL has to start with http:// or https://" } }
+    if s.auth_url.contains("#") { fail .LoginFailed { message: "The auth URL can't have a part after #" } }
+    let fields: Vec<(str, str)> = [
+        ("response_type", "code"), ("client_id", s.client_id.clone()), ("redirect_uri", l.redirect_uri.clone()), ("state", l.state.clone())
+        ("code_challenge", challenge_of(l.verifier)), ("code_challenge_method", "S256")
+    ]
+    if !s.scope.is_empty() { fields.push(("scope", s.scope.clone())) }
+    if !s.audience.is_empty() { fields.push(("audience", s.audience.clone())) }
+    let own = if (try s.auth_url.find("?")).ok() is .Some(at) { read_form(s.auth_url[at + 1..].clone()) } else { Option<Vec<(str, str)>>.Some([]) }
+    let given = own ?? fail .LoginFailed { message: "The query of the auth URL isn't valid" }
+    for (name, _) in given {
+        // Sending a name twice isn't allowed, and the server could take the other one.
+        if fields.any({ f => f.0 == name }) { fail .LoginFailed { message: "The auth URL already has ${name}, which Vectra adds by itself. Remove it" } }
+    }
+    let joint = if !s.auth_url.contains("?") { "?" } else if s.auth_url.ends_with("?") || s.auth_url.ends_with("&") { "" } else { "&" }
+    "${s.auth_url}${joint}${form(fields)}"
+}
+
+priv fn read_form(text: str) -> Option<Vec<(str, str)>> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    loop {
+        let p = std.url.next_param(text, mut at) catch { NotFound {} => return .Some(out), std.Malformed { .. } => return .None }
+        out.push((p.key.clone(), p.value.clone()))
+    }
+}
+
+/// What a visitor wanted.
+@derive(std.Eq, std.Show)
+priv enum Visit {
+    Code { code: str },
+    /// The server refused, or the user did.
+    Refused { message: str },
+    /// Something else, such as the page's icon, or an answer to a login that isn't this one.
+    Other,
+}
+
+/// Reads the first line of a request. Only an answer with this login's `state` counts, so that no web page can put another code in, or end
+/// the login.
+priv fn read_visit(head: str, l: Login) -> Visit {
+    let words = head[..head.find("\r\n") ?? head.len()].clone().split(" ")
+    if words.len() != 3 || words[0] != "GET" || !words[2].starts_with("HTTP/1.") { return .Other }
+    let (path, query) = if (try words[1].find("?")).ok() is .Some(at) { (words[1][..at].clone(), words[1][at + 1..].clone()) } else { (words[1].clone(), "") }
+    if path != l.path { return .Other }
+    let .Some(fields) = read_form(query) else { return .Other }
+    let states = [v.clone() for (n, v) in fields if n == "state"]
+    let codes = [v.clone() for (n, v) in fields if n == "code"]
+    let errors = [v.clone() for (n, v) in fields if n == "error"]
+    if states.len() != 1 || !std.crypto.ct_eq(std.bytes.of_str(states[0]), std.bytes.of_str(l.state)) { return .Other }
+    if errors.len() > 0 {
+        let words = shown_words(std.text.join([v.clone() for (n, v) in fields if n == "error_description"], " "))
+        let code = shown_words(errors[0])
+        return .Refused { message: if words.is_empty() { "The server says ${code}" } else { "The server says ${code}: ${words}" } }
+    }
+    if codes.len() != 1 || codes[0].is_empty() { return .Refused { message: "The server's answer has no code" } }
+    .Code { code: codes[0].clone() }
+}
+
+/// Nothing from the request is in the page.
+priv fn page(status: str, text: str) -> str {
+    let body = "<!doctype html><meta charset=utf-8><title>Vectra</title><p>${text}</p>\n"
+    "HTTP/1.1 ${status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\n\r\n${body}"
+}
+
+priv struct Visitor { fd: std.os.Fd, head: std.bytes.Bytes, since: u64 }
+
+/// Listens on this computer, gives `ready` the address that the user has to open, waits for the browser's answer, and keeps the token for `key`.
+pub fn log_in(key: TokenKey, timeout: std.time.Duration, certificates: vectra.CertificateUse, cancel: std.tasks.CancelSource, ready: |str| -> ()) needs { vectra.Transport, Tokens, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { vectra.SendError } {
+    let s = key.settings
+    let wanted = read_callback(s.redirect_uri)?
+    // Only this computer can reach it. It closes as soon as the answer is there.
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(wanted.port), std.sys.ListenOptions { reuse_addr: false, backlog: 16 }) catch {
+        _ => fail .LoginFailed { message: if wanted.port == 0 { "Vectra can't listen on this computer for the answer" } else { "Port ${wanted.port} of the redirect URI is used by another program" } }
+    }
+    let (code, login) = {
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener) catch { _ => fail .LoginFailed { message: "Vectra can't listen on this computer for the answer" } }
+        std.sys.Net.set_nonblocking(listener, true) catch { _ => fail .LoginFailed { message: "Vectra can't listen on this computer for the answer" } }
+        let login = Login { state: random_text()?, verifier: random_text()?, redirect_uri: "http://${wanted.host}:${port}${wanted.path}", path: if wanted.path.is_empty() { "/" } else { wanted.path.clone() } }
+        ready(login_url(s, login)?)
+        (wait_for_code(listener, login, cancel)?, login)
+    }
+    let proof: Proof = .Code { code: code.clone(), verifier: login.verifier.clone(), redirect_uri: login.redirect_uri.clone() }
+    match ask_server(key, proof, How { timeout, certificates: certificates.clone() }, cancel)? {
+        .Ok(token) => Tokens.put(key, token)
+        .Err(no) => fail .LoginFailed { message: no.message.clone() }
+    }
+}
+
+priv fn wait_for_code(listener: std.os.Fd, l: Login, cancel: std.tasks.CancelSource) -> str needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { vectra.SendError } {
+    let ends = std.sys.Clock.now() + LOGIN_TIME_NS
+    let visitors = Vec.new_linear<Visitor>()
+    defer Vec.drain_with(move visitors) { move v => leave(move v) }
+    loop {
+        if cancel.token().wait_timeout(STEP_NS) { fail .Cancelled }
+        let now = std.sys.Clock.now()
+        if now >= ends { fail .LoginFailed { message: "Nobody logged in for 10 minutes" } }
+        while visitors.len() < MAX_VISITORS && move (try std.sys.Net.accept_nonblocking(listener)).ok() is .Some(fd) {
+            visitors.push(Visitor { fd: move fd, head: std.bytes.Bytes.new(), since: now })
+        }
+        let i: u64 = 0
+        while i < visitors.len() {
+            match read_more(mut visitors[i], now) {
+                .Waiting => i += 1
+                .Gone => if move visitors.try_remove(i) is .Some(v) { leave(move v) }
+                .Said { head } => {
+                    let visit = read_visit(head, l)
+                    let text = match visit {
+                        .Code { .. } => page("200 OK", "Vectra has the answer. You can close this page.")
+                        .Refused { .. } => page("200 OK", "The login didn't work. Vectra says why. You can close this page.")
+                        .Other => page("404 Not Found", "There is nothing here.")
+                    }
+                    // A visitor that is gone already doesn't need the page.
+                    std.sys.Net.send(visitors[i].fd, std.bytes.of_str(text)) ?? ()
+                    if move visitors.try_remove(i) is .Some(v) { leave(move v) }
+                    match visit {
+                        .Code { code } => return code.clone()
+                        .Refused { message } => fail .LoginFailed { message: message.clone() }
+                        .Other => ()
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv enum Heard { Waiting, Gone, Said { head: str } }
+
+priv fn read_more(mut v: Visitor, now: u64) -> Heard needs { std.sys.Net } {
+    match try std.sys.Net.recv_upto(v.fd, mut v.head, 4096) {
+        .Ok(0) => return .Gone
+        .Err(e) if !(e.kind is .WouldBlock) => return .Gone
+        _ => ()
+    }
+    let text = std.text.from_utf8_lossy(v.head.view_of())
+    if text.contains("\r\n\r\n") { return .Said { head: text } }
+    if v.head.len() > MAX_HEAD || now - v.since > VISIT_NS { .Gone } else { .Waiting }
+}
+
+priv fn leave(move v: Visitor) needs { std.sys.Net } {
+    let Visitor { fd, .. } = move v
+    std.sys.Net.shutdown_write(fd) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}

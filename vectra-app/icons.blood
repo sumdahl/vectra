@@ -1,0 +1,189 @@
+/// Vectra's own icons, drawn as lines, so that they are the same on every system and sharp at every scale. Blood's symbols are letters
+/// of a font on Linux, and too small there.
+namespace vectra_app
+
+@derive(Copy, Eq, Show)
+enum Icon {
+    Collections, Environments, History, Assistant, Runner, Mock, Settings, Right, Down, More,
+    Get, Post, Put, Patch, Delete, Head, Options, Custom, Grpc, Mcp, Socket,
+    Copy, Move, Export, Power, Close,
+}
+
+/// The side of the square that every icon is drawn in.
+const ICON_GRID: f32 = 16.0
+/// The side of an arrow that opens something.
+const ARROW: f32 = 14.0
+priv const ICON_LINE: f32 = 1.5
+priv const TAU: f32 = 6.2831855
+
+/// An ornament: the control around it has the name.
+fn icon<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, side: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut c => paint_icon(icon, side / ICON_GRID, ink, mut c) }
+    v.decorative()
+}
+
+/// A square button that only shows an icon. `name` is what a screen reader says.
+fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, name: str, shown: Icon, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = Palette.of(theme)
+    v.stack(key, ui.Box { w: .Fixed { pt: ICON_BUTTON }, h: .Fixed { pt: ICON_BUTTON } }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.pressed), radius: RADIUS, focus_for: v.scope_id().child("action"), font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
+        v.button_box("action", name, .Fill, .Fill, style, move msg)
+        v.col("over", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all((ICON_BUTTON - ICON_GRID) / 2.0) }) }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", shown, ICON_GRID, p.base.muted)
+        }
+    }
+}
+
+/// How well a small button shows while the pointer is elsewhere.
+const FAINT: f32 = 0.4
+/// The side of an `icon_button`.
+const ICON_BUTTON: f32 = 24.0
+
+priv fn paint_icon(icon: Icon, scale: f32, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    let line = ui.canvas.StrokeStyle { width: ICON_LINE * scale, ink, caps: ui.CAP_ROUND }
+    match icon {
+        // A folder.
+        .Collections => path([(2.0, 3.5), (6.2, 3.5), (7.8, 5.5), (14.0, 5.5), (14.0, 12.8), (2.0, 12.8), (2.0, 3.5)], scale, line, mut c)
+        // Layers, because one set of variables lies over another.
+        .Environments => {
+            path([(8.0, 2.0), (14.0, 5.2), (8.0, 8.4), (2.0, 5.2), (8.0, 2.0)], scale, line, mut c)
+            path([(2.0, 8.2), (8.0, 11.4), (14.0, 8.2)], scale, line, mut c)
+            path([(2.0, 11.0), (8.0, 14.2), (14.0, 11.0)], scale, line, mut c)
+        }
+        // A clock.
+        .History => {
+            c.arc(at(8.0, 8.0, scale), 6.0 * scale, 0.0, TAU, line)
+            path([(8.0, 4.6), (8.0, 8.0), (10.4, 9.5)], scale, line, mut c)
+        }
+        // A spark.
+        .Assistant => {
+            let points: [(f32, f32); 5] = [(8.0, 1.8), (14.2, 8.0), (8.0, 14.2), (1.8, 8.0), (8.0, 1.8)]
+            for i in 1..5 {
+                let (from, to) = (points[i - 1], points[i])
+                c.quad_bezier(at(from.0, from.1, scale), at(8.0 + (from.0 + to.0 - 16.0) * 0.12, 8.0 + (from.1 + to.1 - 16.0) * 0.12, scale), at(to.0, to.1, scale), line)
+            }
+        }
+        .Runner => path([(4.5, 2.8), (12.8, 8.0), (4.5, 13.2), (4.5, 2.8)], scale, line, mut c)
+        // Two servers, each with a light.
+        .Mock => for y in [2.5f32, 9.0] {
+            path([(2.0, y), (14.0, y), (14.0, y + 4.5), (2.0, y + 4.5), (2.0, y)], scale, line, mut c)
+            c.line(at(4.8, y + 2.25, scale), at(5.0, y + 2.25, scale), line)
+        }
+        // A gear.
+        .Settings => {
+            c.arc(at(8.0, 8.0, scale), 4.3 * scale, 0.0, TAU, line)
+            c.arc(at(8.0, 8.0, scale), 1.6 * scale, 0.0, TAU, line)
+            for i in 0..8 {
+                let (x, y) = (std.f32.cos(i.to_f32() * TAU / 8.0), std.f32.sin(i.to_f32() * TAU / 8.0))
+                c.line(at(8.0 + 4.9 * x, 8.0 + 4.9 * y, scale), at(8.0 + 6.4 * x, 8.0 + 6.4 * y, scale), line)
+            }
+        }
+        .Right => path([(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)], scale, line, mut c)
+        .Down => path([(3.5, 6.0), (8.0, 10.5), (12.5, 6.0)], scale, line, mut c)
+        .More => for x in [3.5f32, 8.0, 12.5] { c.line(at(x - 0.1, 8.0, scale), at(x + 0.1, 8.0, scale), ui.canvas.StrokeStyle { width: 2.2 * scale, ..line }) }
+        // Down to the reader.
+        .Get => {
+            path([(8.0, 2.0), (8.0, 10.5)], scale, line, mut c)
+            path([(4.2, 6.8), (8.0, 10.6), (11.8, 6.8)], scale, line, mut c)
+            path([(3.0, 14.0), (13.0, 14.0)], scale, line, mut c)
+        }
+        // Something new.
+        .Post => {
+            path([(8.0, 2.5), (8.0, 13.5)], scale, line, mut c)
+            path([(2.5, 8.0), (13.5, 8.0)], scale, line, mut c)
+        }
+        // One takes the place of the other.
+        .Put => {
+            c.arc(at(8.0, 8.0, scale), 5.5 * scale, TAU * 0.54, TAU * 0.92, line)
+            c.arc(at(8.0, 8.0, scale), 5.5 * scale, TAU * 0.04, TAU * 0.42, line)
+            path([(13.2, 2.4), (13.0, 5.7), (9.7, 5.5)], scale, line, mut c)
+            path([(2.8, 13.6), (3.0, 10.3), (6.3, 10.5)], scale, line, mut c)
+        }
+        // A pencil.
+        .Patch => {
+            path([(2.5, 13.5), (3.3, 10.2), (10.9, 2.6), (13.4, 5.1), (5.8, 12.7), (2.5, 13.5)], scale, line, mut c)
+            path([(8.9, 4.6), (11.4, 7.1)], scale, line, mut c)
+        }
+        // A bin.
+        .Delete => {
+            path([(2.5, 4.5), (13.5, 4.5)], scale, line, mut c)
+            path([(5.8, 4.5), (5.8, 2.2), (10.2, 2.2), (10.2, 4.5)], scale, line, mut c)
+            path([(3.9, 4.5), (4.6, 13.8), (11.4, 13.8), (12.1, 4.5)], scale, line, mut c)
+        }
+        // A page with only its top written.
+        .Head => {
+            path([(3.0, 2.0), (13.0, 2.0), (13.0, 14.0), (3.0, 14.0), (3.0, 2.0)], scale, line, mut c)
+            path([(5.8, 5.0), (10.2, 5.0)], scale, line, mut c)
+            path([(5.8, 7.8), (8.4, 7.8)], scale, line, mut c)
+        }
+        // Sliders.
+        .Options => for (y, x) in [(4.8f32, 10.2f32), (11.2, 5.8)] {
+            path([(2.0, y), (x - 1.9, y)], scale, line, mut c)
+            c.arc(at(x, y, scale), 1.9 * scale, 0.0, TAU, line)
+            path([(x + 1.9, y), (14.0, y)], scale, line, mut c)
+        }
+        // An asterisk, for anything.
+        .Custom => {
+            path([(8.0, 2.8), (8.0, 13.2)], scale, line, mut c)
+            path([(3.5, 5.4), (12.5, 10.6)], scale, line, mut c)
+            path([(3.5, 10.6), (12.5, 5.4)], scale, line, mut c)
+        }
+        // One computer that calls others.
+        .Grpc => {
+            for (x, y) in [(3.8f32, 8.0f32), (12.2, 3.8), (12.2, 12.2)] { c.arc(at(x, y, scale), 1.9 * scale, 0.0, TAU, line) }
+            path([(5.5, 7.1), (10.5, 4.7)], scale, line, mut c)
+            path([(5.5, 8.9), (10.5, 11.3)], scale, line, mut c)
+        }
+        // A plug.
+        .Mcp => {
+            path([(5.8, 1.8), (5.8, 5.2)], scale, line, mut c)
+            path([(10.2, 1.8), (10.2, 5.2)], scale, line, mut c)
+            path([(2.8, 5.2), (13.2, 5.2)], scale, line, mut c)
+            path([(4.0, 5.2), (4.0, 8.0), (6.0, 10.8), (10.0, 10.8), (12.0, 8.0), (12.0, 5.2)], scale, line, mut c)
+            path([(8.0, 10.8), (8.0, 14.2)], scale, line, mut c)
+        }
+        // Two pages.
+        .Copy => {
+            path([(5.5, 5.5), (13.5, 5.5), (13.5, 13.5), (5.5, 13.5), (5.5, 5.5)], scale, line, mut c)
+            path([(3.0, 10.5), (2.5, 10.5), (2.5, 2.5), (10.5, 2.5), (10.5, 3.0)], scale, line, mut c)
+        }
+        // Into something else.
+        .Move => {
+            path([(2.0, 8.0), (10.0, 8.0)], scale, line, mut c)
+            path([(6.8, 4.8), (10.0, 8.0), (6.8, 11.2)], scale, line, mut c)
+            path([(9.5, 2.5), (13.8, 2.5), (13.8, 13.5), (9.5, 13.5)], scale, line, mut c)
+        }
+        // Up and out.
+        .Export => {
+            path([(8.0, 10.5), (8.0, 2.2)], scale, line, mut c)
+            path([(4.6, 5.6), (8.0, 2.2), (11.4, 5.6)], scale, line, mut c)
+            path([(2.5, 9.5), (2.5, 13.8), (13.5, 13.8), (13.5, 9.5)], scale, line, mut c)
+        }
+        .Close => {
+            path([(4.5, 4.5), (11.5, 11.5)], scale, line, mut c)
+            path([(11.5, 4.5), (4.5, 11.5)], scale, line, mut c)
+        }
+        .Power => {
+            c.arc(at(8.0, 8.6, scale), 5.4 * scale, TAU * 0.86, TAU * 1.64, line)
+            path([(8.0, 1.8), (8.0, 7.6)], scale, line, mut c)
+        }
+        // Both ways at once.
+        .Socket => {
+            path([(2.0, 5.0), (14.0, 5.0)], scale, line, mut c)
+            path([(11.0, 2.0), (14.0, 5.0), (11.0, 8.0)], scale, line, mut c)
+            path([(14.0, 11.0), (2.0, 11.0)], scale, line, mut c)
+            path([(5.0, 8.0), (2.0, 11.0), (5.0, 14.0)], scale, line, mut c)
+        }
+    }
+}
+
+/// A point of the grid.
+priv fn at(x: f32, y: f32, scale: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * scale, y * scale) }
+
+priv fn path(points: [(f32, f32)], scale: f32, line: ui.canvas.StrokeStyle, mut c: ui.canvas.Ctx) {
+    for i in 1..points.len() {
+        let (from, to) = (points[i - 1], points[i])
+        c.line(at(from.0, from.1, scale), at(to.0, to.1, scale), line)
+    }
+}

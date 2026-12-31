@@ -1,0 +1,51 @@
+/// Waiting must cost no processor its turn, and works for every number that a socket can have.
+namespace vectra.curl
+
+@tag("network")
+test "many more requests than processors wait at the same time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // There, libcurl still waits by itself, because Blood can't wait for its sockets.
+        if std.os.target() is .Windows { return }
+        let at = addresses()?
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl("") } {
+            let since = std.sys.Clock.now()
+            scope {
+                let all = [fork { (try send(vectra.Request { url: "${at.http}/delay/1" })).is_ok() } for _ in 0..std.tasks.Tasks.width() * 3]
+                Vec.drain_with(move all) { move one => assert one.join_ok() }
+            }
+            // One after another in groups, they would need 3 seconds or more.
+            assert std.sys.Clock.now() - since < 2_000_000_000
+        } }
+    }
+}
+
+// The libcurl of macOS can't send at all then, also without Vectra.
+@target(os: "linux", os: "windows")
+@tag("network")
+test "a request works when its socket has a number above 1024" {
+    provide { std.sys.Host } {
+        let at = addresses()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        std.sys.write_text("${dir.path()}/a", "x")?
+        let held: Vec<std.os.Fd> = []
+        defer Vec.drain_with(move held) { move f => let _ = (try std.sys.Fs.close(move f)).ok() }
+        for _ in 0..1_100 {
+            // The system can allow fewer.
+            if move (try std.sys.Fs.open("${dir.path()}/a", .Read)).ok() is .Some(f) { held.push(move f) } else { return }
+        }
+        provide { Sys } { provide { vectra.Cookies.Off, Transport.Curl(at.ca.clone()) } {
+            for base in [at.http.clone(), at.https.clone()] { assert send(vectra.Request { url: "${base}/vectra/json?size=5000" })?.body.len() == 5000 }
+        } }
+    }
+}
+
+test "the number of requests that can wait at once in C is measured, as Windows needs it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sys } {
+        let places = std.tasks.Tasks.width()
+        let held = held_at_once(places * 3)
+        assert held >= 1 && held <= places * 2
+        // Elsewhere nothing is held.
+        assert std.os.target() is .Windows || waits_at_once(100) == 100
+    }
+}

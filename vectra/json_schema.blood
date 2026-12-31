@@ -1,0 +1,147 @@
+/// Examples from a JSON Schema, and what doesn't fit one. The schema isn't trusted: nothing outside of it is ever read, and how much work it can
+/// cause is limited.
+namespace vectra
+
+priv const CHECK_WORK: u64 = 3_000_000
+priv const MAX_MISFITS: u64 = 20
+priv const CHECK_LEVELS: u64 = 64
+/// How many bytes to read or write are as much work as one step.
+priv const BYTES_PER_WORK: u64 = 100
+
+/// JSON that fits `schema`, with lines and spaces.
+pub fn schema_example(schema: std.json.Value) -> str {
+    let left = EXAMPLE_WORK
+    let w = Work { left: CHECK_WORK }
+    let text = example_of(schema, schema, [], mut left, mut w)
+    if text == "null" { return "{}" }
+    if text.len() < MAX_PRETTY && (try std.json.Value.parse(text)).ok() is .Some(value) { std.json.encode_pretty(value) } else { text }
+}
+
+/// Why `value` doesn't fit `schema`, with the place but never the value. Empty when it fits, as far as this can tell: it doesn't know `pattern`,
+/// `format`, `not`, conditions and some rarer words.
+pub fn schema_misfits(schema: std.json.Value, value: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let w = Work { left: CHECK_WORK }
+    find_misfits(schema, schema, value, "", 0, mut out, mut w)
+    out
+}
+
+priv fn misfit(mut out: Vec<str>, path: str, what: str) { if out.len() < MAX_MISFITS { out.push("${if path.is_empty() { "The whole" } else { path }} ${what}") } }
+
+priv fn find_misfits(root: std.json.Value, schema: std.json.Value, value: std.json.Value, path: str, level: u64, mut out: Vec<str>, mut w: Work) {
+    if level > CHECK_LEVELS || out.len() == MAX_MISFITS || !w.spend(1) { return }
+    if schema is .Bool { value: allowed } {
+        if !allowed { misfit(mut out, path, "can't be here") }
+        return
+    }
+    let .Some(s) = follow(root, schema, mut w) else { return }
+    let kinds = kinds_of(s)
+    if !kinds.is_empty() && !kinds.any({ k => is_kind(value, k) }) {
+        misfit(mut out, path, "has to be ${std.text.join([kind_text(k) for k in kinds], " or ")}")
+        return
+    }
+    if s.get_view("const") is .Some(only) && !is_same(only, value, mut w) { misfit(mut out, path, "has to be the one allowed value") }
+    if s.get_view("enum") is .Some(all) {
+        let found = for i in 0..all.len() { if all.at_view(i) is .Some(one) && is_same(one, value, mut w) { break true } } else { false }
+        if !found { misfit(mut out, path, "has to be one of the ${all.len()} allowed values") }
+    }
+    match value {
+        .Object { .. } => object_misfits(root, s, value, path, level, mut out, mut w)
+        .List { .. } => list_misfits(root, s, value, path, level, mut out, mut w)
+        .Str { value: text } => {
+            // Many schemas can look at one long text.
+            if (s.get_view("minLength").is_some() || s.get_view("maxLength").is_some()) && !w.spend(text.len() / BYTES_PER_WORK) { return }
+            let length = text.char_count()
+            if number_at(s, "minLength") is .Some(least) && length.to_f64() < least { misfit(mut out, path, "is too short") }
+            if number_at(s, "maxLength") is .Some(most) && length.to_f64() > most { misfit(mut out, path, "is too long") }
+        }
+        .Number { .. } => if value.as_f64() is .Some(n) {
+            if (number_at(s, "minimum") is .Some(least) && n < least) || (number_at(s, "exclusiveMinimum") is .Some(least) && n <= least) { misfit(mut out, path, "is too small") }
+            if (number_at(s, "maximum") is .Some(most) && n > most) || (number_at(s, "exclusiveMaximum") is .Some(most) && n >= most) { misfit(mut out, path, "is too large") }
+        }
+        .Null | .Bool { .. } => ()
+    }
+    if s.get_view("allOf") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(one) { find_misfits(root, one, value, path, level + 1, mut out, mut w) } } }
+    for key in ["anyOf", "oneOf"] {
+        let .Some(all) = s.get_view(key) else { continue }
+        let fits = all.len() == 0
+        for i in 0..all.len() {
+            let wrong: Vec<str> = []
+            if all.at_view(i) is .Some(one) { find_misfits(root, one, value, path, level + 1, mut wrong, mut w) }
+            if wrong.is_empty() { fits = true; break }
+        }
+        if !fits { misfit(mut out, path, "fits none of the ${all.len()} allowed forms") }
+    }
+}
+
+priv fn object_misfits(root: std.json.Value, s: std.json.Value, value: std.json.Value, path: str, level: u64, mut out: Vec<str>, mut w: Work) {
+    let .Object { keys, values } = value else { return }
+    if s.get_view("required") is .Some(needed) {
+        for i in 0..needed.len() {
+            if !w.spend(1 + keys.len()) { return }
+            if needed.at_view(i) is .Some(.Str { value: name }) && value.get_view(name).is_none() { misfit(mut out, below(path, name), "is missing") }
+        }
+    }
+    let known = s.get_view("properties")
+    // Which names a pattern allows isn't checked.
+    let others = if s.get_view("patternProperties").is_some() { Option<view std.json.Value>.None } else { s.get_view("additionalProperties") }
+    for i in 0..keys.len() {
+        if !w.spend(1 + (if known is .Some(k) { k.len() } else { 0 })) { return }
+        if known is .Some(k) && k.get_view(keys[i]) is .Some(one) { find_misfits(root, one, values[i], below(path, keys[i]), level + 1, mut out, mut w) }
+            else if others is .Some(.Bool { value: false }) { misfit(mut out, below(path, keys[i]), "isn't known") }
+            else if others is .Some(one) { find_misfits(root, one, values[i], below(path, keys[i]), level + 1, mut out, mut w) }
+    }
+}
+
+priv fn list_misfits(root: std.json.Value, s: std.json.Value, value: std.json.Value, path: str, level: u64, mut out: Vec<str>, mut w: Work) {
+    let count = value.len()
+    if number_at(s, "minItems") is .Some(least) && count.to_f64() < least { misfit(mut out, path, "has too few items") }
+    if number_at(s, "maxItems") is .Some(most) && count.to_f64() > most { misfit(mut out, path, "has too many items") }
+    let first = s.get_view("prefixItems")
+    let own = if first is .Some(f) { f.len() } else { 0 }
+    for i in 0..count {
+        let .Some(item) = value.at_view(i) else { return }
+        if i < own { if first is .Some(f) && f.at_view(i) is .Some(one) { find_misfits(root, one, item, "${path}[${i}]", level + 1, mut out, mut w) } }
+            else if s.get_view("items") is .Some(one) { find_misfits(root, one, item, "${path}[${i}]", level + 1, mut out, mut w) }
+        if out.len() == MAX_MISFITS || w.left == 0 { return }
+    }
+}
+
+priv fn below(path: str, name: str) -> str { if path.is_empty() { short_name(name) } else { "${path}.${short_name(name)}" } }
+
+priv fn number_at(s: std.json.Value, key: str) -> Option<f64> { s.get_view(key)?.as_f64() }
+
+/// The names in `type`, which can be a list.
+priv fn kinds_of(s: std.json.Value) -> Vec<str> {
+    let .Some(t) = s.get_view("type") else { return [] }
+    if t is .Str { value } { return [value.clone()] }
+    let out: Vec<str> = []
+    for i in 0..std.num.min(t.len(), 10) { if t.at_view(i) is .Some(.Str { value }) { out.push(value.clone()) } }
+    out
+}
+
+priv fn is_kind(value: std.json.Value, kind: str) -> bool {
+    match kind {
+        "null" => value is .Null
+        "boolean" => value is .Bool { .. }
+        "string" => value is .Str { .. }
+        "array" => value is .List { .. }
+        "object" => value is .Object { .. }
+        "number" => value is .Number { .. }
+        "integer" => value is .Number { .. } && (if value.as_f64() is .Some(n) { std.f64.floor(n) == n } else { true })
+        // A word that JSON Schema doesn't have says nothing.
+        _ => true
+    }
+}
+
+priv fn kind_text(kind: str) -> str {
+    match kind { "null" => "null", "boolean" => "true or false", "string" => "a text", "array" => "a list", "object" => "an object", "number" => "a number", "integer" => "a whole number", _ => short_name(kind) }
+}
+
+priv fn is_same(a: std.json.Value, b: std.json.Value, mut w: Work) -> bool {
+    if a is .Number { .. } && b is .Number { .. } { return a.as_f64() == b.as_f64() }
+    if a is .Str { value: x } && b is .Str { value: y } { return x == y }
+    if w.left == 0 { return false }
+    let (text, other) = (a.encode(), b.encode())
+    w.spend(1 + (text.len() + other.len()) / BYTES_PER_WORK) && text == other
+}

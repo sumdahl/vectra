@@ -1,0 +1,127 @@
+/// The whole path, from the window to MCP servers made with the official Go SDK.
+namespace vectra_app
+
+@derive(std.Json)
+priv struct McpServers { http: str, https: str }
+
+priv fn tab_answer(d: Driver) -> McpShown { if d.state.tabs.current().call.mcp is .Some(m) { m.clone() } else { McpShown { time: std.time.millis(0) } } }
+
+/// Calls a tool with these arguments in a new tab, and waits for the end.
+priv fn call_tool(mut d: Driver, url: str, name: str, arguments: str) needs { vectra.DynamicSource, Sender, Caller, Keeper, vectra_app.viewer.Preparer, std.sys.Clock, std.tasks.Tasks } {
+    d.state.tabs.open_request(mcp_request(url, name, arguments))
+    tell(mut d, .Send)
+    settle_calls(mut d)
+}
+
+/// How many calls of the tool `slow` with this name the server still runs.
+priv fn running(http: str, name: str) -> str needs { vectra.Transport } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    match try vectra.Transport.send(vectra.Request { url: "${http}/vectra/mcp/running?name=${name}" }, cancel) { .Ok(r) => std.text.from_utf8_lossy(r.body), .Err(_) => "?" }
+}
+
+@tag("network")
+test "every version of a real MCP server is listed, searched and called" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let servers = std.json.decode<McpServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                let preparing = fork { vectra_app.viewer.PrepareWorkers.work() }
+                defer { CallWorkers.stop(); vectra_app.viewer.PrepareWorkers.stop(); worker.join_ok(); preparing.join_ok() }
+                for (path, version, session) in [("", "2026-07-28", false), ("/modern", "2026-07-28", false), ("/legacy", "2025-11-25", true)] {
+                    let d = open_driver()
+                    let url = "${servers.http}/vectra/mcp${path}"
+                    d.state.tabs.open_request(mcp_request(url, "", ""))
+                    tell(mut d, .Editor(.Mcp(.Connect)))
+                    settle_calls(mut d)
+                    // Two are on each page. The template is a resource too.
+                    assert tab_answer(d).title == "7 tools, 3 prompts, 4 resources"
+                    assert mcp_editor(d).server is .Some(s) && s.link.version.to_str() == version && s.link.has_session() == session && s.link.name == "vectra-testserver 1.0.0"
+
+                    call_tool(mut d, url, "greet", "{\"name\": \"Ann\"}")
+                    assert mcp_blocks(d) == ["Hello, Ann"]
+                    call_tool(mut d, url, "add", "{\"a\": 1, \"b\": 2}")
+                    assert mcp_blocks(d)[0] == "{\"total\":3}" && tab_answer(d).notes.is_empty() && !tab_answer(d).failed
+                    call_tool(mut d, url, "route", "{\"region\": \"nörth\"}")
+                    // Only the newest version wants the header.
+                    assert mcp_blocks(d) == [if session { "header " } else { "header =?base64?bsO2cnRo?=" }]
+                    call_tool(mut d, url, "fail", "{}")
+                    assert tab_answer(d).failed && mcp_blocks(d)[0].contains("as it should")
+                    // A login goes with it, and the messages show only its name.
+                    let saved = mcp_request(url, "header", "{}")
+                    saved.auth = .Bearer { token: "{{token}}" }
+                    d.state.library.globals.environment.variables = [vectra.Variable { name: "token", value: "s3cret-value", secret: true }]
+                    d.state.tabs.open_request(saved)
+                    tell(mut d, .Send)
+                    settle_calls(mut d)
+                    assert mcp_blocks(d)[0].contains("Bearer s3cret-value")
+                    // A made-up value in a header doesn't make it another user, so the session goes on.
+                    let named = mcp_request(url, "header", "{}")
+                    named.headers.push(vectra.Row { name: "X-Request-Id", value: "{{$$guid}}" })
+                    d.state.tabs.open_request(named)
+                    tell(mut d, .Editor(.Mcp(.Connect)))
+                    settle_calls(mut d)
+                    for _ in 0..2 {
+                        tell(mut d, .Send)
+                        settle_calls(mut d)
+                        assert !tab_answer(d).failed && !moved(d).any({ m => m.contains("initialize") })
+                    }
+                    call_tool(mut d, url, "picture", "{}")
+                    settle_response(mut d)
+                    assert tab_answer(d).blocks.len() == 2 && tab_answer(d).blocks[1].kind == "image/png" && mcp_blocks(d)[0] == "It is red."
+                    call_tool(mut d, url, "slow", "{\"name\": \"a\", \"count\": 3}")
+                    assert mcp_blocks(d) == ["done"] && moved(d).count({ m => m == "< notifications/progress" }) == 3
+                    call_tool(mut d, url, "greet", "{\"name\": 7}")
+                    assert d.state.tabs.current().call.link is .Unfit { .. }
+                    tell(mut d, .SendAnyway)
+                    settle_calls(mut d)
+                    assert tab_answer(d).failed
+
+                    d.state.tabs.open_request(mcp_request(url, "review", "{\"text\": \"x\"}", .Prompt))
+                    tell(mut d, .Send)
+                    settle_calls(mut d)
+                    assert mcp_blocks(d) == ["review: x"] && tab_answer(d).blocks[0].label == "User: Text"
+                    d.state.tabs.open_request(mcp_request(url, "note:///any/7", "", .Resource))
+                    tell(mut d, .Send)
+                    settle_calls(mut d)
+                    assert mcp_blocks(d) == ["the note note:///any/7"]
+                }
+            }
+        } }
+    }
+}
+
+@tag("network")
+test "Cancel stops a real tool and keeps what arrived, and what a server asks is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, vectra.curl.Sys } {
+        let servers = std.json.decode<McpServers>(std.sys.Env.var("VECTRA_TESTSERVER") ?? "{}")?
+        provide { vectra.Cookies.Off, vectra.curl.Transport.Curl("") } { provide { Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, Caller.Threads, vectra_app.viewer.Preparer.Threads } {
+            scope {
+                let worker = fork { CallWorkers.work() }
+                defer { CallWorkers.stop(); worker.join_ok() }
+                let d = open_driver()
+                for path in ["", "/legacy"] {
+                    let name = "cancel${path.len()}"
+                    d.state.tabs.open_request(mcp_request("${servers.http}/vectra/mcp${path}", "slow", "{\"name\": \"${name}\", \"count\": 0}"))
+                    tell(mut d, .Send)
+                    wait_for(mut d, { tab => tab.call.log.row(0) is .Some(e) && e.event is .Some(what) && what.kind == "notifications/progress" })
+                    assert running(servers.http, name) == "1"
+                    tell(mut d, .Cancel)
+                    assert d.state.tabs.current().call.link is .Cancelled { .. } && moved(d).any({ m => m == "< notifications/progress" })
+                    let _ = d.state.tabs.serve_calls()
+                    let ended = false
+                    for _ in 0..500 { if running(servers.http, name) == "0" { ended = true; break }; pause_for(10) }
+                    assert ended
+                }
+                call_tool(mut d, "${servers.http}/vectra/mcp/asks", "ask", "{}")
+                assert moved(d).any({ m => m == "< sampling/createMessage" }) && mcp_blocks(d).len() == 1 && mcp_blocks(d)[0].contains("Vectra doesn't support this")
+                // Something that is no MCP server, and one whose certificate isn't trusted.
+                call_tool(mut d, "${servers.http}/html", "a", "{}")
+                assert d.state.tabs.current().call.link is .Failed { problem } && problem.title == "This doesn't answer like an MCP server"
+                call_tool(mut d, "${servers.https}/vectra/mcp", "a", "{}")
+                assert d.state.tabs.current().call.link is .Failed { problem } && problem.title == "The server's certificate isn't trusted"
+            }
+        } }
+    }
+}

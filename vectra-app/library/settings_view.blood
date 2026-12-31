@@ -1,0 +1,89 @@
+namespace vectra_app
+
+/// The list of environments in the sidebar.
+fn draw_environments(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
+    if !l.is_open() {
+        draw_collections(l, .None, 0.0, look, mut v)
+        return
+    }
+    v.row("actions", ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
+        tool_button(mut v, "new", "New", .Post, look.theme, .OpenSettings(.Environment { index: .None }))
+        tool_button(mut v, "import", "Import", .Get, look.theme, .Ask(.Import))
+        draw_work(l, look, mut v)
+    }
+    row(mut v, "globals", "Globals", if l.settings is .Some(s) && s.target is .Globals { .Selected } else { .Normal }, look.theme, .OpenSettings(.Globals))
+    if l.environments.is_empty() { side_note("No environments yet. Each one is a set of variables, such as the address and token of a test server.", look, mut v) }
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..l.environments.len() {
+            let shown = l.settings is .Some(s) && s.target is .Environment { index } && index == .Some(i)
+            row(mut v, "environment${i}", l.environments[i].environment.name, if shown { .Selected } else { .Normal }, look.theme, .OpenSettings(.Environment { index: .Some(i) }))
+        }
+    }
+}
+
+/// The screen, in place of the tabs, `width` points wide.
+fn draw_variables(l: Library, s: Settings, look: Look, width: f32, mut v: ui.View<LibraryMsg>) {
+    v.key(.Escape, ui.Mods {}, .CloseSettings)
+    let p = Palette.of(look.theme)
+    let words = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    v.col("settings", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        v.row("head", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            v.row("title", ui.Box { w: .Fill }) { mut v =>
+                if s.target is .Environment { .. } {
+                    text_input(mut v, "name", "Name", s.name, look.theme, |move change| .Settings(.Name(move change)))
+                } else {
+                    section_heading(mut v, "name", s.name.value, look.theme)
+                }
+            }
+            if s.target is .Globals { button(mut v, "export", "Export", ButtonStyle { kind: .Secondary }, look.theme, .Ask(.Export { what: .Globals })) }
+            if s.target is .Environment { index: .Some(index) } {
+                button(mut v, "export", "Export", ButtonStyle { kind: .Secondary }, look.theme, .Ask(.Export { what: .Environment { index } }))
+                button(mut v, "delete", "Delete", ButtonStyle { kind: .Secondary }, look.theme, .Ask(.DeleteEnvironment { index }))
+            }
+            button(mut v, "save", "Save", ButtonStyle { kind: .Primary, disabled: !s.edited }, look.theme, .SaveSettings)
+            button(mut v, "close", "Close", ButtonStyle { kind: .Secondary }, look.theme, .CloseSettings)
+        }
+        if s.target is .Folder { id } {
+            let scripts = if s.saved_scripts().is_empty() { "Scripts" } else { "Scripts •" }
+            v.row("part", ui.Box {}) { mut v => tabs(mut v, "shown", ["Variables and login", scripts], if s.part is .Scripts { 1 } else { 0 }, .Pill, look.theme, |i| .Settings(.Show(if i == 1 { .Scripts } else { .Values }))) }
+            if s.part is .Scripts {
+                v.text_box("scripts_help", "They run for every request in here, before the scripts of folders inside it and of the request itself. A change counts when it is saved.", .Fill, .Hug, words)
+                // The code editor scrolls by itself.
+                v.col("folder_scripts", ui.Box { h: .Fill }) { mut v =>
+                    let choice: ScriptChoice = if !s.ask_scripts && l.home_of(id) is .Some(i) { l.collections[i].choice } else { .NotAsked }
+                    v.scope("scripts", |move m| .Settings(.Auth(move m))) { mut v => draw_scripts(s.auth.scripts, choice, look, width - 4.0 * SPACING_3, mut v) }
+                }
+                return
+            }
+        }
+        v.scroll("parts", ui.Box { h: .Fill }) { mut v =>
+            v.col("all", ui.Box { gap: SPACING_3 }) { mut v =>
+                // A variable that was looked for comes before everything else.
+                if s.variables.first.is_some() { draw_rows_of(l, s, look, mut v) }
+                if s.target is .Folder { .. } {
+                    section_heading(mut v, "auth_heading", "Authorization, for requests that inherit it", look.theme)
+                    v.text_box("auth_help", "What you type here goes into a file that Git sees. For a password or token, add a secret variable below and write {{its name}} here. Only the passwords of digest and OAuth 2.0, client secrets, and the secrets of AWS, JWT and OAuth 1.0 go to a private file.", .Fill, .Hug, words)
+                    v.scope("auth", |move m| .Settings(.Auth(move m))) { mut v => draw_auth(s.auth.auth, look, mut v) }
+                }
+                if s.target is .Folder { id } && l.collections.any({ c => c.root.id == id }) {
+                    section_heading(mut v, "certificates_heading", "Client certificates", look.theme)
+                    v.text_box("certificates_help", "Some servers let you in only with a certificate. It is used for https, wss and gRPC with TLS, and only for exactly this host and port. ${PATH_HELP} The server sees the certificate, but never its key or password. A password that you type here goes to a private file.", .Fill, .Hug, words)
+                    v.scope("certificates", |move m| .Settings(.Certificates(move m))) { mut v => draw_certificates(s.certificates, look, mut v) }
+                }
+                if s.variables.first.is_none() { draw_rows_of(l, s, look, mut v) }
+            }
+        }
+    }
+}
+
+priv fn draw_rows_of(l: Library, s: Settings, look: Look, mut v: ui.View<LibraryMsg>) {
+    let words = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
+    if l.set_by_scripts(s.target) is .Some(names) {
+        section_heading(mut v, "by_scripts_heading", "Set by scripts", look.theme)
+        v.text_box("by_scripts", "$names. These count instead of the saved values below. They stay on this computer, and are never in a file that Git sees.", .Fill, .Hug, words)
+        v.row("by_scripts_actions", ui.Box {}) { mut v => button(mut v, "use_saved", "Use the saved values", ButtonStyle { kind: .Secondary }, look.theme, .UseSavedValues) }
+    }
+    section_heading(mut v, "variables_heading", "Variables", look.theme)
+    v.text_box("help", "${if s.target is .Globals { "Every request in this workspace has these. A variable of the same name in the environment, a collection or a folder counts instead. " } else { "" }}Use one as {{name}}. A secret value stays in a private file that Git ignores. If Git already has a value, making it secret doesn't remove it from the history.", .Fill, .Hug, words)
+    v.scope("variables", |move m| .Settings(.Variables(move m))) { mut v => draw_table(s.variables, "Variable", look, mut v) }
+}

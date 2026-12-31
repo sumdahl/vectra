@@ -1,0 +1,177 @@
+/// The key and value table that params, headers, form fields and variables share.
+namespace vectra_app
+
+/// One row while it is being edited.
+pub struct TableRow {
+    /// Stays the same while rows are added, moved and removed.
+    pub id: u64,
+    pub enabled: bool = true,
+    /// Only in a table made with `with_secrets`.
+    pub secret: bool = false,
+    /// Whether the value is the path of a file. Only in a table made with `with_files`.
+    pub file: bool = false,
+    pub key: ui.TextField = ui.TextField {},
+    pub value: ui.TextField = ui.TextField {},
+    pub note: ui.TextField = ui.TextField {},
+    /// What the row was filled with. A field shows only one line of it.
+    priv from: vectra.Row = vectra.Row {},
+}
+
+@derive(Copy, Eq, Show)
+pub enum TableColumn { Key, Value, Note }
+
+pub enum TableMsg {
+    Edit { row: u64, column: TableColumn, change: ui.FieldChange },
+    Toggle { row: u64 },
+    ToggleSecret { row: u64 },
+    ToggleFile { row: u64 },
+    /// Shows or hides every secret value.
+    Reveal,
+    Remove { row: u64 },
+    Move { row: u64, up: bool },
+}
+
+/// Always ends with one empty row, ready for typing.
+pub struct Table {
+    priv rows: Vec<TableRow>,
+    priv next: u64,
+    /// Whether a row can be secret.
+    pub secrets: bool = false,
+    /// Whether a row can be a file.
+    pub files: bool = false,
+    pub reveal: bool = false,
+    /// The row that is drawn before the others, because Blood 0.0.26 can't scroll to one. It keeps its place in what is saved.
+    first: Option<u64> = .None,
+    /// Whether a row has a description.
+    pub notes: bool = true,
+}
+
+pub fn Table.new() -> Table { Table { rows: [TableRow { id: 0 }], next: 1 } }
+
+/// Adds the choice to make a value secret.
+pub fn Table.with_secrets(mut t: Table) { t.secrets = true }
+
+/// Leaves the descriptions out.
+fn Table.without_notes(move t: Table) -> Table {
+    t.notes = false
+    move t
+}
+
+/// Adds the choice to send a file as the value.
+fn Table.with_files(move t: Table) -> Table {
+    t.files = true
+    move t
+}
+
+fn Table.shorten_paths(mut t: Table, workspace: str, home: str) { for r in mut t.rows { if r.file { shorten_path(mut r.value, workspace, home) } } }
+
+/// Makes the last filled row a file.
+fn Table.mark_file(mut t: Table) { if t.rows.len() > 1 { t.rows[t.rows.len() - 2].file = true } }
+
+/// Makes the last filled row secret.
+pub fn Table.mark_secret(mut t: Table) { if t.rows.len() > 1 { t.rows[t.rows.len() - 2].secret = true } }
+
+/// The rows the user filled in, without the empty one at the end.
+pub fn Table.filled(t: Table) -> [TableRow] { t.rows[0..t.rows.len() - 1] }
+
+/// The row as it is saved and sent. A text that wasn't edited is exactly as it was added, with its line breaks.
+pub fn TableRow.saved(row: TableRow) -> vectra.Row {
+    vectra.Row {
+        name: kept_text(row.key, row.from.name), value: kept_text(row.value, row.from.value)
+        description: kept_text(row.note, row.from.description), enabled: row.enabled
+    }
+}
+
+/// Adds a filled row at the end.
+pub fn Table.add(mut t: Table, key: str, value: str, note: str = "", enabled: bool = true) {
+    let from = vectra.Row { name: key.clone(), value: value.clone(), description: note.clone(), enabled }
+    let row = TableRow { id: t.next, enabled, from }
+    row.key.set(key)
+    row.value.set(value)
+    row.note.set(note)
+    t.next += 1
+    t.rows.push(move row)
+    let last = t.rows.len() - 1
+    t.rows.swap(last - 1, last)
+}
+
+/// Applies one edit. Returns whether the content changed, not only the caret.
+pub fn Table.apply(mut t: Table, move msg: TableMsg) -> bool {
+    match move msg {
+        .Edit { row, column, change } => {
+            let .Some(i) = index_of_row(t, row) else { return false }
+            let changed = edit_cell(mut t.rows[i], column, change)
+            if i == t.rows.len() - 1 && !is_blank(t.rows[i]) {
+                t.rows.push(TableRow { id: t.next })
+                t.next += 1
+            }
+            changed
+        }
+        .Toggle { row } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            t.rows[i].enabled = !t.rows[i].enabled
+            true
+        }
+        .ToggleSecret { row } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            t.rows[i].secret = !t.rows[i].secret
+            true
+        }
+        .ToggleFile { row } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            t.rows[i].file = !t.rows[i].file
+            true
+        }
+        .Reveal => {
+            t.reveal = !t.reveal
+            false
+        }
+        .Remove { row } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            let _ = t.rows.try_remove(i)
+            true
+        }
+        .Move { row, up } => {
+            let .Some(i) = filled_index(t, row) else { return false }
+            let last = t.rows.len() - 2
+            if (up && i == 0) || (!up && i == last) { return false }
+            t.rows.swap(i, if up { i - 1 } else { i + 1 })
+            true
+        }
+    }
+}
+
+priv fn edit_cell(mut row: TableRow, column: TableColumn, change: ui.FieldChange) -> bool {
+    match column {
+        .Key => edit_field(mut row.key, change)
+        .Value => edit_field(mut row.value, change)
+        .Note => edit_field(mut row.note, change)
+    }
+}
+
+/// The text of `field`, which was filled with `from`. A field turns line breaks and tabs into spaces, so while it still shows
+/// the same, the text is `from`.
+fn kept_text(field: ui.TextField, from: str) -> str {
+    if field.value == ui.field_single_line(from) { from.clone() } else { field.value.clone() }
+}
+
+/// Applies `change` and returns whether the text is different.
+fn edit_field(mut field: ui.TextField, change: ui.FieldChange) -> bool {
+    if follow_pointer(mut field, change) { return false }
+    let before = field.value.clone()
+    let _ = field.apply_change(change)
+    field.value != before
+}
+
+priv fn is_blank(row: TableRow) -> bool { row.key.value.is_empty() && row.value.value.is_empty() && row.note.value.is_empty() }
+
+fn index_of_row(t: Table, id: u64) -> Option<u64> {
+    for i in 0..t.rows.len() { if t.rows[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Like `index_of_row`, but not for the empty row at the end, which can't be switched off, moved or removed.
+fn filled_index(t: Table, id: u64) -> Option<u64> {
+    let i = index_of_row(t, id)?
+    if i + 1 < t.rows.len() { .Some(i) } else { .None }
+}

@@ -1,0 +1,198 @@
+/// Writes GraphQL requests: a query, its variables, and the server's schema to help write them.
+namespace vectra_app
+
+/// How many rows of the schema are shown at first, and with each "Show more".
+const SCHEMA_ROWS: u64 = 40
+/// How many matches a search looks for.
+priv const MAX_FOUND: u64 = 2000
+
+/// Where the schema is on its way from the server to the window.
+@derive(Eq, Show)
+pub enum SchemaState {
+    Nothing,
+    Sending { id: SendId },
+    Reading { id: vectra_app.viewer.BodyId },
+    Ready,
+    Failed { problem: Problem },
+}
+
+/// Something in the schema. `field` is `.None` for the type itself.
+@derive(Copy, Eq, Show)
+struct SchemaPlace { type_at: u64, field: Option<u64> = .None }
+
+pub struct GraphQlEditor {
+    pub query: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", false),
+    pub variables: vectra_app.code_editor.CodeEditor = vectra_app.code_editor.CodeEditor.new("", true),
+    pub state: SchemaState = .Nothing,
+    /// The latest schema that was read. It stays while a newer one is on its way.
+    schema: Option<vectra.GraphQlSchema> = .None,
+    /// Whether the schema is shown.
+    pub browsing: bool = false,
+    pub search: ui.TextField = ui.TextField {},
+    found: Vec<SchemaPlace> = [],
+    /// The types that were opened, with the latest one last. Without any, the list of types is shown.
+    visited: Vec<u64> = [],
+    rows: u64 = SCHEMA_ROWS,
+    /// Why the last field wasn't added.
+    note: str = "",
+}
+
+pub enum GraphQlMsg {
+    Query(vectra_app.code_editor.Msg),
+    Variables(vectra_app.code_editor.Msg),
+    /// Asks the server for its schema, or stops asking. The window does it.
+    Fetch,
+    Browse,
+    Search(ui.FieldChange),
+    ClearSearch,
+    OpenType { type_at: u64 },
+    Back,
+    More,
+    /// Puts a field in the query.
+    Add { type_at: u64, field: u64 },
+}
+
+pub fn GraphQlEditor.open(query: str, variables: str) -> GraphQlEditor {
+    GraphQlEditor {
+        query: vectra_app.code_editor.CodeEditor.new(query, false), variables: vectra_app.code_editor.CodeEditor.new(variables, true),
+    }
+}
+
+/// Applies one edit. Returns whether the request changed.
+fn GraphQlEditor.apply(mut g: GraphQlEditor, move msg: GraphQlMsg) -> bool {
+    match move msg {
+        .Query(m) => {
+            let changed = vectra_app.code_editor.update(mut g.query, move m)
+            if changed { g.check() }
+            return changed
+        }
+        .Variables(m) => return vectra_app.code_editor.update(mut g.variables, move m)
+        .Fetch => {}
+        .Browse => g.browsing = !g.browsing
+        .Search(change) => if edit_field(mut g.search, change) { g.look_for() }
+        .ClearSearch => { g.search = ui.TextField {}; g.look_for() }
+        .OpenType { type_at } => {
+            g.visited.push(type_at)
+            g.search = ui.TextField {}
+            g.look_for()
+        }
+        .Back => { let _ = g.visited.try_pop(); g.rows = SCHEMA_ROWS; g.note = "" }
+        .More => g.rows += SCHEMA_ROWS
+        .Add { type_at, field } => return g.add(type_at, field)
+    }
+    false
+}
+
+/// Marks what the schema doesn't have. Call it after each change of the query or the schema.
+fn GraphQlEditor.check(mut g: GraphQlEditor) {
+    g.note = ""
+    let marks = if g.schema is .Some(schema) { vectra.check_graphql(g.query.doc.text, schema) } else { Vec<vectra.GraphQlMistake>.new() }
+    g.query.mark(marks)
+}
+
+/// Puts a field in the query, and shows its type, whose fields can go in next.
+priv fn GraphQlEditor.add(mut g: GraphQlEditor, type_at: u64, field: u64) -> bool {
+    let .Some(schema) = g.schema else { return false }
+    if type_at >= schema.types.len() || field >= schema.types[type_at].fields.len() { return false }
+    let owner = schema.types[type_at].name.clone()
+    let wanted = schema.types[type_at].fields[field].clone()
+    let kind = if schema.place_of(wanted.type_name) is .Some(i) { schema.types[i].kind } else { vectra.GraphQlKind.Scalar }
+    let next = schema.place_of(wanted.type_name)
+    let put = vectra.insert_graphql_field(g.query.doc.text, g.query.pane.cursor, schema, type_at, field)
+    match move put {
+        .None => {
+            g.note = "The query has no place for a field of ${owner}. Add a field that gives one first."
+            false
+        }
+        .Some(change) => {
+            let changed = g.query.put(change.from, change.to, change.text, change.caret)
+            g.check()
+            if (kind is .Object | .Interface | .Union) && next is .Some(i) {
+                g.visited.push(i)
+                g.search = ui.TextField {}
+                g.look_for()
+            }
+            changed
+        }
+    }
+}
+
+/// Takes what a worker read from the server's answer.
+fn GraphQlEditor.accept(mut g: GraphQlEditor, move result: Result<vectra.GraphQlSchema, vectra.GraphQlSchemaError>) {
+    match move result {
+        .Ok(schema) => {
+            g.schema = .Some(move schema)
+            g.state = .Ready
+            g.browsing = true
+            // The types of an older schema have other places.
+            g.visited.clear()
+            g.look_for()
+            g.check()
+        }
+        .Err(.Refused { message }) => g.state = .Failed { problem: Problem {
+            title: "The server refused to send its schema", help: "Check the authorization. Some servers hide their schema.", detail: message
+        } }
+        .Err(.TooLarge) => g.state = .Failed { problem: Problem {
+            title: "The schema is too large", help: "It has more than ${vectra.MAX_SCHEMA_NAMES} types, fields and arguments. You can write queries without it."
+        } }
+        .Err(.NotASchema) => g.state = .Failed { problem: Problem {
+            title: "The server didn't send a schema", help: "Check that the URL is the one of a GraphQL API."
+        } }
+    }
+}
+
+/// Whether the schema is on its way.
+pub fn GraphQlEditor.is_fetching(g: GraphQlEditor) -> bool { g.state is .Sending { .. } || g.state is .Reading { .. } }
+
+/// Looks for the text of the search in the names of types and fields. Types come first.
+fn GraphQlEditor.look_for(mut g: GraphQlEditor) {
+    g.found.clear()
+    g.rows = SCHEMA_ROWS
+    g.note = ""
+    let wanted = std.text.trim(g.search.value)
+    let .Some(schema) = g.schema else { return }
+    if wanted.is_empty() { return }
+    let found: Vec<SchemaPlace> = []
+    for i in 0..schema.types.len() {
+        if found.len() == MAX_FOUND { break }
+        if (try std.text.find_fold_from(schema.types[i].name, wanted, 0)).is_ok() { found.push(SchemaPlace { type_at: i }) }
+    }
+    for i in 0..schema.types.len() {
+        // Arguments aren't in a query on their own, and neither are the fields of an input.
+        if schema.types[i].kind is .Input || schema.types[i].kind is .Enum { continue }
+        for f in 0..schema.types[i].fields.len() {
+            if found.len() == MAX_FOUND { break }
+            if (try std.text.find_fold_from(schema.types[i].fields[f].name, wanted, 0)).is_ok() { found.push(SchemaPlace { type_at: i, field: .Some(f) }) }
+        }
+    }
+    g.found = move found
+}
+
+/// What to list: the matches of the search, the fields of the open type, or every type.
+fn GraphQlEditor.places(g: GraphQlEditor) -> Vec<SchemaPlace> {
+    let .Some(schema) = g.schema else { return [] }
+    if !std.text.trim(g.search.value).is_empty() { return g.found[..std.num.min(g.found.len(), g.rows)].to_vec() }
+    if g.visited.len() > 0 {
+        let at = g.visited[g.visited.len() - 1]
+        return [SchemaPlace { type_at: at, field: .Some(f) } for f in 0..std.num.min(schema.types[at].fields.len(), g.rows)]
+    }
+    // Where a query starts comes first.
+    let roots: Vec<u64> = []
+    for name in [schema.query.clone(), schema.mutation.clone(), schema.subscription.clone()] {
+        if schema.place_of(name) is .Some(i) { roots.push(i) }
+    }
+    let places = [SchemaPlace { type_at: i } for i in roots]
+    for i in 0..schema.types.len() {
+        if places.len() >= g.rows { break }
+        if !roots.contains(i) { places.push(SchemaPlace { type_at: i }) }
+    }
+    places
+}
+
+/// How many places there are in all.
+fn GraphQlEditor.place_count(g: GraphQlEditor) -> u64 {
+    let .Some(schema) = g.schema else { return 0 }
+    if !std.text.trim(g.search.value).is_empty() { return g.found.len() }
+    if g.visited.len() > 0 { return schema.types[g.visited[g.visited.len() - 1]].fields.len() }
+    schema.types.len()
+}

@@ -1,0 +1,92 @@
+/// `Transport.Keeping`: keeps the connections of one user open between requests, for a load test.
+///
+/// A server may remember on a connection who logged in there. libcurl looks at that too, but older versions of it forget the key and the
+/// password of a client certificate (CVE-2026-8932). So this doesn't depend on it: requests only share connections when everything in `Who` is
+/// the same.
+namespace vectra.curl
+
+/// For how many different senders connections stay open. The one that wasn't used for the longest time goes first.
+priv const MAX_KEPT: u64 = 8
+
+/// Everything that says who sends, and how the server is checked.
+@derive(std.Eq)
+struct Who {
+    verify_tls: bool,
+    plain_http2: bool,
+    login: vectra.Login,
+    /// The headers that log in, with the cookies.
+    headers: Vec<vectra.Header>,
+    secrets: Vec<vectra.SecretValue>,
+    /// What `add_certificate` returned.
+    certificate: str = "",
+    /// The name and the password in the URL.
+    user: str = "",
+}
+
+/// `request` still has its login, and no token or answer that changes with every request.
+priv fn who_sends(request: vectra.Request, cookies: str) -> Who {
+    let headers = [vectra.Header { name: h.name.lower(), value: h.value.clone() } for h in request.headers if is_credential(h.name, request.credentials)]
+    headers.push(vectra.Header { name: "kept cookies", value: cookies.clone() })
+    Who { verify_tls: request.verify_tls, plain_http2: request.plain_http2, login: request.login.clone(), headers, secrets: [s.clone() for s in request.secrets] }
+}
+
+struct KeptLine { who: Who, line: Line }
+
+/// The connections of one user. The last one was used last. Without `on`, nothing is kept.
+struct Kept { on: bool = false, lines: Vec<KeptLine> = [] }
+
+/// Makes `x` use the connections of `who`, and none of anybody else.
+fn Kept.use_for(mut k: Kept, x: Handle, who: Who) needs { Sys } fails { vectra.SendError } {
+    if !k.on { return }
+    let old = if k.lines.find_index({ l => l.who == who }) is .Some(i) { k.lines.try_remove(i) } else { Option<KeptLine>.None }
+    let found = if old is .Some(l) { l.line } else { Sys.line_open() ?? fail .Other { message: "libcurl couldn't keep a connection" } }
+    k.lines.push(KeptLine { who: who.clone(), line: found })
+    k.close_all_but(MAX_KEPT)
+    Sys.use_line(x, found)
+}
+
+/// Closes the oldest ones. Nothing uses them, because only the newest can be in use.
+priv fn Kept.close_all_but(mut k: Kept, count: u64) needs { Sys } { while k.lines.len() > count { if k.lines.try_remove(0) is .Some(l) { Sys.line_close(l.line) } } }
+
+/// Like `Transport.Curl`, and keeps connections until it ends. Each user of a load test needs one of its own, with its own cookies.
+///
+/// When the server closes a kept connection without an answer, libcurl sends a GET, or another request that may be repeated, again on a new
+/// one, so the server can get it twice. A POST fails then. That is why ordinary sends don't use this.
+pub layer Transport.Keeping(ca_pem: str): vectra.Transport needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } {
+    let ready: i32 = start_libcurl()
+    defer stop_libcurl(ready)
+    let idle: std.sync.Mutex<Kept> = new_kept()
+    defer drop_kept(move idle)
+
+    fn check_files(request: vectra.Request) fails { vectra.SendError } {
+        vectra.check_secrets(request)?
+        let _ = check_files(request)?
+        let _ = check_certificate(request)?
+    }
+    fn send(request: vectra.Request, cancel: std.tasks.CancelSource) -> vectra.Response fails { vectra.SendError } {
+        if request.more_body { fail .Other { message: "the rest of the body can't be sent this way" } }
+        send_kept(request, ca_pem, ready, idle, false, cancel, { _ => vectra.ExchangeReply.Go })?
+    }
+    fn converse(request: vectra.Request, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response fails { vectra.SendError } {
+        send_kept(request, ca_pem, ready, idle, true, cancel, tell)?
+    }
+}
+
+/// Takes the connections out while it sends, so that two sends at the same time never use the same one.
+priv fn send_kept(request: vectra.Request, ca_pem: str, ready: i32, idle: std.sync.Mutex<Kept>, live: bool, cancel: std.tasks.CancelSource, tell: |vectra.ExchangeNews| -> vectra.ExchangeReply) -> vectra.Response
+    needs { Sys, vectra.Cookies, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Poll } fails { vectra.SendError } {
+    if ready != 0 { fail .Other { message: "libcurl couldn't start" } }
+    let mine = idle.with { mut k => std.mem.replace(mut k, Kept { on: true }) }
+    let result = try send_all(request, ca_pem, mut mine, live, cancel, tell)
+    let other = idle.with { mut k => std.mem.replace(mut k, Kept { on: true, lines: [KeptLine { who: l.who.clone(), line: l.line } for l in mine.lines] }) }
+    // Another send at the same time gave these back.
+    other.close_all_but(0)
+    result?
+}
+
+priv fn new_kept() -> std.sync.Mutex<Kept> { std.sync.Mutex.new<Kept>(Kept { on: true }) }
+
+priv fn drop_kept(move idle: std.sync.Mutex<Kept>) needs { Sys } {
+    let kept = std.sync.Mutex.into_inner(move idle)
+    kept.close_all_but(0)
+}

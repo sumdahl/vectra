@@ -1,0 +1,47 @@
+namespace vectra
+
+test "an HTTP 500 is a response, not a failure" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        TransportControl.respond(Response { status: 500, body: b"broken" })
+        let response = Transport.send(Request { url: "http://a.test/" }, cancel)?
+        assert response.status == 500
+        assert response.body == b"broken"
+    }
+}
+
+test "answers are used in order, and every request is recorded" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        let twice: Vec<Header> = [Header { name: "Set-Cookie", value: "a=1" }, Header { name: "Set-Cookie", value: "b=2" }]
+        TransportControl.respond(Response { status: 200, headers: twice.clone() })
+        TransportControl.fail_with(.HostNotFound { host: "b.test" })
+
+        let first = Transport.send(Request { url: "http://a.test/" }, cancel)?
+        assert first.headers == twice
+        let second = try Transport.send(Request { method: "DELETE", url: "http://b.test/" }, cancel)
+        assert second is .Err(.HostNotFound { .. })
+        let third = try Transport.send(Request { url: "http://c.test/" }, cancel)
+        assert third is .Err(.Other { .. })
+
+        assert [r.url.clone() for r in TransportControl.sent()] == ["http://a.test/", "http://b.test/", "http://c.test/"]
+        assert TransportControl.sent()[1].method == "DELETE"
+    }
+}
+
+test "cancelling from another thread ends a slow send early" {
+    provide { std.tasks.PoolTasks, Transport.Memory } {
+        let cancel = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancel)
+        TransportControl.delay(std.time.seconds(20))
+        TransportControl.respond(Response { status: 200 })
+        let result = scope {
+            let send = fork { Transport.send(Request { url: "http://a.test/" }, cancel)? }
+            cancel.cancel()
+            send.join()
+        }
+        assert result is .Err(.Cancelled)
+    }
+}

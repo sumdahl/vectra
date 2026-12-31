@@ -1,0 +1,114 @@
+/// What the scripts of a send did, as plain text for the window. Names, messages and output come from scripts, so nobody can trust them.
+namespace vectra_app
+
+/// How much text is kept. The tests get at most half of it, so that there is room for the output.
+priv const MAX_REPORT: u64 = 262_144
+/// How much of one name, message or line is kept.
+priv const MAX_PART: u64 = 4_000
+
+/// A worker builds it, so that the window's thread never handles more than this.
+@derive(Eq)
+pub struct ScriptReport {
+    /// The name of the tab, with how many tests passed.
+    pub label: str = "Test Results",
+    /// What to show beside the status, or an empty text.
+    pub badge: str = "",
+    /// Whether something failed.
+    pub failed: bool = false,
+    pub text: str = "",
+}
+
+/// What came of a send with scripts, besides its response.
+pub struct ScriptsDone {
+    pub report: ScriptReport,
+    pub changes: Vec<vectra.VariableChange>,
+    /// Why there is no response, when it isn't a problem with the network.
+    pub problem: Option<Problem>,
+}
+
+/// Splits a result into the response and the rest.
+fn split_result(move done: vectra.ScriptedResult) -> (Result<vectra.Response, vectra.SendError>, ScriptsDone) {
+    let vectra.ScriptedResult { step, changes, response, error } = move done
+    let report = report_of(step, script_error(error), changes)
+    match move response {
+        .Some(r) => (.Ok(move r), ScriptsDone { report: move report, changes: move changes, problem: .None })
+        .None => {
+            let e = error ?? .BadInput { message: "" }
+            let failed: vectra.SendError = if e is .NoResponse { error: why } { why.clone() } else { .Other { message: "" } }
+            (.Err(move failed), ScriptsDone { report: move report, changes: move changes, problem: problem_of_command(e) })
+        }
+    }
+}
+
+/// The error of a script. One of the network isn't.
+priv fn script_error(error: Option<vectra.CommandError>) -> str {
+    if error is .Some(e) && e is .BadInput { message } { message.clone() } else { "" }
+}
+
+priv fn problem_of_command(e: vectra.CommandError) -> Option<Problem> {
+    match e {
+        .NoResponse { .. } => .None
+        .Incomplete { problem } => problem_with(problem)
+        .BadInput { message } | .NotAllowed { message } => .Some(Problem { title: "The request wasn't sent", help: short(message) })
+    }
+}
+
+/// For a request whose scripts the user didn't allow.
+fn refused_report() -> ScriptReport {
+    ScriptReport { badge: "Scripts didn't run", text: "The scripts didn't run, because you haven't trusted them.\nOpen the Scripts tab of the request to review them." }
+}
+
+fn report_of(step: vectra.RunStep, error: str, changes: [vectra.VariableChange]) -> ScriptReport {
+    let (passed, failed, skipped): (u64, u64, u64) = (0, 0, 0)
+    for t in step.tests { if t.skipped { skipped += 1 } else if t.passed { passed += 1 } else { failed += 1 } }
+    let text = ""
+    if !error.is_empty() { text.push("Error: ${indented(error)}\n\n") }
+    if !step.tests.is_empty() {
+        text.push("${passed} passed, ${failed} failed, ${skipped} skipped\n")
+        // The failed ones come first.
+        for wanted in ["FAIL", "PASS", "SKIP"] {
+            for t in step.tests {
+                let word = if t.skipped { "SKIP" } else if t.passed { "PASS" } else { "FAIL" }
+                if word != wanted { continue }
+                let line = "${word}  ${indented(t.name)}\n"
+                if word == "FAIL" && !t.message.is_empty() { line.push("      ${indented(t.message)}\n") }
+                if !push_within(mut text, line, MAX_REPORT / 2) { break }
+            }
+        }
+        text.push("\n")
+    }
+    if !step.logs.is_empty() {
+        text.push("Console\n")
+        for l in step.logs { if !push_within(mut text, "${l.level}  ${indented(l.text)}\n", MAX_REPORT) { break } }
+        text.push("\n")
+    }
+    let names = [short(c.name) for c in changes if c.scope != .Local]
+    if !names.is_empty() {
+        let line = "Variables changed until Vectra closes: ${std.text.join(names, ", ")}\n"
+        if line.len() <= MAX_REPORT { text.push(indented(line)) }
+    }
+    ScriptReport {
+        label: if passed + failed == 0 { "Test Results" } else { "Test Results (${passed}/${passed + failed})" }
+        badge: if !error.is_empty() { "Script error" } else if failed == 1 { "1 test failed" } else if failed > 1 { "${failed} tests failed" } else { "" }
+        failed: failed > 0 || !error.is_empty()
+        text: std.text.trim(text)
+    }
+}
+
+/// Adds a line unless the text would become longer than `limit`. The first one that doesn't fit is replaced by a note.
+priv fn push_within(mut text: str, line: str, limit: u64) -> bool {
+    if text.len() + line.len() > limit {
+        text.push("The rest is too long to show.\n")
+        return false
+    }
+    text.push(line)
+    true
+}
+
+/// `text` with its later lines moved in, so that they can't look like lines of the report.
+priv fn indented(text: str) -> str { short(text).replace("\r", "").replace("\n", "\n      ") }
+
+priv fn short(text: str) -> str {
+    if text.len() <= MAX_PART { return text.clone() }
+    "${text[..text.floor_char_boundary(MAX_PART)]}..."
+}

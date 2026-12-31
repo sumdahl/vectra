@@ -1,0 +1,47 @@
+/// Asks a model, and runs the tools that it wants to use. These are the tools of the MCP server, with the same rules.
+namespace vectra_cli
+
+/// How many times the model can use tools for one question.
+priv const MAX_ROUNDS: u64 = 40
+
+priv fn provider_from(name: str, model: str, url: Option<str>, key_env: Option<str>) -> vectra.assistant.Provider needs { std.sys.Env } fails { vectra.agent.Refused } {
+    let (format, address, variable) = match name {
+        "anthropic" => (vectra.assistant.Format.Anthropic, "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY")
+        "openai" => (vectra.assistant.Format.OpenAi, "https://api.openai.com/v1", "OPENAI_API_KEY")
+        _ => fail vectra.agent.Refused { message: "--provider is anthropic or openai. Most other services understand openai, with their own --url" }
+    }
+    let key = match key_env {
+        .Some(chosen) => std.sys.Env.var(chosen) ?? fail vectra.agent.Refused { message: "the environment variable ${chosen} isn't set" }
+        // The usual key belongs to the usual address, so another one never gets it by accident.
+        .None => if url.is_some() { "" } else { std.sys.Env.var(variable) ?? fail vectra.agent.Refused { message: "put the key in the environment variable ${variable}, or name another one with --key-env" } }
+    }
+    vectra.assistant.Provider { format, url: url.clone() ?? address, model: model.clone(), key: std.text.trim(key) }
+}
+
+priv fn ask(provider: vectra.assistant.Provider, question: str, move given: vectra.agent.Toolbox) -> u8 needs { std.sys.Stdio, vectra.Transport, vectra.ScriptEngine, vectra.DynamicSource, std.tasks.Tasks, vectra.Collections } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let tools = move given
+    let offered: Vec<vectra.assistant.Tool> = [vectra.assistant.Tool { name: t.name.clone(), description: t.description.clone(), schema: t.schema.clone() } for t in tools.offered()]
+    let conversation = vectra.assistant.Conversation.new(provider, vectra.agent.INSTRUCTIONS, offered, question) catch { e => return refuse(e.message(), false) }
+    for _ in 0..MAX_ROUNDS {
+        let turn = conversation.next(cancel) catch { e => return refuse(vectra.agent.plain(e.message()), false) }
+        if !std.text.trim(turn.text).is_empty() { print("${vectra.agent.plain(turn.text)}\n") }
+        if turn.calls.is_empty() { return SENT }
+        let answers: Vec<vectra.assistant.ToolAnswer> = []
+        for call in turn.calls {
+            std.sys.Stdio.eprintln("> ${vectra.agent.one_line(call.name)} ${shown_arguments(call.arguments)}")
+            let result = tools.call(call.name, if call.arguments.is_empty() { "{}" } else { call.arguments }, cancel)
+            if result.failed { std.sys.Stdio.eprintln("  ${vectra.agent.one_line(result.text)}") }
+            answers.push(vectra.assistant.ToolAnswer { id: call.id.clone(), text: result.text.clone(), failed: result.failed })
+        }
+        conversation.answer(answers)
+    }
+    refuse("the model used tools ${MAX_ROUNDS} times without finishing, so it was stopped", false)
+}
+
+/// The start of a call's arguments on one line.
+priv fn shown_arguments(arguments: str) -> str {
+    let line = vectra.agent.one_line(arguments)
+    if line.len() <= 300 { line } else { "${line[0..vectra.agent.character_start(line, 300)]}..." }
+}

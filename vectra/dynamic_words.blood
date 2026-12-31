@@ -1,0 +1,143 @@
+/// The words of the dynamic variables, in one text, because scripts get the same.
+namespace vectra
+
+/// How to read it is in its first lines.
+pub const DYNAMIC_WORDS: str = r#"// What {{$guid}} and the other dynamic variables become. Each line is a name and its choices, with | between them. In a choice, <name> is one choice of
+// that line, <4*name> four of them, <0..9> a whole number, <9x97> nine digits that are a multiple of 97, and <day-30..0> a time that many days from now.
+// <seconds>, <iso> and <line> are the time in two forms, and the end of a line. Names without $ are only for other lines. The words are our own.
+digit: 0|1|2|3|4|5|6|7|8|9
+hex: 0|1|2|3|4|5|6|7|8|9|a|b|c|d|e|f
+lower: a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z
+upper: A|B|C|D|E|F|G|H|I|J|K|L|M|N|O|P|Q|R|S|T|U|V|W|X|Y|Z
+alnum: <digit>|<lower>|<lower>|<lower>|<upper>|<upper>|<upper>
+base58: 1|2|3|4|5|6|7|8|9|A|B|C|D|E|F|G|H|J|K|L|M|N|P|Q|R|S|T|U|V|W|X|Y|Z|a|b|c|d|e|f|g|h|i|j|k|m|n|o|p|q|r|s|t|u|v|w|x|y|z
+sign: |-
+nonzero: 1|2|3|4|5|6|7|8|9
+variant: 8|9|a|b
+$guid: <8*hex>-<4*hex>-4<3*hex>-<variant><3*hex>-<12*hex>
+$randomUUID: <$guid>
+$timestamp: <seconds>
+$isoTimestamp: <iso>
+$randomAlphaNumeric: <digit>|<lower>|<lower>
+$randomBoolean: true|false
+$randomInt: <0..1000>
+$randomColor: red|green|blue|yellow|orange|purple|pink|brown|grey|black|white|teal|navy|olive|maroon|turquoise|violet|gold|silver|beige
+$randomHexColor: #<6*hex>
+$randomAbbreviation: API|SQL|HTTP|JSON|XML|CPU|RAM|USB|TCP|DNS|SSH|PDF|CSV|GPU|LAN
+$randomIP: <1..254>.<0..255>.<0..255>.<1..254>
+$randomIPV6: <4*hex>:<4*hex>:<4*hex>:<4*hex>:<4*hex>:<4*hex>:<4*hex>:<4*hex>
+$randomMACAddress: <hex><even>:<2*hex>:<2*hex>:<2*hex>:<2*hex>:<2*hex>
+even: 0|2|4|6|8|a|c|e
+$randomPassword: <15*alnum>
+$randomLocale: ar|bn|cs|da|de|el|en|es|fi|fr|he|hi|hu|id|it|ja|ko|ms|ne|nl|no|pl|pt|ro|ru|sv|sw|ta|th|tr|uk|vi|zh
+$randomUserAgent: Mozilla/5.0 (X11; Linux x86_64; rv:<110..140>.0) Gecko/20100101 Firefox/<110..140>.0|Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<110..140>.0.0.0 Safari/537.36|Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/<15..18>.<0..6> Safari/605.1.15
+$randomProtocol: http|https
+$randomSemver: <digit>.<digit>.<digit>
+$randomFirstName: Ada|Amara|Anil|Aoife|Asha|Bruno|Carmen|Chen|Daria|Diego|Elif|Emil|Farah|Finn|Grace|Hana|Hugo|Ines|Ivan|Jonas|Kavya|Kofi|Lena|Liam|Maya|Milan|Nadia|Nima|Noor|Omar|Petra|Priya|Rosa|Samir|Sita|Tara|Tomas|Uma|Yuki|Zoe
+$randomLastName: Adler|Bakker|Banerjee|Carter|Castro|Dahl|Diaz|Eriksen|Fischer|Garcia|Gurung|Haddad|Hansen|Ito|Jensen|Karki|Khan|Kowalski|Larsen|Lopez|Mbeki|Meyer|Moreau|Nakamura|Novak|Okafor|Olsen|Park|Patel|Quinn|Rossi|Santos|Sharma|Silva|Singh|Tamang|Tanaka|Vogel|Weber|Young
+$randomFullName: <$randomFirstName> <$randomLastName>
+$randomNamePrefix: Mr.|Mrs.|Ms.|Miss|Dr.
+$randomNameSuffix: Jr.|Sr.|II|III|IV|MD|PhD
+$randomJobArea: Accounts|Billing|Data|Design|Finance|Logistics|Marketing|Operations|Quality|Research|Sales|Security|Support|Training
+$randomJobDescriptor: Assistant|Chief|Corporate|Global|Junior|Lead|National|Principal|Regional|Senior|Staff
+$randomJobType: Analyst|Architect|Consultant|Coordinator|Designer|Developer|Director|Engineer|Manager|Planner|Specialist|Supervisor|Technician
+$randomJobTitle: <$randomJobDescriptor> <$randomJobArea> <$randomJobType>
+phone: <nonzero><2*digit>-<nonzero><2*digit>-<4*digit>
+$randomPhoneNumber: <phone>
+$randomPhoneNumberExt: <10..99>-<phone>
+place: Ash|Birch|Bright|Cedar|Clear|East|Elm|Fair|Green|Hazel|High|Lake|Maple|Mill|North|Oak|River|South|Stone|West
+$randomCity: <place>brook|<place>bridge|<place>field|<place>ford|<place>haven|<place>mouth|<place>port|<place>ton|<place>view|<place>wood
+$randomStreetName: <place> Avenue|<place> Lane|<place> Road|<place> Street|<$randomLastName> Court|<$randomLastName> Road|<$randomLastName> Street
+$randomStreetAddress: <1..9999> <$randomStreetName>
+$randomCountry: Argentina|Australia|Austria|Bangladesh|Belgium|Brazil|Canada|Chile|Denmark|Egypt|Finland|France|Germany|Ghana|Greece|India|Indonesia|Ireland|Italy|Japan|Kenya|Mexico|Morocco|Nepal|Netherlands|New Zealand|Nigeria|Norway|Peru|Poland|Portugal|South Africa|South Korea|Spain|Sweden|Switzerland|Thailand|Turkey|United Kingdom|United States|Vietnam
+$randomCountryCode: AR|AT|AU|BD|BE|BR|CA|CH|CL|DE|DK|EG|ES|FI|FR|GB|GH|GR|ID|IE|IN|IT|JP|KE|KR|MA|MX|NG|NL|NO|NP|NZ|PE|PL|PT|SE|TH|TR|US|VN|ZA
+$randomLatitude: <sign><0..89>.<4*digit>
+$randomLongitude: <sign><0..179>.<4*digit>
+images: https://images.example.com
+$randomAvatarImage: <images>/avatars/<1..100000>.jpg
+$randomImageUrl: <images>/640/480
+$randomAbstractImage: <images>/640/480/abstract
+$randomAnimalsImage: <images>/640/480/animals
+$randomBusinessImage: <images>/640/480/business
+$randomCatsImage: <images>/640/480/cats
+$randomCityImage: <images>/640/480/city
+$randomFoodImage: <images>/640/480/food
+$randomNightlifeImage: <images>/640/480/nightlife
+$randomFashionImage: <images>/640/480/fashion
+$randomPeopleImage: <images>/640/480/people
+$randomNatureImage: <images>/640/480/nature
+$randomSportsImage: <images>/640/480/sports
+$randomTransportImage: <images>/640/480/transport
+$randomImageDataUri: data:image/svg+xml;charset=UTF-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22640%22%20height%3D%22480%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23<6*hex>%22%2F%3E%3C%2Fsvg%3E
+$randomBankAccount: <8*digit>
+$randomBankAccountName: Checking Account|Credit Card Account|Home Loan Account|Investment Account|Joint Account|Savings Account|Travel Account
+$randomCreditCardMask: <4*digit>
+$randomBankAccountBic: <4*upper>DEFF|<4*upper>ATWW|<4*upper>NL2A|<4*upper>GB2L|<4*upper>FRPP|<4*upper>CHZZ
+$randomBankAccountIban: DE36<9x97><9x97>|AT18<8x97><8x97>|LT16<8x97><8x97>|CH36<8x97><9x97>
+$randomTransactionType: deposit|exchange|invoice|payment|refund|transfer|withdrawal
+$randomCurrencyCode: AUD|BRL|CAD|CHF|CNY|DKK|EUR|GBP|IDR|INR|JPY|KRW|MXN|NOK|NPR|NZD|PLN|SEK|THB|TRY|USD|ZAR
+$randomCurrencyName: Australian Dollar|Brazilian Real|Canadian Dollar|Danish Krone|Euro|Indian Rupee|Mexican Peso|Nepalese Rupee|Norwegian Krone|Polish Zloty|Pound Sterling|Swedish Krona|Swiss Franc|Turkish Lira|US Dollar|Yen
+$randomCurrencySymbol: $|£|€|¥|₹|kr|zł|₺|₩|฿
+$randomBitcoin: 1<33*base58>|3<33*base58>
+$randomCompanySuffix: Co|Group|Inc|LLC|Ltd|Partners
+$randomCompanyName: <$randomLastName> <$randomCompanySuffix>|<$randomLastName> and <$randomLastName>|<place> <$randomJobArea> <$randomCompanySuffix>
+$randomBsAdjective: agile|cloud-based|customer-centred|data-driven|end-to-end|flexible|global|open|real-time|scalable|seamless|smart|sustainable
+$randomBsBuzz: accelerate|align|automate|connect|deliver|enable|expand|grow|improve|launch|optimise|simplify|streamline|transform
+$randomBsNoun: channels|communities|experiences|insights|markets|networks|partnerships|platforms|services|solutions|supply chains|teams|workflows
+$randomBs: <$randomBsBuzz> <$randomBsAdjective> <$randomBsNoun>
+$randomCatchPhraseAdjective: Adaptive|Balanced|Compact|Dependable|Distributed|Durable|Extended|Flexible|Focused|Modular|Open|Optimised|Reliable|Shared|Simplified
+$randomCatchPhraseDescriptor: around-the-clock|client-side|cost-aware|cross-team|event-driven|hybrid|local-first|low-latency|multi-region|next-day|paperless|self-service|zero-waste
+$randomCatchPhraseNoun: approach|archive|dashboard|framework|help desk|hub|interface|network|pipeline|process|service|strategy|toolkit|workspace
+$randomCatchPhrase: <$randomCatchPhraseAdjective> <$randomCatchPhraseDescriptor> <$randomCatchPhraseNoun>
+$randomDatabaseColumn: address|avatar|category|comment|createdAt|email|group|id|name|password|phone|status|title|token|updatedAt
+$randomDatabaseType: bigint|blob|boolean|char|date|datetime|decimal|double|float|int|smallint|text|time|timestamp|tinyint|varchar
+$randomDatabaseCollation: ascii_bin|ascii_general_ci|cp1250_bin|cp1250_general_ci|latin1_swedish_ci|utf8_bin|utf8_general_ci|utf8_unicode_ci|utf8mb4_general_ci
+$randomDatabaseEngine: ARCHIVE|CSV|InnoDB|MEMORY|MyISAM
+$randomDatePast: <day-365..0>
+$randomDateFuture: <day0..365>
+$randomDateRecent: <day-1..0>
+$randomWeekday: Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday
+$randomMonth: January|February|March|April|May|June|July|August|September|October|November|December
+site: amber|basalt|cobalt|comet|coral|falcon|garnet|harbor|indigo|juniper|lantern|meadow|nimbus|onyx|orchid|pebble|quartz|raven|saffron|tundra|willow|zephyr
+$randomDomainWord: <site>|<site>-<site>
+$randomDomainName: <$randomDomainWord>.example.<$randomDomainSuffix>
+$randomDomainSuffix: com|net|org
+$randomUserName: <$randomFirstName><0..99>|<$randomFirstName>.<$randomLastName>|<$randomFirstName>_<$randomLastName><0..99>
+$randomEmail: <$randomUserName>@example.<$randomDomainSuffix>
+$randomExampleEmail: <$randomUserName>@example.<$randomDomainSuffix>
+$randomUrl: <$randomProtocol>://<$randomDomainName>
+stem: annual|blue_folder|budget|copy_of_notes|draft|final|holiday|invoice|meeting|old_map|photo|plan|report|sample|summary|timetable
+$randomFileName: <stem>_<1..999>.<$randomFileExt>
+$randomFileType: application|audio|font|image|message|model|multipart|text|video
+$randomFileExt: 7z|avi|bin|bmp|css|csv|deb|doc|docx|epub|flac|gif|gz|html|ico|jar|jpg|js|json|m4a|mkv|mp3|mp4|odt|ogg|otf|pdf|png|ppt|psd|rtf|svg|tar|tiff|ttf|txt|wav|webm|webp|woff|xls|xlsx|xml|yaml|zip
+$randomCommonFileType: application|audio|image|text|video
+$randomCommonFileExt: gif|html|jpg|mp3|mp4|pdf|png|txt|wav|webm
+$randomCommonFileName: <stem>_<1..999>.<$randomCommonFileExt>
+$randomDirectoryPath: /etc|/home|/home/user|/media|/mnt|/opt|/srv|/tmp|/usr/bin|/usr/lib|/usr/local/bin|/usr/share|/var|/var/log|/var/tmp
+$randomFilePath: <$randomDirectoryPath>/<$randomFileName>
+$randomMimeType: application/gzip|application/json|application/octet-stream|application/pdf|application/xml|application/zip|audio/flac|audio/mpeg|audio/ogg|font/woff2|image/gif|image/jpeg|image/png|image/svg+xml|image/webp|text/css|text/csv|text/html|text/plain|video/mp4|video/webm
+$randomPrice: <0..999>.<2*digit>
+$randomProduct: Backpack|Bench|Blanket|Bottle|Bowl|Chair|Clock|Cup|Desk|Gloves|Hat|Jacket|Keyboard|Lamp|Mirror|Mug|Notebook|Pan|Pen|Pillow|Scarf|Shelf|Shoes|Table|Umbrella|Wallet
+$randomProductAdjective: Bright|Classic|Compact|Cosy|Elegant|Handmade|Light|Modern|Plain|Practical|Quiet|Recycled|Rustic|Simple|Soft|Sturdy
+$randomProductMaterial: Bamboo|Ceramic|Copper|Cork|Cotton|Glass|Granite|Leather|Linen|Paper|Plastic|Rubber|Steel|Wooden|Wool
+$randomProductName: <$randomProductAdjective> <$randomProductMaterial> <$randomProduct>
+$randomDepartment: Automotive|Baby|Beauty|Books|Clothing|Electronics|Games|Garden|Grocery|Health|Home|Jewelry|Movies|Music|Outdoors|Shoes|Sports|Tools|Toys
+$randomNoun: array|bandwidth|buffer|cache|circuit|driver|firewall|kernel|matrix|monitor|packet|port|protocol|router|sensor|socket|thread
+$randomVerb: back up|bypass|calculate|compile|copy|encrypt|index|navigate|parse|patch|quantify|reboot|route|scan|synchronise|transmit
+$randomIngverb: backing up|bypassing|calculating|compiling|copying|encrypting|indexing|navigating|parsing|patching|quantifying|rebooting|routing|scanning|synchronising|transmitting
+$randomAdjective: auxiliary|back-end|cached|digital|distributed|front-end|mobile|multi-byte|neural|open-source|optical|primary|redundant|solid state|virtual|wireless
+$randomPhrase: Try to <$randomVerb> the <$randomAbbreviation> <$randomNoun>, maybe it will <$randomVerb> the <$randomAdjective> <$randomNoun>.|We need to <$randomVerb> the <$randomAdjective> <$randomAbbreviation> <$randomNoun>.|<$randomIngverb> the <$randomNoun> does nothing until you <$randomVerb> the <$randomAdjective> <$randomNoun>.
+$randomWord: <$randomAdjective>|<$randomNoun>|<$randomProduct>|<$randomProductMaterial>|<$randomColor>|<$randomBsBuzz>|<$randomDepartment>
+$randomWords: <$randomWord> <$randomWord>|<$randomWord> <$randomWord> <$randomWord>|<$randomWord> <$randomWord> <$randomWord> <$randomWord>|<$randomWord> <$randomWord> <$randomWord> <$randomWord> <$randomWord>
+$randomLoremWord: ad|aliqua|aliquip|amet|anim|aute|cillum|commodo|consequat|culpa|cupidatat|deserunt|dolor|dolore|duis|elit|enim|esse|est|et|eu|excepteur|exercitation|fugiat|id|in|incididunt|ipsum|irure|labore|laboris|laborum|lorem|magna|minim|mollit|nisi|non|nostrud|nulla|occaecat|officia|pariatur|proident|qui|quis|sed|sint|sit|sunt|tempor|ullamco|ut|velit|veniam|voluptate
+$randomLoremWords: <$randomLoremWord> <$randomLoremWord> <$randomLoremWord>
+opening: Ad|Aliqua|Amet|Anim|Aute|Culpa|Dolor|Duis|Elit|Enim|Est|Et|Excepteur|Fugiat|In|Ipsum|Irure|Labore|Lorem|Magna|Minim|Nisi|Nulla|Officia|Qui|Quis|Sed|Sint|Sunt|Ut|Velit|Veniam
+$randomLoremSentence: <opening> <$randomLoremWords>.|<opening> <$randomLoremWords> <$randomLoremWord>.|<opening> <$randomLoremWords> <$randomLoremWords>.|<opening> <$randomLoremWords> <$randomLoremWords> <$randomLoremWords>.
+two: <$randomLoremSentence> <$randomLoremSentence>
+$randomLoremSentences: <two>|<two> <$randomLoremSentence>|<two> <two>|<two> <two> <$randomLoremSentence>|<two> <two> <two>
+$randomLoremParagraph: <two> <$randomLoremSentence>|<two> <two>|<two> <two> <$randomLoremSentence>|<two> <two> <two>
+$randomLoremParagraphs: <$randomLoremParagraph><line><$randomLoremParagraph><line><$randomLoremParagraph>
+$randomLoremText: <$randomLoremWords>|<$randomLoremSentence>|<$randomLoremSentences>|<$randomLoremParagraph>
+$randomLoremSlug: <$randomLoremWord>-<$randomLoremWord>-<$randomLoremWord>
+$randomLoremLines: <$randomLoremSentence>|<$randomLoremSentence><line><$randomLoremSentence>|<$randomLoremSentence><line><$randomLoremSentence><line><$randomLoremSentence>
+"#

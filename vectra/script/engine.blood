@@ -1,0 +1,231 @@
+/// `ScriptEngine.QuickJs`: runs each script with quickjs-ng in a process of its own. `api.js` is what a script sees.
+namespace vectra.script
+
+// How the script's process ended, as `shim.c` numbers it.
+priv const COMPLETE: u8 = 0
+priv const STOPPED: u8 = 1
+priv const NO_OUTPUT: u8 = 2
+priv const OVERTIME: u8 = 3
+
+/// The hidden argument in `shim.h`.
+priv const SCRIPT_ARGUMENT: str = "--vectra-script-process"
+
+// The most that is taken from a script's process. `api.js` keeps to these too, but the process isn't trusted.
+priv const MAX_OUTPUT: u64 = 67_108_864
+/// The most JSON that a script's process gets, in bytes. JSON can write one byte of a response as six.
+priv const MAX_INPUT: u64 = 209_715_200
+priv const MAX_TESTS: u64 = 10_000
+priv const MAX_LOGS: u64 = 1_001
+
+/// How often a running script is checked for Cancel.
+priv const LOOK_EVERY: std.time.Duration = std.time.millis(10)
+/// The process ends by itself soon after the script's time limit. This is for one that doesn't, and includes starting it.
+priv const SPARE_TIME: std.time.Duration = std.time.seconds(5)
+
+/// What `api.js` gets.
+@derive(std.Json)
+priv struct InputJson { phase: str, name: str, variables: ScopesJson, request: RequestJson, response: Option<ResponseJson>, iteration: u32, iterations: u32, dynamic: Option<DynamicJson> }
+
+/// The words of the dynamic variables, and where the choice starts. `.None` when they have no values.
+@derive(std.Json)
+priv struct DynamicJson { words: str, seed: Vec<u32> }
+
+@derive(std.Json)
+priv struct NamedJson { name: str, value: str }
+
+@derive(std.Json)
+priv struct ScopesJson {
+    local: Vec<NamedJson>, data: Vec<NamedJson>, environment: Vec<NamedJson>, collection: Vec<NamedJson>, global: Vec<NamedJson>,
+}
+
+@derive(std.Json)
+priv struct RequestJson { method: str, url: str, headers: Vec<NamedJson>, body: str }
+
+@derive(std.Json)
+priv struct ResponseJson { code: u16, status: str, time_ms: i64, size: u64, headers: Vec<NamedJson>, body: str }
+
+/// What `api.js` returns.
+@derive(std.Json)
+priv struct OutputJson {
+    tests: Vec<vectra.ScriptTest>,
+    logs: Vec<vectra.ScriptLog>,
+    changes: Vec<ChangeJson>,
+    request: Option<RequestJson>,
+    error: Option<vectra.ScriptError>,
+}
+
+@derive(std.Json)
+priv struct ChangeJson { scope: str, name: str, value: Option<str> }
+
+pub layer ScriptEngine.QuickJs: vectra.ScriptEngine needs { Sys, std.sys.Process, std.tasks.Tasks } {
+    fn run(input: vectra.ScriptInput, limits: vectra.ScriptLimits, cancel: std.tasks.CancelSource) -> vectra.ScriptOutcome fails { vectra.ScriptFailure } {
+        if input.trust != .Trusted { fail .NotTrusted }
+        let ms = std.num.max(limits.time.ns / 1_000_000, 1)
+        match run_process(input, ms, limits.memory, cancel) {
+            .Cancelled => fail .Cancelled
+            .Ended { code: COMPLETE, output } => read_outcome(output, input) ?? failed("its results couldn't be read")
+            .Ended { code: STOPPED, output } => {
+                let outcome = read_outcome(output, input) ?? return failed(too_long(ms))
+                let line = match outcome.error { .Some(e) => e.line, .None => 0 }
+                outcome.error = .Some(vectra.ScriptError { message: too_long(ms), line })
+                outcome
+            }
+            .Ended { code: NO_OUTPUT, .. } => fail .NoResult
+            .Ended { code: OVERTIME, .. } => failed("${too_long(ms)} inside a built-in function. What it did before that is lost")
+            .Ended { code, .. } => failed("its process ended with code ${code}")
+            .Broken { why } => failed(why)
+        }
+    }
+}
+
+priv fn failed(why: str) -> vectra.ScriptOutcome { vectra.ScriptOutcome { error: .Some(vectra.ScriptError { message: why.clone(), line: 0 }) } }
+
+priv fn too_long(ms: i64) -> str { "the script took longer than ${ms} ms and was stopped" }
+
+priv enum Ending { Ended { code: u8, output: std.bytes.Bytes }, Broken { why: str }, Cancelled }
+
+/// Runs the script in a new process, which is gone when this returns.
+priv fn run_process(input: vectra.ScriptInput, ms: i64, memory: u64, cancel: std.tasks.CancelSource) -> Ending needs { Sys, std.sys.Process } {
+    if cancel.is_cancelled() { return .Cancelled }
+    if !Sys.ready() { return .Broken { why: "scripts don't run on this system yet" } }
+    let size = json_size(input.request.body) + (if input.response is .Some(r) { json_size(r.body) } else { 0 })
+    if size > MAX_INPUT { return .Broken { why: "the response is too large for a script: as JSON it has more than ${MAX_INPUT / 1_048_576} MB" } }
+    let budget = std.time.Duration { ns: ms * 1_000_000 + SPARE_TIME.ns }
+    let child = start_process(budget) catch { e => return .Broken { why: "its process couldn't be started: ${e}" } }
+    let given = std.json.encode(input_json(input))
+    let head = "${ms} ${memory} ${input.code.len()} ${given.len()}\n"
+    // Joining them would need the memory of a large response twice.
+    for part in ["${head}${input.code}", given] {
+        if (try child.write_all(std.bytes.of_str(part))) is .Err(e) {
+            if e.kind == .BrokenPipe { break }
+            child.abort()
+            return .Broken { why: "its process didn't take the script" }
+        }
+    }
+    // After a broken pipe the process has ended already, and how it ended says more.
+
+    let output = std.bytes.Bytes.new()
+    // Each look waits its whole time, or less once the process is over its budget, so this always ends.
+    let looks = budget.ns / LOOK_EVERY.ns
+    loop {
+        if cancel.is_cancelled() {
+            child.abort()
+            return .Cancelled
+        }
+        match try child.read_stdout_within(mut output, LOOK_EVERY.ns.to_u64()) {
+            .Ok(0) => break
+            .Ok(n) => {
+                if output.len() > MAX_OUTPUT {
+                    child.abort()
+                    return .Broken { why: "its results are larger than ${MAX_OUTPUT / 1_048_576} MB" }
+                }
+                // Results come in large parts. A process that sends a few bytes at a time mustn't go on forever.
+                if n < 512 { looks -= 1 }
+            }
+            .Err(e) => {
+                looks -= 1
+                if e.kind != .TimedOut || looks <= 0 {
+                    child.abort()
+                    return .Broken { why: "its process didn't answer" }
+                }
+            }
+        }
+    }
+    match try child.close_exit() {
+        .Ok(.Code { code }) => .Ended { code, output: move output }
+        .Ok(.Signal { number }) => .Broken { why: "its process crashed with signal ${number}" }
+        _ => .Broken { why: "its process didn't end" }
+    }
+}
+
+/// How many bytes `body` takes as a JSON text, at most.
+priv fn json_size(body: [u8]) -> u64 {
+    let size: u64 = 0
+    for b in body { size += if b < 0x20 { 6 } else if b == '"' || b == '\\' { 2 } else if b >= 0x80 { 3 } else { 1 } }
+    size
+}
+
+/// Starts this same program again, with no environment and only its three standard streams.
+priv fn start_process(budget: std.time.Duration) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    // On Linux the system finds the running program itself, also after an update replaced its file.
+    let program = if std.os.linux() { "/proc/self/exe" } else { std.sys.Process.self_path()? }
+    let command = std.sys.command(program)
+    std.sys.arg(mut command, SCRIPT_ARGUMENT)
+    command.env = .Some([])
+    command.timeout_ns = budget.ns.to_u64()
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    std.sys.spawn_io(command, options)?
+}
+
+priv fn input_json(input: vectra.ScriptInput) -> InputJson {
+    let v = input.variables
+    InputJson {
+        phase: if input.phase == .PreRequest { "prerequest" } else { "test" }
+        name: input.name.clone(), iteration: input.iteration, iterations: input.iterations
+        dynamic: if v.dynamic is .Fill { dice } { .Some(DynamicJson { words: vectra.DYNAMIC_WORDS.clone(), seed: [(n & 0xFFFF_FFFF).to_u32() for n in [dice.a, dice.a >> 32, dice.b, dice.b >> 32]] }) } else { .None }
+        variables: ScopesJson {
+            local: scope_json(v.local, v.secrets), data: scope_json(v.data, v.secrets), environment: scope_json(v.environment, v.secrets),
+            collection: scope_json(v.collection, v.secrets), global: scope_json(v.global, v.secrets),
+        }
+        request: RequestJson {
+            method: input.request.method.clone(), url: input.request.url.clone()
+            headers: headers_json(input.request.headers), body: std.text.from_utf8_lossy(input.request.body)
+        }
+        response: match input.response { .Some(r) => .Some(response_json(r)), .None => .None }
+    }
+}
+
+priv fn scope_json(rows: Vec<vectra.Variable>, secrets: vectra.SecretValues) -> Vec<NamedJson> {
+    [NamedJson { name: r.name.clone(), value: if r.secret && secrets == .KeepName { "{{${r.name}}}" } else { r.value.clone() } }
+        for r in rows if r.enabled]
+}
+
+priv fn headers_json(headers: Vec<vectra.Header>) -> Vec<NamedJson> {
+    [NamedJson { name: h.name.clone(), value: h.value.clone() } for h in headers]
+}
+
+priv fn response_json(r: vectra.Response) -> ResponseJson {
+    let t = r.timings
+    ResponseJson {
+        code: r.status, status: vectra.reason_of(r.status)
+        time_ms: (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+        size: r.body.len(), headers: headers_json(r.headers), body: std.text.from_utf8_lossy(r.body)
+    }
+}
+
+/// What the script did, or `.None` when that isn't exactly what `api.js` writes: a script can damage its process.
+priv fn read_outcome(output: std.bytes.Bytes, input: vectra.ScriptInput) -> Option<vectra.ScriptOutcome> {
+    let text = (try std.bytes.to_str(output.view_of())).ok()?
+    let written = (try std.json.decode<OutputJson>(text)).ok()?
+    if written.tests.len() > MAX_TESTS || written.logs.len() > MAX_LOGS { return .None }
+    for l in written.logs { if !(l.level == "log" || l.level == "info" || l.level == "warn" || l.level == "error") { return .None } }
+    let outcome = vectra.ScriptOutcome { tests: written.tests.clone(), logs: written.logs.clone(), error: written.error.clone() }
+    for c in written.changes { outcome.changes.push(vectra.VariableChange { scope: scope_of(c.scope)?, name: c.name.clone(), value: c.value.clone() }) }
+    if written.request is .Some(r) {
+        if input.phase != .PreRequest { return .None }
+        outcome.request = .Some(changed_request(r, input.request))
+    }
+    .Some(outcome)
+}
+
+/// The changed request, with the settings of `sent`, because a script can't change those.
+priv fn changed_request(r: RequestJson, sent: vectra.Request) -> vectra.Request {
+    let changed = sent.clone()
+    // A script sees a body that isn't text with replacement characters, so it is only taken when the script changed it.
+    if r.body != std.text.from_utf8_lossy(sent.body) { changed.body = std.bytes.of_str(r.body) }
+    changed.method = r.method.clone()
+    changed.url = r.url.clone()
+    changed.headers = [vectra.Header { name: h.name.clone(), value: h.value.clone() } for h in r.headers]
+    changed
+}
+
+priv fn scope_of(name: str) -> Option<vectra.Scope> {
+    match name {
+        "local" => .Some(.Local)
+        "environment" => .Some(.Environment)
+        "collection" => .Some(.Collection)
+        "global" => .Some(.Global)
+        _ => .None
+    }
+}

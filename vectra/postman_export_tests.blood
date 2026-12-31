@@ -1,0 +1,155 @@
+namespace vectra
+
+/// A text with everything that JSON, a URL or a script could trip over.
+priv fn any_text(mut random: std.rand.Rng) -> str {
+    let parts = ["a", "é", "\"", "\\", "\n", "{{x}}", "&", "=", "#", "%20", " ", "😀", "\u{1}", "/", ":", "."]
+    let out = ""
+    for _ in 0..random.below(5) { out.push(parts[random.below(parts.len())]) }
+    out
+}
+
+priv fn any_rows(mut random: std.rand.Rng) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for _ in 0..random.below(3) { rows.push(Row { name: any_text(mut random), value: any_text(mut random), description: any_text(mut random), enabled: random.below(3) > 0 }) }
+    rows
+}
+
+priv fn any_auth(mut random: std.rand.Rng) -> Auth {
+    let (a, b) = (any_text(mut random), any_text(mut random))
+    match random.below(10) {
+        0 => .Inherit
+        7 => .Aws { keys: AwsKeys { access_key: a, secret_key: "{{secret}}", session_token: "{{secret}}", region_code: "r${b}", service_code: "s3" } }
+        8 => .Jwt { settings: JwtSettings { algorithm: JWT_ALGORITHMS[random.below(3)], secret: "{{secret}}", secret_is_base64: random.below(2) == 0, header: a, payload: "{${b}", place: if random.below(2) == 0 { .Query } else { .Header }, prefix: any_text(mut random), param: "p${b}" } }
+        9 => .OAuth1 { settings: OAuth1Settings { hash: if random.below(2) == 0 { .Sha1 } else { .Sha256 }, consumer_key: a, consumer_secret: "{{secret}}", token: b, token_secret: "{{secret}}", realm: any_text(mut random) } }
+        1 => .NoAuth
+        2 => .Basic { username: a, password: b }
+        3 => .Bearer { token: a }
+        4 => .ApiKey { name: a, value: b, place: if random.below(2) == 0 { .Query } else { .Header } }
+        5 => .Digest { username: a, password: "{{secret}}" }
+        _ => .OAuth2 { settings: OAuthSettings { grant: .Password, token_url: a, client_id: b, client_secret: "{{secret}}", client_secret_in: .Body, scope: "a b", username: "me" } }
+    }
+}
+
+priv fn any_script(mut random: std.rand.Rng) -> str { if random.below(2) == 0 { "" } else { "let x = 1${any_text(mut random)}\n\npm.test()" } }
+
+priv fn any_body(mut random: std.rand.Rng) -> Body {
+    match random.below(6) {
+        0 => .Empty
+        1 => .Raw { format: [RawFormat.Json, .Text, .JavaScript, .Xml, .Html][random.below(5)], text: any_text(mut random) }
+        2 => .UrlEncoded { fields: any_rows(mut random) }
+        3 => .Form { fields: [
+            FormField { name: any_text(mut random), value: .Text { text: any_text(mut random) }, content_type: "text/x", enabled: false }
+            FormField { name: "f", value: .File { path: any_text(mut random) }, description: any_text(mut random) }
+        ] }
+        4 => .File { path: any_text(mut random) }
+        _ => .GraphQl { query: any_text(mut random), variables: any_text(mut random) }
+    }
+}
+
+/// Its URLs have no login and no part after `#`, because an export leaves those out.
+priv fn any_example(mut random: std.rand.Rng) -> Example {
+    let urls = ["", "http://a.test", "{{base}}/users/:id", "a.test:{{port}}/x", "http://[::1]:80/"]
+    let sent = SavedRequest { method: "PUT", url: urls[random.below(urls.len())].clone(), path_variables: any_rows(mut random), params: any_rows(mut random), headers: any_rows(mut random), body: any_body(mut random) }
+    Example {
+        name: any_text(mut random), status: [AnswerStatus(200), AnswerStatus(404), AnswerStatus(299), AnswerStatus(999)][random.below(4)], request: ExampleRequest.of(sent)
+        headers: [Header { name: r.name.clone(), value: r.value.clone() } for r in any_rows(mut random)], body: .Text { text: "${any_text(mut random)}${any_text(mut random)}" }
+    }
+}
+
+priv fn any_request(mut random: std.rand.Rng) -> SavedRequest {
+    let urls = ["", "http://a.test", "{{base}}/users/:id", "https://me:pw@a.b.test:8080/x//y/", "a.test:{{port}}/#part", "http://[::1]:80/", "/only/path", "http://a.test/a:b", "localhost:3000", "a.test", "http://a.test/", "{{base}}", "{{base}}{{path}}/x", "https://{{host}}:{{port}}/", "https:///a.test/x", "http://a.test/x/#", "/", "http://", "me:pw@a.test", "a.test:80:90/x", "a..b.test/x", "wsx://a", "a b/c d"]
+    let examples: Vec<Example> = []
+    for _ in 0..random.below(3) { examples.push(any_example(mut random)) }
+    SavedRequest {
+        examples, name: any_text(mut random), description: any_text(mut random), method: ["GET", "POST", "X-Y"][random.below(3)].clone(), url: urls[random.below(urls.len())].clone()
+        path_variables: any_rows(mut random), params: any_rows(mut random), headers: any_rows(mut random), body: any_body(mut random), auth: any_auth(mut random)
+        scripts: Scripts { pre_request: any_script(mut random), post_response: any_script(mut random) }
+        settings: RequestSettings { follow_redirects: [Option<bool>.None, .Some(true), .Some(false)][random.below(3)], cookies: [Option<bool>.None, .Some(false)][random.below(2)], http_version: [Option<HttpVersion>.None, .Some(.Http2)][random.below(2)] }
+    }
+}
+
+priv fn any_folder(mut random: std.rand.Rng, depth: u64) -> Folder {
+    let folder = Folder { name: any_text(mut random), description: any_text(mut random), auth: any_auth(mut random), scripts: Scripts { post_response: any_script(mut random) } }
+    folder.variables = [Variable { name: r.name.clone(), value: r.value.clone(), description: r.description.clone(), enabled: r.enabled } for r in any_rows(mut random)]
+    for _ in 0..random.below(4) {
+        if depth < 3 && random.below(3) == 0 { folder.items.push(.Folder { folder: any_folder(mut random, depth + 1) }) } else { folder.items.push(.Request { request: any_request(mut random) }) }
+    }
+    folder
+}
+
+test "importing an export gives the same collection, for random ones" {
+    let random = std.rand.seeded(105)
+    for _ in 0..500 {
+        let collection = any_folder(mut random, 0)
+        let made = export_postman_collection(collection)
+        let back = import_postman_collection(made.text)?
+        // A variable without a name, or a row with only an id, reads as nothing else.
+        assert back.collection == collection
+        assert back.notes.all({ n => n.item.contains("looks like a secret, and was kept") })
+    }
+}
+
+test "importing an exported environment gives the same one" {
+    let e = Environment { name: "Lo\"cal", variables: [Variable { name: "host", value: "a.test", description: "where" }, Variable { name: "off", value: "1", enabled: false }] }
+    let back = import_postman_environment(export_postman_environment(e, false).text)?
+    assert back.environment == e && !back.is_globals && back.notes.is_empty()
+    assert import_postman_environment(export_postman_environment(e, true).text)?.is_globals
+}
+
+test "secrets stay out of an export, and are named" {
+    let secret = Variable { name: "key", value: "hunter2", secret: true }
+    let request = SavedRequest { name: "Get", auth: .Digest { username: "u", password: "hunter2" } }
+    let oauth: Auth = .OAuth2 { settings: OAuthSettings { client_secret: "hunter2", password: "hunter2" } }
+    let made = export_postman_collection(Folder { name: "Shop", auth: oauth, variables: [secret.clone()], items: [.Folder { folder: Folder { name: "Users", items: [.Request { request }] } }] })
+    assert !made.text.contains("hunter2")
+    assert made.left_out == ["Users / Get: the password of the authorization", "the value of the secret variable key", "the client_secret of the authorization", "the password of the authorization"]
+    let environment = export_postman_environment(Environment { name: "Local", variables: [secret] }, false)
+    assert !environment.text.contains("hunter2") && environment.left_out.len() == 1
+    assert import_postman_environment(environment.text)?.environment.variables == [Variable { name: "key", secret: true }]
+}
+
+test "what Postman can't hold is listed, and a typed password is pointed out" {
+    let saved: Vec<SavedRequest> = [
+        SavedRequest { name: "Call", method: "GRPC", url: "http://a.test", body: .Grpc { method: "a.B/C", message: "{}", schema: .Server } }
+        SavedRequest { name: "Chat", url: "wss://a.test" }
+        SavedRequest { name: "Slow", settings: RequestSettings { timeout: TimeoutMs.check(5000), http_version: .Some(.Http3) }, auth: .Basic { username: "u", password: "typed" } }
+    ]
+    let made = export_postman_collection(Folder { name: "Shop", items: [.Request { request: r.clone() } for r in saved] })
+    assert made.left_out == ["Call: a gRPC request", "Chat: a WebSocket request", "Slow: the time limit", "Slow: the HTTP version", "Slow: the password is in the file, because it isn't a variable"]
+    assert import_postman_collection(made.text)?.collection.items.len() == 1
+}
+
+test "a URL is exported in the parts that Postman reads" {
+    let text = export_postman_collection(Folder { items: [.Request { request: SavedRequest { url: "https://api.a.test:81/x/:id?own=1#top", params: [Row { name: "q", value: "a&b#c" }, Row { name: "off", enabled: false }] } }] }).text
+    for part in ["\"raw\":\"https://api.a.test:81/x/:id?own=1&q=a%26b%23c#top\"", "\"protocol\":\"https\"", "\"host\":[\"api\",\"a\",\"test\"]", "\"port\":\"81\"", "\"path\":[\"x\",\":id\"]", "\"hash\":\"top\"", "{\"key\":\"off\",\"value\":\"\",\"disabled\":true}", "\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\""] { assert text.contains(part) }
+}
+
+test "a param without a value keeps its equals sign in Postman, and a bare one in the URL gets none" {
+    let text = export_postman_collection(Folder { items: [.Request { request: SavedRequest { url: "http://a.test/?bare&own=", params: [Row { name: "row" }] } }] }).text
+    for part in ["\"raw\":\"http://a.test/?bare&own=&row=\"", "{\"key\":\"bare\",\"value\":null}", "{\"key\":\"own\",\"value\":\"\"}", "{\"key\":\"row\",\"value\":\"\"}"] { assert text.contains(part) }
+}
+
+test "a request with a query in its URL is sent to the same address after an export" {
+    for url in ["http://a.test/?x=", "a.test/p?x=1&x=2", "http://a.test/?a=%26+b%2B&c=d=e", "http://a.test/?q=a b&r=é#top", "http://a.test?u=http://b.test/?z=1", "{{base}}?{{x}}={{y}}"] {
+        let saved = SavedRequest { name: "R", url: url.clone(), params: [Row { name: "last", value: "&=" }, Row { name: "empty" }] }
+        let back = import_postman_collection(export_postman_collection(Folder { items: [.Request { request: saved.clone() }] }).text)?
+        let Item.Request { request } = back.collection.items[0] else { assert false; return }
+        assert request.prepare(Variables {}, .NoAuth).request.url == saved.prepare(Variables {}, .NoAuth).request.url
+    }
+}
+
+test "an example is exported without secrets, and what Postman can't hold is listed" {
+    let answer = Example {
+        name: "Created", status: AnswerStatus(201), headers: [Header { name: "Content-Type", value: "application/json" }, Header { name: "Set-Cookie", value: "sid=1" }]
+        body: .Text { text: "{\"mine\":\"hunter2\",\"theirs\":\"staging-key\",\"refresh_token\":\"new\"}" }, request: ExampleRequest { method: "POST", url: "http://a.test/hunter2", headers: [Row { name: "Authorization", value: "Bearer abc" }] }
+    }
+    let picture = Example { name: "Logo", body: .Binary { bytes: [0xff] } }
+    let folder = Folder { name: "Shop", variables: [Variable { name: "key", value: "hunter2", secret: true }], items: [.Request { request: SavedRequest { name: "Get", examples: [answer, picture] } }] }
+    let made = export_postman_collection(folder, mask_for([("staging", "staging-key")]))
+    for secret in ["hunter2", "staging-key", "sid=1", "abc"] { assert !made.text.contains(secret) }
+    for part in ["\"status\":\"Created\",\"code\":201,\"_postman_previewlanguage\":\"json\"", "\\\"mine\\\":\\\"{{key}}\\\",\\\"theirs\\\":\\\"{{staging}}\\\"", "\"originalRequest\":{\"method\":\"POST\"", "\"cookie\":[]"] { assert made.text.contains(part) }
+    assert made.left_out == [
+        "Get / Created: the value of the header Set-Cookie", "Get / Created: the value of the header Authorization", "Get / Created: secrets of this workspace. Their names are in their place"
+        "Get / Created: the value of refresh_token is in the file, and looks like a secret", "Get / Logo: its body, which isn't text", "the value of the secret variable key"
+    ]
+}

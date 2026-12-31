@@ -1,0 +1,370 @@
+/// Reads and writes the fields that Vectra's TOML files share. A field with its default value isn't written, so that files stay
+/// short, and the same value always gives the same text.
+namespace vectra
+
+/// The largest file to read or write, in bytes.
+pub const MAX_COLLECTION_FILE_BYTES: u64 = 33_554_432
+
+/// Why a collection's files can't be read or written. It holds paths and field names, never values.
+@derive(std.Eq, std.Show)
+pub enum CollectionError {
+    /// There is no `collection.toml` at the top.
+    NotACollection,
+    TooLarge { path: str, limit: u64 },
+    /// Folders are nested more than `MAX_FOLDER_DEPTH` deep.
+    TooDeep { path: str },
+    /// The path is absolute, has `..`, or appears twice.
+    InvalidPath { path: str },
+    InvalidToml { path: str, line: u64, column: u64 },
+    /// The field is missing, or isn't what it should be.
+    InvalidField { path: str, field: str },
+    /// Vectra doesn't know this field. Saving would lose it, so the file isn't read.
+    UnknownField { path: str, field: str },
+}
+
+/// The reason in words, without the path.
+pub fn CollectionError.message(e: CollectionError) -> str {
+    match e {
+        .NotACollection => "it has no collection.toml"
+        .TooLarge { limit, .. } => "it is larger than ${limit / 1_048_576} MB"
+        .TooDeep { .. } => "its folders are nested more than ${MAX_FOLDER_DEPTH} deep"
+        .InvalidPath { .. } => "its path isn't allowed, or is there twice"
+        .InvalidToml { line, column, .. } => "it isn't valid TOML. Look at line ${line}, column ${column}"
+        .InvalidField { field, .. } => "its field ${field} is missing, or isn't what it should be"
+        .UnknownField { field, .. } => "it has the field ${field}, which this version of Vectra doesn't know. Remove it, or get a newer Vectra"
+    }
+}
+
+/// The fields of one table that haven't been read yet.
+struct Fields { path: str, entries: Vec<toml.Entry> }
+
+/// Parses a file, whether its lines end as on Linux or on Windows. The writer escapes a carriage return that is part of a value.
+fn Fields.parse(path: str, text: str) -> Fields fails { CollectionError } {
+    if text.len() > MAX_COLLECTION_FILE_BYTES {
+        fail .TooLarge { path: path.clone(), limit: MAX_COLLECTION_FILE_BYTES }
+    }
+    let document = try { toml.parse(text.replace("\r\n", "\n"))? } catch {
+        toml.Error { line, col, .. } => fail .InvalidToml { path: path.clone(), line, column: col }
+    }
+    Fields.from_value(path, "", document)?
+}
+
+fn Fields.from_value(path: str, field: str, move value: toml.Value) -> Fields fails { CollectionError } {
+    match move value {
+        .Table(entries) => Fields { path: path.clone(), entries }
+        _ => fail .InvalidField { path: path.clone(), field: field.clone() }
+    }
+}
+
+fn Fields.take(mut f: Fields, name: str) -> Option<toml.Value> {
+    let i = f.entries.find_index({ e => e.key == name }) ?? return .None
+    match f.entries.try_remove(i) {
+        .Some(entry) => .Some(entry.value)
+        .None => .None
+    }
+}
+
+fn Fields.invalid(f: Fields, name: str) -> CollectionError {
+    .InvalidField { path: f.path.clone(), field: name.clone() }
+}
+
+fn Fields.take_text(mut f: Fields, name: str) -> Option<str> fails { CollectionError } {
+    match f.take(name) {
+        .Some(.Str(v)) => .Some(v)
+        .Some(_) => fail f.invalid(name)
+        .None => .None
+    }
+}
+
+fn Fields.take_bool(mut f: Fields, name: str) -> Option<bool> fails { CollectionError } {
+    match f.take(name) {
+        .Some(.Bool(v)) => .Some(v)
+        .Some(_) => fail f.invalid(name)
+        .None => .None
+    }
+}
+
+/// The table `name`, or an empty one.
+fn Fields.take_table(mut f: Fields, name: str) -> Fields fails { CollectionError } {
+    match f.take(name) {
+        .Some(value) => Fields.from_value(f.path, name, value)?
+        .None => Fields { path: f.path.clone(), entries: [] }
+    }
+}
+
+/// Each table in the list `name`.
+fn Fields.take_tables(mut f: Fields, name: str) -> Vec<Fields> fails { CollectionError } {
+    match f.take(name) {
+        .Some(.Array(items)) => {
+            let tables: Vec<Fields> = []
+            for item in move items { tables.push(Fields.from_value(f.path, name, item)?) }
+            tables
+        }
+        .Some(_) => fail f.invalid(name)
+        .None => []
+    }
+}
+
+fn Fields.take_texts(mut f: Fields, name: str) -> Vec<str> fails { CollectionError } {
+    match f.take(name) {
+        .Some(.Array(items)) => {
+            let texts: Vec<str> = []
+            for item in move items {
+                match move item {
+                    .Str(v) => texts.push(v)
+                    _ => fail f.invalid(name)
+                }
+            }
+            texts
+        }
+        .Some(_) => fail f.invalid(name)
+        .None => []
+    }
+}
+
+/// Fails if a field wasn't read.
+fn Fields.finish(f: Fields) fails { CollectionError } {
+    if f.entries.get_view(0) is .Some(entry) {
+        fail .UnknownField { path: f.path.clone(), field: entry.key.clone() }
+    }
+}
+
+fn Fields.take_rows(mut f: Fields, name: str) -> Vec<Row> fails { CollectionError } {
+    let rows: Vec<Row> = []
+    for table in f.take_tables(name)? {
+        let t = table.clone()
+        rows.push(Row {
+            name: t.take_text("name")? ?? ""
+            value: t.take_text("value")? ?? ""
+            description: t.take_text("description")? ?? ""
+            enabled: t.take_bool("enabled")? ?? true
+        })
+        t.finish()?
+    }
+    rows
+}
+
+fn Fields.take_auth(mut f: Fields) -> Auth fails { CollectionError } {
+    let t = f.take_table("auth")?
+    if t.entries.is_empty() { return .Inherit }
+    let auth: Auth = match t.take_text("type")? ?? "" {
+        "none" => .NoAuth
+        "basic" => .Basic { username: t.take_text("username")? ?? "", password: t.take_text("password")? ?? "" }
+        "bearer" => .Bearer { token: t.take_text("token")? ?? "" }
+        "api-key" => {
+            let name = t.take_text("name")? ?? ""
+            let value = t.take_text("value")? ?? ""
+            let place: ApiKeyPlace = match t.take_text("place")? ?? "header" {
+                "header" => .Header
+                "query" => .Query
+                _ => fail t.invalid("auth.place")
+            };
+            .ApiKey { name, value, place }
+        }
+        "digest" => .Digest { username: t.take_text("username")? ?? "", password: t.take_text("password")? ?? "" }
+        "oauth2" => .OAuth2 { settings: take_oauth(mut t)? }
+        "aws" => .Aws { keys: AwsKeys {
+            access_key: t.take_text("access_key")? ?? "", secret_key: t.take_text("secret_key")? ?? "", session_token: t.take_text("session_token")? ?? ""
+            region_code: t.take_text("region")? ?? "", service_code: t.take_text("service")? ?? ""
+        } }
+        "jwt" => .Jwt { settings: take_jwt(mut t)? }
+        "oauth1" => .OAuth1 { settings: take_oauth1(mut t)? }
+        _ => fail t.invalid("auth.type")
+    }
+    t.finish()?
+    auth
+}
+
+priv fn take_oauth(mut t: Fields) -> OAuthSettings fails { CollectionError } {
+    let grant: OAuthGrant = match t.take_text("grant")? ?? "" {
+        "client-credentials" => .ClientCredentials
+        "password" => .Password
+        "authorization-code" => .AuthorizationCode
+        _ => fail t.invalid("auth.grant")
+    }
+    let client_secret_in: ClientSecretPlace = match t.take_text("client_secret_in")? ?? "header" {
+        "header" => .Header
+        "body" => .Body
+        _ => fail t.invalid("auth.client_secret_in")
+    }
+    OAuthSettings {
+        grant, client_secret_in, token_url: t.take_text("token_url")? ?? "", client_id: t.take_text("client_id")? ?? ""
+        client_secret: t.take_text("client_secret")? ?? "", scope: t.take_text("scope")? ?? "", audience: t.take_text("audience")? ?? ""
+        username: t.take_text("username")? ?? "", password: t.take_text("password")? ?? ""
+        auth_url: t.take_text("auth_url")? ?? "", redirect_uri: t.take_text("redirect_uri")? ?? ""
+    }
+}
+
+priv fn take_jwt(mut t: Fields) -> JwtSettings fails { CollectionError } {
+    let algorithm = read_jwt_algorithm(t.take_text("algorithm")? ?? "") ?? fail t.invalid("auth.algorithm")
+    let place: ApiKeyPlace = match t.take_text("place")? ?? "header" {
+        "header" => .Header
+        "query" => .Query
+        _ => fail t.invalid("auth.place")
+    }
+    JwtSettings {
+        algorithm, place, secret: t.take_text("secret")? ?? "", secret_is_base64: t.take_bool("secret_is_base64")? ?? false
+        header: t.take_text("header")? ?? "", payload: t.take_text("payload")? ?? "", prefix: t.take_text("prefix")? ?? "Bearer", param: t.take_text("param")? ?? "token"
+    }
+}
+
+priv fn take_oauth1(mut t: Fields) -> OAuth1Settings fails { CollectionError } {
+    let hash: OAuth1Hash = match t.take_text("signature_method")? ?? "" {
+        "HMAC-SHA1" => .Sha1
+        "HMAC-SHA256" => .Sha256
+        _ => fail t.invalid("auth.signature_method")
+    }
+    OAuth1Settings {
+        hash, consumer_key: t.take_text("consumer_key")? ?? "", consumer_secret: t.take_text("consumer_secret")? ?? ""
+        token: t.take_text("token")? ?? "", token_secret: t.take_text("token_secret")? ?? "", realm: t.take_text("realm")? ?? ""
+    }
+}
+
+fn Fields.take_scripts(mut f: Fields) -> Scripts fails { CollectionError } {
+    let t = f.take_table("scripts")?
+    let scripts = Scripts {
+        pre_request: t.take_text("pre_request")? ?? ""
+        post_response: t.take_text("post_response")? ?? ""
+    }
+    t.finish()?
+    scripts
+}
+
+fn write_field(mut out: str, name: str, value: str) {
+    out.push("$name = ")
+    write_value(mut out, value)
+    out.push("\n")
+}
+
+/// Writes `value` unless it is empty.
+fn write_optional_field(mut out: str, name: str, value: str) {
+    if !value.is_empty() { write_field(mut out, name, value) }
+}
+
+/// Text with several lines is written as several lines, so that a change to one of them shows as one in Git.
+priv fn write_value(mut out: str, value: str) {
+    if !value.contains("\n") {
+        out.push(toml.format_toml_string(value))
+        return
+    }
+    let is_literal = !value.contains("'''") && !value.ends_with("'")
+        && std.text.skip_bytes(value, 0, { b => (b >= 0x20 && b != 0x7F) || b == '\n' || b == '\t' }) == value.len()
+    if is_literal {
+        out.push("'''\n$value'''")
+        return
+    }
+    out.push("\"\"\"\n")
+    for part in split_lines(value) {
+        let quoted = toml.format_toml_string(part)
+        out.push(quoted[1..quoted.len() - 1])
+        out.push("\n")
+    }
+    // The last line has no line break of its own.
+    out = out[0..out.len() - 1].clone()
+    out.push("\"\"\"")
+}
+
+/// The text between line feeds. Unlike `lines`, it keeps carriage returns and an empty last line.
+priv fn split_lines(text: str) -> Vec<str> { text.split("\n") }
+
+/// Writes a list with one table on each line, unless it is empty.
+fn write_tables(mut out: str, name: str, tables: Vec<str>) {
+    if tables.is_empty() { return }
+    out.push("$name = [\n")
+    for table in tables { out.push("  { $table },\n") }
+    out.push("]\n")
+}
+
+fn write_rows(mut out: str, name: str, rows: Vec<Row>) {
+    write_tables(mut out, name, [
+        "name = ${toml.format_toml_string(row.name)}, value = ${toml.format_toml_string(row.value)}${row_ending(row.description, row.enabled)}"
+        for row in rows
+    ])
+}
+
+/// The fields that every kind of row ends with.
+priv fn row_ending(description: str, enabled: bool) -> str {
+    let out = ""
+    if !description.is_empty() { out.push(", description = ${toml.format_toml_string(description)}") }
+    if !enabled { out.push(", enabled = false") }
+    out
+}
+
+priv fn write_auth(mut out: str, auth: Auth) {
+    if auth == .Inherit { return }
+    out.push("\n[auth]\n")
+    match auth {
+        .Inherit => ()
+        .NoAuth => write_field(mut out, "type", "none")
+        .Basic { username, password } => {
+            write_field(mut out, "type", "basic")
+            write_field(mut out, "username", username)
+            write_field(mut out, "password", password)
+        }
+        .Bearer { token } => {
+            write_field(mut out, "type", "bearer")
+            write_field(mut out, "token", token)
+        }
+        .ApiKey { name, value, place } => {
+            write_field(mut out, "type", "api-key")
+            write_field(mut out, "name", name)
+            write_field(mut out, "value", value)
+            write_field(mut out, "place", match place { .Header => "header", .Query => "query" })
+        }
+        .Digest { username, password } => {
+            write_field(mut out, "type", "digest")
+            write_field(mut out, "username", username)
+            write_optional_field(mut out, "password", password)
+        }
+        .OAuth2 { settings: s } => {
+            write_field(mut out, "type", "oauth2")
+            write_field(mut out, "grant", match s.grant { .ClientCredentials => "client-credentials", .Password => "password", .AuthorizationCode => "authorization-code" })
+            write_optional_field(mut out, "auth_url", s.auth_url)
+            write_optional_field(mut out, "token_url", s.token_url)
+            write_optional_field(mut out, "redirect_uri", s.redirect_uri)
+            write_optional_field(mut out, "client_id", s.client_id)
+            write_optional_field(mut out, "client_secret", s.client_secret)
+            if s.client_secret_in is .Body { write_field(mut out, "client_secret_in", "body") }
+            write_optional_field(mut out, "username", s.username)
+            write_optional_field(mut out, "password", s.password)
+            write_optional_field(mut out, "scope", s.scope)
+            write_optional_field(mut out, "audience", s.audience)
+        }
+        .Aws { keys: k } => {
+            write_field(mut out, "type", "aws")
+            write_optional_field(mut out, "access_key", k.access_key)
+            write_optional_field(mut out, "secret_key", k.secret_key)
+            write_optional_field(mut out, "session_token", k.session_token)
+            write_optional_field(mut out, "region", k.region_code)
+            write_optional_field(mut out, "service", k.service_code)
+        }
+        .Jwt { settings: s } => {
+            write_field(mut out, "type", "jwt")
+            write_field(mut out, "algorithm", s.algorithm.name())
+            write_optional_field(mut out, "secret", s.secret)
+            if s.secret_is_base64 { out.push("secret_is_base64 = true\n") }
+            write_optional_field(mut out, "header", s.header)
+            write_optional_field(mut out, "payload", s.payload)
+            if s.place is .Query { write_field(mut out, "place", "query") }
+            if s.prefix != "Bearer" { write_field(mut out, "prefix", s.prefix) }
+            if s.param != "token" { write_field(mut out, "param", s.param) }
+        }
+        .OAuth1 { settings: s } => {
+            write_field(mut out, "type", "oauth1")
+            write_field(mut out, "signature_method", s.hash.name())
+            write_optional_field(mut out, "consumer_key", s.consumer_key)
+            write_optional_field(mut out, "consumer_secret", s.consumer_secret)
+            write_optional_field(mut out, "token", s.token)
+            write_optional_field(mut out, "token_secret", s.token_secret)
+            write_optional_field(mut out, "realm", s.realm)
+        }
+    }
+}
+
+/// Writes the scripts' text, but not whether they are trusted.
+priv fn write_scripts(mut out: str, scripts: Scripts) {
+    if scripts.pre_request.is_empty() && scripts.post_response.is_empty() { return }
+    out.push("\n[scripts]\n")
+    write_optional_field(mut out, "pre_request", scripts.pre_request)
+    write_optional_field(mut out, "post_response", scripts.post_response)
+}

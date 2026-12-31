@@ -1,0 +1,54 @@
+/// Times typing in a 1 MB body while unsaved tabs are kept on a real disk. `scripts/budgets/unsaved.py` runs this and judges the times.
+namespace vectra_app
+
+@tag("budget")
+test "time to type while unsaved tabs are kept" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, vectra.Transport.Memory, vectra.ScriptEngine.Memory, vectra.Secrets.Files, vectra.Collections.Files, vectra.Cookies.InMemory("") } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = "${dir.path()}/vectra"
+        provide { Keeper.Thread("${folder}/workspace"), Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+            let quit = scope {
+                let keeping = fork { KeeperWork.work() }
+                let d = open_driver()
+                let shell = ui.Window.open(1280.0, 800.0, "Vectra", .Dark, .Headless {})
+                let text = "["
+                while text.len() < 1_048_576 { text.push("{\"id\":${text.len()},\"name\":\"item\",\"price\":12.50,\"tags\":[\"a\",\"b\"]},\n ") }
+                text.push("1]")
+                let at = d.state.tabs.active_index()
+                d.state.tabs.list[at].request = RequestEditor.open(vectra.SavedRequest { url: "http://a.test/", body: .Raw { format: .Json, text } })
+                d.state.tabs.edit(.Show(.Body))
+                // The first frame of a window takes about 30 ms. The budget for the launch has it.
+                d.scene.invalidate()
+                let first = d.scene.step_host_with(d.state, mut shell, draw)
+                let _ = shell.present_offscreen(mut d.scene, first, false)
+                for i in 0..240 {
+                    let started = std.sys.Clock.now()
+                    let event = ui.InputEvent { kind: .Text { text: "1" }, x: 0.0, y: 0.0, time_ns: 0, mods: ui.Mods {}, rect: ui.Rect.new(0.0, 0.0, 900.0, 250.0) }
+                    tell(mut d, .Editor(.BodyText(.Input { event, grid: vectra_app.viewer.Grid { cols: 100, cell: 8.0, gutter: 60.0 } })))
+                    // Far more often than once a second, and in the same frame as a key.
+                    let keeps = i % 8 == 7
+                    if keeps {
+                        tell(mut d, .Look)
+                        tell(mut d, .KeepUnsaved)
+                    }
+                    d.scene.invalidate()
+                    let kind = d.scene.step_host_with(d.state, mut shell, draw)
+                    let _ = shell.present_offscreen(mut d.scene, kind, false)
+                    std.sys.Stdio.eprintln("${if keeps { "keep" } else { "type" }}-ns ${std.sys.Clock.now() - started}")
+                }
+                shell.close()
+                while d.state.library.quiet_jobs > 0 { tell(mut d, .Look) }
+                d.state.tabs.edit(.Url(typed_over(d.state.tabs.current().request.url, "http://last.test/")))
+                tell(mut d, .KeepUnsaved)
+                let quit = std.sys.Clock.now()
+                KeeperWork.finish()
+                SendWorkers.stop()
+                keeping.join_ok()
+                quit
+            }
+            std.sys.Stdio.eprintln("close-ns ${std.sys.Clock.now() - quit}")
+            assert std.sys.Fs.read_text("${folder}/unsaved/1.json")?.contains("last.test")
+        }
+    }
+}

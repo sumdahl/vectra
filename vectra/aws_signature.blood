@@ -1,0 +1,89 @@
+/// AWS Signature Version 4: a hash over the request, made with a key that only the user and AWS know. The secret key is never sent.
+/// Written after "Create a signed AWS API request" in the IAM User Guide, and tested with the examples that AWS publishes.
+namespace vectra
+
+@derive(std.Eq)
+pub struct AwsKeys {
+    pub access_key: str = "",
+    pub secret_key: str = "",
+    /// Only temporary keys have one.
+    pub session_token: str = "",
+    /// Such as `eu-central-1`.
+    pub region_code: str = "",
+    /// Such as `s3` or `execute-api`.
+    pub service_code: str = "",
+}
+
+/// Headers that programs on the way can change, so a signature over them could break. Cookies are here because HTTP/2 can split them.
+priv const UNSIGNED: [str; 16] = [
+    "authorization", "connection", "x-amzn-trace-id", "user-agent", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization"
+    "proxy-authenticate", "proxy-connection", "expect", "accept-encoding", "cookie", "x-forwarded-for"
+]
+
+priv fn sign_aws(keys: AwsKeys, out: Outgoing) -> Signed fails { SendError } {
+    need_text(keys.access_key, "The AWS access key")?
+    need_text(keys.secret_key, "The AWS secret key")?
+    need_text(keys.region_code, "The AWS region")?
+    need_text(keys.service_code, "The AWS service")?
+    let at = std.time.utc(std.time.Timestamp { ns: out.now * 1_000_000_000 })
+    let day = std.time.format_civil(at, "%Y%m%d")
+    let time = std.time.format_civil(at, "%Y%m%dT%H%M%SZ")
+    // An old time or token of the request itself would make the signature wrong.
+    let headers = [h.clone() for h in out.headers if !is_named(h, "X-Amz-Date") && (keys.session_token.is_empty() || !is_named(h, "X-Amz-Security-Token"))]
+    headers.push(Header { name: "X-Amz-Date", value: time.clone() })
+    if !keys.session_token.is_empty() { headers.push(Header { name: "X-Amz-Security-Token", value: keys.session_token.clone() }) }
+    // S3 also takes `UNSIGNED-PAYLOAD` here, so a value that the request has itself counts.
+    let own = value_of_header(headers, "X-Amz-Content-Sha256")
+    let hash = own ?? out.body_hash
+    if own.is_none() && (is_s3(keys.service_code) || keys.service_code == "aoss") { headers.push(Header { name: "X-Amz-Content-Sha256", value: hash.clone() }) }
+
+    let (lines, names) = canonical_headers(headers, out.host)
+    let (path, query) = split_target(out.target)
+    let canonical = "${out.method}\n${canonical_path(path, keys.service_code)}\n${sorted_pairs(decoded_pairs(query))}\n${lines}\n${names}\n${hash.trim()}"
+    let scope = "${day}/${keys.region_code}/${keys.service_code}/aws4_request"
+    let text = "AWS4-HMAC-SHA256\n${time}\n${scope}\n${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(canonical)))}"
+    let key = std.crypto.hmac_sha256(std.bytes.of_str("AWS4${keys.secret_key}"), std.bytes.of_str(day))
+    for part in [keys.region_code.clone(), keys.service_code.clone(), "aws4_request", text] { key = std.crypto.hmac_sha256(key, std.bytes.of_str(part)) }
+    let signature = std.enc.hex_str(key)
+    headers.push(Header { name: "Authorization", value: "AWS4-HMAC-SHA256 Credential=${keys.access_key}/${scope}, SignedHeaders=${names}, Signature=${signature}" })
+    Signed { headers, proof: signature }
+}
+
+/// S3 and its relatives, such as `s3express`, treat paths and bodies in their own way.
+priv fn is_s3(service: str) -> bool { service.starts_with("s3") }
+
+/// S3 signs the object's name. Every other service signs the path as it was sent, so what is encoded already is encoded again.
+priv fn canonical_path(path: str, service: str) -> str {
+    let s3 = is_s3(service)
+    let out = ""
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        if i > 0 && (s3 || !out.ends_with("/")) { out.push("/") }
+        let bytes = std.bytes.of_str(parts[i])
+        if s3 { bytes = (try std.enc.percent_decode_bytes(bytes)).ok() ?? bytes }
+        out.push(strictly_encoded(bytes))
+    }
+    if out.is_empty() { "/" } else { out }
+}
+
+/// A line for each header that is signed, and their names with `;` between them.
+priv fn canonical_headers(headers: [Header], host: str) -> (str, str) {
+    let found: Vec<(str, str)> = []
+    if value_of_header(headers, "Host").is_none() { found.push(("host", host.clone())) }
+    for h in headers {
+        let name = h.name.lower()
+        if UNSIGNED.any({ u => u == name }) { continue }
+        let value = std.text.join([w.clone() for w in h.value.replace("\t", " ").split(" ") if !w.is_empty()], " ")
+        // Values of the same name keep their order.
+        if found.find_index({ f => f.0 == name }) is .Some(i) { found[i].1 = "${found[i].1},${value}" } else { found.push((name, value)) }
+    }
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    (std.text.join(["${name}:${value}\n" for (name, value) in found], ""), std.text.join([name.clone() for (name, _) in found], ";"))
+}
+
+priv fn is_named(h: Header, name: str) -> bool { std.text.eq_ignore_ascii_case(h.name, name) }
+
+priv fn value_of_header(headers: [Header], name: str) -> Option<str> {
+    for h in headers { if is_named(h, name) { return .Some(h.value.clone()) } }
+    .None
+}

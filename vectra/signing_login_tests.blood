@@ -1,0 +1,109 @@
+/// AWS, JWT and OAuth 1.0 logins, from the saved request to what may be sent, kept, shown, copied and exported.
+namespace vectra
+
+priv const TYPED: str = "hunter2"
+
+/// One of each kind, with this secret in each of its secret fields.
+priv fn signing_logins(secret: str) -> Vec<Auth> {
+    let s = secret
+    [
+        .Aws { keys: AwsKeys { access_key: "AK", secret_key: s.clone(), session_token: s.clone(), region_code: "{{region}}", service_code: "s3" } }
+        .Jwt { settings: JwtSettings { secret: s.clone(), payload: "{\"sub\":\"{{who}}\"}" } }
+        .OAuth1 { settings: OAuth1Settings { consumer_key: "ck", consumer_secret: s.clone(), token: "tk", token_secret: s.clone() } }
+    ]
+}
+
+priv fn signing_variables(secrets: SecretValues = .Fill) -> Variables {
+    Variables { environment: [Variable { name: "region", value: "eu-west-1" }, Variable { name: "who", value: "ann" }, Variable { name: "secret", value: "s3cret", secret: true }], secrets }
+}
+
+priv fn with_login(auth: Auth) -> SavedRequest { SavedRequest { name: "Get", url: "https://api.test/a", auth: auth.clone() } }
+
+test "names in a signing login are filled in, and an own Authorization header wins" {
+    let filled = [with_login(a).prepare(signing_variables(), .NoAuth) for a in signing_logins("{{secret}}")]
+    for p in filled { assert p.problems.is_empty() && p.request.headers.is_empty() && p.request.secrets.any({ s => s.name == "secret" && s.value == "s3cret" }) }
+    assert filled[0].request.login == .Aws { keys: AwsKeys { access_key: "AK", secret_key: "s3cret", session_token: "s3cret", region_code: "eu-west-1", service_code: "s3" } }
+    assert filled[1].request.login == .Jwt { settings: JwtSettings { secret: "s3cret", payload: "{\"sub\":\"ann\"}" } }
+    assert filled[2].request.login == .OAuth1 { settings: OAuth1Settings { consumer_key: "ck", consumer_secret: "s3cret", token: "tk", token_secret: "s3cret" } }
+    for a in signing_logins("x") {
+        let own = SavedRequest { headers: [Row { name: "authorization", value: "mine" }], ..with_login(a) }
+        assert own.prepare(signing_variables(), .NoAuth).request.login == .Nothing
+    }
+    // A token in the URL takes nothing's place.
+    let in_url = SavedRequest { headers: [Row { name: "Authorization", value: "mine" }], ..with_login(.Jwt { settings: JwtSettings { secret: "x", place: .Query } }) }
+    assert in_url.prepare(signing_variables(), .NoAuth).request.login is .Jwt { .. }
+}
+
+test "a typed key stays out of the shared files and exports, and the name of a variable stays in" {
+    for a in signing_logins(TYPED) {
+        let shop = Folder { name: "Shop", auth: a.clone(), items: [.Request { request: with_login(a) }] }
+        let written = write_collection(shop)?
+        for file in written.files { assert !file.text.contains(TYPED) }
+        assert !written.secrets.is_empty() && read_collection(written)? == shop
+        let made = export_postman_collection(shop)
+        assert !made.text.contains(TYPED) && made.left_out.any({ l => l.starts_with("Get: ") }) && made.left_out.any({ l => l.starts_with("the ") })
+    }
+    for a in signing_logins("{{secret}}") {
+        let shop = Folder { name: "Shop", items: [.Request { request: with_login(a) }] }
+        let written = write_collection(shop)?
+        assert written.secrets.is_empty() && written.files.any({ f => f.text.contains("{{secret}}") })
+    }
+}
+
+test "the user is asked before a key goes to a new host, typed or named" {
+    for a in signing_logins("{{secret}}") {
+        assert (try check_secrets(with_login(a).prepare(signing_variables(), .NoAuth).request)).err() is .Some(.SecretsNotAllowed { secrets }) && secrets.any({ s => s.secret == "secret" && s.to == "https://api.test" })
+    }
+    for a in signing_logins(TYPED) { assert (try check_secrets(with_login(a).prepare(signing_variables(), .NoAuth).request)).err() is .Some(.SecretsNotAllowed { .. }) }
+}
+
+test "an agent can use a saved signing login, but not change it" {
+    provide { std.tasks.PoolTasks, Transport.Memory, ScriptEngine.Memory } {
+        let agent = SendPolicy { allowed: true, keep_host: true, secret_hosts: .AsWritten }
+        for a in signing_logins("{{secret}}") {
+            let before = TransportControl.sent().len()
+            let workspace = Workspace { collections: [SavedCollection { collection: Folder { name: "Shop", items: [.Request { request: with_login(a) }] } }], environments: [SavedEnvironment { environment: Environment { name: "Local", variables: signing_variables().environment } }] }
+            let saved: Command = .SendSaved { workspace: workspace.clone(), path: "Shop/Get", environment: .Some("Local"), variables: [] }
+            TransportControl.respond(Response { status: 200 })
+            let _ = run(saved, agent)?
+            assert TransportControl.sent().len() == before + 1 && !(TransportControl.sent()[before].login is .Nothing)
+            let changed: Command = .SendSaved { workspace, path: "Shop/Get", environment: .Some("Local"), variables: [Variable { name: "secret", value: "x" }] }
+            assert (try run(changed, agent)).err() is .Some(.NotAllowed { .. })
+            assert TransportControl.sent().len() == before + 1
+        }
+    }
+}
+
+test "code has no key and no token, and says what is missing" {
+    for secrets in [SecretValues.Fill, .KeepName] {
+        for a in signing_logins("{{secret}}") {
+            let prepared = with_login(a).prepare(signing_variables(secrets), .NoAuth)
+            for language in CODE_LANGUAGES {
+                let code = prepared.to_code(language)?
+                assert !code.text.contains("s3cret") && !code.text.contains("{{secret}}") && !code.text.contains("eyJ")
+                assert code.notes.any({ n => n.contains("sign") }) && code.text.contains("YOUR_JWT") == (a is .Jwt { .. })
+            }
+        }
+    }
+}
+
+test "Postman's own signing logins are imported" {
+    let auth_of = "{\"request\":{\"auth\":AUTH}}"
+    let cases: Vec<(str, Auth)> = [
+        (r#"{"type":"awsv4","awsv4":[{"key":"accessKey","value":"AK"},{"key":"secretKey","value":"{{s}}"},{"key":"region","value":"eu-west-1"},{"key":"service","value":"s3"},{"key":"sessionToken","value":"{{t}}"}]}"#,
+            .Aws { keys: AwsKeys { access_key: "AK", secret_key: "{{s}}", session_token: "{{t}}", region_code: "eu-west-1", service_code: "s3" } })
+        (r#"{"type":"awsv4","awsv4":[{"key":"accessKey","value":"AK"}]}"#, .Aws { keys: AwsKeys { access_key: "AK", region_code: "us-east-1", service_code: "execute-api" } })
+        (r#"{"type":"jwt","jwt":[{"key":"algorithm","value":"HS512"},{"key":"secret","value":"{{s}}"},{"key":"isSecretBase64Encoded","value":true},{"key":"payload","value":"{\"a\":1}"},{"key":"addTokenTo","value":"queryParam"},{"key":"queryParamKey","value":"jwt"}]}"#,
+            .Jwt { settings: JwtSettings { algorithm: .Hs512, secret: "{{s}}", secret_is_base64: true, payload: "{\"a\":1}", place: .Query, param: "jwt" } })
+        (r#"{"type":"jwt","jwt":[{"key":"algorithm","value":"RS256"},{"key":"privateKey","value":"s3cret"}]}"#, .NoAuth)
+        (r#"{"type":"oauth1","oauth1":[{"key":"consumerKey","value":"ck"},{"key":"consumerSecret","value":"{{s}}"},{"key":"token","value":"tk"},{"key":"tokenSecret","value":"{{t}}"},{"key":"signatureMethod","value":"HMAC-SHA256"},{"key":"realm","value":"r"},{"key":"addParamsToHeader","value":true}]}"#,
+            .OAuth1 { settings: OAuth1Settings { hash: .Sha256, consumer_key: "ck", consumer_secret: "{{s}}", token: "tk", token_secret: "{{t}}", realm: "r" } })
+        (r#"{"type":"oauth1","oauth1":[{"key":"signatureMethod","value":"RSA-SHA1"},{"key":"privateKey","value":"s3cret"}]}"#, .NoAuth)
+    ]
+    for (json, auth) in cases {
+        let import = import_postman_collection("{\"info\":{\"name\":\"C\",\"schema\":\"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"},\"item\":[${auth_of.replace("AUTH", json)}]}")?
+        let .Request(read) = import.collection.items[0].clone() else { assert false; return }
+        assert read.auth == auth
+        assert import.notes.is_empty() == !(auth is .NoAuth) && !import.notes.any({ n => n.item.contains("s3cret") })
+    }
+}

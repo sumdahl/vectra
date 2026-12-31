@@ -1,0 +1,113 @@
+/// The contract between a program and its saved work: a folder that the user picks, which holds collections and environments.
+namespace vectra
+
+/// Everything that a workspace holds.
+@derive(std.Eq)
+pub struct Workspace {
+    pub collections: Vec<SavedCollection> = [],
+    pub environments: Vec<SavedEnvironment> = [],
+    /// The variables that count after all others. It is saved with `save_environment`.
+    pub globals: SavedEnvironment = new_globals(),
+    /// What scripts set the last time, on this computer.
+    pub script_values: Vec<ScriptValue> = [],
+    /// What couldn't be loaded. The rest is still here.
+    pub problems: Vec<StoreError> = [],
+}
+
+/// A collection, and what is on the disk for it. One that was never saved has the default `on_disk`.
+@derive(std.Eq)
+pub struct SavedCollection { pub collection: Folder, pub on_disk: OnDisk = OnDisk {} }
+
+/// An environment, and what is on the disk for it. One that was never saved has the default `on_disk`.
+@derive(std.Eq)
+pub struct SavedEnvironment { pub environment: Environment, pub on_disk: OnDisk = OnDisk {} }
+
+/// The file of the globals, from the top of the workspace.
+pub const GLOBALS_FILE: str = "globals.toml"
+
+/// Globals that aren't on the disk yet. They always have the same name and file.
+pub fn new_globals() -> SavedEnvironment {
+    SavedEnvironment { environment: Environment { name: "Globals" }, on_disk: OnDisk { path: GLOBALS_FILE.clone(), name: "Globals" } }
+}
+
+/// Adds the variables whose names aren't there yet. Returns a line for each one that differs from what is there, without its value.
+pub fn Environment.add_missing(mut e: Environment, new: [Variable]) -> Vec<str> {
+    let left: Vec<str> = []
+    for v in new {
+        if e.variables.find_index({ old => old.name == v.name }) is .Some(i) {
+            if e.variables[i].value != v.value { left.push("${v.name}, because the globals have it with another value") }
+        } else { e.variables.push(v.clone()) }
+    }
+    left
+}
+
+/// What Vectra last read or wrote for a collection or an environment. A save compares it with the disk, so keep it with the
+/// thing it belongs to and don't change it.
+@derive(std.Eq)
+pub struct OnDisk {
+    /// The collection's folder or the environment's file, from the top of the workspace. Empty before the first save.
+    pub path: str = "",
+    /// The name it was saved under. The path stays the same until the name changes.
+    pub name: str = "",
+    pub files: Vec<FileVersion> = [],
+    pub secrets: Vec<SecretGroup> = [],
+}
+
+/// The contents of one file, as two hashes.
+@derive(std.Eq)
+pub struct FileVersion {
+    /// From the top of the workspace, with `/`.
+    pub path: str,
+    /// What the file held.
+    pub held: [u8; 32],
+    /// What Vectra would write for it. This differs from `held` in a file that was edited by hand.
+    pub written: [u8; 32],
+}
+
+/// Why something in a workspace couldn't be read or written.
+@derive(std.Eq, std.Show)
+pub struct StoreError {
+    /// The file or folder, from the top of the workspace. For a problem with the workspace itself, its own path.
+    pub path: str,
+    pub reason: StoreFailure,
+}
+
+@derive(std.Eq, std.Show)
+pub enum StoreFailure {
+    /// The file isn't what it should be.
+    Broken { error: CollectionError },
+    /// The file isn't UTF-8 text.
+    NotText,
+    /// It is a symbolic link, which could lead out of the workspace. Vectra never follows one.
+    Link,
+    /// Another program changed, added or removed it since Vectra loaded it. Load the workspace again to see what it holds.
+    ChangedOutside,
+    /// The system refused. `message` is its reason, such as `No space left on device`.
+    Refused { message: str },
+}
+
+/// The reason in words.
+pub fn StoreFailure.message(f: StoreFailure) -> str {
+    match f {
+        .Broken { error } => error.message()
+        .NotText => "it isn't text"
+        .Link => "it is a symbolic link, and Vectra doesn't follow those"
+        .ChangedOutside => "another program changed it. Open the workspace again to see its version"
+        .Refused { message } => message.clone()
+    }
+}
+
+/// Loads and saves collections and environments, with their secret values. `workspace` is the path of the folder.
+/// Every call can wait for the disk, so never call one from the window's thread.
+pub shareable service Collections {
+    /// Loads everything. It fails only if the workspace itself can't be read.
+    fn load(workspace: str) -> Workspace fails { StoreError };
+    /// Saves a collection: writes the requests and folders that changed, and removes those that are gone. To save or delete one
+    /// request, change it in `collection` first. After a failure, `on_disk` says what was done, so the same call can be repeated.
+    fn save_collection(workspace: str, mut saved: SavedCollection) fails { StoreError };
+    fn save_environment(workspace: str, mut saved: SavedEnvironment) fails { StoreError };
+    /// Deletes a collection or an environment. Files in its folder that Vectra didn't load stay.
+    fn delete(workspace: str, mut on_disk: OnDisk) fails { StoreError };
+    /// Keeps these instead of all that were kept before.
+    fn save_script_values(workspace: str, values: Vec<ScriptValue>) fails { StoreError };
+}

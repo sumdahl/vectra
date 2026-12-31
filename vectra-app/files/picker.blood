@@ -1,0 +1,98 @@
+/// Chooses a file or folder in the system's own dialog, on a thread of its own, so that the window goes on.
+namespace vectra_app
+
+/// How far the dialog is.
+@derive(Copy, Eq, Show)
+enum PickState { Resting, Wanted, Open }
+
+struct PathAsk { kind: PathKind, title: str, start: str }
+
+pub shareable service PathPicker {
+    /// Opens a dialog, in place of one that is still open.
+    fn ask(move ask: PathAsk);
+    /// Takes the next answer, if there is one. Never waits.
+    fn answer() -> Option<PathAnswer>;
+}
+
+/// The thread behind `PathPicker.Thread`. Its `bus` is the path of the desktop's socket, or empty.
+pub shareable service PathPickerWork {
+    fn work();
+    fn finish();
+}
+
+pub layer PathPicker.Thread(bus: str): PathPicker, PathPickerWork needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let asks: std.sync.Channel<PathAsk> = std.sync.Channel.new<PathAsk>(0)
+    defer drop_path_asks(move asks)
+    let answers: std.sync.Channel<PathAnswer> = std.sync.Channel.new<PathAnswer>(0)
+    defer drop_path_answers(move answers)
+
+    fn ask(move ask: PathAsk) { let _ = asks.send(move ask) }
+    fn answer() -> Option<PathAnswer> { answers.try_recv().ok() }
+    fn work() {
+        let next: Option<PathAsk> = .None
+        loop {
+            let ask = if move std.mem.replace(mut next, .None) is .Some(a) { a } else { try { asks.recv()? } catch { std.sync.ChannelClosed {} => break } }
+            let closed = false
+            let said = ask_portal(bus, ask.kind, ask.title, ask.start) {
+                match asks.try_recv() {
+                    .Ok(newer) => next = .Some(move newer)
+                    .Err(e) => closed = e is .Closed
+                }
+                closed || next.is_some()
+            }
+            if closed { break }
+            // Nobody waits for the answer of a dialog that was replaced.
+            if next.is_none() { let _ = answers.send(move said) }
+        }
+    }
+    fn finish() { asks.close() }
+}
+
+priv fn drop_path_asks(move asks: std.sync.Channel<PathAsk>) { std.sync.Channel.release(move asks) }
+priv fn drop_path_answers(move answers: std.sync.Channel<PathAnswer>) { std.sync.Channel.release(move answers) }
+
+/// Whether this system's dialog can be used. On macOS and Windows the path is typed for now.
+fn Library.can_choose(l: Library, kind: DialogKind) -> bool { std.os.target() is .Linux && !l.no_picker && kind.path_ask().is_some() }
+
+/// What a dialog of Vectra needs from the system's.
+fn DialogKind.path_ask(kind: DialogKind) -> Option<(PathKind, str)> {
+    match kind {
+        .Workspace => .Some((.Folder, "Open a workspace"))
+        .Import => .Some((.File, "Import a file"))
+        .Export { .. } => .Some((.Folder, "Export to a folder"))
+        _ => .None
+    }
+}
+
+/// Opens the system's dialog, and puts what was picked in Vectra's own. Returns whether something changed. Call it after each turn of the runner.
+fn serve_path_picker(mut s: State) -> bool needs { PathPicker, Sender, Keeper } {
+    let changed = false
+    if move PathPicker.answer() is .Some(said) && s.picking is .Open {
+        changed = true
+        s.picking = .Resting
+        let wanted = if s.library.dialog is .Some(d) { d.kind.path_ask().is_some() } else { false }
+        match said {
+            .Picked { path } => if wanted {
+                if move std.mem.replace(mut s.library.dialog, .None) is .Some(d) {
+                    d.text.set(path)
+                    s.library.dialog = .Some(move d)
+                }
+                on_library(mut s, .Confirm)
+            }
+            // The path can still be typed.
+            .Cancelled => ()
+            .NoDialog => s.library.no_picker = true
+        }
+    }
+    if s.picking is .Wanted {
+        s.picking = .Resting
+        if s.library.dialog is .Some(d) && d.kind.path_ask() is .Some((kind, title)) {
+            PathPicker.ask(PathAsk { kind, title, start: if d.kind is .Import { "" } else { start_folder(d.text.value, s.home) } })
+            s.picking = .Open
+        }
+    }
+    changed
+}
+
+/// Where the dialog starts: the typed path, with `~` for the home folder.
+priv fn start_folder(typed: str, home: str) -> str { full_path(std.text.trim(typed), home) ?? home }

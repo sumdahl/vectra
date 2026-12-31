@@ -1,0 +1,347 @@
+/// A text prepared so that any part of it can be shown at once, however long it or its lines are.
+///
+/// Text is laid out in cells of one width, `cols` to a row. A character belongs to the row that its first cell is in, so a
+/// row can be found from its number alone, without laying out the rows before it.
+namespace vectra_app.viewer
+
+/// The number of cells before every block of this many bytes is known in advance.
+priv const BLOCK: u64 = 4096
+priv const TAB_CELLS: u64 = 4
+
+struct Document {
+    text: str,
+    /// Where each line starts.
+    priv lines: Vec<u32>,
+    /// `cells[n]` counts the cells of the characters that start before byte `n * BLOCK`.
+    priv cells: Vec<u32>,
+    /// Whether it is JSON, valid or not.
+    coloured: bool,
+    /// The tokens of each line longer than `BLOCK`, in order, so that drawing never has to look for the end of a long string.
+    priv long: Vec<LongLine>,
+}
+
+priv struct LongLine { line: u64, tokens: Vec<Token> }
+
+@derive(Copy, Eq, Show)
+struct Token { from: u64, to: u64, part: vectra_app.CodePart }
+
+/// Row number `part` of line number `line`, both from 0.
+@derive(Copy, Eq, Show)
+struct Row { line: u64, part: u64 }
+
+fn Row.is_before(a: Row, b: Row) -> bool { a.line < b.line || (a.line == b.line && a.part < b.part) }
+
+fn Document.empty() -> Document { Document { text: "", lines: [0], cells: [0], coloured: false, long: [] } }
+
+/// Prepares `text`. `.None` means that `cancel` was used.
+fn Document.build(move text: str, coloured: bool, cancel: std.tasks.CancelSource) -> Option<Document> {
+    let doc = Document { text: move text, lines: [0], cells: [0], coloured, long: [] }
+    // A text can be nothing but line breaks, and a list that grows needs up to twice its size.
+    let breaks: u64 = 0
+    let next = std.bytes.find_byte(doc.text, 0, doc.text.len(), '\n')
+    while next < doc.text.len() {
+        breaks += 1
+        next = std.bytes.find_byte(doc.text, next + 1, doc.text.len(), '\n')
+    }
+    doc.lines.reserve(breaks)
+    let cells: u64 = 0
+    let at: u64 = 0
+    while at < doc.text.len() {
+        if cancel.is_cancelled() { return .None }
+        let end = std.num.min(at + BLOCK, doc.text.len())
+        cells += doc.count_cells(at, end)
+        doc.cells.push(cells.to_u32())
+        let from = std.bytes.find_byte(doc.text, at, end, '\n')
+        while from < end {
+            doc.lines.push((from + 1).to_u32())
+            from = std.bytes.find_byte(doc.text, from + 1, end, '\n')
+        }
+        at = end
+    }
+    if coloured {
+        for line in 0..doc.lines.len() {
+            if doc.line_end(line) - doc.line_start(line) > BLOCK {
+                if cancel.is_cancelled() { return .None }
+                doc.long.push(LongLine { line, tokens: doc.find_tokens(line) })
+            }
+        }
+    }
+    .Some(move doc)
+}
+
+fn Document.line_count(d: Document) -> u64 { d.lines.len() }
+
+fn Document.line_start(d: Document, line: u64) -> u64 { d.lines[line].to_u64() }
+
+/// The end of a line, without its line break.
+fn Document.line_end(d: Document, line: u64) -> u64 {
+    if line + 1 == d.lines.len() { return d.text.len() }
+    let end = d.lines[line + 1].to_u64() - 1
+    if end > d.line_start(line) && d.text.byte(end - 1) == '\r' { end - 1 } else { end }
+}
+
+/// The line that byte `at` is in.
+fn Document.line_of(d: Document, at: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, d.lines.len())
+    while hi - lo > 1 {
+        let middle = (lo + hi) / 2
+        if d.lines[middle].to_u64() <= at { lo = middle } else { hi = middle }
+    }
+    lo
+}
+
+/// Whether drawing `c` as it is could hide it or reorder the text around it, as a server might try to do.
+fn is_unsafe(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0x061c || c == 0x200e || c == 0x200f || c == 0x2028 || c == 0x2029
+        || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0xfeff
+}
+
+/// How many cells `c` takes: 0 for a mark on the character before it, and 2 for a wide one.
+fn cells_of(c: u32) -> u64 {
+    if c == '\t' { TAB_CELLS } else if is_unsafe(c) { 1 } else { ui.tokens.scalar_width(c) }
+}
+
+/// The cells of the characters that start in `from..to`.
+fn Document.count_cells(d: Document, from: u64, to: u64) -> u64 {
+    let bytes: [u8] = d.text
+    let cells: u64 = 0
+    let at = from
+    while at < to && bytes[at] & 0xc0 == 0x80 { at += 1 }
+    while at < to {
+        let plain = std.bytes.find_non_ascii(bytes, at, to)
+        cells += plain - at
+        let tab = std.bytes.find_byte(bytes, at, plain, '\t')
+        while tab < plain {
+            cells += TAB_CELLS - 1
+            tab = std.bytes.find_byte(bytes, tab + 1, plain, '\t')
+        }
+        at = plain
+        while at < to && bytes[at] >= 0x80 {
+            let char = std.text.decode_char(d.text, at)
+            cells += cells_of(char.c)
+            at += char.len
+        }
+    }
+    cells
+}
+
+/// How many cells the characters before byte `at` take.
+fn Document.cells_to(d: Document, at: u64) -> u64 {
+    let block = at / BLOCK
+    d.cells[block].to_u64() + d.count_cells(block * BLOCK, at)
+}
+
+/// The first character in `lo..hi` that starts at cell `target` of the document or later, or `hi`.
+priv fn Document.find_cell(d: Document, target: u64, lo: u64, hi: u64) -> u64 {
+    let (from, past): (u64, u64) = (lo / BLOCK, hi / BLOCK + 1)
+    while past - from > 1 {
+        let middle = (from + past) / 2
+        if d.cells[middle].to_u64() <= target { from = middle } else { past = middle }
+    }
+    let bytes: [u8] = d.text
+    let at = std.num.max(from * BLOCK, lo)
+    let cell = d.cells_to(at)
+    while at < hi && bytes[at] & 0xc0 == 0x80 { at += 1 }
+    while at < hi {
+        if cell < target {
+            let near = std.num.min(hi, at + (target - cell))
+            if std.bytes.find_non_ascii(bytes, at, near) == near && std.bytes.find_byte(bytes, at, near, '\t') == near {
+                cell += near - at
+                at = near
+                continue
+            }
+        }
+        let char = std.text.decode_char(d.text, at)
+        let width = cells_of(char.c)
+        if cell >= target && width > 0 { return at }
+        cell += width
+        at += char.len
+    }
+    hi
+}
+
+priv fn Document.line_cells(d: Document, line: u64) -> u64 { d.cells_to(d.line_end(line)) - d.cells_to(d.line_start(line)) }
+
+/// How many rows a line takes. An empty line takes one.
+fn Document.parts(d: Document, line: u64, cols: u64) -> u64 { std.num.max((d.line_cells(line) + cols - 1) / cols, 1) }
+
+/// The row that shows byte `at`.
+fn Document.row_of(d: Document, at: u64, cols: u64) -> Row {
+    let line = d.line_of(at)
+    let part = (d.cells_to(std.num.min(at, d.line_end(line))) - d.cells_to(d.line_start(line))) / cols
+    Row { line, part: std.num.min(part, d.parts(line, cols) - 1) }
+}
+
+fn Document.last_row(d: Document, cols: u64) -> Row {
+    let line = d.lines.len() - 1
+    Row { line, part: d.parts(line, cols) - 1 }
+}
+
+/// The bytes that `row` shows.
+fn Document.row_bytes(d: Document, row: Row, cols: u64) -> (u64, u64) {
+    let (start, end) = (d.line_start(row.line), d.line_end(row.line))
+    let first = d.cells_to(start)
+    let from = if row.part == 0 { start } else { d.find_cell(first + row.part * cols, start, end) }
+    (from, d.find_cell(first + (row.part + 1) * cols, from, end))
+}
+
+/// The row `count` rows below `row`, or the last one.
+fn Document.down(d: Document, row: Row, count: u64, cols: u64) -> Row {
+    let (at, left) = (row, count)
+    while left > 0 {
+        let below = d.parts(at.line, cols) - 1 - at.part
+        if left <= below { return Row { line: at.line, part: at.part + left } }
+        if at.line + 1 == d.lines.len() { return Row { line: at.line, part: at.part + below } }
+        left -= below + 1
+        at = Row { line: at.line + 1, part: 0 }
+    }
+    at
+}
+
+/// The row `count` rows above `row`, or the first one.
+fn Document.up(d: Document, row: Row, count: u64, cols: u64) -> Row {
+    let (at, left) = (row, count)
+    while left > at.part {
+        if at.line == 0 { return Row { line: 0, part: 0 } }
+        left -= at.part + 1
+        at = Row { line: at.line - 1, part: d.parts(at.line - 1, cols) - 1 }
+    }
+    Row { line: at.line, part: at.part - left }
+}
+
+/// The character at cell `col` of `row`, or the end of the row. In the second half of a character it is the next one.
+fn Document.at_col(d: Document, row: Row, col: f32, cols: u64) -> u64 {
+    let (from, to) = d.row_bytes(row, cols)
+    let target = d.cells_to(from) + std.f32.round(ui.nonneg_f32(col)).to_u64()
+    d.find_cell(target, from, to)
+}
+
+/// The next place a cursor can be after `at`.
+fn Document.next(d: Document, at: u64) -> u64 {
+    if at >= d.text.len() { return d.text.len() }
+    if d.text[at..].starts_with("\r\n") { return at + 2 }
+    let to = at + std.text.decode_char(d.text, at).len
+    while to < d.text.len() && d.text.byte(to) >= 0x80 {
+        let char = std.text.decode_char(d.text, to)
+        if cells_of(char.c) > 0 { break }
+        to += char.len
+    }
+    to
+}
+
+/// The place a cursor can be before `at`.
+fn Document.previous(d: Document, at: u64) -> u64 {
+    if d.text[..at].ends_with("\r\n") { return at - 2 }
+    let to = at
+    while to > 0 {
+        to = d.text.floor_char_boundary(to - 1)
+        if to == 0 || cells_of(std.text.decode_char(d.text, to).c) > 0 { break }
+    }
+    to
+}
+
+/// Calls `each` for every token of `line` that has a part in `from..to`, in order. Spaces have none.
+fn Document.tokens(d: Document, line: u64, from: u64, to: u64, each: |Token| -> ()) {
+    if d.line_end(line) - d.line_start(line) > BLOCK {
+        for long in d.long { if long.line == line { each_in(long.tokens, from, to, each); return } }
+    }
+    each_in(d.find_tokens(line), from, to, each)
+}
+
+priv fn each_in(tokens: Vec<Token>, from: u64, to: u64, each: |Token| -> ()) {
+    let (lo, hi): (u64, u64) = (0, tokens.len())
+    while lo < hi {
+        let middle = (lo + hi) / 2
+        if tokens[middle].to <= from { lo = middle + 1 } else { hi = middle }
+    }
+    while lo < tokens.len() && tokens[lo].from < to {
+        each(tokens[lo])
+        lo += 1
+    }
+}
+
+/// A string never goes on in the next line, because JSON doesn't allow a line break in one.
+priv fn Document.find_tokens(d: Document, line: u64) -> Vec<Token> {
+    let bytes: [u8] = d.text
+    let end = d.line_end(line)
+    let tokens: Vec<Token> = []
+    let at = d.line_start(line)
+    while at < end {
+        let from = at
+        let part: vectra_app.CodePart = match bytes[at] {
+            ' ' | '\t' | '\r' => { at += 1; continue }
+            '"' => {
+                at = string_end(bytes, at, end)
+                let next = at
+                while next < end && (bytes[next] == ' ' || bytes[next] == '\t') { next += 1 }
+                if next < end && bytes[next] == ':' { .Key } else { .Text }
+            }
+            '{' | '}' | '[' | ']' | ':' | ',' => { at += 1; .Punctuation }
+            _ => {
+                while at < end && !ends_value(bytes[at]) { at += 1 }
+                let b = bytes[from]
+                if b == '-' || (b >= '0' && b <= '9') { .Number }
+                    else if is_literal(d.text[from..at]) { .Literal }
+                    else { .Plain }
+            }
+        }
+        tokens.push(Token { from, to: at, part })
+    }
+    tokens
+}
+
+priv fn is_literal(word: str) -> bool { word == "true" || word == "false" || word == "null" }
+
+priv fn ends_value(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == ',' || b == ':' || b == '"' || b == '{' || b == '}' || b == '[' || b == ']'
+}
+
+/// The end of the string whose opening quote is at `at`.
+priv fn string_end(bytes: [u8], at: u64, end: u64) -> u64 {
+    let quote = std.bytes.find_byte(bytes, at + 1, end, '"')
+    while quote < end {
+        let slash = quote
+        while bytes[slash - 1] == '\\' { slash -= 1 }
+        if (quote - slash) % 2 == 0 { return quote + 1 }
+        quote = std.bytes.find_byte(bytes, quote + 1, end, '"')
+    }
+    end
+}
+
+/// The word that byte `at` is in: letters, digits, `_` and `-`. Between words it is the one character there.
+fn Document.word_at(d: Document, at: u64) -> (u64, u64) {
+    let line = d.line_of(at)
+    let (from, to) = (at, at)
+    while from > d.line_start(line) && is_word(d.text.byte(from - 1)) { from -= 1 }
+    while to < d.line_end(line) && is_word(d.text.byte(to)) { to += 1 }
+    if from == to && to < d.line_end(line) { to = d.next(to) }
+    (from, to)
+}
+
+priv fn is_word(b: u8) -> bool {
+    b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-'
+}
+
+/// The start of the word before `at`.
+fn Document.word_before(d: Document, at: u64) -> u64 {
+    let to = at
+    while to > 0 && !is_word(d.text.byte(to - 1)) { to -= 1 }
+    while to > 0 && is_word(d.text.byte(to - 1)) { to -= 1 }
+    to
+}
+
+/// The end of the word after `at`.
+fn Document.word_after(d: Document, at: u64) -> u64 {
+    let to = at
+    while to < d.text.len() && !is_word(d.text.byte(to)) { to += 1 }
+    while to < d.text.len() && is_word(d.text.byte(to)) { to += 1 }
+    to
+}
+
+/// The document of a text that is small enough to prepare at once.
+fn Document.of(move text: str, coloured: bool) -> Document {
+    let never = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move never)
+    let .Some(doc) = Document.build(move text, coloured, never) else { return Document.empty() }
+    doc
+}

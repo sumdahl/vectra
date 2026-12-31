@@ -1,0 +1,88 @@
+namespace vectra_app
+
+priv const METHOD_WIDTH: f32 = 132.0
+
+/// What the menu has after the methods. `PickMethod` counts on this order.
+const KINDS: [str; 4] = ["Custom...", "gRPC", MCP, "WebSocket"]
+
+/// The icon of what the menu calls `label`.
+fn method_icon(label: str) -> Icon {
+    match label {
+        "GET" => .Get
+        "POST" => .Post
+        "PUT" => .Put
+        "PATCH" => .Patch
+        "DELETE" => .Delete
+        "HEAD" => .Head
+        "OPTIONS" => .Options
+        "gRPC" => .Grpc
+        "MCP" => .Mcp
+        "WebSocket" => .Socket
+        _ => .Custom
+    }
+}
+
+/// The method of the request, or its kind when it isn't HTTP, with the menu that changes it.
+fn draw_method(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
+    let p = Palette.of(look.theme)
+    let label = if e.is_grpc() { "gRPC" } else if e.is_mcp() { MCP } else if e.is_socket() { "WebSocket" } else if e.custom_method { "Custom" } else { e.method.value.clone() }
+    // A fixed height, so that the open menu lies over the page instead of pushing it down.
+    v.col("method_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH }, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_1 }) { mut v =>
+        let button = v.style(ui.Style {
+            pad: ui.Insets.xy(SPACING_2, 0.0), radius: RADIUS, focus_for: v.scope_id().child("method"), clip_children: true
+            bg: .Some(p.base.bg), hover_bg: .Some(p.hover), border_w: 1.0, border: .Some(p.base.border)
+        })
+        v.row("method", ui.Box { w: .Fill, h: .Fixed { pt: FIELD_HEIGHT }, gap: SPACING_2, align: .Center, style: button }) { mut v =>
+            v.on_click(.OpenMethods)
+            v.describe(if e.methods_open { ui.EXPANDED } else { 0u8 }, "")
+            icon(mut v, "icon", method_icon(label), ARROW, p.method(label))
+            v.text_box("name", label, .Fill, .Fixed { pt: CODE_LINE }, v.style(ui.Style { color: .Some(p.method(label)), font: code_font(look.code_face) }))
+            icon(mut v, "arrow", .Down, ARROW, p.base.muted)
+        }
+        if e.methods_open {
+            v.key(.Escape, ui.Mods {}, .OpenMethods)
+            draw_menu_rows(p, mut v)
+        }
+    }
+    if e.custom_method && !e.is_socket() {
+        v.row("custom_box", ui.Box { w: .Fixed { pt: METHOD_WIDTH } }) { mut v =>
+            text_input(mut v, "custom", "METHOD", e.method, look.theme, |move change| .Method(move change))
+            v.on_key(.Enter, ui.Mods {}, .Submit)
+        }
+    }
+}
+
+/// The open menu. It is `ui.kit.menu`, which has only words, with an icon in front of each.
+priv fn draw_menu_rows(p: Palette, mut v: ui.View<EditorMsg>) {
+    let sheet = v.style(sheet_style(p))
+    let labels: Vec<str> = [m.clone() for m in METHODS]
+    for kind in KINDS { labels.push(kind.clone()) }
+    v.col("menu", ui.Box { h: .Hug, gap: 2.0, style: sheet }) { mut v =>
+        for i in 0..labels.len() {
+            v.stack_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT } }) { mut v =>
+                let item = v.style(ui.Style {
+                    font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets { left: SPACING_2 * 2.0 + ICON_GRID, right: SPACING_2, top: 5.0, bottom: 5.0 }, radius: RADIUS - 2.0
+                    bg: .Some(ui.Color.clear()), color: .Some(p.base.text), focus_for: v.scope_id().child("item")
+                })
+                v.button_box("item", labels[i], .Fill, .Fill, item, .PickMethod { index: i })
+                v.describe(ui.SELECTABLE, "")
+                v.col("over", ui.Box { h: .Fill, pad: ui.Insets.xy(SPACING_2, (ROW_HEIGHT - ICON_GRID) / 2.0) }) { mut v =>
+                    v.decorative()
+                    icon(mut v, "icon", method_icon(labels[i]), ICON_GRID, p.method(labels[i]))
+                }
+            }
+        }
+    }
+}
+
+/// The short name of a request's kind, for the tree and the tabs. `WS` is a WebSocket.
+fn kind_word_of(method: str, url: str) -> str { if method != MCP && vectra.is_socket_url(url) { "WS" } else { method.clone() } }
+
+/// Where the scheme of `url` ends. A `://` later in it, as in a param, isn't one.
+priv fn scheme_end(url: str) -> Option<u64> {
+    let end = url.find("://") ?? return .None
+    if end > 0 && end == std.text.skip_bytes(url, 0, { b => (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.' }) { .Some(end) } else { .None }
+}
+
+/// The host and port of an address without a scheme.
+priv fn host_of(address: str) -> str { address[..std.text.skip_bytes(address, 0, { b => b != '/' && b != '?' && b != '#' })].clone() }

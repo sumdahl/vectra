@@ -1,0 +1,276 @@
+/// Writes a request as code for another program.
+namespace vectra
+
+@derive(Copy, std.Eq, std.Show)
+pub enum CodeLanguage { Curl, JavaScript, Python, Go, Http }
+
+pub const CODE_LANGUAGES: [CodeLanguage; 5] = [.Curl, .JavaScript, .Python, .Go, .Http]
+
+/// The name for people.
+pub fn CodeLanguage.title(l: CodeLanguage) -> str {
+    match l { .Curl => "cURL", .JavaScript => "JavaScript (fetch)", .Python => "Python (requests)", .Go => "Go (net/http)", .Http => "HTTP" }
+}
+
+/// The name for the command line and agents.
+pub fn CodeLanguage.key(l: CodeLanguage) -> str {
+    match l { .Curl => "curl", .JavaScript => "javascript", .Python => "python", .Go => "go", .Http => "http" }
+}
+
+pub fn read_code_language(key: str) -> Option<CodeLanguage> {
+    for l in CODE_LANGUAGES { if l.key() == key { return .Some(l) } }
+    .None
+}
+
+/// Code, and what it does differently from Vectra.
+@derive(std.Eq)
+pub struct RequestCode { pub text: str, pub notes: Vec<str> = [] }
+
+pub struct CodeError { pub message: str }
+
+/// Writes `prepared` as code. Values are written in full: to share it, first fill the request with `secrets: .KeepName`.
+pub fn PreparedRequest.to_code(prepared: PreparedRequest, language: CodeLanguage) -> RequestCode fails { CodeError } {
+    if prepared.problems.any({ p => p is .GrpcRequest }) { fail CodeError { message: "a gRPC call can't be written as code yet" } }
+    if prepared.problems.any({ p => p is .McpRequest }) { fail CodeError { message: "an MCP request can't be written as code yet" } }
+    let r = prepared.request.clone()
+    let notes = ["${p}" for p in prepared.problems]
+    if r.method == "HEAD" && !(r.body.is_empty() && r.files.is_empty()) {
+        r.body = []
+        r.files = []
+        r.form_boundary = ""
+        notes.push("Vectra sends no body with HEAD, so it is left out here")
+    }
+    note_login(mut r, mut notes)
+    if language is .JavaScript | .Python | .Go { r = portable(r, language)? }
+    let text = if language is .Curl {
+        r.to_curl() catch { e => fail CodeError { message: "it can't be written as cURL: ${e}" } }
+    } else { write_code(r, language, mut notes)? }
+    if r.follow_redirects && !(language is .Http) {
+        for name in r.credentials { notes.push("This code sends the header ${name} on when a redirect goes to another host. Vectra doesn't") }
+    }
+    if r.certificates.for_url(r.url).is_some() { notes.push("Vectra logs in with a client certificate, which this code doesn't have") }
+    if hides_name_in_basic(r) { notes.push("The Authorization header holds the name of a secret variable in base64. Replace it by the base64 of the real user:password") }
+    RequestCode { text, notes }
+}
+
+/// Code can't log in like Vectra, so it gets a place for a token. The kept token is never in it, and neither is a key that signs.
+fn note_login(mut r: Request, mut notes: Vec<str>) {
+    if r.login is .OAuth { .. } {
+        r.headers.push(Header { name: "Authorization", value: "Bearer YOUR_ACCESS_TOKEN" })
+        r.login = .Nothing
+        notes.push("Put a token in place of YOUR_ACCESS_TOKEN. Vectra gets one by itself with OAuth 2.0")
+    }
+    if r.login is .Jwt { settings } {
+        // Only the place of the token is left of the login.
+        let plain = settings.prefix.trim()
+        if settings.place is .Query { r.url = add_query(r.url, "${encode_form_text(settings.param)}=YOUR_JWT") }
+        else { r.headers.push(Header { name: "Authorization", value: if plain.is_empty() { "YOUR_JWT" } else { "${plain} YOUR_JWT" } }) }
+        r.login = .Nothing
+        notes.push("Put a token in place of YOUR_JWT. Vectra signs one for each request")
+    }
+    if r.login.signs() {
+        notes.push("This code doesn't sign the request. Vectra signs it with ${if r.login is .Aws { .. } { "AWS Signature Version 4" } else { "OAuth 1.0" }}")
+        r.login = .Nothing
+    }
+}
+
+/// Whether the header for basic auth was made from the name of a variable, and not from its value.
+priv fn hides_name_in_basic(r: Request) -> bool {
+    r.headers.any({ h =>
+        let value = h.value.trim()
+        std.text.eq_ignore_ascii_case(h.name, "Authorization") && value.lower().starts_with("basic ")
+            && (try std.enc.base64_decode_vec(std.bytes.of_str(value[6..value.len()].trim()), .Standard)).ok() is .Some(bytes) && std.text.from_utf8_lossy(bytes).contains("{{")
+    })
+}
+
+/// The same request for programs that read a URL in another way than libcurl. Without this, some would even go to another host.
+priv fn portable(r: Request, language: CodeLanguage) -> Request fails { CodeError } {
+    let out = r.clone()
+    let name = std.text.skip_bytes(r.url, 0, { b => std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.' })
+    // libcurl guesses the scheme.
+    if !std.text.matches_at(r.url, name, "://") { out.url = "http://${r.url}" }
+    let start = (out.url.find("://") ?? 0) + 3
+    let end = std.text.skip_bytes(out.url, start, { b => b != '/' && b != '?' && b != '#' })
+    let query = std.text.skip_bytes(out.url, end, { b => b != '?' && b != '#' })
+    let authority = out.url[start..end].clone()
+    if authority.contains("\\") || out.url.contains("\t") || has_control(out.url) { fail CodeError { message: "the host in the URL isn't clear, and other programs could go to another one" } }
+    let host = authority.rfind("@") ?? authority.len()
+    let has_user = host < authority.len()
+    let own = has_header(r.headers, "Authorization")
+    if has_user && (language is .JavaScript || own) {
+        // `fetch` refuses a URL with a user, and requests prefers it to the header.
+        let user = authority[0..host].clone()
+        if !own {
+            let named = if user.contains(":") { user } else { "${user}:" }
+            let decoded = (try std.enc.percent_decode_bytes(std.bytes.of_str(named))).ok()
+            let text = if decoded is .Some(bytes) { std.enc.base64_str(bytes, .Standard) } else { std.enc.base64_str(std.bytes.of_str(named), .Standard) }
+            out.headers.push(Header { name: "Authorization", value: "Basic ${text}" })
+        }
+        authority = authority[host + 1..authority.len()].clone()
+    }
+    let path = without_dots(out.url[end..query].clone())
+    if language is .JavaScript { path = path.replace("\\", "%5C") }
+    out.url = "${out.url[0..start]}${authority}${path}${out.url[query..out.url.len()]}"
+    if language is .Python { out.headers = [Header { name: h.name.clone(), value: std.text.trim(h.value) } for h in out.headers] }
+    out
+}
+
+/// The path without `.` and `..`, as libcurl sends it. Not every program removes them.
+priv fn without_dots(path: str) -> str {
+    let parts = path.split("/")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let dots = parts[i].lower().replace("%2e", ".")
+        if dots != "." && dots != ".." {
+            out.push(parts[i].clone())
+            continue
+        }
+        if dots == ".." && out.len() > 1 { out.truncate(out.len() - 1) }
+        if i + 1 == parts.len() { out.push("") }
+    }
+    std.text.join(out, "/")
+}
+
+/// Whether a browser keeps this header for itself.
+priv fn is_forbidden(name: str) -> bool {
+    let n = name.lower()
+    for whole in [
+        "accept-charset", "accept-encoding", "connection", "content-length", "cookie", "date", "dnt", "expect", "host", "keep-alive", "origin", "referer"
+        "te", "trailer", "transfer-encoding", "upgrade", "via"
+    ] { if n == whole { return true } }
+    n.starts_with("sec-") || n.starts_with("proxy-") || n.starts_with("access-control-request-")
+}
+
+priv fn write_code(r: Request, language: CodeLanguage, mut notes: Vec<str>) -> str fails { CodeError } {
+    if !r.files.is_empty() || !r.form_boundary.is_empty() { fail CodeError { message: "a body with files can't be written in this language yet" } }
+    if !is_token(r.method) { fail CodeError { message: "the method isn't valid" } }
+    for h in r.headers { if !is_token(h.name) || has_control(h.value) { fail CodeError { message: "the header ${h.name} isn't valid" } } }
+    let body = (try r.body.to_str()).ok() ?? fail CodeError { message: "the body isn't text" }
+    if r.login is .Digest { .. } { notes.push("This code doesn't log in. Vectra uses digest authorization") }
+    match language {
+        .JavaScript => write_javascript(r, body, mut notes)
+        .Python => write_python(r, body, mut notes)
+        .Go => write_go(r, body, mut notes)
+        .Http | .Curl => write_http(r, body)?
+    }
+}
+
+/// `text` in double quotes, as JavaScript, Python and Go all read it. What could hide or reorder code is escaped.
+priv fn code_string(text: str) -> str {
+    let out = ""
+    for c in std.json.encode(text).chars() {
+        let n: u32 = c
+        if (n >= 0x7f && n <= 0x9f) || n == 0xad || n == 0x61c || (n >= 0x200b && n <= 0x200f) || (n >= 0x2028 && n <= 0x202e) || (n >= 0x2060 && n <= 0x206f) || n == 0xfeff {
+            out.push("\\u${hex4(n)}")
+        } else { out.push_char(c) }
+    }
+    out
+}
+
+priv fn hex4(n: u32) -> str { std.enc.hex_str([((n >> 8) & 0xff).to_u8(), (n & 0xff).to_u8()]) }
+
+priv fn is_ascii(text: str) -> bool { std.text.skip_bytes(text, 0, { b => b < 0x80 }) == text.len() }
+
+priv fn write_javascript(r: Request, body: str, mut notes: Vec<str>) -> str {
+    let lines: Vec<str> = ["  method: ${code_string(r.method)},"]
+    if !r.headers.is_empty() {
+        lines.push("  headers: [")
+        for h in r.headers { lines.push("    [${code_string(h.name)}, ${header_bytes(h.value)}],") }
+        lines.push("  ],")
+    }
+    if !body.is_empty() {
+        // `fetch` adds a type to a text, but not to bytes.
+        lines.push(if has_header(r.headers, "Content-Type") { "  body: ${code_string(body)}," } else { "  body: new TextEncoder().encode(${code_string(body)})," })
+        if r.method == "GET" || r.method == "HEAD" { notes.push("fetch refuses to send a body with ${r.method}") }
+    }
+    if !r.follow_redirects { lines.push("  redirect: \"manual\",") }
+    if r.timeout != default_timeout() { lines.push("  signal: AbortSignal.timeout(${r.timeout.ns / 1_000_000}),") }
+    if !r.verify_tls { notes.push("fetch always checks the server's certificate, and this request doesn't") }
+    for h in r.headers { if is_forbidden(h.name) { notes.push("A browser doesn't let code set the header ${h.name}, and other programs can refuse it") } }
+    let capitals = r.method.upper()
+    for name in ["CONNECT", "TRACE", "TRACK"] { if capitals == name { notes.push("fetch refuses the method ${r.method}") } }
+    for name in ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"] { if capitals == name && r.method != name { notes.push("fetch sends the method in capital letters") } }
+    "const response = await fetch(${code_string(r.url)}, {\n${std.text.join(lines, "\n")}\n});\nconsole.log(response.status, await response.text());\n"
+}
+
+/// `fetch` takes a header as one character for each byte.
+priv fn header_bytes(value: str) -> str {
+    if is_ascii(value) { return code_string(value) }
+    let out = ""
+    for c in std.json.encode(value).chars() {
+        let text = ""
+        text.push_char(c)
+        if is_ascii(text) { out.push(text) } else { for b in std.bytes.of_str(text) { out.push("\\x${std.enc.hex_str([b])}") } }
+    }
+    out
+}
+
+priv fn write_python(r: Request, body: str, mut notes: Vec<str>) -> str {
+    let lines: Vec<str> = ["    ${code_string(r.method)},", "    ${code_string(r.url)},"]
+    if !r.headers.is_empty() {
+        lines.push("    headers={")
+        // A dictionary has each name once. HTTP reads one line with commas like several lines.
+        for i in 0..r.headers.len() {
+            let h = r.headers[i]
+            if r.headers[..i].any({ x => std.text.eq_ignore_ascii_case(x.name, h.name) }) { continue }
+            let same: Vec<str> = [x.value.clone() for x in r.headers if std.text.eq_ignore_ascii_case(x.name, h.name)]
+            let value = std.text.join(same, if std.text.eq_ignore_ascii_case(h.name, "Cookie") { "; " } else { ", " })
+            lines.push("        ${code_string(h.name)}: ${code_string(value)}${if is_ascii(value) { "" } else { ".encode()" }},")
+        }
+        lines.push("    },")
+    }
+    if !body.is_empty() { lines.push("    data=${code_string(body)}.encode(),") }
+    if !r.follow_redirects { lines.push("    allow_redirects=False,") }
+    if r.timeout != default_timeout() { lines.push("    timeout=${format_seconds(r.timeout)},") }
+    if !r.verify_tls { lines.push("    verify=False,") }
+    if r.method != r.method.upper() { notes.push("requests sends the method in capital letters") }
+    "import requests\n\nresponse = requests.request(\n${std.text.join(lines, "\n")}\n)\nprint(response.status_code, response.text)\n"
+}
+
+priv fn write_go(r: Request, body: str, mut notes: Vec<str>) -> str {
+    if r.method == "CONNECT" { notes.push("Go can send CONNECT with the host instead of the path") }
+    for h in r.headers {
+        for name in ["Transfer-Encoding", "Content-Length", "Trailer"] { if std.text.eq_ignore_ascii_case(h.name, name) { notes.push("Go doesn't send the header ${h.name}") } }
+    }
+    let imports: Vec<str> = ["fmt", "io", "net/http"]
+    let client: Vec<str> = []
+    if !body.is_empty() { imports.push("strings") }
+    if !r.verify_tls {
+        imports.push("crypto/tls")
+        client.push("\t\tTransport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},")
+    }
+    if r.timeout != default_timeout() {
+        imports.push("time")
+        client.push("\t\tTimeout: ${r.timeout.ns / 1_000_000} * time.Millisecond,")
+    }
+    if !r.follow_redirects { client.push("\t\tCheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },") }
+    imports.sort()
+    let headers = ""
+    for h in r.headers {
+        // Go takes the host from its own field, and ignores the header.
+        headers.push(if std.text.eq_ignore_ascii_case(h.name, "Host") { "\trequest.Host = ${code_string(h.value)}\n" } else { "\trequest.Header.Add(${code_string(h.name)}, ${code_string(h.value)})\n" })
+    }
+    let made = if client.is_empty() { "http.Client{}" } else { "http.Client{\n${std.text.join(client, "\n")}\n\t}" }
+    let stop = "\tif err != nil {\n\t\tpanic(err)\n\t}\n"
+    let sent = if body.is_empty() { "nil" } else { "strings.NewReader(${code_string(body)})" }
+    let out = "package main\n\nimport (\n${std.text.join(["\t\"${i}\"" for i in imports], "\n")}\n)\n\nfunc main() {\n"
+    out.push("\trequest, err := http.NewRequest(${code_string(r.method)}, ${code_string(r.url)}, ${sent})\n${stop}${headers}")
+    out.push("\tclient := ${made}\n\tresponse, err := client.Do(request)\n${stop}\tdefer response.Body.Close()\n\ttext, err := io.ReadAll(response.Body)\n${stop}")
+    out.push("\tfmt.Println(response.StatusCode, string(text))\n}\n")
+    out
+}
+
+/// The request as HTTP/1.1 writes it.
+priv fn write_http(r: Request, body: str) -> str fails { CodeError } {
+    let site = site_of(r.url) ?? fail CodeError { message: "the host in the URL isn't clear. Write it with http:// or https://" }
+    let rest = r.url[site.len()..r.url.len()].clone()
+    let path = rest[..rest.find("#") ?? rest.len()].clone()
+    if path.contains(" ") || has_control(path) { fail CodeError { message: "the URL isn't valid" } }
+    let out = "${r.method} ${if path.starts_with("/") { path } else { "/${path}" }} HTTP/1.1\n"
+    if !has_header(r.headers, "Host") { out.push("Host: ${site[(site.find("//") ?? 0) + 2..site.len()]}\n") }
+    for h in r.headers { out.push("${h.name}: ${h.value}\n") }
+    if !body.is_empty() && !has_header(r.headers, "Content-Length") { out.push("Content-Length: ${body.len()}\n") }
+    out.push("\n${body}")
+    out
+}
+
+priv fn default_timeout() -> std.time.Duration { Request { url: "" }.timeout }

@@ -1,0 +1,47 @@
+namespace vectra
+
+// The example in RFC 6455, section 1.3.
+priv const KEY: str = "dGhlIHNhbXBsZSBub25jZQ=="
+priv const YES: str = "HTTP/1.1 101 Switching Protocols\r\nupgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+
+test "only ws and wss URLs are for a WebSocket" {
+    assert http_url_of("ws://a.test/x?y=1") == .Some("http://a.test/x?y=1")
+    assert http_url_of("WSS://a.test") == .Some("https://a.test")
+    for url in ["http://a.test", "a.test", "", "ftp://ws://a.test", "ws:/", "ééé", "wsé://a.test"] { assert !is_socket_url(url) }
+}
+
+test "the handshake keeps the user's headers, and writes its own only once" {
+    let request = Request { url: "ws://a.test", headers: [
+        Header { name: "Authorization", value: "Bearer t" }, Header { name: "connection", value: "close" },
+        Header { name: "Sec-WebSocket-Extensions", value: "permessage-deflate" }, Header { name: "Content-Type", value: "text/plain" },
+    ] }
+    let text = socket_request("a.test", "/x", socket_headers(request), KEY)
+    assert text == "GET /x HTTP/1.1\r\nHost: a.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $KEY\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n"
+    let other: Vec<Header> = [Header { name: "host", value: "b.test" }]
+    assert socket_request("a.test", "/", other, KEY).split("ost: ").len() == 2
+}
+
+test "only the right answer opens a connection" {
+    check_socket_answer(YES, [], KEY)?
+    let offered: Vec<Header> = [Header { name: "Sec-WebSocket-Protocol", value: "chat, news" }]
+    check_socket_answer("$YES\r\nSec-WebSocket-Protocol: news", offered, KEY)?
+    assert (try check_socket_answer("HTTP/1.1 403 Forbidden", [], KEY)).err() == .Some(.Refused { status: 403 })
+    assert (try check_socket_answer("HTTP/1.1 302 Found\r\nLocation: http://b.test", [], KEY)).err() == .Some(.Refused { status: 302 })
+    let wrong: Vec<str> = [
+        "", "this is not HTTP", "HTTP/2 101", YES.replace("s3pP", "S3pP"), YES.replace("WebSocket", "h2c"), YES.replace(", Upgrade", "")
+        "$YES\r\nSec-WebSocket-Protocol: other", "$YES\r\nSec-WebSocket-Extensions: permessage-deflate"
+        "$YES\r\nSec-WebSocket-Accept: again"
+    ]
+    for head in wrong { assert (try check_socket_answer(head, offered, KEY)).err() is .Some(.NotWebSocket { .. }) }
+}
+
+test "a variable with a scheme of its own works after wss://" {
+    let variables = Variables { environment: [Variable { name: "tls", value: "https://a.test" }, Variable { name: "plain", value: "HTTP://localhost:80" }, Variable { name: "socket", value: "wss://b.test" }, Variable { name: "host", value: "c.test" }] }
+    for (url, expected) in [("wss://{{tls}}/x?a=http://b", "wss://a.test/x?a=http://b"), ("wss://{{plain}}/x", "ws://localhost:80/x"), ("ws://{{socket}}", "wss://b.test"), ("wss://{{host}}/x?to=http://d.test", "wss://c.test/x?to=http://d.test"), ("{{tls}}/x", "https://a.test/x")] {
+        assert SavedRequest { url: url.clone() }.prepare(variables, .NoAuth).request.url == expected
+    }
+}
+
+test "the scheme of a WebSocket can be in capitals, and before any letter" {
+    for url in ["ws://é", "WSS://a.test", "Ws://"] { assert is_socket_url(url) && http_url_of(url).is_some() }
+}

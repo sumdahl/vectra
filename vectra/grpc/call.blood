@@ -1,0 +1,276 @@
+/// One gRPC call over HTTP/2. `send` waits for the whole answer, and `follow` tells each message when it arrives.
+namespace vectra.grpc
+
+/// `messages` are protobuf bytes. A method that doesn't take a stream needs exactly one.
+pub struct Call {
+    pub server: Server,
+    /// `package.Service/Method`.
+    pub path: str,
+    pub messages: Vec<Vec<u8>>,
+}
+
+/// Where to call, and how.
+pub struct Server {
+    /// Such as `https://api.example.com`. `http` has no TLS.
+    pub url: str,
+    pub metadata: Vec<vectra.Header> = [],
+    pub timeout: std.time.Duration = std.time.seconds(30),
+    pub verify_tls: bool = true,
+    /// The most bytes that all messages of an answer may have.
+    pub max_answer: u64 = 104_857_600,
+    pub login: vectra.Login = .Nothing,
+    pub certificates: vectra.CertificateUse = vectra.CertificateUse {},
+}
+
+/// What the server answered. A `status` other than 0 is a failure that the server explains in `message`.
+@derive(std.Eq)
+pub struct Answer {
+    pub status: u64,
+    pub message: str,
+    pub messages: Vec<Vec<u8>>,
+    pub headers: Vec<vectra.Header>,
+    pub trailers: Vec<vectra.Header>,
+    pub timings: vectra.Timings,
+}
+
+@derive(std.Eq, std.Show)
+pub enum CallError {
+    Send { error: vectra.SendError },
+    /// Something answered, but not with gRPC.
+    NotGrpc { status: u16 },
+    Broken { reason: str },
+    /// Metadata with this name belongs to gRPC itself.
+    Reserved { name: str },
+}
+
+/// What happens while a call goes on.
+pub enum CallNews {
+    Message { bytes: Vec<u8> },
+    /// Nothing new. It comes many times a second.
+    Quiet,
+}
+
+pub enum CallReply {
+    Go,
+    /// There is no room for more messages, so the server has to wait.
+    Wait,
+    /// Sends one more message. Only for a call that is `open`, and before `.Finish`.
+    Say { message: Vec<u8> },
+    /// Tells the server that no message follows.
+    Finish,
+    /// Ends the call.
+    Stop,
+}
+
+pub fn Call.send(c: Call, cancel: std.tasks.CancelSource) -> Answer needs { vectra.Transport } fails { CallError } {
+    let request = c.request()?
+    let response = vectra.Transport.send(request, cancel) catch { error => fail .Send { error } }
+    let answer = read_status(response)?
+    let reader = MessageReader { largest: c.server.max_answer, most: MAX_MESSAGES }
+    answer.messages = reader.read(response.body)
+    reader.finish()?
+    answer
+}
+
+/// Calls, and tells each message of the answer when it arrives, also when the call fails later. `max_answer` counts for one message here, and
+/// the time limit for the whole call. With `open`, more messages can follow until `.Finish`, and the time limit counts only for connecting. The result has no messages, and is `.None` after
+/// `.Stop`.
+pub fn Call.follow(c: Call, open: bool, cancel: std.tasks.CancelSource, tell: |CallNews| -> CallReply) -> Option<Answer> needs { vectra.Transport } fails { CallError } {
+    let request = c.request()?
+    if open {
+        request.more_body = true
+        request.headers.retain({ h => h.name != "grpc-timeout" })
+    }
+    let reader = MessageReader { largest: c.server.max_answer }
+    // Messages that arrived and weren't told, because there was no room.
+    let kept: Vec<Vec<u8>> = []
+    let next: u64 = 0
+    let state = Following { finished: !open }
+    let result = try vectra.Transport.converse(request, cancel) { news =>
+        match news {
+            .Began { status, headers, .. } => return if status == 200 && is_grpc(headers) { .InPieces { limit: if open { .None } else { .Some(c.server.timeout) } } } else { .Go }
+            .Quiet => ()
+            .Piece { bytes } => kept.append_cloned(reader.read(bytes))
+        }
+        while next < kept.len() {
+            let message = std.mem.replace(mut kept[next], [])
+            next += 1
+            let reply = tell(.Message { bytes: message })
+            if !(reply is .Go) { return state.exchange_reply(reply) }
+        }
+        kept.clear()
+        next = 0
+        // What was whole before the mistake was told.
+        if reader.broken.is_some() { return .Stop }
+        state.exchange_reply(tell(.Quiet))
+    }
+    // The end came while there was no room.
+    while next < kept.len() && !state.stopped {
+        let reply = tell(.Message { bytes: kept[next].clone() })
+        next += 1
+        if reply is .Stop { state.stopped = true }
+    }
+    if state.stopped { return .None }
+    if reader.broken.is_some() { reader.finish()? }
+    match result {
+        .Err(error) => fail .Send { error: error.clone() }
+        .Ok(response) => {
+            let ended = read_status(response)?
+            reader.finish()?
+            .Some(ended)
+        }
+    }
+}
+
+/// Whether the caller said its last message, and whether it ended the call.
+@derive(Copy)
+priv struct Following { finished: bool, stopped: bool = false }
+
+priv fn Following.exchange_reply(mut f: Following, reply: CallReply) -> vectra.ExchangeReply {
+    match reply {
+        .Go => .Go
+        .Wait => .Wait
+        .Say { message } => if f.finished { .Go } else { .Say { bytes: framed(message), last: false } }
+        .Finish => {
+            if f.finished { return .Go }
+            f.finished = true
+            .Say { bytes: [], last: true }
+        }
+        .Stop => {
+            f.stopped = true
+            .Stop
+        }
+    }
+}
+
+priv fn Call.request(c: Call) -> vectra.Request fails { CallError } {
+    let headers: Vec<vectra.Header> = [
+        header("content-type", "application/grpc")
+        header("te", "trailers")
+        header("grpc-timeout", timeout_text(c.server.timeout))
+        header("user-agent", "vectra")
+    ]
+    for m in c.server.metadata {
+        let name = m.name.lower()
+        if name.starts_with("grpc-") || name == "content-type" || name == "te" { fail .Reserved { name } }
+        if name == "user-agent" { headers[3].value = m.value.clone() } else { headers.push(header(name, m.value)) }
+    }
+    let body: Vec<u8> = []
+    for m in c.messages { body.append_copy(framed(m)) }
+    vectra.Request {
+        method: "POST", url: "${if c.server.url.ends_with("/") { c.server.url[0..c.server.url.len() - 1] } else { c.server.url[0..c.server.url.len()] }}/${c.path}", headers, body, timeout: c.server.timeout
+        max_body: c.server.max_answer, verify_tls: c.server.verify_tls, cookies: false, plain_http2: true, login: c.server.login.clone(), certificates: c.server.certificates.clone()
+    }
+}
+
+/// The message as it goes over the network, after a zero that says that it isn't compressed, and its length in 4 bytes.
+priv fn framed(message: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [0]
+    for i in 0..4 { out.push(((message.len() >> ((3 - i) * 8)) & 0xFF).to_u8()) }
+    out.append_copy(message)
+    out
+}
+
+priv fn is_grpc(headers: Vec<vectra.Header>) -> bool { (value_of(headers, "content-type") ?? "").starts_with("application/grpc") }
+
+/// How the call ended, without its messages.
+priv fn read_status(response: vectra.Response) -> Answer fails { CallError } {
+    // A call that fails at once has its status in the headers.
+    let status = value_of(response.trailers, "grpc-status") ?? value_of(response.headers, "grpc-status") ?? ""
+    if status.is_empty() && (response.status != 200 || !is_grpc(response.headers)) {
+        fail .NotGrpc { status: response.status }
+    }
+    let number = (try std.num.parse_u64(status)).ok() ?? fail .Broken { reason: "The answer ended without a status." }
+    Answer {
+        status: number
+        message: percent_decoded(value_of(response.trailers, "grpc-message") ?? value_of(response.headers, "grpc-message") ?? "")
+        messages: []
+        headers: response.headers.clone(), trailers: response.trailers.clone(), timings: response.timings
+    }
+}
+
+/// Reads messages that arrive in pieces, which can be cut anywhere. Each has a byte that says whether it is compressed, and its length in 4
+/// bytes.
+struct MessageReader {
+    /// The most bytes that one message may have.
+    largest: u64,
+    /// The most messages.
+    most: u64 = 0xFFFF_FFFF_FFFF,
+    count: u64 = 0,
+    /// The start of a message whose end hasn't arrived.
+    rest: Vec<u8> = [],
+    /// Why nothing after this can be read.
+    broken: Option<str> = .None,
+}
+
+/// The messages that are complete now, up to the first mistake.
+fn MessageReader.read(mut r: MessageReader, bytes: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if r.broken.is_some() { return out }
+    r.rest.append_copy(bytes.to_vec())
+    let at: u64 = 0
+    while r.rest.len() - at >= 5 {
+        let size: u64 = 0
+        for i in 1..5 { size = (size << 8) | r.rest[at + i].to_u64() }
+        // It never says that it can read compressed messages, so a server may not send them.
+        if r.rest[at] != 0 { r.broken = .Some("The server sent a compressed message, which it wasn't asked for.") }
+            else if size > r.largest { r.broken = .Some("A message is larger than ${r.largest} bytes.") }
+            else if r.count == r.most { r.broken = .Some("The answer has more than ${r.most} messages.") }
+        if r.broken.is_some() || size > r.rest.len() - at - 5 { break }
+        out.push(r.rest[at + 5..at + 5 + size].to_vec())
+        r.count += 1
+        at += 5 + size
+    }
+    r.rest.drop_front(at)
+    out
+}
+
+/// Fails if something couldn't be read, or a message isn't complete at the end.
+fn MessageReader.finish(r: MessageReader) fails { CallError } {
+    if r.broken is .Some(reason) { fail .Broken { reason: reason.clone() } }
+    if !r.rest.is_empty() { fail .Broken { reason: "The answer ended in the middle of a message." } }
+}
+
+/// The most messages in one answer. Empty ones are only 5 bytes long.
+priv const MAX_MESSAGES: u64 = 1_000_000
+
+priv fn header(name: str, value: str) -> vectra.Header { vectra.Header { name: name.clone(), value: value.clone() } }
+
+priv fn value_of(headers: Vec<vectra.Header>, name: str) -> Option<str> {
+    for h in headers { if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) } }
+    .None
+}
+
+/// gRPC allows 8 digits, so a long time is given in seconds.
+priv fn timeout_text(t: std.time.Duration) -> str {
+    let ms = std.num.max(t.ns / 1_000_000, 1)
+    if ms < 100_000_000 { "${ms}m" } else { "${std.num.min(ms / 1000, 99_999_999)}S" }
+}
+
+/// Anything that isn't a percent sign with two hexadecimal digits stays as it is.
+priv fn percent_decoded(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == '%' && i + 2 < bytes.len() {
+            if (try std.enc.hex_decode_vec(std.text.from_utf8_lossy(bytes[i + 1..i + 3]))).ok() is .Some(one) {
+                out.push(one[0])
+                i += 3
+                continue
+            }
+        }
+        out.push(bytes[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The name of a status, such as `NOT_FOUND`.
+pub fn status_name(status: u64) -> str {
+    let names = [
+        "OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED"
+        "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED"
+    ]
+    if status < names.len() { names[status].clone() } else { "STATUS_${status}" }
+}

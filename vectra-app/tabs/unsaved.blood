@@ -1,0 +1,393 @@
+/// Keeps unsaved tabs, and the screen of variables and scripts with unsaved changes, in a private file, so that they come back after a crash. The file is gone once nothing is unsaved, and when the
+/// user quits. It has everything that was typed, also passwords, and it isn't encrypted.
+///
+/// Each window has a file of its own and holds a lock beside it for as long as it runs. A file whose lock is free is from a window that is
+/// gone, so a new window may take it.
+namespace vectra_app
+
+/// How long changes wait until they are kept, so that typing doesn't write at each key.
+priv const KEEP_AFTER: std.time.Duration = std.time.seconds(1)
+/// How many windows can keep their tabs at the same time.
+priv const MAX_WINDOWS: u64 = 16
+priv const MAX_UNSAVED_TABS: u64 = 100
+/// How much text of bodies and scripts is kept for one window.
+priv const MAX_UNSAVED_TEXT: u64 = 4_194_304
+priv const MAX_UNSAVED_FILE: u64 = 33_554_432
+/// In seconds: 90 days.
+priv const MAX_UNSAVED_AGE: i64 = 7_776_000
+priv const VERSION: u64 = 1
+
+/// What the window knows about its file.
+pub struct Unsaved {
+    /// Whether the next look at the tabs is planned.
+    due: bool = false,
+    /// The unsaved tabs that the file has, each with how often it was edited.
+    kept: Vec<(TabId, u64)> = [],
+    /// The same for the screen.
+    kept_screen: Option<(NodeId, u64)> = .None,
+    /// Whether the user was told about a tab that doesn't fit.
+    told: bool = false,
+}
+
+/// An unsaved tab. `saved` is the request that it changes, at `place` in `workspace`.
+pub struct OpenTab { request: vectra.SavedRequest, workspace: str = "", place: str = "", saved: Option<vectra.SavedRequest> = .None }
+
+/// A tab from the file. `base` is a hash of the request that it changes.
+pub struct RecoveredTab { request: vectra.SavedRequest, workspace: str, place: str, base: str }
+
+/// The screen of a folder, an environment or the globals with unsaved changes. `saved` is what it changes, at `place` in `workspace`.
+pub struct OpenScreen { workspace: str, place: str, content: vectra.Folder, saved: Option<vectra.Folder> }
+
+/// A screen from the file.
+pub struct RecoveredScreen { content: vectra.Folder, kept: UnsavedScreen }
+
+@derive(std.Json)
+priv struct UnsavedFile { version: u64, saved: i64, tabs: Vec<UnsavedTab>, screens: Vec<UnsavedScreen> = [] }
+
+/// `file` has the text of a collection's own file, and `secrets` what such a file leaves out. `saved` is when it was kept first.
+@derive(std.Json)
+struct UnsavedScreen { workspace: str, place: str, base: str, saved: i64, file: str, secrets: Vec<UnsavedSecret> }
+
+@derive(std.Json)
+struct UnsavedSecret { folder: str, name: str, value: str }
+
+/// `request` has the text of a request file.
+@derive(std.Json)
+priv struct UnsavedTab { workspace: str, place: str, base: str, request: str }
+
+fn unsaved_folder(remembered: str) -> str { std.path.join(std.path.parent(remembered) ?? "", "unsaved") }
+
+fn unsaved_file(folder: str, n: u64) -> str { std.path.join(folder, "${n}.json") }
+
+/// Finds a file that no other window has, and locks it.
+fn claim_unsaved(folder: str) -> Option<(std.sys.Fs.Lock, u64)> needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    for n in 1..=MAX_WINDOWS {
+        match move lock_now(unsaved_file(folder, n)) {
+            .Some(lock) => return .Some((move lock, n))
+            .None => ()
+        }
+    }
+    .None
+}
+
+/// The lock beside `file`, unless another window has it or the folder can't be written.
+priv fn lock_now(file: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } {
+    match move try std.sys.Fs.try_lock_path(file) {
+        .Ok(lock) => move lock
+        .Err(_) => .None
+    }
+}
+
+/// Makes `file` hold these tabs and screens, or removes it when there are none.
+fn keep_tabs(file: str, tabs: [OpenTab], screen: Option<OpenScreen> = .None, waiting: [RecoveredScreen] = []) -> Option<Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    let screens = [w.kept.clone() for w in waiting]
+    if screen is .Some(open) {
+        let .Some((text, secrets)) = screen_text(open.content) else { return .Some(too_large()) }
+        let base = if open.saved is .Some(saved) { screen_hash(saved) } else { "" }
+        screens.push(UnsavedScreen { workspace: open.workspace.clone(), place: open.place.clone(), base, saved: seconds_now(), file: text, secrets })
+    }
+    let list = [UnsavedTab {
+        workspace: t.workspace.clone(), place: t.place.clone(), request: vectra.write_request(t.request)
+        base: if t.saved is .Some(saved) { request_hash(saved) } else { "" }
+    } for t in tabs]
+    write_unsaved(file, list, screens)
+}
+
+/// `.None` when it is too large to be read back.
+priv fn screen_text(content: vectra.Folder) -> Option<(str, Vec<UnsavedSecret>)> {
+    let files = (try vectra.write_collection(content)).ok()?
+    .Some((files.files[0].text.clone(), [UnsavedSecret { folder: s.folder.clone(), name: s.name.clone(), value: s.value.clone() } for s in files.secrets]))
+}
+
+priv fn read_screen(s: UnsavedScreen) -> Option<vectra.Folder> {
+    let files = vectra.CollectionFiles { files: [vectra.CollectionFile { path: "collection.toml", text: s.file.clone() }], secrets: [vectra.SecretValue { folder: x.folder.clone(), name: x.name.clone(), value: x.value.clone() } for x in s.secrets] }
+    (try vectra.read_collection(files)).ok()
+}
+
+/// Tells whether what a screen changes is still the same.
+priv fn screen_hash(content: vectra.Folder) -> str {
+    let .Some((text, secrets)) = screen_text(content) else { return "" }
+    std.enc.hex_32(std.hash.blake3("${text.len()} $text${std.json.encode(secrets)}"))
+}
+
+priv fn write_unsaved(file: str, move tabs: Vec<UnsavedTab>, move screens: Vec<UnsavedScreen>) -> Option<Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    let failed = if tabs.is_empty() && screens.is_empty() { (try remove_if_there(file)).err() } else {
+        let text = std.json.encode(UnsavedFile { version: VERSION, saved: seconds_now(), tabs, screens })
+        if text.len() > MAX_UNSAVED_FILE { return .Some(too_large()) }
+        (try write_private(file, text)).err()
+    }
+    if failed is .Some(e) { return .Some(Trouble { title: "Unsaved tabs can't be kept", reason: "${file}: ${e.kind.message()}. Save your requests, because a crash would lose them." }) }
+    .None
+}
+
+priv fn too_large() -> Trouble {
+    Trouble { title: "A tab or screen is too large to keep", reason: "Vectra keeps up to 100 unsaved tabs with 4 MB of text. Save this one, because a crash would lose its changes." }
+}
+
+priv fn request_hash(request: vectra.SavedRequest) -> str { std.enc.hex_32(std.hash.blake3(vectra.write_request(request))) }
+
+/// The tabs of this window's file, `own`, and of windows that are gone. Those move into `own` before their file is removed.
+fn recover_tabs(folder: str, own: Option<u64>) -> DiskResult needs { std.sys.Fs, std.sys.Clock } {
+    let found: Vec<UnsavedTab> = []
+    let screens: Vec<UnsavedScreen> = []
+    let problems: Vec<str> = []
+    if own is .Some(mine) {
+        read_unsaved(unsaved_file(folder, mine), mut found, mut screens, mut problems)
+        for n in 1..=MAX_WINDOWS {
+            let file = unsaved_file(folder, n)
+            // The rest waits for the next start.
+            if n == mine || found.len() >= MAX_UNSAVED_TABS || screens.len() >= MAX_WINDOWS || !(std.sys.Fs.exists(file) ?? false) { continue }
+            let .Some(lock) = move lock_now(file) else { continue }
+            defer lock.release()
+            let before = found.len() + screens.len()
+            read_unsaved(file, mut found, mut screens, mut problems)
+            if found.len() + screens.len() == before { continue }
+            let moved = write_unsaved(unsaved_file(folder, mine), found.clone(), screens.clone())
+            if moved is .Some(t) { problems.push(t.reason) } else { remove_if_there(file) ?? () }
+        }
+    }
+    let tabs: Vec<RecoveredTab> = []
+    for t in found {
+        if (try vectra.read_request("tab", t.request)).ok() is .Some(request) {
+            tabs.push(RecoveredTab { request: request.clone(), workspace: t.workspace.clone(), place: t.place.clone(), base: t.base.clone() })
+        }
+    }
+    let trouble: Option<Trouble> = if problems.is_empty() { .None } else {
+        .Some(Trouble { title: "Some unsaved tabs couldn't be read", reason: std.text.join(problems, "\n") })
+    }
+    let read: Vec<RecoveredScreen> = []
+    for kept in screens { if read_screen(kept) is .Some(content) { read.push(RecoveredScreen { content, kept: kept.clone() }) } }
+    .Recovered { tabs, screens: read, trouble }
+}
+
+/// A file that can't be read is set aside, because it can have the only copy of something.
+priv fn read_unsaved(file: str, mut found: Vec<UnsavedTab>, mut screens: Vec<UnsavedScreen>, mut problems: Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    if !(std.sys.Fs.exists(file) ?? false) { return }
+    let aside = "${file}.damaged"
+    let text = match move try std.sys.Fs.read_regular_bounded_nofollow(file, MAX_UNSAVED_FILE) {
+        .Ok(bytes) => (try bytes.into_str()).ok() ?? ""
+        .Err(_) => ""
+    }
+    if (try std.json.decode<UnsavedFile>(text)).ok() is .Some(read) && read.version == VERSION {
+        if read.saved < seconds_now() - MAX_UNSAVED_AGE {
+            remove_if_there(file) ?? ()
+            return
+        }
+        let good = [t.clone() for t in read.tabs if (try vectra.read_request("tab", t.request)).is_ok()]
+        let good_screens = [s.clone() for s in read.screens if read_screen(s).is_some()]
+        if good.len() < read.tabs.len() || good_screens.len() < read.screens.len() {
+            write_private(aside, text) ?? ()
+            problems.push("One tab or screen or more is damaged. ${aside} has all of it.")
+        }
+        found.append_cloned(good)
+        screens.append_cloned([s.clone() for s in good_screens if s.saved >= seconds_now() - MAX_UNSAVED_AGE])
+        return
+    }
+    std.sys.Fs.rename(file, aside) catch {
+        e => {
+            problems.push("${file} can't be read or moved: ${e.kind.message()}.")
+            return
+        }
+    }
+    problems.push("The file is damaged or from another version of Vectra. It is now ${aside}.")
+}
+
+/// Plans the next look when an unsaved tab or screen changed, and forgets all of them when the user quits. Screens that wait for their place stay,
+/// because the user hasn't seen them.
+fn keep_unsaved(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Keeper } {
+    if s.quitting {
+        if !s.unsaved.kept.is_empty() || s.unsaved.kept_screen.is_some() { s.library.give_quietly(.KeepUnsaved { tabs: [], waiting: s.library.recovered_screens.clone() }) }
+        s.unsaved.kept = []
+        s.unsaved.kept_screen = .None
+        return
+    }
+    if s.unsaved.due || edits(s.tabs) == s.unsaved.kept && screen_edits(s.library) == s.unsaved.kept_screen { return }
+    s.unsaved.due = true
+    cmds.after(KEEP_AFTER, .KeepUnsaved)
+}
+
+priv fn edits(t: Tabs) -> Vec<(TabId, u64)> { [(tab.id, tab.edits) for tab in t.list if tab.edited] }
+
+priv fn screen_edits(l: Library) -> Option<(NodeId, u64)> { if l.settings is .Some(s) && s.edited { .Some((s.screen?, s.edits)) } else { .None } }
+
+/// Gives the unsaved tabs and the screen to the disk's thread.
+fn State.write_unsaved_tabs(mut s: State) needs { Keeper } {
+    s.unsaved.due = false
+    // The last answer isn't here yet, or the tabs of the last time aren't. `keep_unsaved` plans another look.
+    if s.library.loading || s.library.quiet_jobs > 0 { return }
+    s.unsaved.kept = edits(s.tabs)
+    s.unsaved.kept_screen = screen_edits(s.library)
+    let nothing = RequestEditor.new().saved()
+    let open: Vec<OpenTab> = []
+    let size: u64 = 0
+    let left_out = false
+    let screen: Option<OpenScreen> = .None
+    if s.library.settings is .Some(settings) && settings.edited {
+        size = settings.auth.text_size()
+        if size > MAX_UNSAVED_TEXT {
+            left_out = true
+            size = 0
+        } else { screen = .Some(OpenScreen { workspace: s.library.path.clone(), place: s.library.place_of_target(settings.target), content: settings.content(), saved: s.library.saved_content(settings.target) }) }
+    }
+    for tab in s.tabs.list {
+        if !tab.edited { continue }
+        if open.len() == MAX_UNSAVED_TABS || size + tab.request.text_size() > MAX_UNSAVED_TEXT {
+            left_out = true
+            continue
+        }
+        size += tab.request.text_size()
+        let request = tab.request.saved()
+        if tab.node is .Some(id) && s.library.home_of(id) is .Some(i) {
+            open.push(OpenTab { request, workspace: s.library.path.clone(), place: s.library.collections[i].place_of(id), saved: s.library.request(id) })
+        } else if request != nothing { open.push(OpenTab { request }) }
+    }
+    s.library.give_quietly(.KeepUnsaved { tabs: open, screen, waiting: s.library.recovered_screens.clone() })
+    if left_out && !s.unsaved.told {
+        s.unsaved.told = true
+        s.library.trouble = .Some(too_large())
+    }
+}
+
+/// How much text the large fields have.
+priv fn RequestEditor.text_size(e: RequestEditor) -> u64 {
+    e.body.grpc.message.len() + e.body.mcp.arguments.len() + e.body.text.len() + e.body.graphql.query.len() + e.body.graphql.variables.len() + e.scripts.pre_request.len() + e.scripts.post_response.len()
+}
+
+/// The names on the way to a request, from the folder of its collection.
+priv fn OpenCollection.place_of(c: OpenCollection, id: NodeId) -> str {
+    let path = c.root.path_to(id) ?? []
+    "${c.on_disk.path}${names_along(c.root, path)}"
+}
+
+priv fn names_along(n: Node, path: [u64]) -> str {
+    if path.len() == 0 { return "" }
+    "\n${n.children[path[0]].name()}${names_along(n.children[path[0]], path[1..path.len()])}"
+}
+
+/// The saved request that a recovered tab changes, if it is still the same and there is only one like it.
+priv fn Library.origin_of(l: Library, t: RecoveredTab) -> Option<NodeId> {
+    if t.base.is_empty() || t.workspace != l.path { return .None }
+    let found: Vec<NodeId> = []
+    for c in l.collections {
+        for r in c.root.all_requests() {
+            if c.place_of(r) == t.place && l.request(r) is .Some(saved) && request_hash(saved) == t.base { found.push(r) }
+        }
+    }
+    if found.len() == 1 { .Some(found[0]) } else { .None }
+}
+
+/// The place of an environment that was never saved. No file has this path.
+priv const NEW_ENVIRONMENT: str = "environments/"
+
+priv fn Library.place_of_target(l: Library, target: SettingsTarget) -> str {
+    match target {
+        .Globals => vectra.GLOBALS_FILE.clone()
+        .Environment { index: .Some(i) } if i < l.environments.len() => l.environments[i].on_disk.path.clone()
+        .Environment { .. } => NEW_ENVIRONMENT.clone()
+        .Folder { id } => if l.home_of(id) is .Some(i) { l.collections[i].place_of(id) } else { "" }
+    }
+}
+
+/// What the screen of `target` shows when nothing is edited.
+priv fn Library.saved_content(l: Library, target: SettingsTarget) -> Option<vectra.Folder> {
+    match target {
+        .Globals => .Some(Settings.of_environment(l.globals.environment, .None).content())
+        .Environment { index } => .Some(Settings.of_environment(l.environments.get_view(index?)?.environment, index).content())
+        .Folder { id } => .Some(Settings.of_folder(l.folder(id)?, id).content())
+    }
+}
+
+/// Where the changes of a recovered screen belong. With several folders of one name, it is the one that didn't change.
+priv fn Library.target_of(l: Library, r: RecoveredScreen) -> Option<SettingsTarget> {
+    if r.kept.workspace != l.path { return .None }
+    if r.kept.place == NEW_ENVIRONMENT { return .Some(.Environment { index: .None }) }
+    let all: Vec<SettingsTarget> = [.Globals]
+    for i in 0..l.environments.len() { all.push(.Environment { index: .Some(i) }) }
+    for c in l.collections { for f in c.root.folders() { all.push(.Folder { id: f.id }) } }
+    let there = [t for t in all if l.place_of_target(t) == r.kept.place]
+    if there.len() == 1 { return .Some(there[0]) }
+    let same = [t for t in there if l.saved_content(t) is .Some(saved) && screen_hash(saved) == r.kept.base]
+    if same.len() == 1 { .Some(same[0]) } else { .None }
+}
+
+/// Opens what was recovered. A screen is only opened when it came, or when its workspace is opened, so that it never gets in the way later.
+fn restore_unsaved(mut s: State) needs { Sender } {
+    let tabs = std.mem.take(mut s.library.recovered)
+    restore_tabs(mut s, tabs)
+    if !std.mem.replace(mut s.library.places_changed, false) || s.library.recovered_screens.is_empty() { return }
+    let lines: Vec<str> = []
+    let waiting: Vec<RecoveredScreen> = []
+    for r in std.mem.take(mut s.library.recovered_screens) {
+        let name = r.content.name.clone()
+        match s.library.target_of(r) {
+            .None => {
+                lines.push("The changes to $name wait until its place in ${r.kept.workspace} is there again.")
+                waiting.push(r.clone())
+            }
+            .Some(_) if !s.shows_tabs() => {
+                lines.push("The changes to $name come back at the next start.")
+                waiting.push(r.clone())
+            }
+            .Some(target) => if s.restore_screen(r, target) is .Some(line) { lines.push(line) }
+        }
+    }
+    s.library.recovered_screens = waiting
+    if lines.is_empty() { return }
+    let told = if s.library.trouble is .Some(t) { "${t.title}. ${t.reason}\n" } else { "" }
+    s.library.trouble = .Some(Trouble { title: "Unsaved changes from the last time", reason: "$told${std.text.join(lines, "\n")}" })
+}
+
+/// Opens a screen with its changes, unless they were saved in the end. Returns what to tell the user.
+priv fn State.restore_screen(mut s: State, r: RecoveredScreen, target: SettingsTarget) -> Option<str> {
+    let saved = s.library.saved_content(target)
+    let content = r.content.clone()
+    // A folder is renamed in the tree, not on its screen.
+    if target is .Folder { .. } && saved is .Some(now) { content.name = now.name.clone() }
+    if saved is .Some(now) && screen_hash(now) == screen_hash(content) { return .None }
+    let opened = match target {
+        .Folder { id } => Settings.of_folder(content, id)
+        _ => Settings.of_environment(vectra.Environment { name: content.name.clone(), variables: content.variables.clone() }, .None)
+    }
+    opened.target = target
+    let screen = s.library.ids.take()
+    opened.screen = .Some(screen)
+    opened.by_user = false
+    opened.ask_scripts = !content.scripts.is_empty() && !(saved is .Some(now) && now.scripts == content.scripts)
+    if opened.ask_scripts { opened.part = .Scripts }
+    opened.touch()
+    s.library.settings = .Some(move opened)
+    s.unsaved.kept_screen = screen_edits(s.library)
+    if saved is .Some(now) && screen_hash(now) != r.kept.base { return .Some("The changes to ${content.name} are back, but it was changed meanwhile. Saving replaces it with what this screen has.") }
+    .Some("The changes to ${content.name} are back. Vectra stopped before they were saved.")
+}
+
+/// Opens the tabs of the last time. Their scripts count as somebody else's, unless they are exactly those of the collection.
+fn restore_tabs(mut s: State, tabs: [RecoveredTab]) needs { Sender } {
+    if tabs.len() == 0 { return }
+    let first = s.tabs.list[0].id
+    let unused = s.tabs.list.len() == 1 && !s.tabs.list[0].edited && s.tabs.list[0].exchange is .Idle
+    for t in tabs {
+        let origin = s.library.origin_of(t)
+        s.tabs.open_request(t.request)
+        let tab = s.tabs.active
+        s.tabs.list[tab].node = origin
+        // A command that was pasted over it can be from anybody.
+        s.tabs.list[tab].by_user = false
+        s.tabs.list[tab].touch()
+        let scripts = t.request.scripts
+        if origin is .Some(id) {
+            s.tabs.list[tab].ask_scripts = !scripts.is_empty() && s.library.request(id) is .Some(saved) && saved.scripts != scripts
+        } else if !scripts.is_empty() { s.tabs.list[tab].choice = .NotAsked }
+        s.unsaved.kept.push((s.tabs.list[tab].id, s.tabs.list[tab].edits))
+    }
+    if unused { s.tabs.close(first) }
+    if s.library.trouble.is_none() {
+        s.library.trouble = .Some(back_again(tabs.len()))
+    }
+}
+
+priv fn back_again(count: u64) -> Trouble {
+    if count == 1 { return Trouble { title: "1 unsaved tab is back", reason: "Vectra stopped last time before it was saved." } }
+    Trouble { title: "${count} unsaved tabs are back", reason: "Vectra stopped last time before they were saved." }
+}

@@ -1,0 +1,86 @@
+namespace vectra_app
+
+priv const TAB_WIDTH: f32 = 180.0
+/// Tabs share the width until they are this narrow. Then the rest are hidden.
+priv const TAB_MIN_WIDTH: f32 = 112.0
+/// Kept free for the buttons beside the tabs.
+priv const TAB_BUTTONS: f32 = 150.0
+priv const TAB_BAR_HEIGHT: f32 = 36.0
+
+@derive(Copy)
+pub enum TabsMsg { Open, Show { index: u64 }, Close { id: TabId }, CloseActive, Step { forward: bool }, ShowLast }
+
+pub fn Tabs.apply(mut t: Tabs, move msg: TabsMsg) needs { Sender } {
+    match move msg {
+        .Open => { let _ = t.open() }
+        .Show { index } => t.show(index)
+        .Close { id } => t.close(id)
+        .CloseActive => {
+            let id = t.current().id
+            t.close(id)
+        }
+        .Step { forward } => t.step(forward)
+        .ShowLast => t.show(t.all().len() - 1)
+    }
+}
+
+/// The tabs to show when `count` tabs share `width`: a page of them that has the active one.
+fn visible_tabs(count: u64, active: u64, width: f32) -> (u64, u64) {
+    let fit = std.num.max(1, std.f32.max(0.0, (width - TAB_BUTTONS) / TAB_MIN_WIDTH).to_u64())
+    if count <= fit { return (0, count) }
+    let first = std.num.min(active / fit * fit, count - fit)
+    (first, first + fit)
+}
+
+fn draw_tabs(t: Tabs, width: f32, theme: ui.tokens.Theme, mut v: ui.View<TabsMsg>) {
+    tab_shortcuts(mut v)
+    let p = Palette.of(theme)
+    v.row("bar", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
+        let count = t.all().len()
+        let (first, end) = visible_tabs(count, t.active_index(), width)
+        let quiet = ButtonStyle { kind: .Ghost, size: .Sm }
+        if first > 0 { button(mut v, "earlier", "‹ ${first}", quiet, theme, .Show { index: first - 1 }) }
+        for i in first..end { draw_tab(t.all()[i], i, i == t.active_index(), theme, mut v) }
+        if end < count { button(mut v, "later", "${count - end} ›", quiet, theme, .Show { index: end }) }
+        button(mut v, "new", "+", quiet, theme, .Open)
+    }
+}
+
+priv fn draw_tab(tab: Tab, index: u64, active: bool, theme: ui.tokens.Theme, mut v: ui.View<TabsMsg>) {
+    let p = Palette.of(theme)
+    let id = tab.id
+    let name = tab.name()
+    let word = tab.request.kind_word()
+    let shape = v.style(ui.Style {
+        bg: if active { .Some(p.base.bg) } else { .None }
+        hover_bg: .Some(if active { p.base.bg } else { p.hover })
+        pad: ui.Insets.xy(SPACING_2, 0.0)
+        clip_children: true
+        focus_for: v.scope_id().index(id.n)
+    })
+    v.row_ix(id.n, ui.Box { max_w: TAB_WIDTH, h: .Fill, gap: SPACING_2, align: .Center, style: shape }) { mut v =>
+        v.on_click(.Show { index })
+        v.on_input_masked(ui.InputMask.of(.Down)) { move event =>
+            if event.kind is .Down { button, .. } && button is .Middle { .Send(.Close { id }) } else { .Pass }
+        }
+        v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if tab.edited { "unsaved" } else { "" })
+        if active { v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TAB_BAR_HEIGHT - MARK_WIDTH, TAB_WIDTH, MARK_WIDTH), fill: p.base.accent }) }
+        v.text("method", word, v.style(ui.Style { color: .Some(p.method(word)), font: label_font() }))
+        let ink = v.style(ui.Style { color: .Some(if active { p.base.text } else { p.base.muted }), font: body_font() })
+        // One line high, so that a long name is cut with an ellipsis instead of wrapping.
+        v.text_box("name", name, .Fill, .Fixed { pt: 20.0 }, ink)
+        button(mut v, "close", if tab.edited { "•" } else { "×" }, ButtonStyle { kind: .Ghost, size: .Sm }, theme, .Close { id })
+    }
+}
+
+/// Blood reports Ctrl as `cmd` on Linux and Windows. Ctrl+Tab on macOS arrives as `ctrl`.
+priv fn tab_shortcuts(mut v: ui.View<TabsMsg>) {
+    v.key(.Char { ch: 't' }, ui.Mods { cmd: true }, .Open)
+    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseActive)
+    for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+        v.key(.Tab, mods, .Step { forward: true })
+        v.key(.Tab, ui.Mods { shift: true, ..mods }, .Step { forward: false })
+    }
+    for i in 0..5 { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { cmd: true }, .Show { index: i }) }
+    v.key(.Char { ch: '9' }, ui.Mods { cmd: true }, .ShowLast)
+}

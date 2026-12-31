@@ -1,0 +1,342 @@
+namespace vectra
+
+priv const SCHEMA: str = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+
+/// Imports a collection that holds `items`, which is JSON.
+priv fn import_items(items: str) -> CollectionImport fails { PostmanError } {
+    import_postman_collection("{\"info\":{\"name\":\"C\",\"schema\":\"$SCHEMA\"},\"item\":$items}")?
+}
+
+/// Imports one item, and returns it as a request.
+priv fn import_one(item: str) -> SavedRequest fails { PostmanError } {
+    match import_items("[$item]")?.collection.items[0] {
+        .Request(request) => request.clone()
+        .Folder(_) => SavedRequest { name: "a folder" }
+    }
+}
+
+priv fn notes_of(items: str) -> Vec<str> fails { PostmanError } {
+    ["${std.text.join(note.place, "/")}: ${note.item}" for note in import_items(items)?.notes]
+}
+
+priv fn import_error(text: str) -> Option<PostmanError> { (try import_postman_collection(text)).err() }
+
+test "a collection is imported with its folders, variables, auth, scripts and descriptions" {
+    let text = r#"{
+  "info": { "_postman_id": "1", "name": "Shop", "description": { "content": "All of it", "type": "text/markdown" },
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }] },
+  "variable": [{ "key": "host", "value": "a.test" }, { "key": "n", "value": 5, "disabled": true }, { "id": "o", "value": {"a":[1]} }],
+  "event": [{ "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["one()", "two()"] } }],
+  "item": [
+    { "name": "Users", "description": "People", "auth": { "type": "noauth" },
+      "variable": [{ "key": "host", "value": "b.test" }],
+      "event": [{ "listen": "test", "script": { "exec": "three()" } }],
+      "item": [{ "name": "Deep", "item": [{ "name": "List", "request": "http://{{host}}/users?a=1" }] }] },
+    { "name": "Ping", "request": { "method": "HEAD", "url": "http://{{host}}/ping", "auth": null } }
+  ]
+}"#
+    let import = import_postman_collection(text)?
+    assert import.notes.is_empty()
+    assert import.collection == Folder {
+        name: "Shop", description: "All of it", auth: .Bearer { token: "{{token}}" }
+        scripts: Scripts { pre_request: "one()\ntwo()" }
+        variables: [
+            Variable { name: "host", value: "a.test" }, Variable { name: "n", value: "5", enabled: false }
+            Variable { name: "o", value: "{\"a\":[1]}" }
+        ]
+        items: [
+            .Folder(Folder {
+                name: "Users", description: "People", auth: .NoAuth, scripts: Scripts { post_response: "three()" }
+                variables: [Variable { name: "host", value: "b.test" }]
+                items: [.Folder(Folder { name: "Deep", items: [
+                    .Request(SavedRequest { name: "List", url: "http://{{host}}/users", params: [Row { name: "a", value: "1" }] })
+                ] })]
+            })
+            .Request(SavedRequest { name: "Ping", method: "HEAD", url: "http://{{host}}/ping" })
+        ]
+    }
+}
+
+test "a request is imported with its params, path variables, headers and settings" {
+    let saved = import_one(r#"{ "name": "R",
+  "protocolProfileBehavior": { "followRedirects": false, "strictSSL": true, "disableCookies": true, "protocolVersion": "http2" },
+  "request": { "method": "PATCH", "description": "D",
+    "header": [{ "key": "A", "value": "1", "description": "why" }, { "key": "B", "value": "2", "disabled": true, "type": "text" }],
+    "url": { "raw": "https://a.test:8080/u/:id?q=1#top", "protocol": "https", "host": ["a", "test"], "port": "8080", "path": ["u", ":id"],
+      "query": [{ "key": "q", "value": "1" }, { "key": "off", "value": null, "disabled": true }],
+      "variable": [{ "key": "id", "value": "7", "description": "The user" }, { "id": "old", "value": "8" }] } } }"#)?
+    assert saved == SavedRequest {
+        name: "R", description: "D", method: "PATCH", url: "https://a.test:8080/u/:id#top"
+        params: [Row { name: "q", value: "1" }, Row { name: "off", enabled: false }]
+        path_variables: [Row { name: "id", value: "7", description: "The user" }, Row { name: "old", value: "8" }]
+        headers: [Row { name: "A", value: "1", description: "why" }, Row { name: "B", value: "2", enabled: false }]
+        settings: RequestSettings {
+            follow_redirects: .Some(false), verify_tls: .Some(true), cookies: .Some(false), http_version: .Some(.Http2)
+        }
+    }
+    assert saved.prepare(Variables {}, .NoAuth).request.url == "https://a.test:8080/u/7?q=1#top"
+}
+
+test "a URL without its raw text is put together from its parts" {
+    let saved = import_one(r#"{ "request": { "header": "A: 1\nB:2\n", "url": { "protocol": "http", "host": ["a", "test"], "port": "81",
+        "path": ["x", { "type": "string", "value": "y" }], "query": [{ "key": "q", "value": "1" }], "hash": "h" } } }"#)?
+    assert saved.url == "http://a.test:81/x/y#h"
+    assert saved.params == [Row { name: "q", value: "1" }]
+    assert saved.headers == [Row { name: "A", value: "1" }, Row { name: "B", value: "2" }]
+}
+
+test "each kind of body is imported" {
+    let cases: Vec<(str, Body)> = [
+        ("null", .Empty)
+        (r#"{"mode":"raw","raw":"{}","options":{"raw":{"language":"json"}}}"#, .Raw { format: .Json, text: "{}" })
+        (r#"{"mode":"raw","raw":"x"}"#, .Raw { format: .Text, text: "x" })
+        (r#"{"mode":"urlencoded","urlencoded":[{"key":"a","value":"1"},{"key":"b","value":"2","disabled":true}]}"#,
+            .UrlEncoded { fields: [Row { name: "a", value: "1" }, Row { name: "b", value: "2", enabled: false }] })
+        (r#"{"mode":"formdata","formdata":[{"key":"a","value":"1","type":"text","contentType":"text/x"},{"key":"f","type":"file","src":["/1","/2"]},{"key":"g","type":"file","src":"/3"},{"key":"h","type":"file","src":[]}]}"#,
+            .Form { fields: [
+                FormField { name: "a", value: .Text { text: "1" }, content_type: "text/x" }
+                FormField { name: "f", value: .File { path: "/1" } }, FormField { name: "f", value: .File { path: "/2" } }
+                FormField { name: "g", value: .File { path: "/3" } }, FormField { name: "h", value: .File { path: "" } }
+            ] })
+        (r#"{"mode":"file","file":{"src":"/x"}}"#, .File { path: "/x" })
+        (r#"{"mode":"graphql","graphql":{"query":"{a}","variables":"{\"n\":1}"}}"#, .GraphQl { query: "{a}", variables: "{\"n\":1}" })
+    ]
+    for (json, body) in cases {
+        assert import_one("{\"request\":{\"body\":$json}}")?.body == body
+        assert notes_of("[{\"request\":{\"body\":$json}}]")?.is_empty()
+    }
+}
+
+test "each kind of auth is imported, and one that isn't supported never falls back to the folder's" {
+    let auth_of = "{\"request\":{\"auth\":AUTH}}"
+    let cases: Vec<(str, Auth)> = [
+        ("null", .Inherit)
+        (r#"{"type":"noauth"}"#, .NoAuth)
+        (r#"{"type":"basic","basic":[{"key":"password","value":"p"},{"key":"showPassword","value":false},{"key":"username","value":"u"}]}"#, .Basic { username: "u", password: "p" })
+        (r#"{"type":"apikey","apikey":[{"key":"key","value":"k"},{"key":"value","value":"v"},{"key":"in","value":"query"}]}"#,
+            .ApiKey { name: "k", value: "v", place: .Query })
+        (r#"{"type":"hawk","hawk":[{"key":"authKey","value":"s3cret"}]}"#, .NoAuth)
+        (r#"{"type":"digest","digest":[{"key":"username","value":"u"},{"key":"password","value":"{{p}}"},{"key":"algorithm","value":"MD5"}]}"#, .Digest { username: "u", password: "{{p}}" })
+        (r#"{"type":"oauth2","oauth2":[{"key":"grant_type","value":"client_credentials"},{"key":"accessTokenUrl","value":"https://a.test/token"},{"key":"clientId","value":"i"},{"key":"clientSecret","value":"{{s}}"},{"key":"client_authentication","value":"body"},{"key":"scope","value":"a b"},{"key":"useBrowser","value":true}]}"#,
+            .OAuth2 { settings: OAuthSettings { grant: .ClientCredentials, token_url: "https://a.test/token", client_id: "i", client_secret: "{{s}}", client_secret_in: .Body, scope: "a b" } })
+        (r#"{"type":"oauth2","oauth2":[{"key":"grant_type","value":"authorization_code_with_pkce"},{"key":"authUrl","value":"https://a.test/login"},{"key":"redirect_uri","value":"http://localhost:8080/cb"}]}"#,
+            .OAuth2 { settings: OAuthSettings { grant: .AuthorizationCode, auth_url: "https://a.test/login", redirect_uri: "http://localhost:8080/cb" } })
+        (r#"{"type":"oauth2","oauth2":[{"key":"grant_type","value":"implicit"}]}"#, .NoAuth)
+    ]
+    for (json, auth) in cases { assert import_one(auth_of.replace("AUTH", json))?.auth == auth }
+    let notes = notes_of("[{\"name\":\"R\",\"request\":{\"auth\":{\"type\":\"hawk\",\"hawk\":[{\"key\":\"authKey\",\"value\":\"s3cret\"}]}}}]")?
+    assert notes == ["R: the hawk login, which Vectra doesn't have. No login is set now. Pick one under Authorization"]
+    let oauth = notes_of(r#"[{"name":"R","request":{"auth":{"type":"oauth2","oauth2":[{"key":"accessToken","value":"s3cret"},{"key":"addTokenTo","value":"queryParams"},{"key":"redirect_uri","value":"https://oauth.pstmn.io/v1/callback"}]}}}]"#)?
+    assert oauth == ["R: the token of the oauth2 login. Get a new one under Authorization", "R: the place of the oauth2 token. It goes into a header now, not into the URL", "R: the redirect URI of the oauth2 login, which isn't on this computer. Vectra uses its own, and the login server has to allow that"]
+    let others = notes_of(r#"[{"request":{"auth":{"type":"bearer","basic":[],"bearer":[{"key":"token","value":"t"},{"key":"new","value":"s3cret"},5]}}}]"#)?
+    assert others == [": authorization field basic", ": the field new of the bearer login, which Vectra doesn't use", ": field 3 of the bearer login, which isn't an object", ": the token of the authorization looks like a secret, and was kept. Look at it before you share the collection"]
+}
+
+test "whatever isn't imported is listed by name and place, without its value" {
+    let notes = notes_of(r#"[
+  { "name": "F", "protocolProfileBehavior": { "strictSSL": false }, "item": [
+    { "name": "R", "x": "s3cret", "variable": [{ "key": "a", "value": "s3cret" }], "response": [{ "name": "s3cret" }, {}],
+      "protocolProfileBehavior": { "maxRedirects": 5, "protocolVersion": "http3" },
+      "event": [
+        { "listen": "test", "disabled": true, "script": { "exec": ["s3cret"] } }, { "listen": "other", "script": { "exec": ["s3cret"] } },
+        { "listen": "test", "script": { "type": "text/python", "exec": ["s3cret"] } },
+        { "listen": "test", "script": { "src": "s3cret", "packages": { "p": {} }, "exec": [5] } }],
+      "request": { "proxy": { "host": "s3cret" }, "certificate": { "cert": "s3cret" }, "method": ["s3cret"], "header": [5, { "key": "k", "z": "s3cret" }],
+        "body": { "mode": "raw", "raw": "", "urlencoded": ["s3cret"], "options": { "raw": { "language": "yaml" } } } } }] },
+  5, { "name": "N" }, { "name": "B", "request": { "body": { "mode": "new", "new": "s3cret" }, "url": { "raw": "a", "auth": "s3cret" } } },
+  { "name": "D", "request": { "body": { "mode": "graphql", "disabled": true, "graphql": { "query": "s3cret" } } } },
+  { "name": "G", "request": { "body": { "mode": "graphql", "graphql": { "query": "", "operationName": "s3cret" } } } },
+  { "name": "P", "request": { "body": { "mode": "file", "file": { "content": "s3cret" } } } }
+]"#)?
+    assert notes == [
+        "F: the settings of a folder. Set them in its requests", "F/R: request field x", "F/R: variables of a request: 1"
+        "F/R: the test script, which is turned off there", "F/R: the script other. Vectra runs only prerequest and test", "F/R: the script of the type text/python. Vectra runs only JavaScript", "F/R: script field src"
+        "F/R: script packages", "F/R: script line 1, which isn't text", "F/R: setting field maxRedirects"
+        "F/R: HTTP version http3", "F/R: request field proxy"
+        "F/R: method, which isn't text", "F/R: header 1, which isn't an object", "F/R: header field z"
+        "F/R: body field urlencoded", "F/R: the body's language yaml. It is plain text now", "F/R: client certificate without a file or a host"
+        ": item 2, which isn't an object", "N: item without a request", "B: url field auth", "B: the body of the kind new, which Vectra doesn't have. The request has no body now", "D: the body, which is turned off there", "G: graphql field operationName", "P: body file field content"
+    ]
+}
+
+test "imported scripts are never trusted" {
+    let import = import_items(r#"[{ "event": [{ "listen": "test", "script": { "exec": ["x()"], "trust": "Trusted" } }], "request": {} }]"#)?
+    let .Request(read) = import.collection.items[0].clone() else { fail std.NotFound {} }
+    assert read.scripts == Scripts { post_response: "x()", trust: .NotTrusted }
+    assert import.notes == [ImportNote { place: [""], item: "script field trust" }]
+}
+
+test "an environment is imported, and its secrets are marked" {
+    let import = import_postman_environment(r#"{ "id": "1", "name": "Dev", "_postman_variable_scope": "environment", "values": [
+  { "key": "host", "value": "a.test", "enabled": true, "type": "default" },
+  { "key": "token", "value": "s3cret", "enabled": false, "type": "secret", "extra": "s3cret" }, 5] }"#)?
+    assert import.environment == Environment { name: "Dev", variables: [
+        Variable { name: "host", value: "a.test" }
+        Variable { name: "token", value: "s3cret", enabled: false, secret: true }
+    ] }
+    assert import.notes == [
+        ImportNote { item: "variable field extra" }, ImportNote { item: "variable 3, which isn't an object" }
+    ]
+    assert (try import_postman_environment("{}")).err() == .Some(.NotAnEnvironment)
+    assert (try import_postman_environment("[{\"values\":[]}]")).err() == .Some(.NotAnEnvironment)
+}
+
+test "a file that isn't a v2.1 collection is refused with a reason" {
+    assert import_error("") is .Some(.InvalidJson { .. })
+    assert import_error("{\n\"a\": s3cret") == .Some(.InvalidJson { line: 2, column: 6 })
+    for text in ["[]", "5", "{}", "{\"info\":5}", "{\"values\":[]}"] { assert import_error(text) == .Some(.NotACollection) }
+    assert import_error("{\"info\":{}}") == .Some(.NotVersion2_1)
+    assert import_error("{\"info\":{\"schema\":\"${SCHEMA.replace("2.1", "2.0")}\"}}") == .Some(.NotVersion2_1)
+    assert import_error("\u{FEFF}{\"info\":{\"schema\":\"$SCHEMA\"}}") == .None
+}
+
+priv fn nested(n: u64) -> str { "${std.text.repeat("[{\"item\":", n)}[]${std.text.repeat("}]", n)}" }
+
+test "hostile input is limited in size, depth and notes" {
+    assert import_error(std.text.repeat(" ", MAX_POSTMAN_BYTES + 1)) == .Some(.TooLarge { limit: MAX_POSTMAN_BYTES })
+    assert import_error(std.text.repeat("[", 1_000_000)) is .Some(.InvalidJson { .. })
+    assert (try import_items(nested(MAX_FOLDER_DEPTH))).is_ok()
+    assert (try import_items(nested(MAX_FOLDER_DEPTH + 1))).err() == .Some(.TooDeep)
+
+    let many = import_items("[5${std.text.repeat(",5", MAX_NOTES + 9)}]")?
+    assert many.notes.len() == MAX_NOTES
+    assert many.unlisted == 10
+    let long = import_items("[{\"name\":\"${std.text.repeat("é", 1000)}\"}]")?
+    assert long.notes[0].place[0].len() == MAX_NOTE_NAME
+}
+
+test "an imported collection is written and read back the same" {
+    let import = import_items(r#"[{ "name": "a/b", "item": [{ "name": "a/b", "request": { "body": { "mode": "raw", "raw": "1\r\n2" } } }] }]"#)?
+    assert read_collection(write_collection(import.collection)?)? == import.collection
+}
+
+/// Any JSON, with the names that the importer looks for.
+priv fn draw_json(mut t: std.Tape, depth: u64) -> str {
+    let names: Vec<str> = [
+        "item", "name", "request", "url", "raw", "query", "variable", "auth", "type", "basic", "event", "script", "exec", "body", "mode"
+        "formdata", "src", "header", "key", "value", "options", "description", "content", "graphql", "file", "protocolProfileBehavior"
+    ]
+    let texts: Vec<str> = ["basic", "raw", "formdata", "file", "graphql", "http://a?b=c#d", "test", "\\u0000", "é", ""]
+    match t.pick(if depth > 6 { 4 } else { 9 }) {
+        0 => "null"
+        1 => "5"
+        2 => "true"
+        3 => "\"${texts[t.pick(texts.len())]}\""
+        4 | 5 => {
+            let parts: Vec<str> = []
+            for _ in 0..t.pick(4) { parts.push(draw_json(mut t, depth + 1)) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        _ => {
+            let parts: Vec<str> = []
+            for _ in 0..t.pick(6) { parts.push("\"${names[t.pick(names.len())]}\":${draw_json(mut t, depth + 1)}") }
+            "{${std.text.join(parts, ",")}}"
+        }
+    }
+}
+
+test "any JSON is imported without a crash" {
+    verify.property(seed: 21, trials: 2000) { mut t =>
+        let json = draw_json(mut t, 0)
+        (try import_items("[$json]")).is_ok()
+    }
+}
+
+test "Postman's globals are told from an environment, and join the ones that are there" {
+    let import = import_postman_environment(r#"{ "name": "My Globals", "_postman_variable_scope": "globals", "values": [
+  { "key": "host", "value": "new.test" }, { "key": "id", "value": "1" }, { "key": "token", "value": "s3cret", "type": "secret" }] }"#)?
+    assert import.is_globals && import.notes.is_empty()
+    assert !import_postman_environment("{\"values\":[]}")?.is_globals
+    let globals = new_globals().environment
+    globals.variables = [Variable { name: "host", value: "old.test" }, Variable { name: "id", value: "1" }]
+    assert globals.add_missing(import.environment.variables) == ["host, because the globals have it with another value"]
+    assert ["${v.name}=${v.value}" for v in globals.variables] == ["host=old.test", "id=1", "token=s3cret"] && globals.variables[2].secret
+    assert globals.name == "Globals"
+}
+
+priv fn examples_of(json: str, mask: SecretMask = SecretMask {}) -> (Vec<Example>, Vec<str>) fails { ImportError } {
+    let text = "{\"info\":{\"name\":\"C\",\"schema\":\"/v2.1.0/\"},\"item\":[{\"name\":\"R\",\"request\":{},\"response\":${json}}],\"variable\":[{\"key\":\"mine\",\"value\":\"hunter2\",\"type\":\"secret\"}]}"
+    let .Collection { found } = import_file(text, mask)? else { return ([], []) }
+    if found.collection.items[0] is .Request { request } { (request.examples.clone(), left_out(found.notes, found.unlisted)) } else { ([], []) }
+}
+
+test "Postman's saved examples are imported with what was sent" {
+    let (found, notes) = examples_of(r#"[{"id":"1","name":"Created","originalRequest":{"method":"POST","header":[{"key":"Accept","value":"*/*"}],"body":{"mode":"raw","raw":"{}","options":{"raw":{"language":"json"}}},"url":{"raw":"{{base}}/users/:id?q=1","query":[{"key":"q","value":"1"}],"variable":[{"key":"id","value":"7"}]}},"status":"Created","code":201,"_postman_previewlanguage":"json","header":[{"key":"Content-Type","value":"application/json","name":"Content-Type","description":""}],"cookie":[],"responseTime":null,"body":"{\"id\":7}"},{"name":"Short","originalRequest":"http://a.test/?x=1","header":"X-A: 1\nX-B: 2","code":404,"body":null},{}]"#)?
+    assert notes.is_empty() && found == [
+        Example {
+            name: "Created", status: AnswerStatus(201), headers: [Header { name: "Content-Type", value: "application/json" }], body: .Text { text: "{\"id\":7}" }
+            request: ExampleRequest { method: "POST", url: "{{base}}/users/:id", path_variables: [Row { name: "id", value: "7" }], params: [Row { name: "q", value: "1" }], headers: [Row { name: "Accept", value: "*/*" }], body: .Raw { format: .Json, text: "{}" } }
+        }
+        Example { name: "Short", status: AnswerStatus(404), headers: [Header { name: "X-A", value: "1" }, Header { name: "X-B", value: "2" }], request: ExampleRequest { url: "http://a.test/", params: [Row { name: "x", value: "1" }] } }
+        Example {}
+    ]
+}
+
+test "an imported example loses the secrets of the file and of the workspace, and what lets somebody in" {
+    let (found, notes) = examples_of(r#"[{"name":"A","header":[{"key":"Set-Cookie","value":"sid=s3cret"}],"originalRequest":{"url":"http://me:s3cret@a.test/","header":[{"key":"Authorization","value":"Bearer s3cret"}]},"body":"{\"a\":\"hunter2\",\"b\":\"staging-key\",\"session\":\"kept\"}"}]"#, mask_for([("staging", "staging-key")]))?
+    assert found[0].body == .Text { text: "{\"a\":\"{{mine}}\",\"b\":\"{{staging}}\",\"session\":\"kept\"}" } && found[0].headers == [Header { name: "Set-Cookie", value: "" }] && found[0].request.headers == [Row { name: "Authorization" }]
+    assert notes == [
+        "R / A: the value of the header Set-Cookie", "R / A: a login or the part after # in the URL", "R / A: the value of the header Authorization", "R / A: secrets of this workspace. Their names are in their place"
+        "R / A: the value of session looks like a secret, and was kept. Look at it before you share the collection"
+    ]
+}
+
+test "a broken or too large example is listed, and the others are imported" {
+    let large = std.text.repeat("x", MAX_EXAMPLE_BODY + 1)
+    let (found, notes) = examples_of("[5,{\"name\":\"Big\",\"body\":\"${large}\"},{\"name\":\"Odd\",\"code\":-1,\"status\":\"Fine\",\"cookie\":[{\"name\":\"s3cret\"}],\"other\":1,\"originalRequest\":{\"auth\":{}},\"body\":[1]},{\"name\":\"Far\",\"code\":99999999999}]")?
+    assert [e.name.clone() for e in found] == ["Odd", "Far"] && found[0] == (Example { name: "Odd" })
+    assert notes == [
+        "R: example 1, which isn't an object", "R / Big: the example, because its body is larger than 1 MB", "R / Odd: example field other", "R / Odd: its cookies: 1", "R / Odd: its status, which isn't between 100 and 999"
+        "R / Odd: its reason Fine", "R / Odd: original request field auth", "R / Odd: body, which isn't text", "R / Far: its status, which isn't between 100 and 999"
+    ]
+    let (many, more) = examples_of("[${std.text.join(["{}" for _ in 0..103], ",")}]")?
+    assert many.len() == 100 && more == ["R: 3 of its 103 examples"]
+}
+
+priv fn request_with(name: str, fields: str) -> str { "{\"name\":\"${name}\",\"request\":{\"url\":\"https://a.test\",${fields}}}" }
+
+test "a password that is typed into a request is named, and kept" {
+    let row = "{\"key\":\"api_key\",\"value\":\"typed-s3cret\"}"
+    let json = std.json.encode("{\"user\":\"sam\",\"password\":\"typed-s3cret\",\"token\":\"{{token}}\"}")
+    let items = std.text.join([
+        request_with("Body", "\"body\":{\"mode\":\"raw\",\"raw\":${json}}"), request_with("GraphQL", "\"body\":{\"mode\":\"graphql\",\"graphql\":{\"query\":\"{ me }\",\"variables\":${json}}}")
+        request_with("Form", "\"body\":{\"mode\":\"urlencoded\",\"urlencoded\":[${row}]}"), request_with("Header", "\"header\":[${row},{\"key\":\"Authorization\",\"value\":\"Bearer typed-s3cret\"}]")
+        request_with("Login", "\"auth\":{\"type\":\"bearer\",\"bearer\":[{\"key\":\"token\",\"value\":\"typed-s3cret\"}]}")
+        "{\"name\":\"Address\",\"request\":\"https://u:typed-s3cret@a.test/?api_key=typed-s3cret\"}"
+        // Names of variables, and what isn't secret.
+        request_with("Fine", "\"header\":[{\"key\":\"Authorization\",\"value\":\"Bearer {{token}}\"},{\"key\":\"Accept\",\"value\":\"a\"}],\"auth\":{\"type\":\"bearer\",\"bearer\":[{\"key\":\"token\",\"value\":\"{{token}}\"}]}")
+    ], ",")
+    let .Collection { found } = import_file("{\"info\":{\"name\":\"C\",\"schema\":\"${SCHEMA}\"},\"item\":[${items}]}")? else { assert false; return }
+    let lines = left_out(found.notes, found.unlisted)
+    assert lines == ["${place}: ${what} looks like a secret, and was kept. Look at it before you share the collection" for (place, what) in [
+        ("Body", "the value of password"), ("GraphQL", "the value of password"), ("Form", "the value of the field api_key"), ("Header", "the value of the header api_key"), ("Header", "the value of the header Authorization")
+        ("Login", "the token of the authorization"), ("Address", "the value of the param api_key"), ("Address", "a login or a token in the address")
+    ]]
+    // Nothing is changed.
+    assert found.collection.items[0] is .Request { request: r } && r.body is .Raw { text, .. } && text.contains("typed-s3cret")
+}
+
+priv fn variable_json(key: str, value: str) -> str { "{\"key\":\"${key}\",\"value\":\"${value}\"}" }
+
+test "variables that look like secrets are named, and nothing is made secret by itself" {
+    for (name, value) in [("token", "abc"), ("API_KEY", "abc"), ("x", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"), ("db", "postgres://u:pw@a.test/x"), ("hook", "https://a.test/?api_key=abc")] {
+        assert Variable { name: name.clone(), value: value.clone() }.looks_secret() && !Variable { name: name.clone(), value: value.clone(), secret: true }.looks_secret() && !Variable { name: name.clone() }.looks_secret()
+    }
+    // An address, a switch, an e-mail address and the name of another variable aren't secrets.
+    for (name, value) in [("token_url", "https://a.test/token"), ("use_session", "true"), ("token", "{{other}}"), ("user", "sam@a.test"), ("host", "a.test")] { assert !Variable { name: name.clone(), value: value.clone() }.looks_secret() }
+
+    let get = "{\"name\":\"Get\",\"request\":{\"url\":\"https://a.test/typed-s3cret\"},\"response\":[{\"name\":\"E\",\"code\":200,\"body\":\"it was typed-s3cret\"}]}"
+    let text = "{\"info\":{\"name\":\"C\",\"schema\":\"${SCHEMA}\"},\"variable\":[${variable_json("token", "typed-s3cret")},${variable_json("host", "a.test")}],\"item\":[{\"name\":\"F\",\"variable\":[${variable_json("password", "inner")}],\"item\":[${get}]}]}"
+    let .Collection { found } = import_file(text)? else { assert false; return }
+    let lines = left_out(found.notes, found.unlisted)
+    assert lines == [
+        "the variable token looks like a secret, and was kept. Look at it before you share the collection", "F: the variable password looks like a secret, and was kept. Look at it before you share the collection"
+        "F / Get: the value of a variable that looks like a secret is typed here too", "F / Get / E: secrets of this workspace. Their names are in their place"
+    ]
+    assert found.collection.variables[0] == Variable { name: "token", value: "typed-s3cret" }
+    assert found.collection.items[0] is .Folder { folder } && folder.items[0] is .Request { request } && request.url == "https://a.test/typed-s3cret" && request.examples[0].body == .Text { text: "it was {{token}}" }
+
+    let .Environment { found: e } = import_file("{\"name\":\"Local\",\"values\":[${variable_json("token", "typed-s3cret")},${variable_json("host", "a.test")}]}")? else { assert false; return }
+    assert left_out(e.notes, e.unlisted) == ["the variable token looks like a secret, and was kept. Look at it before you share the environment"] && !e.environment.variables[0].secret
+}

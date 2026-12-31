@@ -1,0 +1,330 @@
+/// The screen of the mock server: how to serve a collection, and the requests that came. The server goes on while the user works in the tabs.
+namespace vectra_app
+
+/// How many requests are listed. The oldest are dropped, many at once.
+priv const MAX_ASKED: u64 = 5_000
+
+pub enum MockMsg {
+    Port(ui.FieldChange),
+    Delay(ui.FieldChange),
+    Headers(ui.FieldChange),
+    ToggleBody,
+    ToggleSecrets,
+    ToggleWebPages,
+    ToggleAnywhere,
+    Start,
+    Stop,
+    Copy,
+    /// Scrolls the requests, or picks one.
+    List { event: ui.InputEvent },
+    /// Goes back to the tabs. The server goes on.
+    Hide,
+}
+
+@derive(Copy, Eq)
+pub enum MockPhase { Off, Starting, On { port: u16, examples: u64 }, Stopping }
+
+pub struct MockScreen {
+    pub collection: NodeId,
+    pub name: str,
+    pub port: ui.TextField = ui.TextField {},
+    /// In milliseconds.
+    pub delay: ui.TextField = ui.TextField {},
+    /// The names of headers that have to be the same, with commas.
+    pub headers: ui.TextField = ui.TextField {},
+    pub body: bool = false,
+    pub secrets: bool = false,
+    pub web_pages: bool = false,
+    pub anywhere: bool = false,
+    pub phase: MockPhase = .Off,
+    pub problem: str = "",
+    /// How many requests came since the start, and how many had no example.
+    pub total: u64 = 0,
+    pub unanswered: u64 = 0,
+    /// From the oldest to the newest. The list shows the newest first.
+    priv lines: Vec<vectra.mock.MockLine> = [],
+    priv top: u64 = 0,
+    priv rows: u64 = 1,
+    /// Which of `lines`.
+    priv picked: Option<u64> = .None,
+    /// What `serve_mock` has to do, because only the main loop can reach the server.
+    priv to_start: Option<vectra.mock.MockPlan> = .None,
+    /// The plan that waits for its collection, which the library's thread copies.
+    priv planned: Option<vectra.mock.MockPlan> = .None,
+    priv to_stop: bool = false,
+    priv copied: Option<str> = .None,
+}
+
+fn MockScreen.is_on(m: MockScreen) -> bool { !(m.phase is .Off) }
+
+fn MockScreen.address(m: MockScreen) -> str { if m.phase is .On { port, .. } { "http://127.0.0.1:$port" } else { "" } }
+
+/// The address that the user wants to copy, once.
+fn State.take_mock_address(mut s: State) -> Option<str> {
+    let out: Option<str> = .None
+    with_mock(mut s.mock) { mut m => out = std.mem.replace(mut m.copied, .None) }
+    out
+}
+
+fn MockScreen.add(mut m: MockScreen, line: vectra.mock.MockLine) {
+    m.total += 1
+    if line.example.is_none() { m.unanswered += 1 }
+    if m.lines.len() >= MAX_ASKED {
+        let gone = MAX_ASKED / 5
+        m.lines = [l.clone() for l in m.lines[gone..]]
+        m.picked = if m.picked is .Some(i) && i >= gone { .Some(i - gone) } else { .None }
+    }
+    m.lines.push(line.clone())
+    // What the user reads stays where it is.
+    if m.top > 0 { m.top = std.num.min(m.top + 1, m.lines.len().saturating_sub(m.rows)) }
+}
+
+/// Applies what changes only the screen.
+priv fn MockScreen.apply(mut m: MockScreen, msg: MockMsg) {
+    match msg {
+        .Port(change) => { let _ = edit_field(mut m.port, change) }
+        .Delay(change) => { let _ = edit_field(mut m.delay, change) }
+        .Headers(change) => { let _ = edit_field(mut m.headers, change) }
+        .ToggleBody => m.body = !m.body
+        .ToggleSecrets => m.secrets = !m.secrets
+        .ToggleWebPages => m.web_pages = !m.web_pages
+        .ToggleAnywhere => m.anywhere = !m.anywhere
+        .Stop => if m.planned.is_some() {
+            m.planned = .None
+            m.phase = .Off
+        } else if m.is_on() {
+            m.to_stop = true
+            m.phase = .Stopping
+        }
+        .Copy => if m.phase is .On { .. } { m.copied = .Some(m.address()) }
+        .List { event } => {
+            let count = m.lines.len()
+            let at: Option<u64> = if m.picked is .Some(i) { .Some(count - 1 - i) } else { .None }
+            if list_input(event, count, at, mut m.top, mut m.rows) is .Some(row) { m.picked = .Some(count - 1 - row) }
+        }
+        .Start | .Hide => ()
+    }
+}
+
+/// Opens the screen for a collection. A server that is on is shown instead. Nothing starts here.
+fn open_mock(mut s: State, collection: NodeId) {
+    if s.mock is .Some(m) && m.is_on() && m.collection != collection { s.library.trouble = .Some(Trouble { title: "Another mock server is on", reason: "Stop it first." }) }
+    if !(s.mock is .Some(m) && (m.is_on() || m.collection == collection)) {
+        let (name, _) = s.library.about(collection)
+        let m = MockScreen { collection, name }
+        m.port.set("4010")
+        m.delay.set("0")
+        s.mock = .Some(move m)
+    }
+    s.mock_shown = true
+}
+
+fn on_mock(mut s: State, msg: MockMsg) needs { Keeper } {
+    match msg {
+        .Hide => s.mock_shown = false
+        .Start => if s.mock is .Some(m) && !m.is_on() { if m.anywhere { ask(mut s, .ServeOthers { secrets: m.secrets }) } else { start_mock(mut s) } }
+        _ => with_mock(mut s.mock) { mut m => m.apply(msg) }
+    }
+}
+
+priv fn with_mock(mut mock: Option<MockScreen>, change: |mut MockScreen| -> ()) {
+    if move std.mem.replace(mut mock, .None) is .Some(m) {
+        change(mut m)
+        mock = .Some(move m)
+    }
+}
+
+/// Why a server can't start.
+priv struct BadMock { message: str }
+
+/// Starts it. The user decided about other computers before this. The library's thread copies the collection first.
+fn start_mock(mut s: State) needs { Keeper } {
+    let .Some(m) = move std.mem.replace(mut s.mock, .None) else { return }
+    match try plan_mock(s.library, m) {
+        .Ok(plan) => {
+            s.library.give(.CopyForMock { id: m.collection })
+            m.planned = .Some(plan.clone())
+            m.phase = .Starting
+            m.problem = ""
+            m.total = 0
+            m.unanswered = 0
+            m.lines = []
+            m.top = 0
+            m.picked = .None
+        }
+        .Err(e) => m.problem = e.message.clone()
+    }
+    s.mock = .Some(move m)
+}
+
+/// Everything except the collection.
+priv fn plan_mock(l: Library, m: MockScreen) -> vectra.mock.MockPlan fails { BadMock } {
+    if l.home_of(m.collection).is_none() { fail BadMock { message: "The collection isn't there any more." } }
+    let port = (try std.num.parse_u16(m.port.value.trim())).ok() ?? fail BadMock { message: "The port has to be a whole number up to 65535. 0 is any that is free." }
+    let typed = m.delay.value.trim()
+    let delay = if typed.is_empty() { 0u32 } else { (try std.num.parse_u32(typed)).ok() ?? vectra.mock.MAX_DELAY_MS + 1 }
+    if delay > vectra.mock.MAX_DELAY_MS { fail BadMock { message: "The delay has to be a whole number of milliseconds, and at most ${vectra.mock.MAX_DELAY_MS}." } }
+    // What is saved. Something that a script set could be secret without saying so.
+    let variables = vectra.Variables { global: l.globals.environment.variables.clone() }
+    if l.active is .Some(e) && e < l.environments.len() { variables.environment = l.environments[e].environment.variables.clone() }
+    let headers = [h.trim() for h in m.headers.value.split(",") if !h.trim().is_empty()]
+    vectra.mock.MockPlan {
+        collection: vectra.Folder {}, variables, port, delay_ms: delay, anywhere: m.anywhere
+        rules: vectra.MockRules { headers, body: m.body, secrets: m.secrets, web_pages: m.web_pages }
+    }
+}
+
+/// Gives the server what the user asked for, and takes its news. Returns whether something changed.
+fn serve_mock(mut s: State) -> bool needs { vectra.mock.MockServer } {
+    let copied = move std.mem.replace(mut s.library.for_mock, .None)
+    let .Some(m) = move std.mem.replace(mut s.mock, .None) else { return false }
+    if move copied is .Some(c) { m.take_copy(move c) }
+    // Without its collection, nobody would see any more what is served.
+    if m.is_on() && !(m.phase is .Stopping) && s.library.home_of(m.collection).is_none() { m.apply(.Stop) }
+    let changed = m.serve()
+    s.mock = .Some(move m)
+    changed
+}
+
+priv fn MockScreen.take_copy(mut m: MockScreen, move copied: ForMock) {
+    if copied.id != m.collection { return }
+    let .Some(plan) = move std.mem.replace(mut m.planned, .None) else { return }
+    let ForMock { collection, .. } = move copied
+    if move collection is .Some(folder) {
+        plan.collection = move folder
+        m.to_start = .Some(move plan)
+    } else {
+        m.phase = .Off
+        m.problem = "Vectra lost its copy of this collection. Open the workspace again."
+    }
+}
+
+priv fn MockScreen.serve(mut m: MockScreen) -> bool needs { vectra.mock.MockServer } {
+    if !m.is_on() { return false }
+    let changed = false
+    if move std.mem.replace(mut m.to_start, .None) is .Some(plan) && !vectra.mock.MockServer.start(move plan) {
+        m.phase = .Off
+        m.problem = "The mock server before this one hasn't ended yet. Try again in a moment."
+        return true
+    }
+    if std.mem.replace(mut m.to_stop, false) { vectra.mock.MockServer.stop() }
+    for news in vectra.mock.MockServer.take_news() {
+        changed = true
+        match news {
+            .Listening { port, examples } => if m.phase is .Starting { m.phase = .On { port, examples } }
+            .Asked { line } => m.add(line)
+            .Missed { count } => m.total += count
+            .Stopped { problem } => {
+                m.phase = .Off
+                m.problem = problem.clone()
+            }
+        }
+    }
+    changed
+}
+
+/// The screen, in place of the tabs.
+fn draw_mock(m: MockScreen, look: Look, mut v: ui.View<MockMsg>) {
+    v.key(.Escape, ui.Mods {}, .Hide)
+    v.col("mock", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
+        v.row("head", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            v.row("title", ui.Box { w: .Fill }) { mut v => section_heading(mut v, "name", "Mock server of ${one_line(m.name)}", look.theme) }
+            if m.is_on() {
+                button(mut v, "stop", if m.phase is .Stopping { "Stopping" } else { "Stop" }, ButtonStyle { kind: .Secondary }, look.theme, .Stop)
+            } else {
+                button(mut v, "start", "Start", ButtonStyle { kind: .Primary }, look.theme, .Start)
+            }
+            button(mut v, "close", if m.is_on() { "Hide" } else { "Close" }, ButtonStyle { kind: .Secondary }, look.theme, .Hide)
+        }
+        if !m.problem.is_empty() { callout(mut v, "problem", .Danger, "The mock server isn't on", m.problem, look.theme) }
+        if m.is_on() { draw_mock_address(m, look, mut v) } else { draw_mock_options(m, look, mut v) }
+        if m.is_on() || m.total > 0 { draw_asked(m, look, mut v) }
+    }
+}
+
+priv fn draw_mock_options(m: MockScreen, look: Look, mut v: ui.View<MockMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let plain = v.style(ui.Style { color: .Some(p.base.text), font: small_font() })
+    v.text_box("about", "It answers with the saved examples of this collection. Change its address in your program to the one that you see after Start.", .Fill, .Hug, quiet)
+    v.row("fields", ui.Box { gap: SPACING_3 }) { mut v =>
+        v.col("port", ui.Box { w: .Fixed { pt: 120.0 }, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Port", quiet)
+            text_input(mut v, "field", "0 is any", m.port, look.theme, |move change| .Port(move change))
+        }
+        v.col("delay", ui.Box { w: .Fixed { pt: 120.0 }, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Delay (ms)", quiet)
+            text_input(mut v, "field", "0", m.delay, look.theme, |move change| .Delay(move change))
+        }
+        v.col("headers", ui.Box { w: .Fill, h: .Hug, gap: SPACING_1 }) { mut v =>
+            v.text("label", "Headers that have to match", quiet)
+            text_input(mut v, "field", "None, or such as Accept, X-Version", m.headers, look.theme, |move change| .Headers(move change))
+        }
+    }
+    let choices: [(str, str, bool, MockMsg); 4] = [
+        ("body", "The body has to match", m.body, .ToggleBody)
+        ("secrets", "Fill in secret variables. Everybody who can use the server can read them", m.secrets, .ToggleSecrets)
+        ("web_pages", "Let web pages use it. Every page that is open in a browser can then read the examples", m.web_pages, .ToggleWebPages)
+        ("anywhere", "Let other computers use it. Vectra asks once more", m.anywhere, .ToggleAnywhere)
+    ]
+    for (key, label, on, msg) in move choices {
+        v.row(key, ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+            tick_box(mut v, "tick", label, on, look, move msg)
+            v.text_box("label", label, .Fill, .Hug, plain)
+        }
+    }
+}
+
+priv fn draw_mock_address(m: MockScreen, look: Look, mut v: ui.View<MockMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    v.row("address", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
+        let (word, tone): (str, Tone) = match m.phase { .On { .. } => ("On", .Ok), .Stopping => ("Stopping", .Neutral), _ => ("Starting", .Neutral) }
+        badge(mut v, "state", word, tone, look.theme)
+        v.describe_live_polite()
+        if m.phase is .On { examples, .. } {
+            v.text("url", m.address(), v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
+            button(mut v, "copy", "Copy", ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Copy)
+            v.text_box("examples", if examples == 1 { "1 example" } else { "$examples examples" }, .Fill, .Hug, quiet)
+        }
+    }
+    let notes: Vec<str> = []
+    if m.anywhere { notes.push("Other computers can use it too, with the address of this computer.") }
+    if m.web_pages { notes.push("Web pages can read the examples.") }
+    if m.secrets { notes.push("Secret variables are filled in.") }
+    if !notes.is_empty() { callout(mut v, "open", .Warn, "More than usual is open", std.text.join(notes, " "), look.theme) }
+}
+
+/// Only the rows that can be on the screen are drawn.
+priv fn draw_asked(m: MockScreen, look: Look, mut v: ui.View<MockMsg>) {
+    let p = Palette.of(look.theme)
+    let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
+    let count = m.lines.len()
+    let words = if m.total == 0 { "No request came yet." } else { "${m.total} ${if m.total == 1 { "request" } else { "requests" }}, ${m.unanswered} without an example" }
+    v.text_box("counts", if m.total > count { "$words. The last $count are listed." } else { words }, .Fill, .Hug, quiet)
+    v.col("list", ui.Box { h: .Fill }) { mut v =>
+        let shown = std.f32.ceil(v.height() / ROW_HEIGHT).to_u64()
+        let id = v.scope_id().child("rows")
+        v.col("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(p.base.bg), focus_for: id }) }) { mut v =>
+            for row in m.top..std.num.min(m.top + shown, count) { draw_asked_line(count - 1 - row, m.lines[count - 1 - row], m.picked == .Some(count - 1 - row), look, mut v) }
+        }
+        v.describe_label("Requests, the newest first. Use the arrow keys to pick one.")
+        v.on_input { move event => if list_wants(event) { .Send(.List { event: move event }) } else { .Pass } }
+    }
+    if m.picked is .Some(i) {
+        let line = m.lines[i]
+        v.text_box("picked", "${line.method} ${one_line(line.target)}\n${if line.example is .Some(e) { "Answered by ${one_line(e)}" } else { "No example answered" }}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
+    }
+}
+
+priv fn draw_asked_line(i: u64, line: vectra.mock.MockLine, picked: bool, look: Look, mut v: ui.View<MockMsg>) {
+    let p = Palette.of(look.theme)
+    let style = v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true, bg: if picked { .Some(p.hover) } else { .None } })
+    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style }) { mut v =>
+        let small = mark_font(look.code_face)
+        v.text_box("method", line.method, .Fixed { pt: 52.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(p.method(line.method)), font: small }))
+        v.text_box("status", "${line.status}", .Fixed { pt: 30.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(p.status("${line.status}")), font: small }))
+        v.text_box("target", one_line(line.target), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+        v.text_box("example", if line.example is .Some(e) { one_line(e) } else { "No example" }, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
+    }
+}

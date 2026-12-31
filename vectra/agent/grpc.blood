@@ -1,0 +1,163 @@
+/// The gRPC tool, and what the command line shares with it.
+namespace vectra.agent
+
+/// The most JSON to show for one answer, in bytes.
+priv const MAX_SHOWN: u64 = 268_435_456
+
+@derive(std.Json)
+pub struct MethodJson { pub method: str, pub input: str, pub output: str, pub sends_stream: bool, pub gets_stream: bool }
+
+@derive(std.Json)
+pub struct MethodsJson { pub methods: Vec<MethodJson> }
+
+/// `messages` are JSON as text, because a schema can make numbers that not every JSON reader keeps. `stopped` says why the call ended before the
+/// server did that, or is empty. Then there is no `status`, and `broken` tells an error from a limit.
+@derive(std.Json)
+pub struct GrpcJson { pub stopped: str, pub broken: bool, pub status: Option<u64>, pub status_name: str, pub message: str, pub time_ms: i64, pub headers: Vec<HeaderJson>, pub trailers: Vec<HeaderJson>, pub messages: Vec<str> }
+
+pub fn grpc_server(url: str, metadata: [str], timeout_ms: u32, insecure: bool) -> vectra.grpc.Server fails { Refused } {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        fail Refused { message: "write the server with http:// or https://, such as https://${one_line(url)}. http has no TLS" }
+    }
+    let headers: Vec<vectra.Header> = []
+    for text in metadata {
+        let at = text.find("=") ?? 0
+        if at == 0 { fail Refused { message: "write metadata as NAME=VALUE" } }
+        headers.push(vectra.Header { name: text[0..at].clone(), value: text[at + 1..text.len()].clone() })
+    }
+    vectra.grpc.Server { url: url.clone(), metadata: headers, timeout: std.time.millis(timeout_ms.to_i64()), verify_tls: !insecure }
+}
+
+/// What the server itself says about the service of `method`, or about all of them.
+pub fn server_schema(server: vectra.grpc.Server, method: str, cancel: std.tasks.CancelSource) -> vectra.grpc.Schema needs { vectra.Transport } fails { Refused } {
+    server.schema(service_in(method), cancel) catch { e => fail Refused { message: reflection_problem(e) } }
+}
+
+/// Calls a method, and stops after `most` messages of the answer. What arrived before a limit or an error is kept. Without any of that, an error
+/// is a refusal.
+pub fn call_grpc(server: vectra.grpc.Server, schema: vectra.grpc.Schema, m: vectra.grpc.Method, data: str, most: u64, cancel: std.tasks.CancelSource) -> GrpcJson needs { vectra.Transport } fails { Refused } {
+    let messages = read_messages(schema, m, data)?
+    let shown: Vec<str> = []
+    let size: u64 = 0
+    let problem: Option<Refused> = .None
+    let full = false
+    let result = try vectra.grpc.Call { server: server.clone(), path: "${m.service}/${m.name}", messages }.follow(false, cancel) { news =>
+        let .Message { bytes } = news else { return .Go }
+        match try schema.to_json(m.output, bytes) {
+            .Err(e) => problem = .Some(if e is .TooLarge { too_large() } else { Refused { message: "the answer doesn't fit ${m.output}: ${e}" } })
+            .Ok(text) => {
+                size += text.len()
+                if size > MAX_SHOWN { problem = .Some(too_large()) } else { shown.push(text.clone()) }
+            }
+        }
+        // A method without a stream ends by itself, also with one message.
+        full = m.gets_stream && shown.len() >= most
+        if full || problem.is_some() { .Stop } else { .Go }
+    }
+    if problem is .Some(p) { fail p }
+    let nothing: Vec<HeaderJson> = []
+    let stopped = GrpcJson { stopped: "", broken: false, status: .None, status_name: "", message: "", time_ms: 0, headers: nothing.clone(), trailers: nothing, messages: shown }
+    match result {
+        .Ok(.Some(answer)) => {
+            let t = answer.timings
+            GrpcJson {
+                status: .Some(answer.status), status_name: vectra.grpc.status_name(answer.status), message: answer.message.clone()
+                time_ms: (t.dns.ns + t.connect.ns + t.tls.ns + t.wait.ns + t.download.ns) / 1_000_000
+                headers: headers_json(answer.headers), trailers: headers_json(answer.trailers), ..stopped
+            }
+        }
+        .Ok(.None) => GrpcJson { stopped: "it stopped after ${most} messages. The server may have more", ..stopped }
+        .Err(.Send { error: .Cancelled }) => fail Refused { message: call_problem(.Send { error: .Cancelled }) }
+        .Err(e) => {
+            if stopped.messages.is_empty() { fail Refused { message: call_problem(e) } }
+            let late = e is .Send { error: .TimedOut { .. } }
+            GrpcJson { stopped: if late { "it stopped at the time limit. The server may have more" } else { "the call broke off: ${call_problem(e)}. This is what arrived before" }, broken: !late, ..stopped }
+        }
+    }
+}
+
+priv fn too_large() -> Refused { Refused { message: "the answer is too large to show as JSON" } }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GrpcArgs { url: str, method: str = "", data: str = "", example: bool = false, count: u64 = USUAL_COUNT, seconds: u32 = USUAL_SECONDS, metadata: std.Map<str, str> = std.Map.new() }
+
+/// An agent's answer. `text` holds the messages as a JSON array, or a part of it.
+@derive(std.Json)
+priv struct GrpcSentJson { id: u64, stopped: str, status_name: str, message: str, time_ms: i64, headers: Vec<HeaderJson>, trailers: Vec<HeaderJson>, size: u64, text: str, next: Option<u64> }
+
+/// The `grpc` tool. Asking for the schema is sending too, so everything here needs the user's permission.
+fn Toolbox.grpc(mut s: Toolbox, arguments: str, cancel: std.tasks.CancelSource) -> ToolResult needs { vectra.Transport } fails { Refused } {
+    let args = read_args<GrpcArgs>(arguments)?
+    let metadata = [vectra.Header { name: name.clone(), value: value.clone() } for (name, value) in args.metadata.entries()]
+    s.policy.check(vectra.Request { url: args.url.clone(), headers: metadata.clone() }) catch { e => fail Refused { message: e.message() } }
+    let server = grpc_server(args.url, [], limited_seconds(args.seconds) * 1000, false)?
+    server.metadata = metadata
+    let schema = server_schema(server, args.method, cancel)?
+    if args.method.is_empty() {
+        let listed = std.json.encode(MethodsJson { methods: methods_json(schema) })
+        return structured(s.keep(s.mask.hide(listed)))
+    }
+    let .Some(m) = schema.method(args.method) else { fail Refused { message: "there is no method with this name. Leave method out to list them all" } }
+    if args.example { return structured(s.keep(s.mask.hide(schema.example(m.input)))) }
+    let answer = call_grpc(server, schema, m, args.data, limited_count(args.count), cancel)?
+    let part = s.keep("[${std.text.join(s.mask.hide_spread([("", text.clone()) for text in answer.messages]).map({ text => shown_message(text) }), ",")}]")
+    structured(GrpcSentJson {
+        id: part.id, stopped: s.mask.hide(answer.stopped), status_name: answer.status_name.clone(), message: s.mask.hide(answer.message), time_ms: answer.time_ms
+        headers: s.hide_metadata(answer.headers), trailers: s.hide_metadata(answer.trailers)
+        size: part.size, text: part.text.clone(), next: part.next
+    })
+}
+
+/// A hidden message isn't JSON any more, so it becomes a JSON text.
+priv fn shown_message(text: str) -> str { if (try vectra.check_json(text)).is_ok() { text.clone() } else { std.json.encode(text) } }
+
+/// The metadata for an agent. `grpc-message` is left out: it is already in `message`, and here it has an encoding of its own, which could hide
+/// a secret from the mask.
+priv fn Toolbox.hide_metadata(s: Toolbox, headers: Vec<HeaderJson>) -> Vec<HeaderJson> {
+    [HeaderJson { name: s.mask.hide(h.name), value: s.mask.hide(h.value) } for h in headers if !std.text.eq_ignore_ascii_case(h.name, "grpc-message")]
+}
+
+priv fn headers_json(headers: Vec<vectra.Header>) -> Vec<HeaderJson> { [HeaderJson { name: h.name.clone(), value: h.value.clone() } for h in headers] }
+
+/// `shop.v1.Orders/Get` and `shop.v1.Orders.Get` are both in `shop.v1.Orders`.
+priv fn service_in(method: str) -> str {
+    let plain = method.replace("/", ".")
+    let parts: Vec<str> = [p.clone() for p in plain.split(".") if !p.is_empty()]
+    if parts.is_empty() { "" } else { std.text.join(parts[0..parts.len() - 1].to_vec(), ".") }
+}
+
+pub fn methods_json(schema: vectra.grpc.Schema) -> Vec<MethodJson> {
+    [MethodJson { method: "${m.service}/${m.name}", input: m.input.clone(), output: m.output.clone(), sends_stream: m.sends_stream, gets_stream: m.gets_stream } for m in schema.methods]
+}
+
+/// The messages to send. Only a method that takes a stream can have more or fewer than one.
+priv fn read_messages(schema: vectra.grpc.Schema, m: vectra.grpc.Method, text: str) -> Vec<Vec<u8>> fails { Refused } {
+    let parts: Vec<str> = [if text.trim().is_empty() { "{}" } else { text.clone() }]
+    if m.sends_stream && text.trim().starts_with("[") {
+        let value = std.json.Value.parse(text) catch { e => fail Refused { message: "the messages aren't JSON: ${e}" } }
+        parts.clear()
+        if value is .List { items } { for i in 0..items.len() { parts.push(std.json.encode(items[i])) } }
+    }
+    let out: Vec<Vec<u8>> = []
+    for part in parts { out.push(schema.from_json(m.input, part) catch { e => fail Refused { message: e.message() } }) }
+    out
+}
+
+priv fn call_problem(e: vectra.grpc.CallError) -> str {
+    match e {
+        .Send { error } => vectra.send_error_text(error)
+        .NotGrpc { status } => "the server answered with HTTP status ${status}, and not with gRPC. Check the address"
+        .Broken { reason } => one_line(reason)
+        .Reserved { name } => "gRPC sets ${name} itself"
+    }
+}
+
+priv fn reflection_problem(e: vectra.grpc.ReflectionError) -> str {
+    match e {
+        .Call { error } => call_problem(error)
+        .NotOffered => "the server doesn't tell its schema. Give it with --proto or --descriptors"
+        .Refused { status, message } => "the server didn't give its schema: ${vectra.grpc.status_name(status)}: ${one_line(message)}"
+        .Broken { reason } => one_line(reason)
+    }
+}
