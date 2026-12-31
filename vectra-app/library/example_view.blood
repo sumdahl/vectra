@@ -21,8 +21,8 @@ fn draw_example(l: Library, x: ExampleScreen, look: Look, width: f32, mut v: ui.
             v.row("name", ui.Box { w: .Fill }) { mut v =>
                 text_input(mut v, "field", "Name of the example", x.name, look.theme, |move change| .Example(.Name(move change)))
             }
-            ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary, disabled: checking || !x.edited }, look.theme, .SaveSettings)
-            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .CloseSettings)
+            button(mut v, "save", "Save", ButtonStyle { kind: .Primary, disabled: checking || !x.edited }, look.theme, .SaveSettings)
+            button(mut v, "close", "Close", ButtonStyle { kind: .Secondary }, look.theme, .CloseSettings)
         }
         let (request, _) = l.about(x.request)
         v.text_box("about", "An example of ${if request.is_empty() { "a request without a name" } else { request }}. ${EXAMPLE_HELP}", .Fill, .Hug, muted)
@@ -33,8 +33,8 @@ fn draw_example(l: Library, x: ExampleScreen, look: Look, width: f32, mut v: ui.
         }
         draw_found(x, look, mut v)
         v.row("part", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-            ui.kit.tabs(mut v, "tabs", ["Answer", "What was sent"], if x.shows_sent { 1 } else { 0 }, .Pill, look.theme, |i| .Example(.ShowSent(i == 1)))
-            if x.shows_sent { ui.kit.button(mut v, "open", "Open as request", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Example(.OpenRequest)) }
+            tabs(mut v, "tabs", ["Answer", "What was sent"], if x.shows_sent { 1 } else { 0 }, .Pill, look.theme, |i| .Example(.ShowSent(i == 1)))
+            if x.shows_sent { button(mut v, "open", "Open as request", ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Example(.OpenRequest)) }
         }
         let room = width - 2.0 * SPACING_3
         if x.shows_sent {
@@ -60,11 +60,11 @@ priv fn draw_found(x: ExampleScreen, look: Look, mut v: ui.View<LibraryMsg>) {
 
 priv fn draw_kept_answer(x: ExampleScreen, look: Look, width: f32, mut v: ui.View<LibraryMsg>) {
     let p = Palette.of(look.theme)
-    ui.kit.section_heading(mut v, "headers_heading", with_count("Headers", x.headers.filled().len()), look.theme)
+    section_heading(mut v, "headers_heading", with_count("Headers", x.headers.filled().len()), look.theme)
     v.scroll("headers", ui.Box { h: .Fixed { pt: HEADERS_HEIGHT } }) { mut v =>
         v.scope("table", |move m| .Example(.Headers(move m))) { mut v => draw_table(x.headers, "Header", look, mut v) }
     }
-    ui.kit.section_heading(mut v, "body_heading", "Body", look.theme)
+    section_heading(mut v, "body_heading", "Body", look.theme)
     let words = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
     match x.from.body {
         .Text { .. } => v.scope("body", |move m: vectra_app.code_editor.Msg| -> LibraryMsg { .Example(.Body(move m)) }) { mut v =>

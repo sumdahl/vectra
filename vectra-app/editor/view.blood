@@ -35,7 +35,7 @@ fn draw_editor(e: RequestEditor, look: Look, width: f32, mut v: ui.View<EditorMs
     let sections = e.sections()
     let open = sections.find_index({ s => s == e.section }) ?? 0
     v.row("sections", ui.Box { pad: ui.Insets.xy(SPACING_3, 0.0) }) { mut v =>
-        ui.kit.tabs(mut v, "tabs", [section_label(e, s) for s in sections], open, .Underline, look.theme, |i| .Show(sections[i]))
+        tabs(mut v, "tabs", [section_label(e, s) for s in sections], open, .Underline, look.theme, |i| .Show(sections[i]))
     }
     if e.section is .Body && e.body.kind is .Raw {
         draw_raw(e.body, look, width - 2.0 * SPACING_3, mut v)
@@ -157,8 +157,8 @@ priv fn pick_auth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
     let labels = ["Inherit", "No auth", "Basic", "Bearer token", "API key", "Digest", "OAuth 2.0"]
     // Each is as wide as its text, and they are in two rows, so that all of them fit in a narrow window.
     v.col("kinds", ui.Box { gap: SPACING_1 }) { mut v =>
-        ui.kit.tabs(mut v, "kind", labels, kinds.find_index({ k => k == a.kind }) ?? kinds.len(), .Pill, look.theme, |i| .PickAuth(kinds[i]))
-        ui.kit.tabs(mut v, "signing", ["AWS Signature", "JWT", "OAuth 1.0"], signing.find_index({ k => k == a.kind }) ?? signing.len(), .Pill, look.theme, |i| .PickAuth(signing[i]))
+        tabs(mut v, "kind", labels, kinds.find_index({ k => k == a.kind }) ?? kinds.len(), .Pill, look.theme, |i| .PickAuth(kinds[i]))
+        tabs(mut v, "signing", ["AWS Signature", "JWT", "OAuth 1.0"], signing.find_index({ k => k == a.kind }) ?? signing.len(), .Pill, look.theme, |i| .PickAuth(signing[i]))
     }
 }
 
@@ -179,7 +179,7 @@ priv fn draw_auth_fields(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
             auth_line("Name", a.key_name, .KeyName, false, a.reveal, look, mut v)
             auth_line("Value", a.key_value, .KeyValue, true, a.reveal, look, mut v)
             let place: u64 = if a.place is .Header { 0 } else { 1 }
-            ui.kit.segments(mut v, "place", ["Header", "Query param"], place, 240.0, look.theme, |i| .PickPlace(if i == 0 { .Header } else { .Query }))
+            segments(mut v, "place", ["Header", "Query param"], place, 240.0, look.theme, |i| .PickPlace(if i == 0 { .Header } else { .Query }))
             quiet(look, mut v, "help", if a.place is .Header { "Sent as a header with this name." } else { "Added to the URL. Servers often keep URLs in their logs, so a header is safer." })
         }
         .Digest => {
@@ -197,7 +197,7 @@ priv fn draw_auth_fields(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
 priv fn draw_oauth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
     let grants: [vectra.OAuthGrant; 3] = [.ClientCredentials, .Password, .AuthorizationCode]
     v.row("grants", ui.Box {}) { mut v =>
-        ui.kit.tabs(mut v, "grant", ["Client credentials", "Password", "Authorization code (PKCE)"], grants.find_index({ g => g == a.grant }) ?? 0, .Pill, look.theme, |i| .PickGrant(grants[i]))
+        tabs(mut v, "grant", ["Client credentials", "Password", "Authorization code (PKCE)"], grants.find_index({ g => g == a.grant }) ?? 0, .Pill, look.theme, |i| .PickGrant(grants[i]))
     }
     if a.grant is .AuthorizationCode { auth_line("Auth URL", a.auth_url, .AuthUrl, false, a.reveal, look, mut v) }
     auth_line("Token URL", a.token_url, .TokenUrl, false, a.reveal, look, mut v)
@@ -214,7 +214,7 @@ priv fn draw_oauth(a: AuthEditor, look: Look, mut v: ui.View<EditorMsg>) {
         quiet(look, mut v, "redirect_help", "It has to be on this computer. Empty means http://127.0.0.1/callback with any free port. Type one with a port, such as http://127.0.0.1:8080/callback, if the server wants to know it.")
     }
     labelled("Send secret in", look, mut v) { mut v =>
-        ui.kit.segments(mut v, "secret_in", ["Header", "Body"], if a.secret_in is .Header { 0 } else { 1 }, 240.0, look.theme, |i| .PickSecretPlace(if i == 0 { .Header } else { .Body }))
+        segments(mut v, "secret_in", ["Header", "Body"], if a.secret_in is .Header { 0 } else { 1 }, 240.0, look.theme, |i| .PickSecretPlace(if i == 0 { .Header } else { .Body }))
     }
     quiet(look, mut v, "help", "The token goes into an Authorization header, only to this request's site. In a collection, a client secret or password that you type here goes to a private file. Tokens are kept until Vectra closes, and never in a file.")
 }
@@ -234,7 +234,7 @@ priv fn secret_line(label: str, text: ui.TextField, secret: bool, reveal: bool, 
             text_input(mut v, "field", label, text, look.theme, send)
         }
         if secret && !text.value.is_empty() {
-            ui.kit.button(mut v, "reveal", if reveal { "Hide" } else { "Show" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
+            button(mut v, "reveal", if reveal { "Hide" } else { "Show" }, ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
         }
     }
 }
@@ -252,7 +252,7 @@ priv fn draw_raw(b: BodyEditor, look: Look, width: f32, mut v: ui.View<EditorMsg
 
 priv fn pick_format(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
     let labels = ["JSON", "Text", "JavaScript", "XML", "HTML"]
-    ui.kit.segments(mut v, "format", labels, FORMATS.find_index({ f => f == b.format }) ?? 0, 420.0, look.theme, |i| .PickFormat(FORMATS[i]))
+    segments(mut v, "format", labels, FORMATS.find_index({ f => f == b.format }) ?? 0, 420.0, look.theme, |i| .PickFormat(FORMATS[i]))
 }
 
 priv fn pick_kind(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
@@ -264,7 +264,7 @@ priv fn pick_kind(b: BodyEditor, look: Look, mut v: ui.View<EditorMsg>) {
     }
     // Each is as wide as its text, so that all of them fit in a narrow window.
     v.row("kinds", ui.Box {}) { mut v =>
-        ui.kit.tabs(mut v, "kind", labels, kinds.find_index({ k => k == b.kind }) ?? 0, .Pill, look.theme, |i| .PickBody(kinds[i]))
+        tabs(mut v, "kind", labels, kinds.find_index({ k => k == b.kind }) ?? 0, .Pill, look.theme, |i| .PickBody(kinds[i]))
     }
 }
 
@@ -293,18 +293,18 @@ priv fn draw_settings(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
         text_input(mut v, "timeout", "30000", e.timeout, look.theme, |move change| .Timeout(move change))
     }
     if !std.text.trim(e.timeout.value).is_empty() && e.timeout_ms().is_none() {
-        ui.kit.callout(mut v, "bad_timeout", .Warn, "Type a whole number above 0", "Until then, the request may take 30 seconds.", look.theme)
+        callout(mut v, "bad_timeout", .Warn, "Type a whole number above 0", "Until then, the request may take 30 seconds.", look.theme)
     }
     v.col("switches", ui.Box { max_w: 640.0, gap: SPACING_1 }) { mut v =>
         if !e.is_grpc() {
-            ui.kit.switch(mut v, "redirects", "Follow redirects", e.follow_redirects, .ToggleRedirects, look.theme)
+            switch(mut v, "redirects", "Follow redirects", e.follow_redirects, .ToggleRedirects, look.theme)
             quiet(look, mut v, "redirects_help", "Up to 10. Credentials aren't sent on to another host.")
         }
-        ui.kit.switch(mut v, "verify", "Verify the server's certificate", e.verify_tls, .ToggleVerify, look.theme)
+        switch(mut v, "verify", "Verify the server's certificate", e.verify_tls, .ToggleVerify, look.theme)
         quiet(look, mut v, "verify_help", "Turn it off only for a server that you trust, such as one on your own computer.")
         // gRPC has no redirects and no cookies.
         if e.is_grpc() { return }
-        ui.kit.switch(mut v, "cookies", "Send and keep cookies", e.cookies, .ToggleCookies, look.theme)
+        switch(mut v, "cookies", "Send and keep cookies", e.cookies, .ToggleCookies, look.theme)
         quiet(look, mut v, "cookies_help", "A Cookie header that you write yourself is sent instead of the kept ones.")
     }
 }

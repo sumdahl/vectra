@@ -1,0 +1,202 @@
+/// The controls that every screen uses. They take each colour and size from `theme.blood`, so that a change there reaches all of them.
+/// Blood's `ui.kit` has fixed colours. These have the same parts and names, and so work the same with the keyboard and screen readers.
+namespace vectra_app
+
+@derive(Copy, Eq, Show)
+enum ButtonKind { Primary, Secondary, Ghost, Danger }
+
+@derive(Copy, Eq, Show)
+enum ButtonSize { Sm, Md }
+
+/// `fill` takes all the width there is.
+@derive(Copy)
+struct ButtonStyle { kind: ButtonKind = .Secondary, size: ButtonSize = .Md, disabled: bool = false, fill: bool = false }
+
+/// What a badge or note says about its subject.
+@derive(Copy, Eq, Show)
+enum Tone { Neutral, Info, Ok, Warn, Danger }
+
+@derive(Copy, Eq, Show)
+enum TabLook { Underline, Pill }
+
+fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: ButtonStyle, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = Palette.of(theme)
+    let clear = ui.Color.clear()
+    let (bg, hover, pressed, ink, edge) = match spec.kind {
+        .Primary => (p.base.accent, p.accent_hover, p.accent_hover, p.on_accent, clear)
+        .Secondary => (p.raised, p.hover, p.pressed, p.base.text, p.base.border)
+        .Ghost => (clear, p.hover, p.pressed, p.base.text, clear)
+        .Danger => (tint(p, p.danger, 0.1), tint(p, p.danger, 0.13), tint(p, p.danger, 0.16), p.danger, p.danger.with_alpha(0.35))
+    }
+    let (height, side, size): (f32, f32, f32) = match spec.size { .Sm => (SMALL_HEIGHT, SPACING_2, 12.0), .Md => (CONTROL_HEIGHT, SPACING_3, 13.0) }
+    let font = ui.Font.aligned(size, ui.FACE_MEDIUM, .Center)
+    let w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
+    let shape = ui.Style { bg: .Some(bg), border_w: 1.0, border: .Some(edge), radius: RADIUS, pad: ui.Insets.xy(side, 4.0) }
+    if spec.disabled {
+        v.row(key, ui.Box { style: v.style(ui.Style { opacity: DISABLED_OPACITY, ..shape }), w, h: .Fixed { pt: height }, align: .Center }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            v.text_box("label", label, w, .Hug, v.style(ui.Style { font, color: .Some(ink) }))
+        }
+        return
+    }
+    let style = v.style(ui.Style { font, color: .Some(ink), hover_bg: .Some(hover), pressed_bg: .Some(pressed), focus_for: v.scope_id().child(key), ..shape })
+    v.button_box(key, label, w, .Fixed { pt: height }, style, move msg)
+}
+
+/// A filled button of a sidebar, with an icon in front of its name.
+fn tool_button<Msg>(mut v: ui.View<Msg>, key: str, name: str, shown: Icon, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = Palette.of(theme)
+    let style = v.style(ui.Style { bg: .Some(p.hover), hover_bg: .Some(p.pressed), pressed_bg: .Some(p.raised), radius: RADIUS, pad: ui.Insets.xy(SPACING_2, 0.0), focus_for: v.scope_id().child(key) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: SMALL_HEIGHT }, gap: SPACING_1, align: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "icon", shown, ARROW, p.base.muted)
+        v.text("name", name, v.style(ui.Style { color: .Some(p.base.text), font: label_font() }))
+    }
+}
+
+fn badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, theme: ui.tokens.Theme) {
+    let p = Palette.of(theme)
+    let ink = p.tone(tone)
+    v.row(key, ui.Box { style: v.style(ui.Style { bg: .Some(tint(p, ink, 0.12)), radius: BADGE_RADIUS, pad: ui.Insets.xy(6.0, 2.0) }), w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.text("label", label, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ink) }))
+    }
+}
+
+/// A note with a line in its colour. An empty `title` leaves only the message.
+fn callout<Msg>(mut v: ui.View<Msg>, key: str, tone: Tone, title: str, message: str, theme: ui.tokens.Theme) {
+    let p = Palette.of(theme)
+    let ink = p.tone(tone)
+    v.row(key, ui.Box { h: .Hug, gap: SPACING_3, align: .Center, style: v.style(ui.Style { bg: .Some(tint(p, ink, 0.1)), border_w: 1.0, border: .Some(ink.with_alpha(0.35)), radius: MENU_RADIUS, pad: ui.Insets.xy(SPACING_3, SPACING_2) }) }) { mut v =>
+        v.col("accent", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(ink), corners: .Capsule }) }) { mut v => v.decorative() }
+        v.col("content", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+            if !title.is_empty() { v.text("title", title, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(ink) })) }
+            v.text("message", message, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(p.base.text) }))
+        }
+    }
+}
+
+fn section_heading<Msg>(mut v: ui.View<Msg>, key: str, title: str, theme: ui.tokens.Theme) {
+    v.text(key, title, v.style(ui.Style { font: label_font(), color: .Some(Palette.of(theme).base.muted) }))
+}
+
+/// Tabs, one of which is open. Each lies at `key/items/<index>/tab`.
+fn tabs<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, shape: TabLook, theme: ui.tokens.Theme, pick: |u64| -> Msg) {
+    if labels.is_empty() { return }
+    let p = Palette.of(theme)
+    let underline = shape is .Underline
+    v.col(key, ui.Box { w: if underline { .Fill } else { .Hug }, h: .Hug }) { mut v =>
+        v.row("items", ui.Box { w: .Hug, h: .Hug, gap: SPACING_1 }) { mut v =>
+            for i in 0..labels.len() {
+                let open = i == active
+                v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    let style = v.style(ui.Style {
+                        pad: ui.Insets.xy(SPACING_3, if underline { 8.0 } else { 5.0 }), radius: RADIUS, focus_for: v.scope_id().child("tab")
+                        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(if open { p.base.text } else { p.base.muted })
+                        bg: .Some(if open && !underline { p.pressed } else { ui.Color.clear() }), hover_bg: .Some(if open && !underline { p.pressed } else { p.hover })
+                    })
+                    v.button_styled("tab", labels[i], style, pick(i))
+                    v.describe(if open { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    if underline { line(mut v, "indicator", MARK_WIDTH, if open { p.base.accent } else { ui.Color.clear() }) }
+                }
+            }
+        }
+        if underline { line(mut v, "rule", 1.0, p.base.border) }
+    }
+}
+
+/// A line across, which is only an ornament.
+fn line<Msg>(mut v: ui.View<Msg>, key: str, height: f32, ink: ui.Color) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: height }, style: v.style(ui.Style { bg: .Some(ink) }) })
+    v.decorative()
+}
+
+/// A few choices in one control, `width` wide. Each has its label as its key.
+fn segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, width: f32, theme: ui.tokens.Theme, pick: |u64| -> Msg) {
+    if labels.is_empty() { return }
+    let p = Palette.of(theme)
+    let each = (width - 4.0) / labels.len().to_f32()
+    let rail = v.style(ui.Style { radius: RADIUS, pad: ui.Insets.all(2.0), bg: .Some(p.raised) })
+    v.stack(key, ui.Box { style: rail, w: .Fixed { pt: width }, h: .Fixed { pt: 30.0 } }) { mut v =>
+        v.row("items", ui.Box.fill()) { mut v =>
+            for i in 0..labels.len() {
+                let on = i == choice
+                let style = v.style(ui.Style {
+                    font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), focus_for: v.scope_id().child(labels[i]), radius: RADIUS - 1.0
+                    bg: .Some(if on { p.pressed } else { ui.Color.clear() }), hover_bg: .Some(if on { p.pressed } else { p.hover }), color: .Some(if on { p.base.text } else { p.base.muted })
+                })
+                v.button_box(labels[i], labels[i], .Fixed { pt: each }, .Fill, style, pick(i))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+    }
+}
+
+priv const TRACK: ui.Size = ui.Size { w: 36.0, h: 20.0 }
+
+/// Something that is on or off, with its name in front.
+fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg, theme: ui.tokens.Theme) {
+    let p = Palette.of(theme)
+    v.stack(key, ui.Box { h: .Fixed { pt: 42.0 } }) { mut v =>
+        let action = v.scope_id().child("action")
+        v.button_box("action", label, .Fill, .Fill, v.style(ui.Style { pad: ui.Insets { left: SPACING_4, top: SPACING_3, right: TRACK.w + 32.0, bottom: SPACING_3 }, bg: .Some(ui.Color.clear()), color: .Some(p.base.text) }), move msg)
+        v.describe_switch(on)
+        v.row("overlay", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets { right: SPACING_4 } }) }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fill)
+            let track = v.style(ui.Style { corners: .Capsule, bg: .Some(if on { p.base.accent } else { p.base.subtle }), focus_for: action, pad: ui.Insets { left: if on { TRACK.w - TRACK.h + 2.0 } else { 2.0 }, top: 2.0 } })
+            v.col("track", ui.Box { w: .Fixed { pt: TRACK.w }, h: .Fixed { pt: TRACK.h }, style: track }) { mut v =>
+                v.rect("thumb", ui.Box { w: .Fixed { pt: TRACK.h - 4.0 }, h: .Fixed { pt: TRACK.h - 4.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if on { p.on_accent } else { p.base.surface }) }) })
+            }
+        }
+    }
+}
+
+/// The sheet of anything that lies over the page.
+fn sheet_style(p: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.all(SPACING_1), radius: MENU_RADIUS, border_w: 1.0, bg: .Some(p.raised), border: .Some(p.base.border)
+        shadow_blur: 10.0, shadow_dy: 4.0, shadow_alpha: 0.22, overlay: true, blocks_input: false
+    }
+}
+
+/// A list of choices over the page. Each lies at `key/<index>/item`.
+fn menu<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], theme: ui.tokens.Theme, pick: |u64| -> Msg) {
+    if labels.is_empty() { return }
+    let p = Palette.of(theme)
+    v.col(key, ui.Box { h: .Hug, style: v.style(sheet_style(p)) }) { mut v =>
+        for i in 0..labels.len() {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT } }) { mut v =>
+                let style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(SPACING_2, 5.0), radius: RADIUS, bg: .Some(ui.Color.clear()), hover_bg: .Some(p.pressed), color: .Some(p.base.text), focus_for: v.scope_id().child("item") })
+                v.button_box("item", labels[i], .Fill, .Fill, style, pick(i))
+                v.describe(ui.SELECTABLE, "")
+            }
+        }
+    }
+}
+
+const DIALOG_WIDTH: f32 = 440.0
+
+/// A question over the whole window. A click beside it and Escape send `close`.
+fn dialog<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, title: str, theme: ui.tokens.Theme, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let p = Palette.of(theme)
+    v.stack(key, ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(shade_of(theme)) }), w: .Fill, h: .Fill }) { mut v =>
+        v.rect("backdrop", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+        v.on_click(close.clone())
+        v.decorative()
+        v.col("center", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("middle", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+                let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.raised), border_w: 1.0, border: .Some(p.base.border), radius: DIALOG_RADIUS, pad: ui.Insets.all(SPACING_4 + SPACING_1) })
+                v.col("panel", ui.Box { style: panel, w: .Fixed { pt: DIALOG_WIDTH }, h: .Hug, gap: SPACING_3 }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, close.clone())
+                    v.text("title", title, v.style(ui.Style { font: title_font(), color: .Some(p.base.text) }))
+                    body(mut v)
+                }
+                v.spacer("right", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+        }
+    }
+}

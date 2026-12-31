@@ -144,12 +144,12 @@ fn draw_mcp_answer(tab: Tab, m: McpShown, look: Look, width: f32, mut v: ui.View
         if m.title.is_empty() {
             v.scope("parts", |move m| .Call(move m)) { mut v =>
                 v.row("parts", ui.Box {}) { mut v =>
-                    ui.kit.tabs(mut v, "tabs", [with_count("Answer", m.blocks.len()), with_count("Messages", c.log.len() + c.log.dropped)], if c.part is .Answer { 0 } else { 1 }, .Pill, look.theme, |i| .Show(if i == 0 { .Answer } else { .Messages }))
+                    tabs(mut v, "tabs", [with_count("Answer", m.blocks.len()), with_count("Messages", c.log.len() + c.log.dropped)], if c.part is .Answer { 0 } else { 1 }, .Pill, look.theme, |i| .Show(if i == 0 { .Answer } else { .Messages }))
                 }
             }
-            ui.kit.badge(mut v, "status", if m.failed { "The tool failed" } else { "Done" }, if m.failed { .Danger } else { .Ok }, look.theme)
+            badge(mut v, "status", if m.failed { "The tool failed" } else { "Done" }, if m.failed { .Danger } else { .Ok }, look.theme)
         } else {
-            ui.kit.badge(mut v, "status", "Connected", .Ok, look.theme)
+            badge(mut v, "status", "Connected", .Ok, look.theme)
             v.text("title", m.title, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
         }
         v.describe_live_polite()
@@ -181,10 +181,10 @@ fn draw_mcp_answer(tab: Tab, m: McpShown, look: Look, width: f32, mut v: ui.View
 /// Asks whether to send arguments that don't fit. The reasons have names from the user and the server, and no values.
 fn draw_unfit(reasons: [str], look: Look, mut v: ui.View<Msg>) {
     v.scroll("unfit", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>
-        ui.kit.callout(mut v, "why", .Warn, "This doesn't fit what the server says it takes", "Nothing was sent. You can send it anyway, to see what the server does.", look.theme)
+        callout(mut v, "why", .Warn, "This doesn't fit what the server says it takes", "Nothing was sent. You can send it anyway, to see what the server does.", look.theme)
         let ink = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: code_font(look.code_face) })
         for i in 0..reasons.len() { v.col_ix(i, ui.Box {}) { mut v => v.text_box("reason", reasons[i], .Fill, .Hug, ink) } }
-        v.row("actions", ui.Box {}) { mut v => ui.kit.button(mut v, "anyway", "Send anyway", ui.kit.ButtonStyle { kind: .Primary }, look.theme, .SendAnyway) }
+        v.row("actions", ui.Box {}) { mut v => button(mut v, "anyway", "Send anyway", ButtonStyle { kind: .Primary }, look.theme, .SendAnyway) }
     }
 }
 

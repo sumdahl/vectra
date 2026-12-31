@@ -71,7 +71,7 @@ fn cookie_trouble(old: Option<Trouble>) -> Option<Trouble> { if old is .Some(t) 
 fn draw_cookies(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     let p = Palette.of(look.theme)
     let muted = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
-    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    let small = ButtonStyle { kind: .Secondary, size: .Sm }
     if l.cookies.is_empty() {
         v.text_box("none", "There are no cookies.", .Fill, .Hug, muted)
         return
@@ -89,15 +89,15 @@ fn draw_cookies(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
                     v.text_box("name", "${one_line(c.name)} = ${value}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
                     v.text_box("rules", cookie_rules(c), .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
                 }
-                ui.kit.button(mut v, "delete", "Delete", small, look.theme, .DeleteCookie { index: i })
+                button(mut v, "delete", "Delete", small, look.theme, .DeleteCookie { index: i })
                 v.describe(0u8, "The cookie ${one_line(c.name)} of ${c.domain}")
             }
         }
     }
     if l.cookies.len() > MAX_LISTED { v.text_box("more", "And ${l.cookies.len() - MAX_LISTED} more. Delete some to see them.", .Fill, .Hug, muted) }
     v.row("tools", ui.Box { gap: SPACING_2 }) { mut v =>
-        ui.kit.button(mut v, "reveal", if l.cookies_shown { "Hide values" } else { "Show values" }, small, look.theme, .RevealCookies)
-        ui.kit.button(mut v, "clear", "Delete all", small, look.theme, .ClearCookies)
+        button(mut v, "reveal", if l.cookies_shown { "Hide values" } else { "Show values" }, small, look.theme, .RevealCookies)
+        button(mut v, "clear", "Delete all", small, look.theme, .ClearCookies)
     }
 }
 

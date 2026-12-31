@@ -110,19 +110,19 @@ fn draw_events(tab: Tab, look: Look, width: f32, mut v: ui.View<Msg>) {
     let s = tab.events
     let quiet = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
     v.row("link", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
-        let (label, tone): (str, ui.kit.BadgeTone) = match s.end {
+        let (label, tone): (str, Tone) = match s.end {
             .None => ("Receiving", .Ok)
             .Some(.ByServer) => ("Ended by the server", .Neutral)
             .Some(.ByUser) => ("Stopped by you", .Neutral)
             .Some(.Failed { .. }) => ("Broke off", .Danger)
         }
-        ui.kit.badge(mut v, "state", label, tone, look.theme)
+        badge(mut v, "state", label, tone, look.theme)
         v.describe_live_polite()
         let all = s.log.len() + s.log.dropped
         v.text_box("count", if all == 1 { "1 event" } else { "${all} events" }, .Fill, .Hug, quiet)
         if s.log.dropped > 0 { v.text("dropped", "${s.log.dropped} older events were dropped", quiet) }
     }
-    if s.end is .Some(.Failed { problem }) { ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme) }
+    if s.end is .Some(.Failed { problem }) { callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme) }
     if s.log.len() == 0 { return }
     let half = std.f32.floor((width - SPACING_3) / 2.0)
     v.row("messages", ui.Box { h: .Fill, gap: SPACING_3 }) { mut v =>

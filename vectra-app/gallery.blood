@@ -31,13 +31,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         draw_buttons(s, mut v)
         v.col("form", ui.Box { gap: vectra_app.SPACING_1 }) { mut v =>
             v.text("label", "Request name", v.style(ui.Style { font: vectra_app.label_font(), color: .Some(p.base.muted) }))
-            ui.kit.field(mut v, "name", "Request name", s.name, theme, { move change => .Edit(move change) })
+            vectra_app.text_input(mut v, "name", "Request name", s.name, theme, { move change => .Edit(move change) })
         }
         v.col("callouts", ui.Box { gap: vectra_app.SPACING_2 }) { mut v =>
-            ui.kit.callout(mut v, "info", .Info, "", "This is how a note looks.", theme)
-            ui.kit.callout(mut v, "ok", .Ok, "Collection imported", "12 requests were added.", theme)
-            ui.kit.callout(mut v, "warn", .Warn, "TLS not verified", "The server's certificate isn't checked.", theme)
-            ui.kit.callout(mut v, "danger", .Danger, "Couldn't connect to localhost:8080", "Check that the server is running.", theme)
+            vectra_app.callout(mut v, "info", .Info, "", "This is how a note looks.", theme)
+            vectra_app.callout(mut v, "ok", .Ok, "Collection imported", "12 requests were added.", theme)
+            vectra_app.callout(mut v, "warn", .Warn, "TLS not verified", "The server's certificate isn't checked.", theme)
+            vectra_app.callout(mut v, "danger", .Danger, "Couldn't connect to localhost:8080", "Check that the server is running.", theme)
         }
         v.col("rows", ui.Box { w: .Fixed { pt: 260.0 } }) { mut v =>
             for i in 0..3u64 {
@@ -58,12 +58,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 priv fn draw_buttons(s: State, mut v: ui.View<Msg>) {
     let theme = s.look.theme
     v.row("buttons", ui.Box.row(vectra_app.SPACING_2)) { mut v =>
-        ui.kit.button(mut v, "primary", "Pressed ${s.presses} times", ui.kit.ButtonStyle { kind: .Primary }, theme, .Press)
-        ui.kit.button(mut v, "theme", "Switch theme", ui.kit.ButtonStyle {}, theme, .SwitchTheme)
-        ui.kit.button(mut v, "ghost", "Low priority", ui.kit.ButtonStyle { kind: .Ghost }, theme, .Press)
-        ui.kit.button(mut v, "danger", "Delete", ui.kit.ButtonStyle { kind: .Danger }, theme, .Press)
-        ui.kit.button(mut v, "disabled", "Disabled", ui.kit.ButtonStyle { disabled: true }, theme, .Press)
-        ui.kit.button(mut v, "small", "Small", ui.kit.ButtonStyle { size: .Sm }, theme, .Press)
+        vectra_app.button(mut v, "primary", "Pressed ${s.presses} times", vectra_app.ButtonStyle { kind: .Primary }, theme, .Press)
+        vectra_app.button(mut v, "theme", "Switch theme", vectra_app.ButtonStyle {}, theme, .SwitchTheme)
+        vectra_app.button(mut v, "ghost", "Low priority", vectra_app.ButtonStyle { kind: .Ghost }, theme, .Press)
+        vectra_app.button(mut v, "danger", "Delete", vectra_app.ButtonStyle { kind: .Danger }, theme, .Press)
+        vectra_app.button(mut v, "disabled", "Disabled", vectra_app.ButtonStyle { disabled: true }, theme, .Press)
+        vectra_app.button(mut v, "small", "Small", vectra_app.ButtonStyle { size: .Sm }, theme, .Press)
     }
 }
 

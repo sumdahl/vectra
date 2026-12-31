@@ -206,14 +206,14 @@ priv const METHODS_WIDTH: f32 = 330.0
 
 /// Draws `g`, `width` points wide, in the height that is left.
 fn draw_grpc(g: GrpcEditor, look: Look, width: f32, mut v: ui.View<GrpcMsg>) {
-    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    let small = ButtonStyle { kind: .Secondary, size: .Sm }
     v.row("method_line", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
         v.row("method", ui.Box { w: .Fill }) { mut v => text_input(mut v, "field", "Method, such as shop.v1.Orders/Get", g.method, look.theme, |move change| .Method(move change)) }
-        ui.kit.button(mut v, "fetch", if g.is_fetching() { "Cancel" } else if g.loaded.is_some() { "Fetch again" } else { "Fetch methods" }, small, look.theme, .Fetch)
-        if g.loaded.is_some() { ui.kit.button(mut v, "browse", if g.browsing { "Hide methods" } else { "Show methods" }, small, look.theme, .Browse) }
+        button(mut v, "fetch", if g.is_fetching() { "Cancel" } else if g.loaded.is_some() { "Fetch again" } else { "Fetch methods" }, small, look.theme, .Fetch)
+        if g.loaded.is_some() { button(mut v, "browse", if g.browsing { "Hide methods" } else { "Show methods" }, small, look.theme, .Browse) }
     }
     v.row("source_line", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-        ui.kit.segments(mut v, "source", ["Reflection", ".proto file", "Descriptor set"], GRPC_SOURCES.find_index({ s => s == g.source }) ?? 0, 300.0, look.theme, |i| .PickSource(GRPC_SOURCES[i]))
+        segments(mut v, "source", ["Reflection", ".proto file", "Descriptor set"], GRPC_SOURCES.find_index({ s => s == g.source }) ?? 0, 300.0, look.theme, |i| .PickSource(GRPC_SOURCES[i]))
         if !(g.source is .Server) {
             v.row("file", ui.Box { w: .Fill }) { mut v => text_input(mut v, "field", "Path of the file", g.file, look.theme, |move change| .File(move change)) }
         }
@@ -229,8 +229,8 @@ fn draw_grpc(g: GrpcEditor, look: Look, width: f32, mut v: ui.View<GrpcMsg>) {
         v.row("offer", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
             v.text_box("ask", "Replace what you wrote with an example for this method?", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             v.describe_live_polite()
-            ui.kit.button(mut v, "keep", "Keep mine", small, look.theme, .KeepMessage)
-            ui.kit.button(mut v, "take", "Use the example", small, look.theme, .TakeExample)
+            button(mut v, "keep", "Keep mine", small, look.theme, .KeepMessage)
+            button(mut v, "take", "Use the example", small, look.theme, .TakeExample)
         }
     }
     let shown = g.browsing && g.loaded.is_some()

@@ -140,14 +140,14 @@ fn draw_jwt(s: SigningEditor, reveal: bool, look: Look, mut v: ui.View<EditorMsg
     labelled("Algorithm", look, mut v) { mut v =>
         let names = [a.name() for a in vectra.JWT_ALGORITHMS]
         let at = vectra.JWT_ALGORITHMS.find_index({ a => a == s.algorithm }) ?? 0
-        ui.kit.segments(mut v, "algorithm", names, at, 300.0, look.theme, |i| .Signing(.PickAlgorithm(vectra.JWT_ALGORITHMS[i])))
+        segments(mut v, "algorithm", names, at, 300.0, look.theme, |i| .Signing(.PickAlgorithm(vectra.JWT_ALGORITHMS[i])))
     }
     signing_line("Secret", s.secret, .JwtSecret, reveal, look, mut v)
-    v.row("base64", ui.Box { max_w: 640.0 }) { mut v => ui.kit.switch(mut v, "base64", "The secret is written in base64", s.secret_is_base64, .Signing(.ToggleBase64), look.theme) }
+    v.row("base64", ui.Box { max_w: 640.0 }) { mut v => switch(mut v, "base64", "The secret is written in base64", s.secret_is_base64, .Signing(.ToggleBase64), look.theme) }
     signing_line("Payload", s.payload, .JwtPayload, reveal, look, mut v)
     signing_line("Header fields", s.header, .JwtHeader, reveal, look, mut v)
     labelled("Send token in", look, mut v) { mut v =>
-        ui.kit.segments(mut v, "place", ["Header", "Query param"], if s.place is .Header { 0 } else { 1 }, 240.0, look.theme, |i| .Signing(.PickPlace(if i == 0 { .Header } else { .Query })))
+        segments(mut v, "place", ["Header", "Query param"], if s.place is .Header { 0 } else { 1 }, 240.0, look.theme, |i| .Signing(.PickPlace(if i == 0 { .Header } else { .Query })))
     }
     if s.place is .Header { signing_line("Prefix", s.prefix, .JwtPrefix, reveal, look, mut v) } else { signing_line("Param name", s.param, .JwtParam, reveal, look, mut v) }
     let place = if s.place is .Header { "It goes into an Authorization header, after the prefix." } else { "It is added to the URL. Servers often keep URLs in their logs, so a header is safer." }
@@ -156,7 +156,7 @@ fn draw_jwt(s: SigningEditor, reveal: bool, look: Look, mut v: ui.View<EditorMsg
 
 fn draw_oauth1(s: SigningEditor, reveal: bool, look: Look, mut v: ui.View<EditorMsg>) {
     labelled("Signature method", look, mut v) { mut v =>
-        ui.kit.segments(mut v, "hash", ["HMAC-SHA1", "HMAC-SHA256"], if s.hash is .Sha1 { 0 } else { 1 }, 300.0, look.theme, |i| .Signing(.PickHash(if i == 0 { .Sha1 } else { .Sha256 })))
+        segments(mut v, "hash", ["HMAC-SHA1", "HMAC-SHA256"], if s.hash is .Sha1 { 0 } else { 1 }, 300.0, look.theme, |i| .Signing(.PickHash(if i == 0 { .Sha1 } else { .Sha256 })))
     }
     signing_line("Consumer key", s.consumer_key, .ConsumerKey, reveal, look, mut v)
     signing_line("Consumer secret", s.consumer_secret, .ConsumerSecret, reveal, look, mut v)

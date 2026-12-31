@@ -79,14 +79,14 @@ fn CertificateList.apply(mut l: CertificateList, move msg: CertificateMsg) -> bo
 }
 
 fn draw_certificates(l: CertificateList, look: Look, mut v: ui.View<CertificateMsg>) {
-    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    let small = ButtonStyle { kind: .Secondary, size: .Sm }
     v.col("certificates", ui.Box { gap: SPACING_3 }) { mut v =>
         for r in l.rows {
             let id = r.id
             v.col_ix(id, ui.Box { gap: SPACING_1 }) { mut v =>
                 certificate_line("Host", "api.example.com or api.example.com:8443", r.host, id, .Host, look, mut v)
                 if !r.host.value.is_empty() && vectra.certificate_site(r.host.value).is_none() {
-                    ui.kit.callout(mut v, "bad_host", .Warn, "This isn't one host", "Type a name such as api.example.com, with its port if that isn't 443. Until then, this certificate isn't used.", look.theme)
+                    callout(mut v, "bad_host", .Warn, "This isn't one host", "Type a name such as api.example.com, with its port if that isn't 443. Until then, this certificate isn't used.", look.theme)
                 }
                 certificate_line("Certificate file", "Path of a .pem, .crt, .p12 or .pfx file", r.file, id, .File, look, mut v)
                 certificate_line("Key file", "Empty when the certificate's file has the key", r.key, id, .Key, look, mut v)
@@ -95,12 +95,12 @@ fn draw_certificates(l: CertificateList, look: Look, mut v: ui.View<CertificateM
                         // Always the same length, so that it says nothing about the password.
                         v.text_box("hidden", "••••••••", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: body_font() }))
                     } else { text_input(mut v, "field", "Only if the key has one", r.password, look.theme, |move change| .Edit { row: id, field: .Password, change: move change }) }
-                    if !r.password.value.is_empty() { ui.kit.button(mut v, "reveal", if l.reveal { "Hide" } else { "Show" }, small, look.theme, .Reveal) }
+                    if !r.password.value.is_empty() { button(mut v, "reveal", if l.reveal { "Hide" } else { "Show" }, small, look.theme, .Reveal) }
                 }
-                v.row("actions", ui.Box {}) { mut v => ui.kit.button(mut v, "remove", "Remove this certificate", small, look.theme, .Remove { row: id }) }
+                v.row("actions", ui.Box {}) { mut v => button(mut v, "remove", "Remove this certificate", small, look.theme, .Remove { row: id }) }
             }
         }
-        v.row("add", ui.Box {}) { mut v => ui.kit.button(mut v, "add", "Add a client certificate", small, look.theme, .Add) }
+        v.row("add", ui.Box {}) { mut v => button(mut v, "add", "Add a client certificate", small, look.theme, .Add) }
     }
 }
 

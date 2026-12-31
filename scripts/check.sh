@@ -14,12 +14,20 @@ one_colour_file() {
     printf 'Use a token from vectra-app/theme.blood instead of a colour here:\n%s\n' "$found" >&2
     return 1
 }
+# Blood's own controls have fixed colours, so a change of theme.blood wouldn't reach them.
+one_control_library() {
+    found=$(grep -rnE 'ui\.kit\.[A-Za-z_]+[({ ]' vectra-app --include='*.blood' | grep -vE '^[^:]+:[0-9]+: *///')
+    [ -z "$found" ] && return 0
+    printf 'Use a control from vectra-app/controls.blood instead:\n%s\n' "$found" >&2
+    return 1
+}
 # The fonts are the ones from the official releases of JetBrains Mono 2.304 and Inter 4.1.
 fonts_are_official() (
     cd vectra-app/fonts && [ -f OFL.txt ] && [ -f OFL-Inter.txt ] || return 1
     if command -v sha256sum > /dev/null; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
 )
 check one_colour_file
+check one_control_library
 check fonts_are_official
 check blood pkg fetch
 check blood check

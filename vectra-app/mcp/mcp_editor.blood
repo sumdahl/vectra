@@ -177,14 +177,14 @@ priv const OFFERS_WIDTH: f32 = 330.0
 
 /// Draws `m`, `width` points wide, in the height that is left.
 fn draw_mcp(m: McpEditor, look: Look, width: f32, mut v: ui.View<McpMsg>) {
-    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    let small = ButtonStyle { kind: .Secondary, size: .Sm }
     let p = Palette.of(look.theme)
     let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
     v.row("kind_line", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-        ui.kit.segments(mut v, "kind", ["Tool", "Prompt", "Resource"], MCP_KINDS.find_index({ k => k == m.kind }) ?? 0, 240.0, look.theme, |i| .PickKind(MCP_KINDS[i]))
+        segments(mut v, "kind", ["Tool", "Prompt", "Resource"], MCP_KINDS.find_index({ k => k == m.kind }) ?? 0, 240.0, look.theme, |i| .PickKind(MCP_KINDS[i]))
         v.row("space", ui.Box { w: .Fill }) { mut _v => }
-        ui.kit.button(mut v, "connect", if m.offers.is_some() { "Ask again" } else { "Connect" }, small, look.theme, .Connect)
-        if m.offers.is_some() { ui.kit.button(mut v, "browse", if m.browsing { "Hide list" } else { "Show list" }, small, look.theme, .Browse) }
+        button(mut v, "connect", if m.offers.is_some() { "Ask again" } else { "Connect" }, small, look.theme, .Connect)
+        if m.offers.is_some() { button(mut v, "browse", if m.browsing { "Hide list" } else { "Show list" }, small, look.theme, .Browse) }
     }
     v.row("name_line", ui.Box {}) { mut v => text_input(mut v, "name", if m.kind == .Resource { "Address, such as file:///notes.txt" } else { "Name of the ${kind_word(m.kind)}" }, m.name, look.theme, |move change| .Name(move change)) }
     let (text, warn) = about_mcp(m)
@@ -194,8 +194,8 @@ fn draw_mcp(m: McpEditor, look: Look, width: f32, mut v: ui.View<McpMsg>) {
         v.row("offer", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
             v.text_box("ask", "Replace what you wrote with an example for this ${kind_word(m.kind)}?", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: small_font() }))
             v.describe_live_polite()
-            ui.kit.button(mut v, "keep", "Keep mine", small, look.theme, .KeepArguments)
-            ui.kit.button(mut v, "take", "Use the example", small, look.theme, .TakeExample)
+            button(mut v, "keep", "Keep mine", small, look.theme, .KeepArguments)
+            button(mut v, "take", "Use the example", small, look.theme, .TakeExample)
         }
     }
     let shown = m.browsing && m.offers.is_some()

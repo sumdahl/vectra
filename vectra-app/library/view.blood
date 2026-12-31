@@ -23,7 +23,7 @@ fn draw_collections(l: Library, active: Option<NodeId>, width: f32, look: Look, 
         for i in 0..l.exports.len() {
             v.row_ix(i, ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
                 v.text_box("name", l.exports[i], .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: body_font() }))
-                ui.kit.button(mut v, "import", "Import", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: l.importing }, look.theme, .ImportExport { name: l.exports[i].clone() })
+                button(mut v, "import", "Import", ButtonStyle { kind: .Primary, size: .Sm, disabled: l.importing }, look.theme, .ImportExport { name: l.exports[i].clone() })
             }
         }
     } else if l.collections.is_empty() { side_note("No collections yet. Make one, or import one from Postman or OpenAPI.", look, mut v) }
@@ -118,7 +118,7 @@ fn draw_environment(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         }
         if l.environments_open {
             v.key(.Escape, ui.Mods {}, .ToggleEnvironments)
-            ui.kit.menu(mut v, "menu", names, look.theme, |i| .PickEnvironment { index: i })
+            menu(mut v, "menu", names, look.theme, |i| .PickEnvironment { index: i })
         }
     }
 }
@@ -127,7 +127,7 @@ fn draw_environment(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
 fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     let .Some(d) = l.dialog else { return }
     let (title, help, action) = dialog_words(l, d.kind)
-    ui.kit.dialog(mut v, "dialog", true, title, look.theme, .Dismiss) { mut v =>
+    dialog(mut v, "dialog", title, look.theme, .Dismiss) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
         let p = Palette.of(look.theme)
         v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
@@ -149,7 +149,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
                 text_input(mut v, "text", "", d.text, look.theme, |move change| .DialogText(move change))
                 // Only here: elsewhere, Enter presses the button that has the focus.
                 v.on_key(.Enter, ui.Mods {}, .Confirm)
-                if l.can_choose(d.kind) { v.row("choose", ui.Box {}) { mut v => ui.kit.button(mut v, "open", "Choose...", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .ChoosePath) } }
+                if l.can_choose(d.kind) { v.row("choose", ui.Box {}) { mut v => button(mut v, "open", "Choose...", ButtonStyle { kind: .Secondary }, look.theme, .ChoosePath) } }
             }
         }
         let collection: Option<(NodeId, u64)> = match d.kind {
@@ -159,7 +159,7 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         }
         if collection is .Some((id, picked)) {
             let kinds: Vec<ExportWhat> = [.Collection { id }, .Docs { id, format: .Html }, .Docs { id, format: .Markdown }]
-            ui.kit.tabs(mut v, "format", ["Postman", "Web page", "Markdown"], picked, .Pill, look.theme, |i| .PickExport { what: kinds[i] })
+            tabs(mut v, "format", ["Postman", "Web page", "Markdown"], picked, .Pill, look.theme, |i| .PickExport { what: kinds[i] })
         }
         if (d.kind is .SaveAs { .. } || d.kind is .Move { .. }) && !l.collections.is_empty() {
             v.scroll("folders", ui.Box { h: .Fixed { pt: 160.0 } }) { mut v =>
@@ -174,9 +174,10 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
         }
         let buttons = dialog_buttons(d, action)
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
+            v.spacer("before", .Fill, .Fixed { pt: 0.0 })
             for i in 0..buttons.len() {
                 let b = buttons[i]
-                ui.kit.button(mut v, b.key, b.label, ui.kit.ButtonStyle { kind: b.kind, disabled: b.disabled }, look.theme, b.msg.clone())
+                button(mut v, b.key, b.label, ButtonStyle { kind: b.kind, disabled: b.disabled }, look.theme, b.msg.clone())
                 for (key, by) in [(ui.KeyIn.Left, buttons.len() - 1), (.Up, buttons.len() - 1), (.Right, 1), (.Down, 1)] {
                     v.on_key(key, ui.Mods {}, .FocusButton { key: next_button(buttons, i, by) })
                 }
@@ -185,23 +186,23 @@ fn draw_dialog(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     }
 }
 
-priv struct DialogButton { key: str, label: str, kind: ui.kit.ButtonKind = .Secondary, disabled: bool = false, msg: LibraryMsg }
+priv struct DialogButton { key: str, label: str, kind: ButtonKind = .Secondary, disabled: bool = false, msg: LibraryMsg }
 
-/// The buttons of a dialog, from left to right.
+/// The buttons of a dialog, from left to right: first the one that does nothing, and last what is meant to be pressed.
 priv fn dialog_buttons(d: Dialog, action: str) -> Vec<DialogButton> {
     let all: Vec<DialogButton> = []
-    if d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .Quit { .. } {
-        all.push(DialogButton { key: "save", label: if d.kind is .Quit { .. } { "Save and quit" } else { "Save and close" }, kind: .Primary, msg: .SaveFirst })
-    }
-    let kind: ui.kit.ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .AbandonFailed || d.kind is .Quit { .. } || d.kind is .ClearHistory { .Danger } else { .Primary }
-    all.push(DialogButton { key: "confirm", label: action.clone(), kind, disabled: !d.is_ready(), msg: .Confirm })
+    if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies || d.kind is .Settings) { all.push(DialogButton { key: "cancel", label: "Cancel", msg: .Dismiss }) }
+    let kind: ButtonKind = if d.kind is .Delete { .. } || d.kind is .DeleteEnvironment { .. } || d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .AbandonFailed || d.kind is .Quit { .. } || d.kind is .ClearHistory { .Danger } else { .Primary }
     if d.kind is .LeftOut { offer: .Some(offer), .. } {
         let count = offer.names.len()
         all.push(DialogButton { key: "secret", label: if count == 1 { "Make 1 variable secret" } else { "Make ${count} variables secret" }, msg: .MakeSecret })
     }
     if d.kind is .TrustScripts { send, .. } && send { all.push(DialogButton { key: "without", label: "Send without scripts", msg: .SendWithoutScripts }) }
     if d.kind is .TrustRun { .. } { all.push(DialogButton { key: "without", label: "Run without scripts", msg: .SendWithoutScripts }) }
-    if !(d.kind is .LeftOut { .. } || d.kind is .Exported { .. } || d.kind is .Cookies || d.kind is .Settings) { all.push(DialogButton { key: "cancel", label: "Cancel", msg: .Dismiss }) }
+    all.push(DialogButton { key: "confirm", label: action.clone(), kind, disabled: !d.is_ready(), msg: .Confirm })
+    if d.kind is .CloseTab { .. } || d.kind is .LeaveSettings || d.kind is .Quit { .. } {
+        all.push(DialogButton { key: "save", label: if d.kind is .Quit { .. } { "Save and quit" } else { "Save and close" }, kind: .Primary, msg: .SaveFirst })
+    }
     all
 }
 
@@ -216,7 +217,7 @@ priv fn draw_code(language: vectra.CodeLanguage, code: str, notes: Vec<str>, loo
     let p = Palette.of(look.theme)
     v.row("languages", ui.Box { gap: SPACING_1 }) { mut v =>
         for (l, name) in [(vectra.CodeLanguage.Curl, "cURL"), (.JavaScript, "JavaScript"), (.Python, "Python"), (.Go, "Go"), (.Http, "HTTP")] {
-            ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind: if l == language { .Primary } else { .Secondary }, size: .Sm }, look.theme, .ShowCode(l))
+            button(mut v, name, name, ButtonStyle { kind: if l == language { .Primary } else { .Secondary }, size: .Sm }, look.theme, .ShowCode(l))
         }
     }
     v.scroll("code", ui.Box { h: .Fixed { pt: 240.0 }, style: v.style(ui.Style { bg: .Some(p.base.bg), radius: RADIUS, pad: ui.Insets.all(SPACING_2) }) }) { mut v =>
@@ -307,6 +308,6 @@ fn draw_trouble(t: Trouble, look: Look, mut v: ui.View<LibraryMsg>) {
             v.text_box("title", t.title, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
             v.text_box("reason", t.reason, .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
         }
-        ui.kit.button(mut v, "hide", "Hide", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .HideTrouble)
+        button(mut v, "hide", "Hide", ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .HideTrouble)
     }
 }

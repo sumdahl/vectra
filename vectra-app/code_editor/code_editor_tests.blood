@@ -13,10 +13,10 @@ priv const HEIGHT: f32 = 600.0
 fn show(s: Edited, mut v: ui.View<Heard>) {
     v.key(.Enter, ui.Mods { cmd: true }, .Send)
     v.col("root", ui.Box { h: .Fill }) { mut v =>
-        ui.kit.button(mut v, "before", "Before", ui.kit.ButtonStyle {}, .Dark, .Press)
+        vectra_app.button(mut v, "before", "Before", vectra_app.ButtonStyle {}, .Dark, .Press)
         let width = v.width()
         v.scope("body", |move m: Msg| -> Heard { .Edit(move m) }) { mut v => draw(s.editor, vectra_app.Look {}, width, mut v) }
-        ui.kit.button(mut v, "after", "After", ui.kit.ButtonStyle {}, .Dark, .Press)
+        vectra_app.button(mut v, "after", "After", vectra_app.ButtonStyle {}, .Dark, .Press)
     }
 }
 

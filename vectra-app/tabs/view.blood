@@ -38,11 +38,11 @@ fn draw_tabs(t: Tabs, width: f32, theme: ui.tokens.Theme, mut v: ui.View<TabsMsg
     v.row("bar", ui.Box { h: .Fixed { pt: TAB_BAR_HEIGHT }, align: .Center, style: v.style(ui.Style { bg: .Some(p.base.surface) }) }) { mut v =>
         let count = t.all().len()
         let (first, end) = visible_tabs(count, t.active_index(), width)
-        let quiet = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
-        if first > 0 { ui.kit.button(mut v, "earlier", "‹ ${first}", quiet, theme, .Show { index: first - 1 }) }
+        let quiet = ButtonStyle { kind: .Ghost, size: .Sm }
+        if first > 0 { button(mut v, "earlier", "‹ ${first}", quiet, theme, .Show { index: first - 1 }) }
         for i in first..end { draw_tab(t.all()[i], i, i == t.active_index(), theme, mut v) }
-        if end < count { ui.kit.button(mut v, "later", "${count - end} ›", quiet, theme, .Show { index: end }) }
-        ui.kit.button(mut v, "new", "+", quiet, theme, .Open)
+        if end < count { button(mut v, "later", "${count - end} ›", quiet, theme, .Show { index: end }) }
+        button(mut v, "new", "+", quiet, theme, .Open)
     }
 }
 
@@ -69,7 +69,7 @@ priv fn draw_tab(tab: Tab, index: u64, active: bool, theme: ui.tokens.Theme, mut
         let ink = v.style(ui.Style { color: .Some(if active { p.base.text } else { p.base.muted }), font: body_font() })
         // One line high, so that a long name is cut with an ellipsis instead of wrapping.
         v.text_box("name", name, .Fill, .Fixed { pt: 20.0 }, ink)
-        ui.kit.button(mut v, "close", if tab.edited { "•" } else { "×" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .Close { id })
+        button(mut v, "close", if tab.edited { "•" } else { "×" }, ButtonStyle { kind: .Ghost, size: .Sm }, theme, .Close { id })
     }
 }
 

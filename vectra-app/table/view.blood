@@ -11,7 +11,7 @@ fn draw_table(t: Table, name: str, look: Look, mut v: ui.View<TableMsg>, fixed: 
             draw_row(t.rows[i], name, i + 1 == t.rows.len(), t.secrets, t.files, t.notes, t.reveal, look, mut v, fixed)
         }
         if t.secrets && t.rows.find_index({ r => r.secret }).is_some() {
-            ui.kit.button(mut v, "reveal", if t.reveal { "Hide secret values" } else { "Show secret values" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
+            button(mut v, "reveal", if t.reveal { "Hide secret values" } else { "Show secret values" }, ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Reveal)
         }
     }
 }
@@ -70,7 +70,7 @@ priv fn draw_row(row: TableRow, name: str, is_last: bool, secrets: bool, files: 
         }
         v.row("remove", ui.Box { w: .Fixed(28.0) }) { mut v =>
             if !is_last && !fixed {
-                ui.kit.button(mut v, "button", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Remove { row: id })
+                button(mut v, "button", "×", ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Remove { row: id })
             }
         }
     }

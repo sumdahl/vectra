@@ -332,15 +332,15 @@ priv fn AssistantPanel.take(mut a: AssistantPanel, n: u64, news: AssistantNews) 
 
 fn draw_assistant(a: AssistantPanel, attachable: Option<str>, look: Look, w: ui.Sizing, mut v: ui.View<AssistMsg>) {
     let p = Palette.of(look.theme)
-    let small = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+    let small = ButtonStyle { kind: .Ghost, size: .Sm }
     v.col("panel", ui.Box { w, h: .Fill, gap: SPACING_2, pad: ui.Insets.all(SPACING_3), style: v.style(ui.Style { bg: .Some(p.base.surface), clip_children: true }) }) { mut v =>
         v.row("head", ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
-            v.row("title", ui.Box { w: .Fill }) { mut v => ui.kit.section_heading(mut v, "heading", "Assistant", look.theme) }
-            if !a.turns.is_empty() && !a.is_asking() { ui.kit.button(mut v, "new", "New chat", small, look.theme, .NewChat) }
-            if a.provider.is_some() && a.form.is_none() && !a.is_asking() { ui.kit.button(mut v, "provider", "Provider", small, look.theme, .EditProvider) }
-            ui.kit.button(mut v, "close", "Close", small, look.theme, .Hide)
+            v.row("title", ui.Box { w: .Fill }) { mut v => section_heading(mut v, "heading", "Assistant", look.theme) }
+            if !a.turns.is_empty() && !a.is_asking() { button(mut v, "new", "New chat", small, look.theme, .NewChat) }
+            if a.provider.is_some() && a.form.is_none() && !a.is_asking() { button(mut v, "provider", "Provider", small, look.theme, .EditProvider) }
+            button(mut v, "close", "Close", small, look.theme, .Hide)
         }
-        if !a.problem.is_empty() { ui.kit.callout(mut v, "problem", .Danger, "That didn't work", safe_lines(a.problem), look.theme) }
+        if !a.problem.is_empty() { callout(mut v, "problem", .Danger, "That didn't work", safe_lines(a.problem), look.theme) }
         if a.form is .Some(form) {
             draw_provider_form(form, a.provider, look, mut v)
             return
@@ -348,16 +348,16 @@ fn draw_assistant(a: AssistantPanel, attachable: Option<str>, look: Look, w: ui.
         let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
         let .Some(provider) = a.provider else {
             v.text_box("about", "Ask an AI model about your API. It can look at your saved requests, send requests after you allow each one, and write new ones for you.\n\nIt is off until you add a provider: Anthropic, OpenAI, another service that understands OpenAI's format, or a model on this computer. Your questions, and what the model reads with its tools, go to that provider.", .Fill, .Hug, quiet)
-            ui.kit.button(mut v, "add", "Add a provider", ui.kit.ButtonStyle { kind: .Primary }, look.theme, .EditProvider)
+            button(mut v, "add", "Add a provider", ButtonStyle { kind: .Primary }, look.theme, .EditProvider)
             return
         }
         v.row("ask", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
             text_input(mut v, "question", "Ask about your API", a.question, look.theme, |move change| .Question(move change))
             v.on_key(.Enter, ui.Mods {}, .Ask)
             if a.is_asking() {
-                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Cancel)
+                button(mut v, "cancel", "Cancel", ButtonStyle { kind: .Secondary }, look.theme, .Cancel)
             } else {
-                ui.kit.button(mut v, "send", "Ask", ui.kit.ButtonStyle { kind: .Primary, disabled: std.text.trim(a.question.value).is_empty() }, look.theme, .Ask)
+                button(mut v, "send", "Ask", ButtonStyle { kind: .Primary, disabled: std.text.trim(a.question.value).is_empty() }, look.theme, .Ask)
             }
         }
         if attachable is .Some(what) {
@@ -383,8 +383,8 @@ priv fn draw_provider_form(f: ProviderForm, current: Option<ProviderInfo>, look:
     v.col("form", ui.Box { h: .Hug, gap: SPACING_2 }) { mut v =>
         v.row("choices", ui.Box { gap: SPACING_1 }) { mut v =>
             for (choice, name) in [(ProviderChoice.Anthropic, "Anthropic"), (.OpenAi, "OpenAI"), (.Other, "Other")] {
-                let kind: ui.kit.ButtonKind = if f.choice == .Some(choice) { .Primary } else { .Secondary }
-                ui.kit.button(mut v, name, name, ui.kit.ButtonStyle { kind, size: .Sm }, look.theme, .Pick(choice))
+                let kind: ButtonKind = if f.choice == .Some(choice) { .Primary } else { .Secondary }
+                button(mut v, name, name, ButtonStyle { kind, size: .Sm }, look.theme, .Pick(choice))
             }
         }
         if f.choice == .Some(.Other) { v.text_box("other", "For services that understand OpenAI's format, such as Gemini, or Ollama at http://localhost:11434/v1.", .Fill, .Hug, quiet) }
@@ -398,9 +398,9 @@ priv fn draw_provider_form(f: ProviderForm, current: Option<ProviderInfo>, look:
         v.on_key(.Enter, ui.Mods {}, .SaveProvider)
         v.text_box("about", "The key is kept in a file of this computer that only you can read. It goes to this address only, and isn't shown again. Saving starts a new chat.", .Fill, .Hug, quiet)
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
-            ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, look.theme, .SaveProvider)
-            ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .CloseProvider)
-            if current.is_some() { ui.kit.button(mut v, "remove", "Remove", ui.kit.ButtonStyle { kind: .Ghost }, look.theme, .RemoveProvider) }
+            button(mut v, "save", "Save", ButtonStyle { kind: .Primary }, look.theme, .SaveProvider)
+            button(mut v, "cancel", "Cancel", ButtonStyle { kind: .Secondary }, look.theme, .CloseProvider)
+            if current.is_some() { button(mut v, "remove", "Remove", ButtonStyle { kind: .Ghost }, look.theme, .RemoveProvider) }
         }
     }
 }
@@ -428,9 +428,9 @@ priv fn draw_asked_send(n: u64, send: AskedSend, look: Look, mut v: ui.View<Assi
             if !send.body.is_empty() { v.text_box("body", safe_lines(send.body), .Fill, .Hug, code) }
         }
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
-            ui.kit.button(mut v, "refuse", "Don't send", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Decide { n, decision: .Refuse })
-            ui.kit.button(mut v, "once", "Send once", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, look.theme, .Decide { n, decision: .Once })
-            if send.can_allow_site { ui.kit.button(mut v, "site", "Allow this site", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Decide { n, decision: .Site }) }
+            button(mut v, "refuse", "Don't send", ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Decide { n, decision: .Refuse })
+            button(mut v, "once", "Send once", ButtonStyle { kind: .Primary, size: .Sm }, look.theme, .Decide { n, decision: .Once })
+            if send.can_allow_site { button(mut v, "site", "Allow this site", ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Decide { n, decision: .Site }) }
         }
         if send.can_allow_site { v.text_box("means", "Allowing the site lasts until you start a new chat or open another folder. Deleting still asks each time.", .Fill, .Hug, quiet) }
     }
@@ -452,12 +452,12 @@ priv fn draw_turn(i: u64, t: ChatTurn, going: bool, waits: bool, unfolded: Optio
                 .Said { text } => {
                     v.text_box("text", safe_lines(text), .Fill, .Hug, plain)
                     v.describe_live_polite()
-                    ui.kit.button(mut v, "copy", "Copy", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Copy { turn: i, part: k })
+                    button(mut v, "copy", "Copy", ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Copy { turn: i, part: k })
                 }
                 .Used { name, arguments, result, failed } => {
                     let open = unfolded == .Some((i, k))
                     let word = "${if open { "Hide" } else { "Show" }} ${one_line(name)}${if failed { ", which failed" } else { "" }}"
-                    ui.kit.button(mut v, "tool", word, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Unfold { turn: i, part: k })
+                    button(mut v, "tool", word, ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Unfold { turn: i, part: k })
                     if open {
                         let code = v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) })
                         v.text_box("arguments", safe_lines(arguments), .Fill, .Hug, code)
@@ -467,11 +467,11 @@ priv fn draw_turn(i: u64, t: ChatTurn, going: bool, waits: bool, unfolded: Optio
                 .Offered { request, notes } => {
                     v.text_box("offer", "It wrote ${one_line(if request.name.is_empty() { "a request" } else { request.name })}: ${one_line(request.method)} ${one_line(request.url)}", .Fill, .Hug, plain)
                     for note in notes { v.text_box("note", safe_lines(note), .Fill, .Hug, quiet) }
-                    ui.kit.button(mut v, "open", "Open in a new tab", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Open { turn: i, part: k })
+                    button(mut v, "open", "Open in a new tab", ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Open { turn: i, part: k })
                 }
             }
         }
     }
     if t.cancelled { v.text("cancelled", "Cancelled", quiet) }
-    if !t.problem.is_empty() { ui.kit.callout(mut v, "failed", .Danger, "There is no answer", safe_lines(t.problem), look.theme) }
+    if !t.problem.is_empty() { callout(mut v, "failed", .Danger, "There is no answer", safe_lines(t.problem), look.theme) }
 }

@@ -8,61 +8,50 @@ priv fn contrast(a: ui.Color, b: ui.Color) -> f32 { ui.tokens.contrast_ratio(rgb
 
 priv fn both() -> [ui.tokens.Theme; 2] { [.Dark, .Light] }
 
-test "the added tokens have the values the design document lists" {
-    let dark = Palette.of(.Dark)
-    let light = Palette.of(.Light)
-    assert rgb_of(dark.hover) == 0x28282b && rgb_of(light.hover) == 0xe3e3e4
-    assert rgb_of(dark.pressed) == 0x38383b && rgb_of(light.pressed) == 0xd2d2d3
-    assert rgb_of(dark.selection) == 0x2b333f && rgb_of(light.selection) == 0xe4ecf4
-    assert rgb_of(dark.violet) == 0xc0ace8 && rgb_of(light.violet) == 0x5f4696
-}
-
-test "text, muted, violet and the status colours are readable on every surface" {
+test "text and every colour that means something are readable on every surface" {
     for theme in both() {
         let p = Palette.of(theme)
-        for ink in [p.base.text, p.base.muted, p.violet, p.success, p.warning, p.danger, p.info] {
-            for ground in [p.base.bg, p.base.surface, p.hover, p.selection] {
-                assert contrast(ink, ground) >= 4.5
-            }
-            assert contrast(ink, p.pressed) >= 4.3
+        for ink in [p.base.text, p.base.muted, p.violet, p.teal, p.success, p.warning, p.danger, p.info] {
+            for ground in [p.base.bg, p.base.surface, p.raised, p.hover, p.pressed, p.selection] { assert contrast(ink, ground) >= 4.5 }
         }
     }
 }
 
-test "white is readable on the accent, and the accent stands out as a mark" {
+test "the accent stands out as a mark, and its ink is readable on it" {
     for theme in both() {
         let p = Palette.of(theme)
-        assert contrast(opaque_white(), p.base.accent) >= 4.5
-        assert contrast(p.base.accent, p.base.surface) >= 3.0 && contrast(p.base.accent, p.hover) >= 3.0
+        for ground in [p.base.accent, p.accent_hover] { assert contrast(p.on_accent, ground) >= 4.5 }
+        for ground in [p.base.bg, p.base.surface, p.raised, p.hover, p.pressed] { assert contrast(p.base.accent, ground) >= 3.0 }
     }
 }
 
-priv fn opaque_white() -> ui.Color { ui.Theme.light().bg }
-
-priv fn draw_badges(theme: ui.tokens.Theme, mut v: ui.View<u8>) {
+priv fn draw_controls(theme: ui.tokens.Theme, mut v: ui.View<u8>) {
     v.col("root", ui.Box {}) { mut v =>
-        ui.kit.badge(mut v, "ok", "ok", .Ok, theme)
-        ui.kit.badge(mut v, "warn", "warn", .Warn, theme)
-        ui.kit.badge(mut v, "danger", "danger", .Danger, theme)
-        ui.kit.badge(mut v, "info", "info", .Link, theme)
-        ui.kit.button(mut v, "button", "Button", ui.kit.ButtonStyle {}, theme, 0u8)
+        for (key, tone) in [("ok", Tone.Ok), ("warn", .Warn), ("danger", .Danger), ("info", .Info), ("neutral", .Neutral)] { badge(mut v, key, key, tone, theme) }
+        for (key, kind) in [("primary", ButtonKind.Primary), ("secondary", .Secondary), ("risky", .Danger)] { button(mut v, key, key, ButtonStyle { kind }, theme, 0u8) }
+        callout(mut v, "note", .Danger, "Title", "Message", theme)
     }
 }
 
-
-test "the status, hover and pressed colours are the ones ui.kit draws" {
+test "the words of badges, buttons and notes are readable on what the controls draw behind them" {
     for theme in both() {
-        let p = Palette.of(theme)
         let scene = ui.Scene.open<u8>(64, 400.0, 400.0)
         let shell = ui.Window.headless(theme)
-        let _ = scene.step_with(theme, mut shell, ui.OutlineText {}, draw_badges)
+        let _ = scene.step_with(theme, mut shell, ui.OutlineText {}, draw_controls)
         let root = ui.key("root")
-        assert style_at(scene, root.child("ok").child("label")).color == .Some(p.success)
-        assert style_at(scene, root.child("warn").child("label")).color == .Some(p.warning)
-        assert style_at(scene, root.child("danger").child("label")).color == .Some(p.danger)
-        assert style_at(scene, root.child("info").child("label")).color == .Some(p.info)
-        let button = style_at(scene, root.child("button"))
-        assert button.hover_bg == .Some(p.hover) && button.pressed_bg == .Some(p.pressed)
+        for key in ["ok", "warn", "danger", "info", "neutral"] {
+            let .Some(ground) = style_at(scene, root.child(key)).bg else { assert false; return }
+            let .Some(ink) = style_at(scene, root.child(key).child("label")).color else { assert false; return }
+            assert contrast(ink, ground) >= 4.5
+        }
+        for key in ["primary", "secondary", "risky"] {
+            let look = style_at(scene, root.child(key))
+            let .Some(ink) = look.color else { assert false; return }
+            for ground in [look.bg, look.hover_bg, look.pressed_bg] {
+                let .Some(fill) = ground else { assert false; return }
+                assert contrast(ink, fill) >= 4.5
+            }
+        }
     }
 }
 

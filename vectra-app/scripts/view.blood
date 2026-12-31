@@ -10,18 +10,18 @@ fn draw_scripts(s: ScriptsEditor, choice: ScriptChoice, look: Look, width: f32, 
         v.row("tools", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
             let labels = [marked("Pre-request", s.pre_request), marked("Post-response", s.post_response)]
             let open = PHASES.find_index({ p => p == s.phase }) ?? 0
-            v.row("phases", ui.Box { w: .Hug }) { mut v => ui.kit.tabs(mut v, "phase", labels, open, .Pill, look.theme, |i| .ShowScript(PHASES[i])) }
+            v.row("phases", ui.Box { w: .Hug }) { mut v => tabs(mut v, "phase", labels, open, .Pill, look.theme, |i| .ShowScript(PHASES[i])) }
             let help = if s.phase is .PreRequest { "Runs before sending. It can use pm.request and pm.environment." } else { "Runs after the response. It can use pm.test, pm.expect and pm.response." }
             quiet(look, mut v, "help", help)
         }
         v.row("trust", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-            let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+            let small = ButtonStyle { kind: .Secondary, size: .Sm }
             if choice is .Trusted {
                 quiet(look, mut v, "state", "Trusted: the scripts run when you send.")
-                ui.kit.button(mut v, "stop", "Stop trusting", small, look.theme, .StopTrusting)
+                button(mut v, "stop", "Stop trusting", small, look.theme, .StopTrusting)
             } else {
                 quiet(look, mut v, "state", "Not trusted: the scripts of this collection don't run until you allow them.")
-                ui.kit.button(mut v, "review", "Review scripts", small, look.theme, .ReviewScripts)
+                button(mut v, "review", "Review scripts", small, look.theme, .ReviewScripts)
             }
         }
         // Each has its own place, so that the focus and the caret don't move from one to the other.

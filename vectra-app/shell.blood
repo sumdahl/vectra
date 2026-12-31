@@ -284,15 +284,15 @@ priv fn sidebar(s: State, covers: bool, mut v: ui.View<Msg>) {
         if covers && s.library.trouble is .Some(trouble) { v.scope("trouble", |move m| .Library(move m)) { mut v => draw_trouble(trouble, s.look, mut v) } }
         match s.area {
             .Collections => {
-                ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
+                section_heading(mut v, "heading", "Collections", s.look.theme)
                 v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, if s.library.example is .Some(x) { x.node } else { s.tabs.current().node }, (if covers { v.width() - RAIL_WIDTH } else { s.sidebar_width }) - 2.0 * SPACING_2, s.look, mut v) }
             }
             .Environments => {
-                ui.kit.section_heading(mut v, "heading", "Environments", s.look.theme)
+                section_heading(mut v, "heading", "Environments", s.look.theme)
                 v.scope("library", |move m| .Library(move m)) { mut v => draw_environments(s.library, s.look, mut v) }
             }
             .History => {
-                ui.kit.section_heading(mut v, "heading", "History", s.look.theme)
+                section_heading(mut v, "heading", "History", s.look.theme)
                 draw_history(s.history, s.look, mut v)
             }
         }
@@ -316,23 +316,23 @@ priv fn divider(mut v: ui.View<Msg>, key: str, upright: bool, size: f32, theme: 
 priv fn request_line(tab: Tab, look: Look, mut v: ui.View<Msg>, used: [UsedVariable], suggested: [Suggestion], width: f32) {
     v.row("request", ui.Box { gap: SPACING_2, align: .Center, pad: ui.Insets.all(SPACING_3) }) { mut v =>
         v.scope("line", |move m| .Editor(move m)) { mut v => draw_method_and_url(tab.request, look, mut v, used, width, suggested) }
-        if !tab.request.verify_tls { ui.kit.badge(mut v, "tls", "TLS not verified", .Warn, look.theme) }
+        if !tab.request.verify_tls { badge(mut v, "tls", "TLS not verified", .Warn, look.theme) }
         // Send and Cancel share one place and width, so the button doesn't move under the pointer.
         v.row("action", ui.Box { w: .Fixed(88.0) }) { mut v =>
             if tab.socket.link is .Open || tab.socket.link is .Leaving {
                 let off = tab.socket.link is .Leaving
-                ui.kit.button(mut v, "disconnect", "Disconnect", ui.kit.ButtonStyle { kind: .Secondary, fill: true, disabled: off }, look.theme, .Cancel)
+                button(mut v, "disconnect", "Disconnect", ButtonStyle { kind: .Secondary, fill: true, disabled: off }, look.theme, .Cancel)
             } else if tab.exchange.running().is_some() || tab.socket.is_alive() || tab.call.is_alive() {
-                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Cancel)
+                button(mut v, "cancel", "Cancel", ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Cancel)
             } else {
                 let empty = tab.request.url.value.is_empty()
                 let word = if vectra.is_socket_url(std.text.trim(tab.request.url.value)) { "Connect" } else { "Send" }
-                ui.kit.button(mut v, "send", word, ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: empty }, look.theme, .Send)
+                button(mut v, "send", word, ButtonStyle { kind: .Primary, fill: true, disabled: empty }, look.theme, .Send)
             }
         }
         v.scope("jar", |move m| .Library(move m)) { mut v =>
-            ui.kit.button(mut v, "cookies", "Cookies", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Ask(.Cookies))
-            ui.kit.button(mut v, "code", "Code", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .ShowCode(.Curl))
+            button(mut v, "cookies", "Cookies", ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Ask(.Cookies))
+            button(mut v, "code", "Code", ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .ShowCode(.Curl))
         }
     }
 }
@@ -349,7 +349,7 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
             return
         }
         // A response has its own first line.
-        if tab.exchange.response().is_none() { ui.kit.section_heading(mut v, "heading", "Response", s.look.theme) }
+        if tab.exchange.response().is_none() { section_heading(mut v, "heading", "Response", s.look.theme) }
         match tab.exchange {
             .Idle => if tab.request.is_grpc() { note(s.look, mut v, "Call a method to see its answer", "Type the server, fetch its methods and pick one. Then press Send.") }
                 else if tab.request.is_mcp() { note(s.look, mut v, "Send to see the answer", "Type the server's address and press Connect. Then pick something from the list, and press Send.") }
@@ -375,7 +375,7 @@ priv fn response_area(tab: Tab, s: State, height: f32, mut v: ui.View<Msg>) {
             }
             .Done { response } => show_response(tab, response, s.look, workspace_width(s, v.width()) - 2.0 * SPACING_3, height, mut v)
             .Failed { problem } => {
-                ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), s.look.theme)
+                callout(mut v, "problem", .Danger, problem.title, problem_text(problem), s.look.theme)
                 // What its scripts did can explain it.
                 if !tab.response.report.text.is_empty() {
                     v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v =>

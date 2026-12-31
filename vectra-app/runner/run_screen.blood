@@ -322,19 +322,19 @@ fn draw_runner(r: RunScreen, look: Look, width: f32, mut v: ui.View<RunMsg>) {
     v.key(.Escape, ui.Mods {}, .Hide)
     v.col("runner", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
         v.row("head", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-            v.row("title", ui.Box { w: .Fill }) { mut v => ui.kit.section_heading(mut v, "name", "Run ${one_line(r.name)}", look.theme) }
+            v.row("title", ui.Box { w: .Fill }) { mut v => section_heading(mut v, "name", "Run ${one_line(r.name)}", look.theme) }
             if r.is_running() {
-                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Cancel)
+                button(mut v, "cancel", "Cancel", ButtonStyle { kind: .Secondary }, look.theme, .Cancel)
             } else {
-                ui.kit.button(mut v, "start", if r.phase is .Ended { .. } { "Run again" } else { "Run" }, ui.kit.ButtonStyle { kind: .Primary }, look.theme, .Start)
+                button(mut v, "start", if r.phase is .Ended { .. } { "Run again" } else { "Run" }, ButtonStyle { kind: .Primary }, look.theme, .Start)
             }
-            ui.kit.button(mut v, "close", if r.is_running() { "Hide" } else { "Close" }, ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Hide)
+            button(mut v, "close", if r.is_running() { "Hide" } else { "Close" }, ButtonStyle { kind: .Secondary }, look.theme, .Hide)
         }
         if !r.is_running() {
-            ui.kit.tabs(mut v, "kind", ["Functional", "Performance"], if r.kind == .Performance { 1 } else { 0 }, .Pill, look.theme, |i| .PickKind(if i == 1 { .Performance } else { .Functional }))
+            tabs(mut v, "kind", ["Functional", "Performance"], if r.kind == .Performance { 1 } else { 0 }, .Pill, look.theme, |i| .PickKind(if i == 1 { .Performance } else { .Functional }))
             if r.kind == .Performance { draw_load_options(r, look, mut v) } else { draw_run_options(r, look, mut v) }
         }
-        if !r.problem.is_empty() { ui.kit.callout(mut v, "problem", .Danger, "The run didn't start", r.problem, look.theme) }
+        if !r.problem.is_empty() { callout(mut v, "problem", .Danger, "The run didn't start", r.problem, look.theme) }
         if r.phase is .Ready { return }
         if r.kind == .Performance {
             v.scroll("load_results", ui.Box { h: .Fill }) { mut v => v.col("all", ui.Box { h: .Hug, gap: SPACING_3 }) { mut v => draw_load(r, look, mut v) } }
@@ -383,12 +383,12 @@ priv fn draw_run_totals(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
     let p = Palette.of(look.theme)
     let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
     v.row("totals", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
-        let (word, tone): (str, ui.kit.BadgeTone) = match r.phase {
+        let (word, tone): (str, Tone) = match r.phase {
             .Ready => ("", .Neutral)
             .Running => ("Running", .Neutral)
             .Ended { cancelled, .. } => if cancelled { ("Cancelled", .Warn) } else if r.failed > 0 { ("${r.failed} failed", .Danger) } else { ("Passed", .Ok) }
         }
-        ui.kit.badge(mut v, "state", word, tone, look.theme)
+        badge(mut v, "state", word, tone, look.theme)
         let parts: Vec<str> = ["${r.done} of ${r.total} requests"]
         if r.is_running() && r.failed > 0 { parts.push("${r.failed} failed") }
         if r.tests > 0 { parts.push("${r.tests - r.failed_tests} of ${r.tests} tests passed") }
@@ -494,17 +494,17 @@ priv fn draw_load(r: RunScreen, look: Look, mut v: ui.View<RunMsg>) {
     let now = r.load ?? vectra.load.LoadReport {}
     let failed = now.failed()
     v.row("totals", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
-        let (word, tone): (str, ui.kit.BadgeTone) = match r.phase {
+        let (word, tone): (str, Tone) = match r.phase {
             .Ended { cancelled: true, .. } => ("Stopped", .Warn)
             .Ended { .. } => if failed > 0 { ("${failed} failed", .Danger) } else { ("Done", .Ok) }
             _ => ("Running", .Neutral)
         }
-        ui.kit.badge(mut v, "state", word, tone, look.theme)
+        badge(mut v, "state", word, tone, look.theme)
         v.text_box("counts", "${now.requests} requests from ${now.users} users in ${now.elapsed_ms / 1000} s", .Fill, .Hug, quiet)
     }
     // First, because the numbers below mean less then.
-    if now.held_back() { ui.kit.callout(mut v, "held_back", .Warn, "Vectra can't keep up", vectra.load.held_back_text(now), look.theme) }
-    if vectra.load.silence_text(now, r.is_running()) is .Some(text) { ui.kit.callout(mut v, "silent", .Danger, one_line(text), "The times below are mostly those of the answers that came before. Don't judge the server by them.", look.theme) }
+    if now.held_back() { callout(mut v, "held_back", .Warn, "Vectra can't keep up", vectra.load.held_back_text(now), look.theme) }
+    if vectra.load.silence_text(now, r.is_running()) is .Some(text) { callout(mut v, "silent", .Danger, one_line(text), "The times below are mostly those of the answers that came before. Don't judge the server by them.", look.theme) }
     if now.requests == 0 && r.is_running() { v.text_box("waiting", "Waiting for the first answers.", .Fill, .Hug, quiet) }
     let rate = if r.is_running() { now.per_second_now } else { now.per_second }
     let rows: Vec<(str, str)> = [("Requests per second", vectra.load.short(rate))]

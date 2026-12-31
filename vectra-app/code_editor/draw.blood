@@ -28,8 +28,8 @@ priv fn footer(e: CodeEditor, look: vectra_app.Look, mut v: ui.View<Msg>) {
         v.describe_live_polite()
         if e.doc.coloured {
             v.row("format_box", ui.Box { w: .Fixed { pt: 80.0 } }) { mut v =>
-                let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true, disabled: e.error.is_some() || e.has_comments || e.doc.text.is_empty() }
-                ui.kit.button(mut v, "format", "Format", style, look.theme, .Format)
+                let style = vectra_app.ButtonStyle { kind: .Ghost, size: .Sm, fill: true, disabled: e.error.is_some() || e.has_comments || e.doc.text.is_empty() }
+                vectra_app.button(mut v, "format", "Format", style, look.theme, .Format)
             }
         }
     }

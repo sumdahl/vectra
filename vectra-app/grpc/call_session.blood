@@ -424,7 +424,7 @@ fn draw_call(tab: Tab, look: Look, now: u64, width: f32, mut v: ui.View<Msg>) {
         .AskingSecrets { secrets, fetching } => draw_asked_secrets(secrets, if fetching { "Allow and fetch" } else { "Allow and call" }, look, mut v)
         .Unfit { reasons } => draw_unfit(reasons, look, mut v)
         .Failed { problem } => {
-            ui.kit.callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme)
+            callout(mut v, "problem", .Danger, problem.title, problem_text(problem), look.theme)
             if c.current && c.log.len() > 0 { draw_messages(tab, look, width, mut v) }
         }
         .Cancelled { after } => {
@@ -442,11 +442,11 @@ priv fn draw_speaking(c: CallSession, count: str, time: str, look: Look, mut v: 
         v.text("time", time, quiet)
         v.text_box("count", if c.speaking is .Finished { "Finished sending. ${count}" } else { count }, .Fill, .Hug, quiet)
         if c.speaking is .Open {
-            v.row("say", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => ui.kit.button(mut v, "button", "Send message", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, fill: true }, look.theme, .Say) }
-            v.row("finish", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => ui.kit.button(mut v, "button", "Finish sending", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, fill: true }, look.theme, .Finish) }
+            v.row("say", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => button(mut v, "button", "Send message", ButtonStyle { kind: .Primary, size: .Sm, fill: true }, look.theme, .Say) }
+            v.row("finish", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => button(mut v, "button", "Finish sending", ButtonStyle { kind: .Secondary, size: .Sm, fill: true }, look.theme, .Finish) }
         }
     }
-    if c.problem is .Some(p) { ui.kit.callout(mut v, "problem", .Danger, p.title, problem_text(p), look.theme) }
+    if c.problem is .Some(p) { callout(mut v, "problem", .Danger, p.title, problem_text(p), look.theme) }
 }
 
 priv fn counted_messages(n: u64) -> str { if n == 1 { "1 message" } else { "${n} messages" } }
@@ -465,15 +465,15 @@ priv fn draw_answer(tab: Tab, look: Look, width: f32, mut v: ui.View<Msg>) {
     v.row("summary", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
         v.scope("parts", |move m| .Call(move m)) { mut v =>
             v.row("parts", ui.Box {}) { mut v =>
-                ui.kit.tabs(mut v, "tabs", [with_count("Messages", answer.count), with_count("Metadata", answer.metadata_count)], if c.part is .Messages { 0 } else { 1 }, .Pill, look.theme, |i| .Show(if i == 0 { .Messages } else { .Metadata }))
+                tabs(mut v, "tabs", [with_count("Messages", answer.count), with_count("Metadata", answer.metadata_count)], if c.part is .Messages { 0 } else { 1 }, .Pill, look.theme, |i| .Show(if i == 0 { .Messages } else { .Metadata }))
             }
         }
-        ui.kit.badge(mut v, "status", "${answer.status} ${vectra.grpc.status_name(answer.status)}", if answer.status == 0 { .Ok } else { .Danger }, look.theme)
+        badge(mut v, "status", "${answer.status} ${vectra.grpc.status_name(answer.status)}", if answer.status == 0 { .Ok } else { .Danger }, look.theme)
         v.describe_live_polite()
         v.text("time", time_text(answer.time), quiet)
     }
     if !answer.message.is_empty() {
-        if answer.status == 0 { v.text_box("said", one_line(answer.message), .Fill, .Hug, quiet) } else { ui.kit.callout(mut v, "said", .Danger, "The server says", one_line(answer.message), look.theme) }
+        if answer.status == 0 { v.text_box("said", one_line(answer.message), .Fill, .Hug, quiet) } else { callout(mut v, "said", .Danger, "The server says", one_line(answer.message), look.theme) }
     }
     if c.part is .Metadata {
         v.scope("body", |move m: vectra_app.viewer.Msg| -> Msg { .Viewer(move m) }) { mut v => vectra_app.viewer.draw(c.metadata, look, width, mut v) }

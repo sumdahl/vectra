@@ -62,7 +62,7 @@ test "switching theme keeps the text, the cursor and the focus" {
     b.draw()
 
     assert b.state.look.theme is .Light
-    assert vectra_app.style_at(b.scene, ui.key("root")).bg == .Some(ui.Theme.light().bg)
+    assert vectra_app.style_at(b.scene, ui.key("root")).bg == .Some(vectra_app.Palette.of(.Light).base.bg)
     assert b.state.name.value == "Get user" && b.state.name.selection == select.selection
     assert b.scene.focused() == field_id()
     b.send(.Commit { text: "order" })

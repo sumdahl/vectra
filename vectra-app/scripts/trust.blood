@@ -234,7 +234,7 @@ fn draw_asked_files(files: [vectra.AskedFile], look: Look, mut v: ui.View<Msg>, 
         let to = shown_path(vectra.site_text(files[0].file.to))
         let site = vectra.marked_site(files[0].file.to)
         let (title, why) = if site is .Some(host) { ("Log in to ${shown_path(host)} with the client certificate in ${them}?", "The key isn't sent, only used to log in. Vectra uses") } else if reading.is_some() { ("Read ${them} for calls to ${to}?", "Vectra reads") } else { ("Send ${them} to ${to}?", "Vectra sends") }
-        ui.kit.callout(mut v, "why", .Warn, title, "${why} a file only after you allowed it for this collection and host, because a request that came from somebody else can name any file.", look.theme)
+        callout(mut v, "why", .Warn, title, "${why} a file only after you allowed it for this collection and host, because a request that came from somebody else can name any file.", look.theme)
         for i in 0..files.len() {
             let f = files[i]
             v.col_ix(i, ui.Box { gap: SPACING_1 }) { mut v =>
@@ -243,7 +243,7 @@ fn draw_asked_files(files: [vectra.AskedFile], look: Look, mut v: ui.View<Msg>, 
                 v.text_box("about", "${size_text(f.file.size)}${changed}", .Fill, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: small_font() }))
             }
         }
-        v.row("actions", ui.Box {}) { mut v => ui.kit.button(mut v, "allow", if site.is_some() { "Allow and log in" } else { reading ?? "Allow and send" }, ui.kit.ButtonStyle { kind: .Primary }, look.theme, .AllowFiles) }
+        v.row("actions", ui.Box {}) { mut v => button(mut v, "allow", if site.is_some() { "Allow and log in" } else { reading ?? "Allow and send" }, ButtonStyle { kind: .Primary }, look.theme, .AllowFiles) }
     }
 }
 

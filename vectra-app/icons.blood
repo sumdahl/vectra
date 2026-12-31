@@ -35,17 +35,6 @@ fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, name: str, shown: Icon, theme
     }
 }
 
-/// A filled button of a sidebar, with an icon in front of its name.
-fn tool_button<Msg>(mut v: ui.View<Msg>, key: str, name: str, shown: Icon, theme: ui.tokens.Theme, move msg: Msg) {
-    let p = Palette.of(theme)
-    let style = v.style(ui.Style { bg: .Some(p.pressed), hover_bg: .Some(ui.Color.over_srgb(p.pressed, p.base.text, 0.1)), pressed_bg: .Some(p.hover), radius: RADIUS, pad: ui.Insets.xy(SPACING_2, 0.0), focus_for: v.scope_id().child(key) })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, style }) { mut v =>
-        v.on_click(move msg)
-        icon(mut v, "icon", shown, ARROW, p.base.muted)
-        v.text("name", name, v.style(ui.Style { color: .Some(p.base.text), font: label_font() }))
-    }
-}
-
 /// How well a small button shows while the pointer is elsewhere.
 const FAINT: f32 = 0.4
 /// The side of an `icon_button`.

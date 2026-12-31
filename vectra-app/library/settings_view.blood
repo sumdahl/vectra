@@ -32,20 +32,20 @@ fn draw_variables(l: Library, s: Settings, look: Look, width: f32, mut v: ui.Vie
                 if s.target is .Environment { .. } {
                     text_input(mut v, "name", "Name", s.name, look.theme, |move change| .Settings(.Name(move change)))
                 } else {
-                    ui.kit.section_heading(mut v, "name", s.name.value, look.theme)
+                    section_heading(mut v, "name", s.name.value, look.theme)
                 }
             }
-            if s.target is .Globals { ui.kit.button(mut v, "export", "Export", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Ask(.Export { what: .Globals })) }
+            if s.target is .Globals { button(mut v, "export", "Export", ButtonStyle { kind: .Secondary }, look.theme, .Ask(.Export { what: .Globals })) }
             if s.target is .Environment { index: .Some(index) } {
-                ui.kit.button(mut v, "export", "Export", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Ask(.Export { what: .Environment { index } }))
-                ui.kit.button(mut v, "delete", "Delete", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Ask(.DeleteEnvironment { index }))
+                button(mut v, "export", "Export", ButtonStyle { kind: .Secondary }, look.theme, .Ask(.Export { what: .Environment { index } }))
+                button(mut v, "delete", "Delete", ButtonStyle { kind: .Secondary }, look.theme, .Ask(.DeleteEnvironment { index }))
             }
-            ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary, disabled: !s.edited }, look.theme, .SaveSettings)
-            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .CloseSettings)
+            button(mut v, "save", "Save", ButtonStyle { kind: .Primary, disabled: !s.edited }, look.theme, .SaveSettings)
+            button(mut v, "close", "Close", ButtonStyle { kind: .Secondary }, look.theme, .CloseSettings)
         }
         if s.target is .Folder { id } {
             let scripts = if s.saved_scripts().is_empty() { "Scripts" } else { "Scripts •" }
-            v.row("part", ui.Box {}) { mut v => ui.kit.tabs(mut v, "shown", ["Variables and login", scripts], if s.part is .Scripts { 1 } else { 0 }, .Pill, look.theme, |i| .Settings(.Show(if i == 1 { .Scripts } else { .Values }))) }
+            v.row("part", ui.Box {}) { mut v => tabs(mut v, "shown", ["Variables and login", scripts], if s.part is .Scripts { 1 } else { 0 }, .Pill, look.theme, |i| .Settings(.Show(if i == 1 { .Scripts } else { .Values }))) }
             if s.part is .Scripts {
                 v.text_box("scripts_help", "They run for every request in here, before the scripts of folders inside it and of the request itself. A change counts when it is saved.", .Fill, .Hug, words)
                 // The code editor scrolls by itself.
@@ -61,12 +61,12 @@ fn draw_variables(l: Library, s: Settings, look: Look, width: f32, mut v: ui.Vie
                 // A variable that was looked for comes before everything else.
                 if s.variables.first.is_some() { draw_rows_of(s, look, mut v) }
                 if s.target is .Folder { .. } {
-                    ui.kit.section_heading(mut v, "auth_heading", "Authorization, for requests that inherit it", look.theme)
+                    section_heading(mut v, "auth_heading", "Authorization, for requests that inherit it", look.theme)
                     v.text_box("auth_help", "What you type here goes into a file that Git sees. For a password or token, add a secret variable below and write {{its name}} here. Only the passwords of digest and OAuth 2.0, client secrets, and the secrets of AWS, JWT and OAuth 1.0 go to a private file.", .Fill, .Hug, words)
                     v.scope("auth", |move m| .Settings(.Auth(move m))) { mut v => draw_auth(s.auth.auth, look, mut v) }
                 }
                 if s.target is .Folder { id } && l.collections.any({ c => c.root.id == id }) {
-                    ui.kit.section_heading(mut v, "certificates_heading", "Client certificates", look.theme)
+                    section_heading(mut v, "certificates_heading", "Client certificates", look.theme)
                     v.text_box("certificates_help", "Some servers let you in only with a certificate. It is used for https, wss and gRPC with TLS, and only for exactly this host and port. ${PATH_HELP} The server sees the certificate, but never its key or password. A password that you type here goes to a private file.", .Fill, .Hug, words)
                     v.scope("certificates", |move m| .Settings(.Certificates(move m))) { mut v => draw_certificates(s.certificates, look, mut v) }
                 }
@@ -78,7 +78,7 @@ fn draw_variables(l: Library, s: Settings, look: Look, width: f32, mut v: ui.Vie
 
 priv fn draw_rows_of(s: Settings, look: Look, mut v: ui.View<LibraryMsg>) {
     let words = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
-    ui.kit.section_heading(mut v, "variables_heading", "Variables", look.theme)
+    section_heading(mut v, "variables_heading", "Variables", look.theme)
     v.text_box("help", "${if s.target is .Globals { "Every request in this workspace has these. A variable of the same name in the environment, a collection or a folder counts instead. " } else { "" }}Use one as {{name}}. A secret value stays in a private file that Git ignores. If Git already has a value, making it secret doesn't remove it from the history.", .Fill, .Hug, words)
     v.scope("variables", |move m| .Settings(.Variables(move m))) { mut v => draw_table(s.variables, "Variable", look, mut v) }
 }

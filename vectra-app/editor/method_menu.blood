@@ -54,10 +54,7 @@ fn draw_method(e: RequestEditor, look: Look, mut v: ui.View<EditorMsg>) {
 
 /// The open menu. It is `ui.kit.menu`, which has only words, with an icon in front of each.
 priv fn draw_menu_rows(p: Palette, mut v: ui.View<EditorMsg>) {
-    let sheet = v.style(ui.Style {
-        pad: ui.Insets.all(SPACING_1), radius: RADIUS, border_w: 1.0, bg: .Some(p.base.surface), border: .Some(p.base.subtle.with_alpha(0.35))
-        shadow_blur: 10.0, shadow_dy: 4.0, shadow_alpha: 0.22, overlay: true, blocks_input: false
-    })
+    let sheet = v.style(sheet_style(p))
     let labels: Vec<str> = [m.clone() for m in METHODS]
     for kind in KINDS { labels.push(kind.clone()) }
     v.col("menu", ui.Box { h: .Hug, gap: 2.0, style: sheet }) { mut v =>

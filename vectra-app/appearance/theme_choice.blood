@@ -85,7 +85,7 @@ fn serve_theme(mut s: State) -> bool needs { DesktopTheme, Keeper } {
 /// The theme's part of the settings dialog.
 fn draw_theme_choice(look: Look, mut v: ui.View<LibraryMsg>) {
     let picked = THEME_CHOICES.find_index({ c => c == look.choice }) ?? 0
-    v.row("theme", ui.Box {}) { mut v => ui.kit.tabs(mut v, "choice", ["Dark", "Light", "System"], picked, .Pill, look.theme, |i| .PickTheme(THEME_CHOICES[i])) }
+    v.row("theme", ui.Box {}) { mut v => tabs(mut v, "choice", ["Dark", "Light", "System"], picked, .Pill, look.theme, |i| .PickTheme(THEME_CHOICES[i])) }
     let help = if look.desktop_silent { "Your desktop doesn't say whether it is dark or light, so Vectra is dark." } else if look.choice is .System { "Vectra follows your desktop. A change there can take ${FOLLOW_EVERY.ns / 1_000_000_000} seconds." } else { "" }
     if !help.is_empty() { v.text_box("about", help, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })) }
 }

@@ -21,7 +21,7 @@ test "the arrow keys and Tab move between the buttons of a dialog, and Enter pre
         tell(mut d, .Library(.Ask(.Quit { unsaved: 1 })))
         let _ = shows(mut d)
         give(mut d, .Focus { id: dialog_cancel() })
-        for (key, to) in [(ui.KeyIn.Left, "confirm"), (.Left, "save"), (.Left, "cancel"), (.Right, "save"), (.Down, "confirm"), (.Up, "save"), (.Tab, "confirm"), (.Right, "cancel")] {
+        for (key, to) in [(ui.KeyIn.Left, "save"), (.Left, "confirm"), (.Left, "cancel"), (.Right, "confirm"), (.Down, "save"), (.Up, "confirm"), (.Tab, "save"), (.Right, "cancel")] {
             press_and_follow(mut d, key)
             assert d.scene.focused() == dialog_button(to)
         }

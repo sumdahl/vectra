@@ -2,7 +2,7 @@
 namespace vectra_app
 
 /// What is above and below the tree in the sidebar.
-priv const AROUND_TREE: f32 = 135.0
+priv const AROUND_TREE: f32 = 120.0
 /// How many rows Page Up and Page Down go.
 const PAGE_ROWS: i64 = 10
 

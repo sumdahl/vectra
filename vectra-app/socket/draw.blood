@@ -35,7 +35,7 @@ fn draw_socket(tab: Tab, look: Look, now: u64, width: f32, height: f32, mut v: u
 
 priv fn draw_link(s: Session, look: Look, now: u64, mut v: ui.View<SocketMsg>) {
     let quiet = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
-    let (label, tone, detail): (str, ui.kit.BadgeTone, str) = match s.link {
+    let (label, tone, detail): (str, Tone, str) = match s.link {
         .Never => ("", .Neutral, "")
         .Connecting { started } => ("Connecting", .Neutral, time_text(std.time.Duration { ns: now.saturating_sub(started).to_i64() }))
         .Open => ("Connected", .Ok, "")
@@ -48,27 +48,27 @@ priv fn draw_link(s: Session, look: Look, now: u64, mut v: ui.View<SocketMsg>) {
         }
     }
     v.row("link", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
-        ui.kit.badge(mut v, "state", label, tone, look.theme)
+        badge(mut v, "state", label, tone, look.theme)
         v.describe_live_polite()
         v.text_box("detail", detail, .Fill, .Hug, quiet)
         if s.log.dropped > 0 { v.text("dropped", "${s.log.dropped} older messages were dropped", quiet) }
-        if s.log.len() > 0 { ui.kit.button(mut v, "clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Clear) }
+        if s.log.len() > 0 { button(mut v, "clear", "Clear", ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Clear) }
     }
     let problem: Option<Problem> = match s.link {
         .NotOpened { problem } => .Some(problem.clone())
         .Ended { how: .Failed { problem } } => .Some(problem.clone())
         _ => s.problem.clone()
     }
-    if problem is .Some(p) { ui.kit.callout(mut v, "problem", .Danger, p.title, problem_text(p), look.theme) }
+    if problem is .Some(p) { callout(mut v, "problem", .Danger, p.title, problem_text(p), look.theme) }
 }
 
 priv fn draw_composer(s: Session, look: Look, width: f32, height: f32, mut v: ui.View<SocketMsg>) {
     v.row("formats", ui.Box { gap: SPACING_3, align: .Center }) { mut v =>
         let choice = MESSAGE_FORMATS.find_index({ f => f == s.format }) ?? 0
-        ui.kit.segments(mut v, "format", ["Text", "JSON", "Hex", "Base64"], choice, 280.0, look.theme, |i| .PickFormat(MESSAGE_FORMATS[i]))
+        segments(mut v, "format", ["Text", "JSON", "Hex", "Base64"], choice, 280.0, look.theme, |i| .PickFormat(MESSAGE_FORMATS[i]))
         v.row("say_box", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v =>
             let off = !(s.link is .Open) || s.composer.text().is_empty()
-            ui.kit.button(mut v, "say", "Send message", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, fill: true, disabled: off }, look.theme, .Say)
+            button(mut v, "say", "Send message", ButtonStyle { kind: .Primary, size: .Sm, fill: true, disabled: off }, look.theme, .Say)
         }
     }
     v.col("composer", ui.Box { h: .Fixed { pt: height } }) { mut v =>

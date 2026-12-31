@@ -11,10 +11,10 @@ priv const MAX_DESCRIPTION: u64 = 300
 /// Draws `g`, `width` points wide, in the height that is left.
 fn draw_graphql(g: GraphQlEditor, look: Look, width: f32, mut v: ui.View<GraphQlMsg>) {
     v.row("tools", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-        let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+        let small = ButtonStyle { kind: .Secondary, size: .Sm }
         let waiting = g.state is .Sending { .. }
-        ui.kit.button(mut v, "fetch", if waiting { "Cancel" } else if g.schema.is_some() { "Fetch schema again" } else { "Fetch schema" }, small, look.theme, .Fetch)
-        if g.schema.is_some() { ui.kit.button(mut v, "browse", if g.browsing { "Hide schema" } else { "Show schema" }, small, look.theme, .Browse) }
+        button(mut v, "fetch", if waiting { "Cancel" } else if g.schema.is_some() { "Fetch schema again" } else { "Fetch schema" }, small, look.theme, .Fetch)
+        if g.schema.is_some() { button(mut v, "browse", if g.browsing { "Hide schema" } else { "Show schema" }, small, look.theme, .Browse) }
         let (text, warn) = about_schema(g)
         let p = Palette.of(look.theme)
         v.text_box("state", text, .Fill, .Hug, v.style(ui.Style { color: .Some(if warn { p.warning } else { p.base.muted }), font: small_font() }))
@@ -80,7 +80,7 @@ priv fn draw_schema(g: GraphQlEditor, look: Look, mut v: ui.View<GraphQlMsg>) {
         if opened is .Some(at) {
             let kind = schema.types[at]
             v.row("open_type", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-                ui.kit.button(mut v, "back", "Back", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Back)
+                button(mut v, "back", "Back", ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .Back)
                 v.text_box("name", "${kind.name}, ${kind_name(kind.kind)}", .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: strong_font(), clip_children: true }))
             }
             if !kind.description.is_empty() { schema_note("about", first_part(kind.description), look, mut v) }
@@ -97,7 +97,7 @@ priv fn draw_schema(g: GraphQlEditor, look: Look, mut v: ui.View<GraphQlMsg>) {
             }
         }
         let (all, shown) = (g.place_count(), g.rows)
-        if all > shown { ui.kit.button(mut v, "more", "Show more (${all - shown})", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .More) }
+        if all > shown { button(mut v, "more", "Show more (${all - shown})", ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .More) }
         if all == 0 && searching { schema_note("none", "Nothing matches.", look, mut v) }
     }
 }

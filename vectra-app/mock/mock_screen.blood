@@ -228,15 +228,15 @@ fn draw_mock(m: MockScreen, look: Look, mut v: ui.View<MockMsg>) {
     v.key(.Escape, ui.Mods {}, .Hide)
     v.col("mock", ui.Box { h: .Fill, gap: SPACING_3, pad: ui.Insets.all(SPACING_3) }) { mut v =>
         v.row("head", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-            v.row("title", ui.Box { w: .Fill }) { mut v => ui.kit.section_heading(mut v, "name", "Mock server of ${one_line(m.name)}", look.theme) }
+            v.row("title", ui.Box { w: .Fill }) { mut v => section_heading(mut v, "name", "Mock server of ${one_line(m.name)}", look.theme) }
             if m.is_on() {
-                ui.kit.button(mut v, "stop", if m.phase is .Stopping { "Stopping" } else { "Stop" }, ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Stop)
+                button(mut v, "stop", if m.phase is .Stopping { "Stopping" } else { "Stop" }, ButtonStyle { kind: .Secondary }, look.theme, .Stop)
             } else {
-                ui.kit.button(mut v, "start", "Start", ui.kit.ButtonStyle { kind: .Primary }, look.theme, .Start)
+                button(mut v, "start", "Start", ButtonStyle { kind: .Primary }, look.theme, .Start)
             }
-            ui.kit.button(mut v, "close", if m.is_on() { "Hide" } else { "Close" }, ui.kit.ButtonStyle { kind: .Secondary }, look.theme, .Hide)
+            button(mut v, "close", if m.is_on() { "Hide" } else { "Close" }, ButtonStyle { kind: .Secondary }, look.theme, .Hide)
         }
-        if !m.problem.is_empty() { ui.kit.callout(mut v, "problem", .Danger, "The mock server isn't on", m.problem, look.theme) }
+        if !m.problem.is_empty() { callout(mut v, "problem", .Danger, "The mock server isn't on", m.problem, look.theme) }
         if m.is_on() { draw_mock_address(m, look, mut v) } else { draw_mock_options(m, look, mut v) }
         if m.is_on() || m.total > 0 { draw_asked(m, look, mut v) }
     }
@@ -279,12 +279,12 @@ priv fn draw_mock_address(m: MockScreen, look: Look, mut v: ui.View<MockMsg>) {
     let p = Palette.of(look.theme)
     let quiet = v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })
     v.row("address", ui.Box { gap: SPACING_2, align: .Center }) { mut v =>
-        let (word, tone): (str, ui.kit.BadgeTone) = match m.phase { .On { .. } => ("On", .Ok), .Stopping => ("Stopping", .Neutral), _ => ("Starting", .Neutral) }
-        ui.kit.badge(mut v, "state", word, tone, look.theme)
+        let (word, tone): (str, Tone) = match m.phase { .On { .. } => ("On", .Ok), .Stopping => ("Stopping", .Neutral), _ => ("Starting", .Neutral) }
+        badge(mut v, "state", word, tone, look.theme)
         v.describe_live_polite()
         if m.phase is .On { examples, .. } {
             v.text("url", m.address(), v.style(ui.Style { color: .Some(p.base.text), font: code_font(look.code_face) }))
-            ui.kit.button(mut v, "copy", "Copy", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Copy)
+            button(mut v, "copy", "Copy", ButtonStyle { kind: .Secondary, size: .Sm }, look.theme, .Copy)
             v.text_box("examples", if examples == 1 { "1 example" } else { "$examples examples" }, .Fill, .Hug, quiet)
         }
     }
@@ -292,7 +292,7 @@ priv fn draw_mock_address(m: MockScreen, look: Look, mut v: ui.View<MockMsg>) {
     if m.anywhere { notes.push("Other computers can use it too, with the address of this computer.") }
     if m.web_pages { notes.push("Web pages can read the examples.") }
     if m.secrets { notes.push("Secret variables are filled in.") }
-    if !notes.is_empty() { ui.kit.callout(mut v, "open", .Warn, "More than usual is open", std.text.join(notes, " "), look.theme) }
+    if !notes.is_empty() { callout(mut v, "open", .Warn, "More than usual is open", std.text.join(notes, " "), look.theme) }
 }
 
 /// Only the rows that can be on the screen are drawn.

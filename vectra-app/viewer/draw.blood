@@ -14,7 +14,7 @@ pub fn draw(s: Viewer, look: vectra_app.Look, width: f32, mut v: ui.View<Msg>, r
         if s.mode is .Pretty && s.image_size.is_some() { draw_image(s, width, room, mut v); return }
         if s.search.open { search_bar(s, grid_of(s.document(), look, width, mut v), look, mut v) }
         if s.mode is .Pretty { if s.error is .Some(error) {
-            ui.kit.callout(mut v, "error", .Warn, title_of(error), help_for(error), look.theme)
+            vectra_app.callout(mut v, "error", .Warn, title_of(error), help_for(error), look.theme)
         } }
         let area = Area { label: s.label.clone(), editable: false }
         if s.search.open { area.marks = s.search.marks(s.pane.top); area.mark_len = s.search.field.value.len() }
@@ -70,10 +70,10 @@ priv fn search_bar(s: Viewer, grid: Grid, look: vectra_app.Look, mut v: ui.View<
         v.on_key(.Escape, ui.Mods {}, .CloseSearch)
         v.text_box("status", search.status(s.document().text), .Fixed { pt: 130.0 }, .Hug, v.style(ui.Style { color: .Some(p.base.muted), font: vectra_app.small_font() }))
         v.describe_live_polite()
-        let style = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: search.current.is_none() }
-        ui.kit.button(mut v, "previous", "Previous", style, look.theme, .Match { forward: false, grid })
-        ui.kit.button(mut v, "next", "Next", style, look.theme, .Match { forward: true, grid })
-        ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .CloseSearch)
+        let style = vectra_app.ButtonStyle { kind: .Ghost, size: .Sm, disabled: search.current.is_none() }
+        vectra_app.button(mut v, "previous", "Previous", style, look.theme, .Match { forward: false, grid })
+        vectra_app.button(mut v, "next", "Next", style, look.theme, .Match { forward: true, grid })
+        vectra_app.button(mut v, "close", "Close", vectra_app.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .CloseSearch)
     }
 }
 
@@ -103,7 +103,7 @@ priv fn draw_mode(s: Viewer, look: vectra_app.Look, mut v: ui.View<Msg>) {
     let p = vectra_app.Palette.of(look.theme)
     if s.pretty.is_some() || s.error.is_some() || s.image_size.is_some() || (s.is_waiting() && !s.binary) {
         let choice: u64 = if s.mode is .Pretty { 0 } else { 1 }
-        ui.kit.segments(mut v, "mode", if s.binary { ["Image", "Bytes"] } else { ["Pretty", "Raw"] }, choice, 140.0, look.theme, |i| .Show(if i == 0 { .Pretty } else { .Raw }))
+        vectra_app.segments(mut v, "mode", if s.binary { ["Image", "Bytes"] } else { ["Pretty", "Raw"] }, choice, 140.0, look.theme, |i| .Show(if i == 0 { .Pretty } else { .Raw }))
     }
     let note = if s.copy_failed { "The system didn't take the copy. Select less text: Linux takes up to 4 MB." }
         else if s.is_waiting() { if s.binary { "Reading the image..." } else { "Formatting..." } }
@@ -116,11 +116,11 @@ priv fn draw_mode(s: Viewer, look: vectra_app.Look, mut v: ui.View<Msg>) {
 priv fn draw_buttons(s: Viewer, look: vectra_app.Look, mut v: ui.View<Msg>) {
     if s.mode is .Pretty && s.image_size.is_some() { return }
     v.row("find_box", ui.Box { w: .Fixed(64.0) }) { mut v =>
-        ui.kit.button(mut v, "find", "Find", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, look.theme, .Find)
+        vectra_app.button(mut v, "find", "Find", vectra_app.ButtonStyle { kind: .Ghost, fill: true }, look.theme, .Find)
     }
     let (from, to) = s.pane.selection()
     v.row("copy_box", ui.Box { w: .Fixed(120.0) }) { mut v =>
-        ui.kit.button(mut v, "copy", if from == to { "Copy all" } else { "Copy selection" }, ui.kit.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Copy)
+        vectra_app.button(mut v, "copy", if from == to { "Copy all" } else { "Copy selection" }, vectra_app.ButtonStyle { kind: .Secondary, fill: true }, look.theme, .Copy)
     }
 }
 

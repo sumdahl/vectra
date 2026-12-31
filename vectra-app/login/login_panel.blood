@@ -127,7 +127,7 @@ priv fn token_text(status: Option<vectra.oauth.TokenStatus>, grant: vectra.OAuth
 
 /// `own` is whether the request has these settings itself, and not from its folder.
 fn draw_login(l: LoginPanel, own: bool, look: Look, mut v: ui.View<LoginMsg>) {
-    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    let small = ButtonStyle { kind: .Secondary, size: .Sm }
     let words = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.text), font: small_font() })
     let .Some(now) = l.shown else {
         if own { v.text_box("status", "Type the request's URL and the fields above to get a token. Every {{variable}} in them needs a value.", .Fill, .Hug, words) }
@@ -136,12 +136,12 @@ fn draw_login(l: LoginPanel, own: bool, look: Look, mut v: ui.View<LoginMsg>) {
     let running = l.running is .Some(r) && r.key == now.key
     v.col("token", ui.Box { gap: SPACING_2, max_w: 640.0 }) { mut v =>
         if !own { v.text_box("inherited", "The folder's OAuth 2.0 is used, with the client ID ${one_line(now.key.settings.client_id)}.", .Fill, .Hug, words) }
-        if l.problem is .Some(p) && p.0 == now.key { ui.kit.callout(mut v, "problem", .Danger, "Couldn't get a token", p.1, look.theme) }
+        if l.problem is .Some(p) && p.0 == now.key { callout(mut v, "problem", .Danger, "Couldn't get a token", p.1, look.theme) }
         if !running {
             v.text_box("status", now.status, .Fill, .Hug, words)
             v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
-                ui.kit.button(mut v, "get", if now.has_token { "Get a new token" } else { "Get token" }, small, look.theme, .GetToken)
-                if now.has_token { ui.kit.button(mut v, "forget", "Forget token", small, look.theme, .ForgetToken) }
+                button(mut v, "get", if now.has_token { "Get a new token" } else { "Get token" }, small, look.theme, .GetToken)
+                if now.has_token { button(mut v, "forget", "Forget token", small, look.theme, .ForgetToken) }
             }
             return
         }
@@ -153,10 +153,10 @@ fn draw_login(l: LoginPanel, own: bool, look: Look, mut v: ui.View<LoginMsg>) {
         }
         v.row("buttons", ui.Box { gap: SPACING_2 }) { mut v =>
             if !address.is_empty() {
-                ui.kit.button(mut v, "open", "Open in browser", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, look.theme, .OpenBrowser)
-                ui.kit.button(mut v, "copy", "Copy address", small, look.theme, .CopyAddress)
+                button(mut v, "open", "Open in browser", ButtonStyle { kind: .Primary, size: .Sm }, look.theme, .OpenBrowser)
+                button(mut v, "copy", "Copy address", small, look.theme, .CopyAddress)
             }
-            ui.kit.button(mut v, "cancel", "Cancel", small, look.theme, .CancelLogin)
+            button(mut v, "cancel", "Cancel", small, look.theme, .CancelLogin)
         }
     }
 }
