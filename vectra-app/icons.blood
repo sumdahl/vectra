@@ -6,6 +6,7 @@ namespace vectra_app
 enum Icon {
     Collections, Environments, History, Assistant, Runner, Mock, Settings, Right, Down, More,
     Get, Post, Put, Patch, Delete, Head, Options, Custom, Grpc, Mcp, Socket,
+    Copy, Move, Export, Power, Close,
 }
 
 /// The side of the square that every icon is drawn in.
@@ -34,8 +35,21 @@ fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, name: str, shown: Icon, theme
     }
 }
 
+/// A filled button of a sidebar, with an icon in front of its name.
+fn tool_button<Msg>(mut v: ui.View<Msg>, key: str, name: str, shown: Icon, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = Palette.of(theme)
+    let style = v.style(ui.Style { bg: .Some(p.pressed), hover_bg: .Some(ui.Color.over_srgb(p.pressed, p.base.text, 0.1)), pressed_bg: .Some(p.hover), radius: RADIUS, pad: ui.Insets.xy(SPACING_2, 0.0), focus_for: v.scope_id().child(key) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "icon", shown, ARROW, p.base.muted)
+        v.text("name", name, v.style(ui.Style { color: .Some(p.base.text), font: label_font() }))
+    }
+}
+
+/// How well a small button shows while the pointer is elsewhere.
+const FAINT: f32 = 0.4
 /// The side of an `icon_button`.
-priv const ICON_BUTTON: f32 = 24.0
+const ICON_BUTTON: f32 = 24.0
 
 priv fn paint_icon(icon: Icon, scale: f32, ink: ui.Color, mut c: ui.canvas.Ctx) {
     let line = ui.canvas.StrokeStyle { width: ICON_LINE * scale, ink, caps: ui.CAP_ROUND }
@@ -139,6 +153,31 @@ priv fn paint_icon(icon: Icon, scale: f32, ink: ui.Color, mut c: ui.canvas.Ctx) 
             path([(2.8, 5.2), (13.2, 5.2)], scale, line, mut c)
             path([(4.0, 5.2), (4.0, 8.0), (6.0, 10.8), (10.0, 10.8), (12.0, 8.0), (12.0, 5.2)], scale, line, mut c)
             path([(8.0, 10.8), (8.0, 14.2)], scale, line, mut c)
+        }
+        // Two pages.
+        .Copy => {
+            path([(5.5, 5.5), (13.5, 5.5), (13.5, 13.5), (5.5, 13.5), (5.5, 5.5)], scale, line, mut c)
+            path([(3.0, 10.5), (2.5, 10.5), (2.5, 2.5), (10.5, 2.5), (10.5, 3.0)], scale, line, mut c)
+        }
+        // Into something else.
+        .Move => {
+            path([(2.0, 8.0), (10.0, 8.0)], scale, line, mut c)
+            path([(6.8, 4.8), (10.0, 8.0), (6.8, 11.2)], scale, line, mut c)
+            path([(9.5, 2.5), (13.8, 2.5), (13.8, 13.5), (9.5, 13.5)], scale, line, mut c)
+        }
+        // Up and out.
+        .Export => {
+            path([(8.0, 10.5), (8.0, 2.2)], scale, line, mut c)
+            path([(4.6, 5.6), (8.0, 2.2), (11.4, 5.6)], scale, line, mut c)
+            path([(2.5, 9.5), (2.5, 13.8), (13.5, 13.8), (13.5, 9.5)], scale, line, mut c)
+        }
+        .Close => {
+            path([(4.5, 4.5), (11.5, 11.5)], scale, line, mut c)
+            path([(11.5, 4.5), (4.5, 11.5)], scale, line, mut c)
+        }
+        .Power => {
+            c.arc(at(8.0, 8.6, scale), 5.4 * scale, TAU * 0.86, TAU * 1.64, line)
+            path([(8.0, 1.8), (8.0, 7.6)], scale, line, mut c)
         }
         // Both ways at once.
         .Socket => {

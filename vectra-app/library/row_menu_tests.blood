@@ -1,0 +1,63 @@
+namespace vectra_app
+
+test "the menu of a row opens above it when there is no room below" {
+    assert menu_top(28.0, 200.0, 500.0) == 56.0
+    assert menu_top(400.0, 200.0, 500.0) == 200.0
+    assert menu_top(100.0, 200.0, 250.0) == 0.0
+}
+
+test "the menu of a row lies over the page, works with mouse and keys, and closes outside" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.tasks.PoolTasks, vectra.Transport.Memory, Keeper.Idle, vectra.ScriptEngine.Memory, Sender.Threads, vectra_app.viewer.Preparer.Threads } {
+        defer SendWorkers.stop()
+        let d = open_driver()
+        d.state.library.path = "/work"
+        let _ = d.state.library.add_collection(vectra.Folder { name: "Shop", items: [vectra.Item.Request { request: vectra.SavedRequest { name: "Item ${i}" } } for i in 0..3u64] })
+        let _ = shows(mut d)
+        let (one, two) = (named(d.state.library, "Item 0"), named(d.state.library, "Item 1"))
+        let more = tree_row(one).child("more_box").child("more").child("action")
+        let .Some(before) = d.scene.rect_of(tree_row(two)) else { assert false; return }
+        press_id(mut d, more)
+        let _ = shows(mut d)
+        assert d.state.library.menu == .Some(one) && d.scene.rect_of(tree_row(two)) == .Some(before)
+        // Rename, Duplicate, Move, Delete. The sidebar ends before the menu does.
+        let .Some(entry) = d.scene.rect_of(row_action(3)) else { assert false; return }
+        assert entry.x + entry.w > d.state.sidebar_width + RAIL_WIDTH && d.scene.rect_of(row_action(4)).is_none()
+        give(mut d, .Down { x: entry.x + entry.w - 8.0, y: entry.y + 10.0 })
+        give(mut d, .Up { x: entry.x + entry.w - 8.0, y: entry.y + 10.0 })
+        assert d.state.library.menu.is_none() && d.state.library.dialog is .Some(dialog) && dialog.kind is .Delete { id } && id == one
+        tell(mut d, .Library(.Dismiss))
+
+        // The keyboard opens it, goes around in it, and Escape goes back to the row.
+        let _ = shows(mut d)
+        give(mut d, .Focus { id: more })
+        press_and_follow(mut d, .Enter)
+        assert d.scene.focused() == row_action(0)
+        press_and_follow(mut d, .Up)
+        assert d.scene.focused() == row_action(3)
+        press_and_follow(mut d, .Down)
+        assert d.scene.focused() == row_action(0)
+        press_and_follow(mut d, .Escape)
+        assert d.state.library.menu.is_none() && d.scene.focused() == tree_row(one)
+        press_and_follow(mut d, .Delete)
+        assert d.state.library.dialog is .Some(dialog) && dialog.kind is .Delete { .. }
+        tell(mut d, .Library(.Dismiss))
+
+        tell(mut d, .Library(.ToggleMenu { id: one }))
+        let _ = shows(mut d)
+        give(mut d, .Down { x: 900.0, y: 700.0 })
+        give(mut d, .Up { x: 900.0, y: 700.0 })
+        assert d.state.library.menu.is_none()
+        tell(mut d, .Library(.ToggleMenu { id: one }))
+        tell(mut d, .Library(.ScrollTree { by: 10.0, room: 100.0 }))
+        assert d.state.library.menu.is_none()
+    }
+}
+
+test "days have names, and addresses are short" {
+    assert short_address("{{baseUrl}}/posts/1") == "/posts/1" && short_address("{{baseUrl}}") == "{{baseUrl}}"
+    assert short_address("https://a.example/x") == "a.example/x" && short_address("{{a}}{{b}}/x") == "{{a}}{{b}}/x"
+    let now: i64 = 1_798_700_000
+    assert day_name(date_text(now), now) == "Today"
+    assert day_name(date_text(now - 86_400), now) == "Yesterday"
+    assert day_name("2020-01-02", now) == "2020-01-02"
+}

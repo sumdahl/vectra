@@ -8,7 +8,8 @@ Tickets: #34, #40 and #46. Open a folder, and work with the collections in it.
 - On Linux, opening a folder, **Import** and **Export** open your desktop's own file dialog, through the XDG desktop portal (Issue: #138). What you pick there is
   used at once. After a cancel you can type the path instead, or press **Choose...** to open the dialog again. On macOS and Windows, and without a portal, the path is typed.
 - The tree shows collections, folders and requests. Click a request to open it in a tab. A request that is already open is shown, not opened twice.
-- "..." or a right click shows a row's actions: add a request or folder, rename, delete. Deleting asks first and says how many requests go.
+- "..." or a right click opens a menu over the page with a row's actions: add, run, rename, duplicate, move, export and delete, as far as they fit the row. The arrow keys move in it, and Escape or a click outside closes it.
+- On a row with the focus, Ctrl+E renames, Ctrl+D duplicates and Delete deletes (Cmd on macOS). Deleting asks first and says how many requests go.
 - The search field shows what matches by name, method or URL. The request of the active tab is marked.
 - With a workspace of thousands of requests, only the rows in view are drawn. The wheel scrolls, and with the focus on a row, Up, Down, Page Up and Page Down move it. Tab goes only through
   the rows in view.

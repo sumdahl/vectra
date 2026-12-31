@@ -3,13 +3,12 @@ namespace vectra_app
 /// The list of environments in the sidebar.
 fn draw_environments(l: Library, look: Look, mut v: ui.View<LibraryMsg>) {
     if !l.is_open() {
-        draw_collections(l, .None, look, mut v)
+        draw_collections(l, .None, 0.0, look, mut v)
         return
     }
-    let quiet = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
     v.row("actions", ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
-        ui.kit.button(mut v, "new", "New", quiet, look.theme, .OpenSettings(.Environment { index: .None }))
-        ui.kit.button(mut v, "import", "Import", quiet, look.theme, .Ask(.Import))
+        tool_button(mut v, "new", "New", .Post, look.theme, .OpenSettings(.Environment { index: .None }))
+        tool_button(mut v, "import", "Import", .Get, look.theme, .Ask(.Import))
         draw_work(l, look, mut v)
     }
     row(mut v, "globals", "Globals", if l.settings is .Some(s) && s.target is .Globals { .Selected } else { .Normal }, look.theme, .OpenSettings(.Globals))

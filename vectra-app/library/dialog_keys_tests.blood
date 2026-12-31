@@ -10,7 +10,7 @@ fn press_and_follow(mut d: Driver, key: ui.KeyIn) needs { vectra.DynamicSource, 
     for msg in move messages { on(mut d.state, move msg, mut cmds) }
     let _ = shows(mut d)
     let to = ui.Id.none()
-    cmds.drain() { move e => if e is .Focus { key } { to = key } }
+    cmds.drain() { move e => if e is .Focus { key: id } { to = id } }
     if !to.is_none() { give(mut d, .Focus { id: to }) }
 }
 

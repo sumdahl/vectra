@@ -226,10 +226,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Whether a list of choices lies over the page. Dialogs take the clicks around them by themselves. A new menu has to be here and in `close_menus`.
-fn State.has_open_menu(s: State) -> bool { s.library.environments_open || (s.shows_tabs() && s.tabs.current().request.methods_open) }
+fn State.has_open_menu(s: State) -> bool { s.library.environments_open || s.library.menu.is_some() || (s.shows_tabs() && s.tabs.current().request.methods_open) }
 
 priv fn close_menus(mut s: State) {
     s.library.environments_open = false
+    s.library.menu = .None
     s.tabs.list[s.tabs.active].request.methods_open = false
 }
 
@@ -284,7 +285,7 @@ priv fn sidebar(s: State, covers: bool, mut v: ui.View<Msg>) {
         match s.area {
             .Collections => {
                 ui.kit.section_heading(mut v, "heading", "Collections", s.look.theme)
-                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, if s.library.example is .Some(x) { x.node } else { s.tabs.current().node }, s.look, mut v) }
+                v.scope("library", |move m| .Library(move m)) { mut v => draw_collections(s.library, if s.library.example is .Some(x) { x.node } else { s.tabs.current().node }, (if covers { v.width() - RAIL_WIDTH } else { s.sidebar_width }) - 2.0 * SPACING_2, s.look, mut v) }
             }
             .Environments => {
                 ui.kit.section_heading(mut v, "heading", "Environments", s.look.theme)
@@ -455,6 +456,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectra.Dynami
     keep_unsaved(mut s, mut cmds)
     follow_desktop(mut s, mut cmds)
     s.library.look_up()
+    s.history.now = seconds_now()
 }
 
 /// Whether `msg` shows something in the workspace, so that a sidebar that covers it goes away.
@@ -482,10 +484,13 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
             if opened && s.shows_tabs() { cmds.focus(url_field(s.tabs.current())) }
         }
         .Library(.FocusButton { key }) => cmds.focus(dialog_button(key))
+        .Library(.FocusAction { index }) => cmds.focus(row_action(index))
         .Library(m) => {
             let added = m is .AddRequest { .. }
+            let toggled = m is .ToggleMenu { .. }
             on_library(mut s, move m)
             if added && s.shows_tabs() { cmds.focus(url_field(s.tabs.current())) }
+            if toggled && s.library.menu.is_some() { cmds.focus(row_action(0)) }
             if s.quitting { cmds.quit() }
             if std.mem.replace(mut s.library.walked, .None) is .Some(id) { cmds.focus(tree_row(id)) }
             s.tabs.stop_closed()
@@ -676,7 +681,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { vectr
             s.write_unsaved_tabs()
             look_again(mut s, mut cmds)
         }
-        .ToggleSidebar => s.sidebar = !s.sidebar
+        .ToggleSidebar => {
+            s.sidebar = !s.sidebar
+            s.library.menu = .None
+        }
         .ShowArea(area) => {
             s.sidebar = !s.sidebar || s.area != area
             s.area = area

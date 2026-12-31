@@ -15,7 +15,7 @@ Start the [test server](../../testserver/README.md). Build Vectra with `blood bu
 | 5. `vectra-cli list FOLDER` | A line `globals: host, token (secret)` |
 | 6. Open **History** | The sends of today, with their times and `200`. The one to `nowhere.test` says `failed`. The URL has `{{token}}`, not `abc123` |
 | 6a. Type `failed` in the search, then `get 200`, then press Escape | Only the entries with all of the words, in any order. Escape shows all again |
-| 6b. Press **×** beside an entry | Only that one is gone, also after a restart |
+| 6b. Point at an entry: its time appears. Press the cross beside it | Only that one is gone, also after a restart |
 | 7. Send `http://me:pw@{{host}}/get?api_key=1&page=2` | History has it without `me:pw@` and without the `1` |
 | 8. Close Vectra and start it | The same history |
 | 9. Press **Turn off**, send something, and restart | Nothing was added, and it is still off |
@@ -86,6 +86,7 @@ Not checked: the steps above by a person, a loss of power, a real export of glob
 
 ## Known problems
 
+- The time of an entry in the history only shows under the pointer, and not for the keyboard.
 - Up to about a second of typing is lost in a crash, and more while the disk is slow.
 - Changes to a collection whose save failed don't come back, and neither do those on the screen of an example.
 - After a crash of several windows, one screen comes back at each start. The others wait.

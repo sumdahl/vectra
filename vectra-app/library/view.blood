@@ -5,18 +5,17 @@ priv const INDENT: f32 = 16.0
 /// The room for the environment menu beside the tabs.
 const ENVIRONMENT_WIDTH: f32 = 170.0
 
-/// The tree of collections, or a way to open a workspace.
-fn draw_collections(l: Library, active: Option<NodeId>, look: Look, mut v: ui.View<LibraryMsg>) {
-    let quiet = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+/// The tree of collections, or a way to open a workspace. `width` is what the sidebar has for it.
+fn draw_collections(l: Library, active: Option<NodeId>, width: f32, look: Look, mut v: ui.View<LibraryMsg>) {
     if !l.is_open() {
         side_note("Your collections are files in a folder that you choose. They work with Git.", look, mut v)
-        ui.kit.button(mut v, "open", "Open a folder", quiet, look.theme, .Ask(.Workspace))
+        tool_button(mut v, "open", "Open a folder", .Collections, look.theme, .Ask(.Workspace))
         return
     }
     v.row("actions", ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
-        ui.kit.button(mut v, "new", "New", quiet, look.theme, .Ask(.NewCollection))
-        ui.kit.button(mut v, "import", "Import", quiet, look.theme, .Ask(.Import))
-        ui.kit.button(mut v, "folder", "Folder", quiet, look.theme, .Ask(.Workspace))
+        tool_button(mut v, "new", "New", .Post, look.theme, .Ask(.NewCollection))
+        tool_button(mut v, "import", "Import", .Get, look.theme, .Ask(.Import))
+        tool_button(mut v, "folder", "Folder", .Collections, look.theme, .Ask(.Workspace))
         draw_work(l, look, mut v)
     }
     if !l.exports.is_empty() {
@@ -40,11 +39,19 @@ fn draw_collections(l: Library, active: Option<NodeId>, look: Look, mut v: ui.Vi
     }
     // A workspace can have thousands of rows, so only those in view are drawn.
     let room = tree_room(v.height())
-    let at = tree_window(rows.len(), rows.find_index({ r => l.menu == .Some(r.id) }), l.tree_top, room)
-    v.list("tree", ui.Box { h: .Fill }, at) { mut v =>
-        for i in at.first..at.end { draw_node(rows[i], l.menu == .Some(rows[i].id), active == .Some(rows[i].id), room, look, mut v) }
+    let at = tree_window(rows.len(), l.tree_top, room)
+    v.stack("tree_box", ui.Box { h: .Fill }) { mut v =>
+        v.list("tree", ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end { draw_node(rows[i], l.menu == .Some(rows[i].id), active == .Some(rows[i].id), room, look, mut v) }
+        }
+        v.on_input { move event => if event.kind is .Wheel { dy, .. } { .Send(.ScrollTree { by: wheel_points(dy), room }) } else { .Pass } }
+        if rows.find_index({ r => l.menu == .Some(r.id) }) is .Some(i) && i >= at.first && i < at.end {
+            // Beside the button, or further left when the window ends there. The files from Postman above the list take room below it.
+            let left = std.f32.max(std.f32.min(width - ICON_BUTTON, v.width() - RAIL_WIDTH - MENU_WIDTH - SPACING_4), 0.0)
+            let below = if l.exports.is_empty() { room } else { room - 60.0 - 30.0 * l.exports.len().to_f32() }
+            draw_row_menu(rows[i], left, (i - at.first).to_f32() * ROW_HEIGHT + at.top, below, look, mut v)
+        }
     }
-    v.on_input { move event => if event.kind is .Wheel { dy, .. } { .Send(.ScrollTree { by: wheel_points(dy), room }) } else { .Pass } }
 }
 
 /// Beside the buttons, because a line of its own would move the tree each time.
@@ -54,17 +61,17 @@ priv fn side_note(text: str, look: Look, mut v: ui.View<LibraryMsg>) {
     v.text_box("note", text, .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() }))
 }
 
-/// Draws a row, and its actions below it. A list takes one box for each row.
+/// Draws a row. A list takes one box for each.
 priv fn draw_node(r: TreeRow, menu: bool, active: bool, room: f32, look: Look, mut v: ui.View<LibraryMsg>) {
     v.col_ix(r.id.n, ui.Box {}) { mut v =>
-        draw_line(r, active, look, mut v)
+        draw_line(r, menu, active, look, mut v)
+        row_keys(r.id, mut v)
         // Rows out of view don't exist for the Tab key.
         for (key, by) in [(ui.KeyIn.Up, -1i64), (.Down, 1), (.PageUp, -PAGE_ROWS), (.PageDown, PAGE_ROWS)] { v.on_key(key, ui.Mods {}, .WalkTree { from: r.id, by, room }) }
-        if menu { draw_actions(r, look, mut v) }
     }
 }
 
-priv fn draw_line(r: TreeRow, active: bool, look: Look, mut v: ui.View<LibraryMsg>) {
+priv fn draw_line(r: TreeRow, menu: bool, active: bool, look: Look, mut v: ui.View<LibraryMsg>) {
     let p = Palette.of(look.theme)
     let id = r.id
     let is_folder = r.kind == .Folder
@@ -80,39 +87,14 @@ priv fn draw_line(r: TreeRow, active: bool, look: Look, mut v: ui.View<LibraryMs
             let examples = if r.count == 1 { "1 example" } else { "${r.count} examples" }
             icon_button(mut v, "examples", if r.open { "Hide ${examples}" } else { examples }, if r.open { .Down } else { .Right }, look.theme, .Pick { id, folder: true })
         }
-        icon_button(mut v, "more", "More", .More, look.theme, .ToggleMenu { id })
-    }
-}
-
-priv fn draw_actions(r: TreeRow, look: Look, mut v: ui.View<LibraryMsg>) {
-    let id = r.id
-    let is_folder = r.kind == .Folder
-    v.col("actions", ui.Box { gap: SPACING_1, pad: ui.Insets { left: SPACING_1 + INDENT * r.depth.to_f32(), bottom: SPACING_1 } }) { mut v =>
-        v.key(.Escape, ui.Mods {}, .ToggleMenu { id })
-        let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
-        if is_folder {
-            v.row("add", ui.Box { gap: SPACING_1 }) { mut v =>
-                ui.kit.button(mut v, "request", "+ Request", small, look.theme, .AddRequest { parent: id })
-                ui.kit.button(mut v, "folder", "+ Folder", small, look.theme, .Ask(.NewFolder { parent: id }))
-                ui.kit.button(mut v, "run", "Run", small, look.theme, .OpenRunner { folder: id })
-            }
-        }
-        v.row("change", ui.Box { gap: SPACING_1 }) { mut v =>
-            if is_folder { ui.kit.button(mut v, "settings", "Settings", small, look.theme, .OpenSettings(.Folder { id })) }
-            ui.kit.button(mut v, "rename", "Rename", small, look.theme, .Ask(.Rename { id }))
-            ui.kit.button(mut v, "delete", "Delete", small, look.theme, .Ask(.Delete { id }))
-        }
-        v.row("place", ui.Box { gap: SPACING_1 }) { mut v =>
-            ui.kit.button(mut v, "duplicate", "Duplicate", small, look.theme, .Duplicate { id })
-            if r.depth == 0 { ui.kit.button(mut v, "export", "Export", small, look.theme, .Ask(.Export { what: .Collection { id } })) }
-            if r.depth == 0 { ui.kit.button(mut v, "mock", "Mock", small, look.theme, .OpenMock { collection: id }) }
-            if r.depth > 0 && r.kind != .Example { ui.kit.button(mut v, "move", "Move", small, look.theme, .Ask(.Move { id })) }
-        }
+        // Faint until the pointer is on the row. It never goes away, because the keyboard needs it.
+        let near = menu || v.hover_within(v.scope_id())
+        v.col("more_box", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: if near { 1.0 } else { FAINT } }) }) { mut v => icon_button(mut v, "more", "More", .More, look.theme, .ToggleMenu { id }) }
     }
 }
 
 /// The names in the tree, as in DESIGN.md section 3.
-priv fn short_method(method: str) -> str {
+fn short_method(method: str) -> str {
     match method {
         "PATCH" => "PTCH"
         "DELETE" => "DEL"

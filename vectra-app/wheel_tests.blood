@@ -20,7 +20,7 @@ test "the tree scrolls by itself, and other parts get a longer turn" {
         d.state.library.path = "/work"
         let _ = d.state.library.add_collection(vectra.Folder { name: "Shop", items: [vectra.Item.Request { request: vectra.SavedRequest { name: "Item ${i}" } } for i in 0..200u64] })
         let _ = shows(mut d)
-        let tree = ui.key("window").child("root").child("sidebar").child("library").child("tree")
+        let tree = ui.key("window").child("root").child("sidebar").child("library").child("tree_box").child("tree")
         let .Some(at) = d.scene.rect_of(tree) else { assert false; return }
         give(mut d, .Wheel { x: at.x + 20.0, y: at.y + 20.0, dy: 36.0 })
         assert d.state.library.tree_top == 60.0 && d.state.wheel == 0.0

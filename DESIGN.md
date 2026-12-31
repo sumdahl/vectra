@@ -519,7 +519,8 @@ why the native one can't do the job. Never restyle or copy a `ui.kit` control.
 | Single-line input | `ui.kit.field` |
 | Multi-line editor | Vectra's `code_editor`, not `v.editor` |
 | Choice in a form | `ui.kit.select` |
-| Dropdown and context menu | `ui.kit.menu_with` with `MenuState`, opened by a button or `v.on_right_click` |
+| Dropdown and context menu | `ui.kit.menu_with` with `MenuState`, opened by a button or `v.on_right_click`. With icons and shortcuts, as `draw_row_menu` |
+| Button of a sidebar | Vectra's `tool_button`: filled, with an icon before its name |
 | Checkbox, radio, switch | `ui.kit.checkbox`, `ui.kit.radio_group`, `ui.kit.switch_compact` |
 | Section tabs, such as Params and Headers | `ui.kit.tabs` with `.Underline` |
 | Two to four modes, such as Pretty and Raw | `ui.kit.segments` |
@@ -573,7 +574,7 @@ Native controls bring their own states. Ours match them.
 
 - **Menu:** shows shortcuts beside items. Arrows, typing, Enter and Escape work. A destructive item is last, after a separator.
 - **Tooltip:** Blood's delay of 450 ms, and on keyboard focus. Never the only place for essential information.
-- **Dialog:** Blood's fixed width of 420. Focus moves in, stays in and returns. Escape cancels. The safe choice has focus for
+- **Dialog:** Blood's fixed width of 420. Focus moves in, stays in and returns. The arrow keys move between its buttons. Escape cancels. The safe choice has focus for
   destructive questions. Buttons name the action: "Delete 12 requests", not "OK".
 - **Toast:** at most 3, gone after 5 seconds, or 10 with an action. It waits while hovered or focused. Errors that need
   action stay in place near their cause, not in a toast.

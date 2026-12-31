@@ -28,6 +28,8 @@ pub struct History {
     on: bool = true,
     /// How many seconds the user's clock is ahead of UTC.
     zone: i64 = 0,
+    /// The time at the last message, to know which day is today.
+    now: i64 = 0,
     /// The id of the latest send.
     priv last_id: i64 = 0,
     rows: u64 = ROWS,
@@ -195,10 +197,10 @@ fn History.take(mut h: History, read: HistoryRead, zone: i64) {
 
 /// The list in the sidebar.
 fn draw_history(h: History, look: Look, mut v: ui.View<Msg>) {
-    let small = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }
+    let p = Palette.of(look.theme)
     v.row("actions", ui.Box { gap: SPACING_1 }) { mut v =>
-        ui.kit.button(mut v, "turn", if h.on { "Turn off" } else { "Turn on" }, small, look.theme, .KeepHistory { on: !h.on })
-        if !h.sent.is_empty() { ui.kit.button(mut v, "clear", "Clear", small, look.theme, .Library(.Ask(.ClearHistory))) }
+        tool_button(mut v, "turn", if h.on { "Turn off" } else { "Turn on" }, .Power, look.theme, .KeepHistory { on: !h.on })
+        if !h.sent.is_empty() { tool_button(mut v, "clear", "Clear", .Delete, look.theme, .Library(.Ask(.ClearHistory))) }
     }
     if !h.on { note(look, mut v, "History is off", "What you send isn't written down.") }
     else if h.sent.is_empty() { note(look, mut v, "Nothing sent yet", "Requests you send appear here.") }
@@ -209,7 +211,7 @@ fn draw_history(h: History, look: Look, mut v: ui.View<Msg>) {
         }
         if h.found_count() == 0 { note(look, mut v, "Nothing found", "No request in the history has all of these words.") }
     }
-    let day_text = v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font() })
+    let day_text = v.style(ui.Style { color: .Some(p.base.muted), font: label_font(), pad: ui.Insets { left: SPACING_1, top: SPACING_3, bottom: SPACING_1 } })
     v.scroll("list", ui.Box { h: .Fill }) { mut v =>
         let day = ""
         for n in 0..std.num.min(h.found.len(), h.rows) {
@@ -217,21 +219,36 @@ fn draw_history(h: History, look: Look, mut v: ui.View<Msg>) {
             let s = h.sent[i]
             let here = date_text(s.at + h.zone)
             if here != day {
-                v.row_ix(i, ui.Box {}) { mut v => v.text_box("day", here, .Fill, .Hug, day_text) }
+                v.row_ix(i, ui.Box {}) { mut v => v.text_box("day", day_name(here, h.now + h.zone), .Fill, .Hug, day_text) }
                 day = here
             }
-            // The sidebar is narrow, and the scheme says the least.
-            let short = std.text.strip_prefix(s.url, "https://") ?? std.text.strip_prefix(s.url, "http://") ?? s.url.clone()
-            v.row_ix(KEPT + i, ui.Box { gap: SPACING_1, align: .Center }) { mut v =>
-                v.col("open", ui.Box { w: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                    row(mut v, "sent", "${if s.method == GRPC { "gRPC" } else { kind_word_of(s.method, s.url) }}  ${short}", .Normal, look.theme, .Reopen { index: i })
-                    v.text_box("when", "${clock_text(s.at + h.zone)[0..5]}  ${s.result}", .Fill, .Hug, v.style(ui.Style { color: .Some(Palette.of(look.theme).base.muted), font: small_font(), pad: ui.Insets.xy(SPACING_3, 0.0) }))
+            let short = short_address(s.url)
+            let kind = if s.method == GRPC { "gRPC" } else { kind_word_of(s.method, s.url) }
+            v.row_ix(KEPT + i, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, align: .Center, style: v.style(ui.Style { hover_bg: .Some(p.hover), radius: RADIUS }) }) { mut v =>
+                let near = v.hover_within(v.scope_id())
+                v.row("open", ui.Box { w: .Fill, h: .Fill, gap: SPACING_1, align: .Center, style: v.style(ui.Style { clip_children: true, radius: RADIUS, pad: ui.Insets { left: SPACING_1 }, focus_for: v.scope_id().child("open") }) }) { mut v =>
+                    v.on_click(.Reopen { index: i })
+                    v.describe(ui.SELECTABLE, "")
+                    v.text_box("method", short_method(kind), .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(p.method(kind)), font: ui.Font.sized(11.0, look.code_face) }))
+                    v.text_box("url", short, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
+                    v.text("result", s.result, v.style(ui.Style { color: .Some(if s.result == "failed" { p.danger } else { p.status(s.result) }), font: label_font() }))
+                    if near { v.text("when", clock_text(s.at + h.zone)[0..5], v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })) }
                 }
-                ui.kit.button(mut v, "forget", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, look.theme, .ForgetSent { entry: s.clone() })
+                v.col("forget_box", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: if near { 1.0 } else { FAINT } }) }) { mut v => icon_button(mut v, "forget", "Remove", .Close, look.theme, .ForgetSent { entry: s.clone() }) }
             }
         }
-        if h.found.len() > h.rows { ui.kit.button(mut v, "older", "Show older", small, look.theme, .OlderHistory) }
+        if h.found.len() > h.rows { tool_button(mut v, "older", "Show older", .Down, look.theme, .OlderHistory) }
     }
 }
+
+/// The sidebar is narrow, and the scheme and a variable in front of a path say the least.
+fn short_address(url: str) -> str {
+    let end = url.find("}}") ?? 0
+    if url.starts_with("{{") && end > 0 && url[end + 2..].starts_with("/") { return url[end + 2..].clone() }
+    std.text.strip_prefix(url, "https://") ?? std.text.strip_prefix(url, "http://") ?? url.clone()
+}
+
+/// What a day is called at `now`, which is in the user's own time.
+fn day_name(day: str, now: i64) -> str { if day == date_text(now) { "Today" } else if day == date_text(now - 86_400) { "Yesterday" } else { day.clone() } }
 
 fn History.show_older(mut h: History) { h.rows += ROWS }
