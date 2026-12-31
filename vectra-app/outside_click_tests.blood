@@ -27,6 +27,12 @@ test "a click outside closes a menu or dialog and does nothing else, and one ins
             click_at(mut d, x, y)
             assert !d.state.library.environments_open && d.state.library.active.is_none()
         }
+        for menu in [Msg.Editor(.OpenMethods), .Library(.ToggleEnvironments)] {
+            tell(mut d, menu.clone())
+            let _ = shows(mut d)
+            press(mut d, .Escape, ui.Mods {})
+            assert !d.state.has_open_menu()
+        }
         tell(mut d, .Editor(.OpenMethods))
         let _ = shows(mut d)
         click_at(mut d, method.x + 20.0, method.y + FIELD_HEIGHT + SPACING_1 + 4.0 + 28.0 + 14.0)

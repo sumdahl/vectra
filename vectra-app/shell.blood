@@ -150,12 +150,15 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'i' }, cmd, .ToggleAssistant { covered: narrow && s.covered })
     v.key(.Char { ch: '.' }, cmd, if s.runner_shown { .Run(.Cancel) } else if s.mock_shown { .Mock(.Stop) } else { .Cancel })
     v.key(.Char { ch: 'f' }, cmd, .Viewer(.Find))
+    // Wherever the focus is.
+    if s.has_open_menu() { v.key(.Escape, ui.Mods {}, .CloseMenus) }
     let sidebar_shown = shows_sidebar(s, v.width())
     let workspace = workspace_width(s, v.width())
     v.stack("window", ui.Box.fill()) { mut v =>
         // Under the menu and over everything else, so that this click does nothing more. Overlays that come later lie higher.
+        // It takes only clicks: one that blocks input also hides the button of the menu from the keyboard and screen readers.
         if s.has_open_menu() {
-            v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+            v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
                 v.rect("all", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
                 v.on_click(.CloseMenus)
                 v.decorative()
