@@ -48,11 +48,14 @@ The choice is in the file `theme` in Vectra's settings folder, with the theme th
 - Finding the program's own folder is exact on Linux. On macOS and Windows it uses the path the program was started with.
 - `ui.kit.field` shows its placeholder in the colour of typed text, and the check mark in the Ok callout is an empty box on the
   maintainer's laptop. Both are Blood's.
-- Only the regular weight is shipped. HTTP methods need semibold: see section 3 of `DESIGN.md`.
+- Only the regular weight of the code font is shipped. HTTP methods need semibold: see section 3 of `DESIGN.md`.
+- macOS and Windows draw the interface with their own font, and so does a program on Linux that wasn't started by the installed `vectra`.
 
 ## Where it lives
 
 `vectra-app/appearance/` has the choice and the question to the desktop. `vectra-app/theme.blood` has every colour, size and font style, and `vectra-app/fonts.blood` loads the font. `vectra-app/row.blood` is
 Vectra's own row. `vectra-app/gallery.blood` is the program in the steps above. The font is `JetBrainsMonoNL-Regular.ttf` from
 [JetBrains Mono 2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304). The archive's SHA-256 is
-`6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf`, the same as in Homebrew's catalogue.
+`6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf`, the same as in Homebrew's catalogue. The interface's font is Inter, from
+[Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1), whose archive has the SHA-256 `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`.
+`vectra-app/fonts.conf` makes Blood draw with it on Linux. `scripts/check.sh` compares every font with `SHA256SUMS`.

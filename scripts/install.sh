@@ -9,6 +9,7 @@ prefix=${PREFIX:-$HOME/.local}
 while [ "${prefix%/}" != "$prefix" ]; do prefix=${prefix%/}; done
 case $prefix in /*) ;; *) echo "PREFIX has to be a whole path." >&2; exit 1 ;; esac
 own=$prefix/lib/vectra
+fonts="JetBrainsMonoNL-Regular.ttf OFL.txt Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf OFL-Inter.txt"
 menu=$prefix/share/applications/vectra.desktop
 icon=$prefix/share/icons/hicolor/scalable/apps/vectra.svg
 
@@ -22,7 +23,8 @@ is_installed() { is_ours "$prefix/bin/vectra" || is_ours "$prefix/bin/vectra-cli
 
 if [ "${1:-}" = --remove ]; then
     is_installed || { echo "Vectra isn't installed in $prefix, so nothing was removed." >&2; exit 1; }
-    rm -f "$own/vectra" "$own/vectra-cli" "$own/vectra-window" "$own/fonts.conf" "$own/fonts/JetBrainsMonoNL-Regular.ttf" "$own/fonts/OFL.txt" "$menu" "$icon"
+    rm -f "$own/vectra" "$own/vectra-cli" "$own/vectra-window" "$own/fonts.conf" "$menu" "$icon"
+    for name in $fonts; do rm -f "$own/fonts/$name"; done
     # Another file in them stays.
     for folder in "$own/fonts" "$own"; do rmdir "$folder" 2> /dev/null || true; done
     for name in vectra vectra-cli; do if is_ours "$prefix/bin/$name"; then rm "$prefix/bin/$name"; fi; done
@@ -53,41 +55,22 @@ echo "Building Vectra. This takes a few minutes the first time."
 blood build vectra_app.main --release $size -o "$new/vectra-window"
 blood build vectra_cli.main --release $size -o "$new/vectra-cli"
 
-# Blood draws with what Fontconfig calls "sans-serif", which isn't always the desktop's font. A rule for this program alone changes that.
 cat > "$new/vectra" <<'EOF'
 #!/bin/sh
-# Starts Vectra with the desktop's font.
+# Starts Vectra with its own font.
 own=$(dirname "$(readlink -f "$0")")
 if [ -z "${FONTCONFIG_FILE:-}" ] && [ -f "$own/fonts.conf" ]; then export FONTCONFIG_FILE="$own/fonts.conf"; fi
 exec "$own/vectra-window" "$@"
 EOF
-# It is given as 'Adwaita Sans 11'.
-font=$(gsettings get org.gnome.desktop.interface font-name 2> /dev/null | sed "s/^'//; s/'\$//; s/ [0-9.]*\$//") || font=
-# A name with other characters could change the file. One that isn't installed would give any font.
-case $font in *[!A-Za-z0-9\ ._-]*) font= ;; esac
-[ -z "$font" ] || case ,$(fc-match -f '%{family}' "$font" 2> /dev/null), in *",$font,"*) ;; *) font= ;; esac
-if [ -n "$font" ]; then cat > "$new/fonts.conf" <<EOF
-<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig>
-  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
-  <match target="pattern">
-    <test name="family" qual="any"><string>sans-serif</string></test>
-    <edit name="family" mode="prepend_first" binding="strong"><string>$font</string></edit>
-  </match>
-</fontconfig>
-EOF
-fi
-
 mkdir -p "$own/fonts" "$prefix/bin" "${menu%/*}" "${icon%/*}"
 for name in vectra vectra-cli; do ln -sfn "$own/$name" "$prefix/bin/$name"; done
-if [ -n "$font" ]; then install -m 644 "$new/fonts.conf" "$own/fonts.conf"; else rm -f "$own/fonts.conf"; fi
 for name in vectra-window vectra vectra-cli; do
     # Moving it into place also works while the old one runs.
     install -m 755 "$new/$name" "$own/$name.new"
     mv -T "$own/$name.new" "$own/$name"
 done
-install -m 644 vectra-app/fonts/JetBrainsMonoNL-Regular.ttf vectra-app/fonts/OFL.txt "$own/fonts/"
+for name in $fonts; do install -m 644 "vectra-app/fonts/$name" "$own/fonts/"; done
+install -m 644 vectra-app/fonts.conf "$own/fonts.conf"
 install -m 644 packaging/vectra.svg "$icon"
 # The menu may not know ~/.local/bin.
 while IFS= read -r line; do

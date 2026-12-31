@@ -321,7 +321,7 @@ priv fn draw_asked_line(i: u64, line: vectra.mock.MockLine, picked: bool, look: 
     let p = Palette.of(look.theme)
     let style = v.style(ui.Style { pad: ui.Insets.xy(SPACING_2, 0.0), clip_children: true, bg: if picked { .Some(p.hover) } else { .None } })
     v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: SPACING_2, align: .Center, style }) { mut v =>
-        let small = ui.Font.sized(11.0, look.code_face)
+        let small = mark_font(look.code_face)
         v.text_box("method", line.method, .Fixed { pt: 52.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(p.method(line.method)), font: small }))
         v.text_box("status", "${line.status}", .Fixed { pt: 30.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(p.status("${line.status}")), font: small }))
         v.text_box("target", one_line(line.target), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))

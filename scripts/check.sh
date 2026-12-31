@@ -14,13 +14,13 @@ one_colour_file() {
     printf 'Use a token from vectra-app/theme.blood instead of a colour here:\n%s\n' "$found" >&2
     return 1
 }
-# The font is the one from the official JetBrains Mono 2.304 release.
-font_is_official() {
-    sum=$({ sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d ' ' -f 1)
-    [ "$sum" = fb3b2575d7b0657359707993288f12a7360344d39387bb26050e276d61f6bd2a ] && [ -f "${1%/*}/OFL.txt" ]
-}
+# The fonts are the ones from the official releases of JetBrains Mono 2.304 and Inter 4.1.
+fonts_are_official() (
+    cd vectra-app/fonts && [ -f OFL.txt ] && [ -f OFL-Inter.txt ] || return 1
+    if command -v sha256sum > /dev/null; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
+)
 check one_colour_file
-check font_is_official vectra-app/fonts/JetBrainsMonoNL-Regular.ttf
+check fonts_are_official
 check blood pkg fetch
 check blood check
 check blood test --skip-tag network,screens,budget

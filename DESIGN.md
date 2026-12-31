@@ -72,7 +72,7 @@ Checked in the source and README of Blood `ui` 0.0.26, the pinned version. Check
 | `ui.kit.field` draws its placeholder in the same colour as typed text | Every field has a visible label. Report it to Blood |
 | On Linux, the check mark of `ui.kit.callout` in its Ok tone is an empty box when the system font lacks it | Give Ok callouts a title that says it. Report it to Blood |
 | Blood 0.0.26 doesn't report whether the system is light or dark, on any platform | System mode asks a small program of the system. See D1 |
-| Custom fonts go in extra font slots, which `ui.kit` doesn't use | The interface uses the system font. Only the code font is ours, shipped as a file. On Linux, Blood draws with what Fontconfig calls `sans-serif`, so the installed program has a Fontconfig rule of its own for the desktop's font |
+| Custom fonts go in extra font slots, which `ui.kit` doesn't use | On Linux, Blood draws with what Fontconfig calls `sans-serif`, and `vectra-app/fonts.conf` makes that Inter for Vectra alone. On macOS and Windows the interface uses the system font |
 | On Linux, a turn of the mouse wheel is 36 points, and Blood doesn't say whether it was a wheel or a touchpad | Vectra takes exact turns as a wheel, and scrolls three lines of code. See `vectra-app/wheel.blood` |
 | Icons are named after Apple's symbols. On Windows, a name Blood doesn't map becomes a dot | Check every icon on every platform. See D4 |
 | The editor slows with size: about 1 ms a frame at 36 KB, 5 to 7 ms at 369 KB, 85 ms at 3.8 MB | Vectra has its own code editor for bodies, GraphQL and scripts, and a read-only viewer for responses. See `docs/features/code-editor.md` |
@@ -185,12 +185,12 @@ more colours.
 
 ## 4. Typography
 
-**The system font** for the interface, because Blood's controls use it: San Francisco on macOS, Segoe UI on Windows, and the
-desktop's own font on Linux, which `scripts/install.sh` looks up. **JetBrains Mono** for technical content: URLs, methods, headers, keys and values, code, bodies.
-Ship its file and licence with Vectra. If it fails to load, use the system mono font. Use the edition without ligatures, so that
+**Inter** for the interface on Linux, and the system font on macOS and Windows, where Blood's controls can't use another: San Francisco
+and Segoe UI. **JetBrains Mono** for technical content: URLs, methods, headers, keys and values, code, bodies.
+Ship the files and licences of both with Vectra. If one fails to load, use the system's font. Use the edition without ligatures, so that
 `!=` in a response looks like the two characters that were sent.
 
-Inter from the first brief isn't used: `ui.kit` can't use it, and two similar sans fonts side by side look like a mistake.
+Regular is for text, medium for labels, tabs and buttons, and semibold for headings.
 
 Blood's buttons use 11.5, 13 or 14px text depending on their size. Everything Vectra draws uses this scale:
 

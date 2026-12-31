@@ -85,6 +85,9 @@ fn small_font() -> ui.Font { ui.Font { face: ui.FACE_REGULAR, ..label_font() } }
 
 fn label_font() -> ui.Font { ui.Font { line_height: 16.0, trim_line_height: false, ..ui.Font.sized(12.0, ui.FACE_MEDIUM) } }
 
+/// A method, status or direction in front of a row.
+fn mark_font(face: u8) -> ui.Font { ui.Font.sized(11.0, face) }
+
 /// Code, in `face`: Vectra's own code font, or the system's mono font when that didn't load.
 fn code_font(face: u8) -> ui.Font { ui.Font { line_height: CODE_LINE, trim_line_height: false, ..ui.Font.sized(CODE_SIZE, face) } }
 

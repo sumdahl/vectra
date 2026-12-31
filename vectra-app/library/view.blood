@@ -81,7 +81,7 @@ priv fn draw_line(r: TreeRow, menu: bool, active: bool, look: Look, mut v: ui.Vi
         v.on_right_click(.ToggleMenu { id })
         v.describe(if is_folder && r.open { ui.SELECTABLE | ui.EXPANDED } else { ui.SELECTABLE }, "")
         let ink = match r.kind { .Folder => p.base.muted, .Request => p.method(r.mark), .Example => p.status(r.mark) }
-        if is_folder { icon(mut v, "mark", if r.open { .Down } else { .Right }, ARROW, ink) } else { v.text_box("mark", short_method(r.mark), .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(11.0, look.code_face) })) }
+        if is_folder { icon(mut v, "mark", if r.open { .Down } else { .Right }, ARROW, ink) } else { v.text_box("mark", short_method(r.mark), .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(ink), font: mark_font(look.code_face) })) }
         v.text_box("name", if r.name.is_empty() { "Untitled" } else { r.name.clone() }, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
         if r.count > 0 {
             let examples = if r.count == 1 { "1 example" } else { "${r.count} examples" }

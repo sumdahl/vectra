@@ -229,7 +229,7 @@ fn draw_history(h: History, look: Look, mut v: ui.View<Msg>) {
                 v.row("open", ui.Box { w: .Fill, h: .Fill, gap: SPACING_1, align: .Center, style: v.style(ui.Style { clip_children: true, radius: RADIUS, pad: ui.Insets { left: SPACING_1 }, focus_for: v.scope_id().child("open") }) }) { mut v =>
                     v.on_click(.Reopen { index: i })
                     v.describe(ui.SELECTABLE, "")
-                    v.text_box("method", short_method(kind), .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(p.method(kind)), font: ui.Font.sized(11.0, look.code_face) }))
+                    v.text_box("method", short_method(kind), .Fixed { pt: 34.0 }, .Fixed { pt: 16.0 }, v.style(ui.Style { color: .Some(p.method(kind)), font: mark_font(look.code_face) }))
                     v.text_box("url", short, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(p.base.text), font: body_font() }))
                     v.text("result", s.result, v.style(ui.Style { color: .Some(if s.result == "failed" { p.danger } else { p.status(s.result) }), font: label_font() }))
                     if near { v.text("when", clock_text(s.at + h.zone)[0..5], v.style(ui.Style { color: .Some(p.base.muted), font: small_font() })) }
